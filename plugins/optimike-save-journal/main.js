@@ -13,6 +13,7 @@ const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
 module.exports = class OptimikeSaveJournal extends Plugin {
   onload() {
     this.captureStartedAt = performance.now();
+    this.captureInactiveSince = this.captureStartedAt;
     this.captureStartupMs = null;
     this.receipts = new EventTarget();
     this.indicator = this.addStatusBarItem();
@@ -37,15 +38,24 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       callback: () => {
         const { count, over100ms, maxMs, startupMs } = this.nativeWriteDiagnostics();
         const french = this.french();
-        const elapsed = startupMs ?? (performance.now() - this.captureStartedAt);
-        const startup = startupMs === null
-          ? (french ? `Crochets natifs toujours inactifs après ${elapsed.toFixed(1)} ms.`
-            : `Native hooks still inactive after ${elapsed.toFixed(1)} ms.`)
-          : (french ? `Démarrage jusqu’à l’activation des crochets : ${elapsed.toFixed(1)} ms.`
-            : `Startup until native hooks were active: ${elapsed.toFixed(1)} ms.`);
+        let hookStatus;
+        if (this.captureInactiveSince === null) {
+          const elapsed = startupMs.toFixed(1);
+          hookStatus = french ? `Démarrage jusqu’à l’activation des crochets : ${elapsed} ms.`
+            : `Startup until native hooks were active: ${elapsed} ms.`;
+        } else {
+          const elapsed = (performance.now() - this.captureInactiveSince).toFixed(1);
+          if (startupMs === null) {
+            hookStatus = french ? `Crochets natifs toujours inactifs après ${elapsed} ms.`
+              : `Native hooks still inactive after ${elapsed} ms.`;
+          } else {
+            hookStatus = french ? `Crochets natifs inactifs depuis ${elapsed} ms.`
+              : `Native hooks inactive for ${elapsed} ms.`;
+          }
+        }
         new Notice((french
           ? `Journal de sauvegarde. Écritures mesurées : ${count}. Au-delà de 100 ms : ${over100ms}. Maximum : ${maxMs.toFixed(1)} ms.`
-          : `Save journal. Writes measured: ${count}. Over 100 ms: ${over100ms}. Maximum: ${maxMs.toFixed(1)} ms.`) + " " + startup);
+          : `Save journal. Writes measured: ${count}. Over 100 ms: ${over100ms}. Maximum: ${maxMs.toFixed(1)} ms.`) + " " + hookStatus);
       },
     });
     this.downloads = new Map();
@@ -166,7 +176,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
 
   armNativeCapture() {
     this.nativeCapture = this.installCapture();
-    if (this.nativeCapture) this.captureStartupMs ??= performance.now() - this.captureStartedAt;
+    if (this.nativeCapture) {
+      this.captureStartupMs ??= performance.now() - this.captureStartedAt;
+      this.captureInactiveSince = null;
+    }
   }
 
   recordNativeWait(elapsed, budget) {
@@ -180,6 +193,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   useEventsOnly() {
     this.nativeCapture?.uninstall();
     this.nativeCapture = null;
+    this.captureInactiveSince ??= performance.now();
     if (this.modeNotice) return;
     const message = "Save journal is using after-the-fact events. Fast overwrites can escape capture.";
     this.modeNotice = new Notice(message, 0);

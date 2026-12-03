@@ -852,6 +852,48 @@ test("native write diagnostics measure startup through successful hook installat
   } finally { plugin.onunload(); await plugin.stopped; }
 });
 
+test("native write diagnostics time the current outage after the hooks fall back to events", async t => {
+  let now = 42;
+  let degrade;
+  const { create, commands, notices } = pluginFixture(fixture(t), undefined, {
+    clock: { now: () => now },
+    installCapture(_vault, _view, capture) {
+      degrade = capture.degraded;
+      return { uninstall() {} };
+    },
+  });
+  const plugin = create();
+  plugin.onload();
+  try {
+    const activated = once(plugin.receipts, "capture-activated");
+    now += 504;
+    await activated;
+    const show = commands.get("native-write-diagnostics");
+
+    now += 200;
+    degrade();
+    now += 37;
+    show();
+    assert.match(notices.at(-1), /Native hooks inactive for 37\.0 ms/);
+
+    degrade();
+    now += 18;
+    plugin.french = () => true;
+    show();
+    assert.match(notices.at(-1), /Crochets natifs inactifs depuis 55\.0 ms/);
+
+    plugin.armNativeCapture();
+    show();
+    assert.match(notices.at(-1), /Démarrage jusqu’à l’activation des crochets : 504\.0 ms/);
+
+    now += 170;
+    degrade();
+    now += 9;
+    show();
+    assert.match(notices.at(-1), /Crochets natifs inactifs depuis 9\.0 ms/);
+  } finally { plugin.onunload(); await plugin.stopped; }
+});
+
 test("recordNativeWait counts only deadline overruns and retains the longest wait", t => {
   const { create } = pluginFixture(fixture(t));
   const plugin = create();
