@@ -681,8 +681,17 @@ registration `coordinator-<id>.json`. Both files are flushed to disk before the
 server serves traffic. A coordinator that cannot write them, for example in a
 read-only directory, samples nothing. It prints `shadow-campaign-unavailable`
 with its coordinator identifier on stderr at startup, and again with the number
-of unmeasured calls at shutdown. The existing report then still describes its
-own campaign. Each registered coordinator replaces its count file
+of unmeasured calls at shutdown. It counts each eligible call it serves and
+retries its registration before the next one (at most once per second), every
+second in the background and at shutdown. Its first successful registration
+records those calls as `unmeasuredBeforeRegistration` and prints
+`shadow-late-registration`, so the campaign it joins can no longer be
+published. Limit: a process that never manages to write in the directory
+before it stops leaves no trace there. Its calls are missing from the report.
+They are never counted as agreements, but the campaign can still look
+complete. Its stderr is then the only record. The same holds for a response
+handed over after the final counts were recorded when its late-delivery mark
+cannot be written (`shadow-save-failure` with stage `late-delivery`). Each registered coordinator replaces its count file
 `coordinator-<id>.counts.json` after each change and marks it closed at a clean
 shutdown. The counts survive rotation of the detailed journal. Read
 `campaign.id`, `campaign.startedAt` and `campaign.coordinators`, which lists the
@@ -706,7 +715,15 @@ Publish only when the report shows `campaign.publishable: true`. This requires
 that every registered coordinator closed cleanly, that no save failed and that
 `sampled` equals `delivered` for each coordinator. `campaign.unpublishableReasons`
 names each missing condition: `no-coordinators`, `unclosed-coordinators`,
-`save-failures` or `uncounted-deliveries`. A coordinator registers before it can
+`save-failures`, `uncounted-deliveries`, `unregistered-calls` (a process served
+eligible calls before it could register), `late-deliveries` (a response was
+handed to the transport after its coordinator recorded its final counts) or
+`unstable-read` (the campaign files kept changing while the report read them).
+A response counts as delivered when it is handed to the transport, even when
+the write still waits for the client to read, so a shutdown at that moment
+cannot drop it. The report reads the campaign files until two consecutive
+passes are identical, so it never combines coordinators and counts from
+different instants. A coordinator registers before it can
 sample, so an active coordinator makes the report provisional from its start,
 even before its first sample. A coordinator that is killed or loses power never
 closes, so its campaign stays unpublishable. Start a new campaign in a new
