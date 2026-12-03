@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readdirSync, renameSync, watch, writeSync } from "node:fs";
+import { closeSync, openSync, readdirSync, renameSync, unlinkSync, watch, writeSync } from "node:fs";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1830,18 +1830,38 @@ try {
       } finally { await holder.close(); }
     }
   }
+  if (section("cloud-roots")) {
+    for (const dir of ["Library/Mobile Documents/com~apple~CloudDocs", "Library/CloudStorage/GoogleDrive-fixture@example.invalid",
+      "Library/CloudStorage/OneDrive-Fixture"]) {
+      assert.throws(() => createFilesystemWriteAuthority(vault, path.join(scratch, dir, "state")),
+        /outside known synchronization roots/u, dir);
+    }
+    record("private state rejects known cloud roots", true);
+  }
+  for (const lang of ["md", "fr.md"]) {
+    if (!section("quarantine-docs") && !section("window-docs")) break;
+    const guide = (await readFile(path.join(repository, "docs/headless-server-profile." + lang), "utf8")).replace(/\s+/gu, " ");
+    if (section("quarantine-docs")) assert.doesNotMatch(guide, /\.optimike-<uuid>\.quarantine/u,
+      "private creation example must not give the vault-local quarantine name");
+    if (section("window-docs")) {
+      assert.match(guide, lang === "md" ? /last identity check and before the journal transaction.{0,80}`committed`/u :
+        /dernier contrôle d’identité et avant la transaction du journal.{0,80}`committed`/u, "residual commit window");
+      assert.match(guide, /NTFS.{0,30}Unicode/u, "NTFS Unicode sibling window");
+    }
+  }
   if (section("displaced-location")) {
     for (const kind of ["archive", "large", "unresolved"]) {
       const dir = path.join(vault, "Allowed", kind);
       await mkdir(dir);
       const moved = kind === "unresolved" ? path.join(scratch, "outside") : path.join(vault, kind === "archive" ? ".archive" : "Large");
+      if (kind === "large") for (let i = 0; i < 8200; i++) closeSync(openSync(path.join(vault, "entry-" + i), "wx"));
+      await freshReceipt();
       const holder = await pausing("after_exchange");
       try {
         const id = key(kind);
         const planned = (await plan(holder, "create", "Allowed/" + kind + "/New.md", id)).body;
         const reply = (await paused(holder, "create", planned, id, "after_exchange", async () => {
           await rename(dir, moved);
-          if (kind === "large") for (let i = 0; i < 8200; i++) closeSync(openSync(path.join(vault, "entry-" + i), "wx"));
         })).body;
         if (kind === "unresolved") {
           assert.equal(reply.refusal?.reasonCode, "publication_displacement_unresolved");
@@ -1853,10 +1873,14 @@ try {
         assert.equal(checked.refusal.observedVaultPath.split(path.sep).join("/"),
           (kind === "unresolved" ? "Found" : path.basename(moved)) + "/New.md");
         record("displaced note " + kind, true);
-      } finally { await holder.close(); }
+      } finally {
+        await holder.close();
+        if (kind === "large") for (let i = 0; i < 8200; i++) unlinkSync(path.join(vault, "entry-" + i));
+      }
     }
   }
   if (section("operator-alert")) {
+    await freshReceipt();
     const dir = "Allowed/Notice";
     await mkdir(path.join(vault, dir));
     const holder = await pausing("after_exchange");
@@ -1872,6 +1896,7 @@ try {
     } finally { await holder.close(); }
   }
   if (section("cleanup-retry")) {
+    await freshReceipt();
     const marker = path.join(scratch, "deny-cleanup");
     const preload = path.join(scratch, "cleanup-fault.mjs");
     await writeFile(preload, [
@@ -1909,6 +1934,22 @@ try {
       assert.equal(sha(await bytes(relative)), planned.expectedContentSha256);
       await assert.rejects(lstat(privateName), {code: "ENOENT"});
       record("cleanup permission restored after restart", true);
+
+      const movedDir = "Allowed/MoveDuringCleanup";
+      await mkdir(path.join(vault, movedDir));
+      await writeFile(marker, "");
+      const secondKey = key("cleanup-move");
+      const secondPlan = (await plan(instance, "create", movedDir + "/Moved.md", secondKey)).body;
+      assert.equal((await apply(instance, "create", secondPlan, secondKey)).body.refusal?.reasonCode, first.refusal.reasonCode);
+      await rename(path.join(vault, movedDir), path.join(vault, ".moved-during-cleanup"));
+      const moved = (await status(instance, "create", secondPlan)).body;
+      assert.equal(moved.refusal?.reasonCode, first.refusal.reasonCode);
+      assert.equal(moved.refusal.observedVaultPath.split(path.sep).join("/"), ".moved-during-cleanup/Moved.md");
+      await rm(marker);
+      const settled = (await status(instance, "create", secondPlan)).body;
+      assert.equal(settled.refusal?.reasonCode, "published_at_displaced_path");
+      assert.equal((await stat(path.join(vault, settled.refusal.observedVaultPath))).nlink, 1);
+      record("displacement located while private cleanup is pending", true);
     } finally { await instance.close(); }
   }
   if (section("directory-move")) {

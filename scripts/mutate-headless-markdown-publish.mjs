@@ -27,6 +27,13 @@ const intentLate = `await pauseAt("after_exchange");
 // options.equivalent: why a survivor cannot change observable behaviour.
 const scope = operations + "headlessPublicationScope.js";
 const cases = [
+  ["cleanup-obligation-lost", "review", publication, "identity))\n            return false;", "identity) && false)\n            return false;", "cleanup-retry"],
+  ["server-warning-dropped", "review", authority, 'if (incoming.kind === "publication-alert") {', 'if (incoming.kind === "publication-alert") { return;', "operator-alert"],
+  ["hidden-location-skipped", "review", publication, "if (entry.isDirectory())", 'if (entry.isDirectory() && !entry.name.startsWith("."))', "displaced-location"],
+  ["private-stage-not-retained", "review", publication, "if (!birthIdentityAvailable(created)) {", "if (!birthIdentityAvailable(created)) { unlinkSync(stage);", "functional", { posix: true }],
+  ["old-quarantine-doc", "review", "docs/headless-server-profile.md", "private staging file’s sibling quarantine name", ".optimike-<uuid>.quarantine", "quarantine-docs"],
+  ["commit-window-omitted", "review", "docs/headless-server-profile.fr.md", "avant la transaction du journal", "pendant la publication", "window-docs"],
+  ["mac-cloud-root-accepted", "review", authority, "if (macSyncRoot || pathParts.some", "if (pathParts.some", "cloud-roots"],
   ["prefix-comma-only", "publication-scope", "dist/config/index.js", "raw.split(/[\\r\\n,]+/u)", 'raw.split(",")', "prefix-delimiter"],
   ["prefix-case-sensitive", "publication-scope", scope, "resolveUniqueVaultDiskPath(root, prefix, true)",
     "resolveUniqueVaultDiskPath(root, prefix, false)", "prefixes", { insensitiveVolume: true }],
