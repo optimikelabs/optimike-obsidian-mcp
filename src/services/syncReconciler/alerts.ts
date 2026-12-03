@@ -108,11 +108,23 @@ export function alertFindings(findings: readonly Finding[]): Finding[] {
   return findings.filter(f => f.severity !== "digest");
 }
 
+/**
+ * The occurrences that must still be on the server's disk for an alert to be explained by delayed publication: the lost
+ * lines of a never-published write or of a missing-content alert of unknown intent, or the lines only the server's copy
+ * has while it is ahead of the Sync head (its writes not uploaded yet). Empty: the alert cannot join the delay incident.
+ */
+export function syncDelayLines(finding: Finding): string[] {
+  if (finding.missingLines.length > 0 && finding.revivedLines.length === 0 &&
+    (finding.kind === "server_write_never_published" ||
+      (finding.kind === "server_content_missing" && finding.certainty === "intent_unknown"))) return finding.missingLines;
+  if (finding.kind === "local_copy_diverged" && finding.reason === "server_copy_differs_from_sync_head" &&
+    finding.missingLines.length === 0 && finding.revivedLines.length > 0) return finding.revivedLines;
+  return [];
+}
+
 /** Only these findings can be explained by delayed publication, with proof from the server copy. */
 export function canGroupSyncDelay(finding: Finding): boolean {
-  return finding.missingLines.length > 0 && finding.revivedLines.length === 0 &&
-    (finding.kind === "server_write_never_published" ||
-      (finding.kind === "server_content_missing" && finding.certainty === "intent_unknown"));
+  return syncDelayLines(finding).length > 0;
 }
 
 /** Two alerts of a note continue one loss when they share the governed operation or a cited line, lost or revived. */

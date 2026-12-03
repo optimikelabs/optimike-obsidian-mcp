@@ -989,11 +989,13 @@ detects both cases after the fact. It never applies a repair.
   minutes after it closed keeps its identifier, its note and its deadline;
   after a longer closure, a new incident waits its own delay. Incomplete or
   oversized histories and losses with cited lines have individual notes.
-  With an alert folder configured, a never-published write or a missing-content
-  alert of uncertain intent can share a separate Sync delay incident note per
-  vault. Every cited occurrence must still be in the server copy, and neither
-  the alert nor any alert of its episode may have a note yet; findings with
-  revived lines have individual notes. The delay note is due once a current
+  With an alert folder configured, a never-published write, a missing-content
+  alert of uncertain intent, or a server copy ahead of the Sync head (it cites
+  only lines Sync has not received, `reason:
+  "server_copy_differs_from_sync_head"`) can share a separate Sync delay
+  incident note per vault. Every cited occurrence must still be in the server
+  copy, and neither the alert nor any alert of its episode may have a note
+  yet; other findings with revived lines have individual notes. The delay note is due once a current
   member's episode has lasted 30 observed minutes. A member replaced by another
   identifier (Sync received part of its lines, the others are still missing)
   stays in its episode, so the delay does not start again. Like the history

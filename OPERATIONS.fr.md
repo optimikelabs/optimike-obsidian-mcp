@@ -1025,11 +1025,14 @@ après coup. Il n'applique jamais de réparation.
   une fermeture plus longue, un nouvel incident attend son propre délai. Les
   historiques incomplets ou trop volumineux et les pertes qui citent des
   lignes ont leurs propres notes. Avec un dossier d'alertes configuré, une
-  écriture jamais publiée ou une alerte de contenu manquant d'intention
-  incertaine peut partager une note d'incident de retard Sync distincte, une
-  par coffre. Chaque occurrence citée doit encore se trouver dans la copie du
-  serveur, et ni l'alerte ni aucune alerte de son épisode ne doit déjà avoir
-  de note ; les constats avec des lignes revenues ont leurs propres notes. La
+  écriture jamais publiée, une alerte de contenu manquant d'intention
+  incertaine, ou une copie du serveur en avance sur la tête Sync (elle ne cite
+  que des lignes que Sync n'a pas reçues, `reason:
+  "server_copy_differs_from_sync_head"`) peut partager une note d'incident de
+  retard Sync distincte, une par coffre. Chaque occurrence citée doit encore se
+  trouver dans la copie du serveur, et ni l'alerte ni aucune alerte de son
+  épisode ne doit déjà avoir de note ; les autres constats avec des lignes
+  revenues ont leurs propres notes. La
   note de retard est due dès que l'épisode d'un membre actuel dure depuis 30
   minutes observées. Un membre remplacé par un autre identifiant (Sync a reçu
   une partie de ses lignes, les autres manquent encore) reste dans son

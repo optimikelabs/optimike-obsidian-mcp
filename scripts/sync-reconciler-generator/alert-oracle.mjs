@@ -8,8 +8,9 @@
 //   form one group, whatever their order; the group joins the earliest episode of an alert open, or closed less than
 //   30 minutes ago, linked to one of them; otherwise a new episode starts at this pass;
 // - membership: a failed history read with no lines or operation joins the history incident; a never-published write,
-//   or a missing-content alert of unknown intent, whose lost lines are all still on the server's disk, joins the Sync
-//   delay incident while its episode is younger than six hours and no alert of the episode has a note;
+//   or a missing-content alert of unknown intent, whose lost lines are all still on the server's disk, or a server
+//   copy ahead of the Sync head (revived lines only) whose lines are all on the disk, joins the Sync delay incident
+//   while its episode is younger than six hours and no alert of the episode has a note;
 // - deadlines: an individual alert's note at its episode's start plus 30 minutes; the history incident's note 30
 //   minutes after its own episode began; the Sync delay incident's note once a member's episode lasted 30 minutes;
 //   incidents reopen within 30 minutes like alerts. A written note's state follows its alert in the same pass.
@@ -27,8 +28,14 @@ function present(disk, lines) {
 }
 const historyMember = f => f.kind === "check_unverified" && f.checkFailure === "history" &&
   !f.missingLines.length && !f.revivedLines.length && !f.operationId;
-const delayLines = f => f.missingLines.length > 0 && f.revivedLines.length === 0 &&
-  (f.kind === "server_write_never_published" || (f.kind === "server_content_missing" && f.certainty === "intent_unknown")) ? f.missingLines : [];
+function delayLines(f) {
+  if (f.missingLines.length > 0 && f.revivedLines.length === 0 &&
+    (f.kind === "server_write_never_published" || (f.kind === "server_content_missing" && f.certainty === "intent_unknown"))) return f.missingLines;
+  if (f.kind === "local_copy_diverged" && f.reason === "server_copy_differs_from_sync_head" && !f.missingLines.length && f.revivedLines.length) {
+    return f.revivedLines;
+  }
+  return [];
+}
 const cited = f => [...f.missingLines, ...f.revivedLines];
 const linked = (f, g) => Boolean(f.operationId && f.operationId === g.operationId) || cited(f).some(l => cited(g).includes(l));
 

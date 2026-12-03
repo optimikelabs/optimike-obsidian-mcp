@@ -863,3 +863,29 @@ test("Delay episode: a member leaves at the next pass once another alert of its 
   assert.equal(f.incidents().filter(r => r.reason === "sync_delayed").length, 0);
 });
 
+test("Delay: a server copy ahead of the Sync head joins the incident while its lines stay on disk", async t => {
+  // Sync late: each server write gives a new identifier citing only the lines Sync has not received.
+  const f = fixture(t, "delay-server-ahead");
+  const ahead = count => ({ kind: "local_copy_diverged", path: "N.md", lostDevice: "server", overwriterUid: 5, overwriterDevice: "server",
+    missingLines: [], revivedLines: [...Array(count)].map((_, i) => `Ligne serveur ${i}.`), reason: "server_copy_differs_from_sync_head",
+    severity: "alert" });
+  for (let write = 1; write <= 3; write++) {
+    const finding = ahead(write);
+    f.writeLocal("N.md", ["Note.", ...finding.revivedLines]);
+    f.findings.set("N.md", [finding]);
+    await f.check("N.md");
+    assert.ok(mcpRows(f).find(r => r.alertId === alertIdentity(null, finding)).groupedIn, `write ${write} grouped`);
+    f.advance(20);
+    await f.service.deliverAlerts();
+  }
+  assert.equal(f.notes.size, 1, "one incident note, no individual note");
+  assert.equal(f.incidents().filter(r => r.reason === "sync_delayed").length, 1);
+  // The server's own line disappears: a local loss, out of the group at once.
+  const lost = ahead(3);
+  f.writeLocal("N.md", ["Note.", "Ligne serveur 0."]);
+  await f.check("N.md");
+  const row = mcpRows(f).find(r => r.alertId === alertIdentity(null, lost));
+  assert.equal(row.localLoss, true);
+  assert.equal(row.groupedIn, undefined);
+});
+

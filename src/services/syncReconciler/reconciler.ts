@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
 import { readdirSync } from "node:fs";
-import { alertFindings, alertIdentity, alertNotePath, canGroupSyncDelay, groupedInIncident, incidentIdentity, isAlertNoteName, isAlertNoteWrite, renderAlertNote,
+import { alertFindings, alertIdentity, alertNotePath, canGroupSyncDelay, groupedInIncident, syncDelayLines, incidentIdentity, isAlertNoteName, isAlertNoteWrite, renderAlertNote,
   type AlertNoteWriter, type AlertRow, type AlertState, type IncidentReason } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
@@ -233,7 +233,7 @@ export class SyncReconciler {
       if (!byId.has(alertId)) byId.set(alertId, finding);
     }
     const grouping = this.alertDelivery !== "disabled";
-    const local = grouping && [...byId.values()].some(f => f.missingLines.length) ? await this.localAlertLines(notePath) : undefined;
+    const local = grouping && [...byId.values()].some(f => this.diskLines(f).length) ? await this.localAlertLines(notePath) : undefined;
     this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => {
       const present = this.localCitationsPresent(local, finding);
       return { alertId, finding, grouped: groupedInIncident(finding),
@@ -271,9 +271,18 @@ export class SyncReconciler {
     }
   }
 
+  /**
+   * The cited occurrences the server's disk must still hold: those that explain a late upload (the lines only the
+   * server's copy has, for a copy ahead of the Sync head), otherwise the lost lines.
+   */
+  private diskLines(finding: Finding): string[] {
+    return canGroupSyncDelay(finding) ? syncDelayLines(finding) : finding.missingLines;
+  }
+
   private localCitationsPresent(local: Map<string, number> | undefined, finding: Finding): boolean | undefined {
-    if (!local || !finding.missingLines.length) return undefined;
-    for (const [line, needed] of counts(finding.missingLines)) {
+    const lines = this.diskLines(finding);
+    if (!local || !lines.length) return undefined;
+    for (const [line, needed] of counts(lines)) {
       if ((local.get(line) ?? 0) < needed) return false;
     }
     return true;
