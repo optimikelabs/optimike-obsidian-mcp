@@ -314,6 +314,26 @@ test("two servers sharing a ledger count observed time once", async t => {
   assert.equal(servers[0].ledger.observedNow(), 60 * MIN);
 });
 
+test("a restart after the wall clock moved back keeps counting observed time", async t => {
+  const vaultRoot = path.join(isolatedStateDirectory, "clock-back-restart");
+  mkdirSync(vaultRoot);
+  const filename = path.join(vaultRoot, "ledger.sqlite");
+  let now = Date.UTC(2026, 11, 3);
+  const history = { async list() { return { versions: [], complete: true }; }, state: () => ({ state: "ready" }), close() {} };
+  const run = async minutes => {
+    const ledger = new SyncReconcilerLedger(filename);
+    const service = new SyncReconciler({ vaultRoot, ledger, history, serverDevices: ["server"], now: () => now, monotonicNow: () => now });
+    for (let minute = 0; minute <= minutes; minute++) { await service.tick(); if (minute < minutes) now += MIN; }
+    service.stop();
+    const observed = ledger.observedNow();
+    ledger.close();
+    return observed;
+  };
+  assert.equal(await run(10), 10 * MIN);
+  now -= 60 * MIN; // the clock moved back an hour while no process ran
+  assert.equal(await run(5), 15 * MIN, "the restarted process counts its five minutes");
+});
+
 function record(ledger, path, now, options = {}) {
   const finding = { ...loss, path, ...options.finding };
   const alertId = alertIdentity(null, finding);
