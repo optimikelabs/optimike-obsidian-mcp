@@ -365,7 +365,14 @@ l'identité de la note et son SHA-256. Il prépare les octets scellés à côté
 du coffre et du périmètre d’Obsidian Sync. Placez cet état privé sur le même
 système de fichiers que le coffre. La seule opération dans le coffre crée un
 lien physique sous un nom neuf. Un nom déjà pris ou un lien entre volumes
-entraîne un refus sans remplacement. Le nettoyage utilise le nom privé.
+entraîne un refus sans remplacement. Le lien exclusif empêche l’écrasement d’une note existante. Le nettoyage utilise le nom privé.
+Le serveur détecte les déplacements hors du dossier autorisé. Si Sync déplace le
+dossier après le dernier contrôle d’identité et avant la transaction du journal,
+le reçu peut indiquer `committed` pour une note déplacée. Sur NTFS, une variante
+Unicode distincte pour le système de fichiers peut aussi apparaître après le
+contrôle des noms voisins. Ces fenêtres sont acceptées pour le laboratoire.
+La protection par le système de fichiers sera étudiée séparément avant toute
+écriture dans un coffre personnel.
 
 Sync peut appliquer le déplacement d’un dossier effectué sur un autre appareil.
 Il ne crée pas de liens symboliques. Le serveur vérifie l’identité de chaque
@@ -373,8 +380,8 @@ dossier autour de la création du lien et avant de confirmer. Le dossier peut
 bouger entre deux vérifications, et Sync peut déplacer la note après le reçu.
 Un déplacement détecté laisse l’opération non confirmée. Si le serveur retrouve
 le fichier créé ailleurs dans le coffre, le refus porte `published_at_displaced_path`
-et son chemin relatif observé dans `observedVaultPath`. Sinon le serveur signale
-`publication_directory_changed`. Sur un coffre de test APFS sous macOS, six appels ont pris de 0,43 à 0,58 ms
+et son chemin relatif observé dans `observedVaultPath`. Si le chemin reste inconnu, le statut signale
+`publication_displacement_unresolved` et relance la recherche. Le nettoyage reste en attente tant qu’un lien privé attribué subsiste. Sur un coffre de test APFS sous macOS, six appels ont pris de 0,43 à 0,58 ms
 entre le début du lien et la fin du contrôle suivant. Cette mesure ne fixe
 aucune borne de durée. Sur douze déplacements coordonnés, les six créations
 déplacées ont été signalées et aucun reçu n’a confirmé à tort.

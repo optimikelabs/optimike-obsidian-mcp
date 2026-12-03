@@ -334,7 +334,13 @@ date policy, the note identity and its SHA-256. It stages the sealed bytes besid
 vault and outside Obsidian Sync. Place private state on the same filesystem as
 the vault. The only namespace change inside the vault is a hard link to a new
 name. An existing name or a cross-volume link fails without replacement.
-Cleanup uses the private staging name and leaves the vault entry alone.
+The exclusive link prevents overwriting an existing note. Cleanup uses the private staging name.
+Directory confinement relies on detection. Sync can move the directory after the last
+identity check and before the journal transaction: a `committed` receipt is then
+possible for a displaced note. On NTFS, a Unicode spelling distinct to the filesystem
+can also appear after the sibling-name check. These residual windows are accepted for
+the laboratory. Filesystem-enforced confinement needs separate evaluation before use
+on a personal vault.
 
 Sync can apply a directory move made on another device. It does not create
 symlinks. The worker checks the identities of the directory chain around the
@@ -342,7 +348,7 @@ link and again before committing. A directory can move between checks, and
 Sync can move a verified note after a receipt. A detected move leaves the
 operation unconfirmed. When the worker locates the created inode at a new path
 inside the vault, the refusal carries `published_at_displaced_path` and
-`observedVaultPath`. Otherwise the worker reports `publication_directory_changed`.
+`observedVaultPath`. If its location remains unknown, status reports `publication_displacement_unresolved` and retries the lookup. A remaining attributable private link keeps cleanup pending until status verifies its removal.
 A macOS APFS fixture measured 0.43–0.58 ms between starting the link and
 finishing the next directory check across six calls. This sample is not a
 latency bound. The twelve coordinated moves in the same fixture produced six
