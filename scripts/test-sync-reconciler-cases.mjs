@@ -818,7 +818,7 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
   assert.equal(child.status, 0, `identical insertions: ${child.stderr?.slice(-2000)}`);
   const rows = child.stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-  assert.equal(rows.length, 17, `identical insertions: every case ran ${child.stdout.slice(-500)}`);
+  assert.equal(rows.length, 18, `identical insertions: every case ran ${child.stdout.slice(-500)}`);
   for (const r of rows) {
     assert.deepEqual(r.violations, [], `${r.id}: ${JSON.stringify(r.violations)}`);
     if (r.id === "carried-304" || r.id.startsWith("carried-window")) assert.ok(r.i7 > 0, `${r.id}: I7 judged`);

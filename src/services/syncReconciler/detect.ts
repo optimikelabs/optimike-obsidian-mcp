@@ -1026,13 +1026,16 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       }
     }
     // The server copy merged a person's version: the next write started from other bytes than this result.
-    const merged = next && next.beforeText !== w.afterText ? { text: next.beforeText!, at: next.committedAtMs }
+    // A server upload merged only versions that reached Sync before it: one stamped at the same time but after it is not.
+    const merged: { text: string; at: number; uid?: number } | undefined = next && next.beforeText !== w.afterText
+      ? { text: next.beforeText!, at: next.committedAtMs }
       : !next && !published ? (() => {
         const v = versions.find(x => servers.has(x.device) && x.ts > w.committedAtMs);
-        return v ? { text: v.text!, at: v.ts } : undefined;
+        return v ? { text: v.text!, at: v.ts, uid: v.uid } : undefined;
       })() : undefined;
     if (!merged) continue;
     const remote = people.filter(v => v.ts <= merged.at && v.ts >= writes[j].committedAtMs && (!published || v.uid < published.uid) &&
+      (merged.uid === undefined || v.uid < merged.uid) &&
       places.every(p => count(v.text!, p) <= count(merged.text, p))).at(-1);
     if (!remote) continue;
     for (const p of places) {

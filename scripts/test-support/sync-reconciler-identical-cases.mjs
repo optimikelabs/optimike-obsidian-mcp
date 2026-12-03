@@ -34,6 +34,8 @@ cases.push(
   ["carried-window-unconfirmed", carriedWindow("failAfter", 1, 5_000)],
   ["carried-window-unconfirmed-run", carriedWindow("failAfter", 2, 12_000)],
   ["carried-window-confirmed", carriedWindow("confirm", 1, 5_000)],
+  // The confirmed write is carried by an unconfirmed one's upload, and the person's version is stamped at the same time.
+  ["carried-window-tie", carriedWindow("confirm", 1, 0).map(e => e.type === "confirm" && e.id === 2 ? { type: "failAfter", id: 2 } : e)],
   ["three-insertions", identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true })],
   ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
   ["unconfirmed-repeated-run", unconfirmed],

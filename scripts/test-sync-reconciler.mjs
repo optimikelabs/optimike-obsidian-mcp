@@ -862,6 +862,14 @@ const detect = (versions, ledger, extra = {}) => {
     const { detection } = detect(h, [{ ...write("op1", B, w1, T), unconfirmed: true }, write("op2", w1, w1 + S + "\n", T + 5_000)]);
     assert.equal(citedBy(detection.findings), 0, `A, ${skewMs} ms`);
   }
+  // A confirmed write never uploaded, carried by an unconfirmed one's upload; the person's version, stamped at the very
+  // time of that upload, arrived after it: the upload did not merge it (pre-existing on 65f0d624, found by family CW).
+  for (const skewMs of [0, 1]) {
+    const h = [version(HUMAN, T, B), version(SERVER, T + 10_000, w1 + S + "\n"), version(HUMAN, T + 10_000 + skewMs, "Human heading.\n" + w1 + S + "\n")];
+    const { detection } = detect(h, [write("op1", B, w1, T), { ...write("op2", w1, w1 + S + "\n", T + 5_000), unconfirmed: true }]);
+    assert.deepEqual(detection.findings.filter(f => f.kind === "server_content_missing" && (f.severity ?? "alert") === "alert"), [],
+      `tie, ${skewMs} ms: ${JSON.stringify(detection.findings)}`);
+  }
 
   // End to end through the reconciler: neither A, B nor N2 opens or notifies an alert; the witnesses notify one.
   for (const [id, sc] of Object.entries(scenarios)) {

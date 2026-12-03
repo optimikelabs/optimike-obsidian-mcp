@@ -821,7 +821,8 @@ detects both cases after the fact. It never applies a repair.
     evidence. With no such upload, the person's newest version after the
     write must show changed neighbours. A place emptied by a later confirmed
     governed write is no longer checked, for an unconfirmed write as for a
-    confirmed one. In a chain of writes, changed neighbours at one site
+    confirmed one. A person's version that reached Sync after a server
+    upload is never taken as merged into it, even with the same timestamp. In a chain of writes, changed neighbours at one site
     put every line the person holds from the chain in doubt if their previous
     version lacked that line.
   - A value is superseded only when a governed write removed it (its own
