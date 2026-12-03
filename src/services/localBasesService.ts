@@ -2,11 +2,12 @@ import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { load } from "js-yaml";
 import { config } from "./../config/index.js";
-import { compileHeadlessBaseSelection } from "./headlessBaseSelectionCompiler.js";
+import { compileHeadlessBaseSelection, type StoredSort } from "./headlessBaseSelectionCompiler.js";
+import { establishNativeTieOrder, type OrderedRow } from "./headlessBaseOrder.js";
 import { compileTargetBase, type TargetExpression } from "./headlessTargetBaseCompiler.js";
 import { evaluateTargetRow } from "./headlessTargetBaseEvaluator.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
-import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
+import { proveBaseNoteProperties, readMarkdownFrontmatter, resolveBaseNoteProperty } from "./readMarkdownFrontmatter.js";
 import { compileBaseQueryFilter } from "./baseQueryFilter.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
 import type {
@@ -67,6 +68,14 @@ function requiresObsidian(): never {
   });
 }
 
+function filterValueType(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return "null";
+  if (typeof value === "boolean" || typeof value === "string" ||
+      typeof value === "number" && Number.isFinite(value)) return typeof value;
+  return requiresObsidian();
+}
+
 function isNoteComparison(expression: TargetExpression): boolean {
   if (expression.kind !== "binary") return false;
   if (expression.operator === "&&") return isNoteComparison(expression.left) && isNoteComparison(expression.right);
@@ -74,7 +83,9 @@ function isNoteComparison(expression: TargetExpression): boolean {
     expression.left.kind === "reference" && expression.left.space === "note" && expression.right.kind === "literal";
 }
 
-type CacheSelection = (file: string, properties: Record<string, unknown>) => boolean;
+type CacheSelection = ((file: string, properties: Record<string, unknown>) => boolean) & {
+  viewSort?: StoredSort[];
+};
 
 function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSelection {
   const propertyScan = isRecord(request.filter) && Object.keys(request.filter).length > 0;
@@ -89,7 +100,7 @@ function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSele
           const sort = request.sort?.[i];
           return property !== sort?.prop || direction.toLowerCase() !== sort.dir;
         })) return requiresObsidian();
-    return (file, properties) => {
+    const matches: CacheSelection = (file, properties) => {
       if (!selection.matches(file)) return false;
       if (!selection.filterKeys.size) return true;
       try {
@@ -106,6 +117,8 @@ function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSele
         throw error;
       }
     };
+    matches.viewSort = selection.viewSort;
+    return matches;
   } catch (error) {
     if (!(error instanceof McpError) || error.details?.reasonCode !== "base_row_selection_requires_desktop") throw error;
   }
@@ -124,20 +137,6 @@ function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSele
     if (result.status === "refused") return requiresObsidian();
     return result.status === "matched";
   };
-}
-
-function readProperty(row: LocalBaseRow, prop: string): unknown {
-  if (prop === "file.path") return row.file.path;
-  if (prop === "file.name") return row.file.name;
-  return Object.hasOwn(row.props, prop) ? row.props[prop] : undefined;
-}
-
-function compareValues(a: unknown, b: unknown): number {
-  if (a === b) return 0;
-  if (a === undefined || a === null) return 1;
-  if (b === undefined || b === null) return -1;
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  return String(a).localeCompare(String(b));
 }
 
 export class LocalBasesService {
@@ -291,18 +290,68 @@ export class LocalBasesService {
     }
   > {
     const filter = compileBaseQueryFilter(request.filter, false);
+    if (filter.usesLiveCalls) return requiresObsidian();
+    const filterKeys = new Map([...filter.references].map(ref => [ref, resolveBaseNoteProperty(ref) ?? requiresObsidian()]));
+    const filterProperties = new Set(filterKeys.values());
+    const sort = (request.sort ?? []).map(({ prop, dir }) => ({
+      key: resolveBaseNoteProperty(prop) ?? requiresObsidian(), dir,
+    }));
+    const unknownKeys = new Set([...filterProperties, ...sort.map(({ key }) => key)]);
+    const checkProperties = unknownKeys.size > 0;
+    const filterTypes = new Map<string, string>();
     const base = await this.getParsedBase(baseId, context);
     const selected = cachedSelection(base, request);
+    const viewSort = selected.viewSort ?? [];
+    const viewSortKeys = sort.slice(0, viewSort.length).map(({ key }) => key);
     await ensureCacheReady(this.vaultCacheService);
-    const filtered: LocalBaseRow[] = [];
+    const filtered: OrderedRow[] = [];
+    const nativeValues: number[][] = [];
 
     for (const entry of this.vaultCacheService.getEntriesByPrefix()) {
       if (!entry.path.toLowerCase().endsWith(".md")) continue;
       const cacheEntry = await this.vaultCacheService.getEntry(entry.path);
       if (!cacheEntry) return requiresObsidian();
-      const { frontmatter } = readMarkdownFrontmatter(cacheEntry.content);
+      const parsed = readMarkdownFrontmatter(cacheEntry.content);
+      const { frontmatter } = parsed;
+      for (const key of unknownKeys) {
+        if (Object.hasOwn(frontmatter, key)) unknownKeys.delete(key);
+      }
+      const matchesRequest = () => filter.matches({ read: ref => frontmatter[filterKeys.get(ref)!] });
+      try {
+        if (!selected(normalizeBaseId(entry.path), frontmatter)) continue;
+      } catch (error) {
+        if (!(error instanceof McpError) || error.details?.reasonCode !== "base_query_requires_obsidian" ||
+            !filterProperties.size) throw error;
+        // A proven request filter can discard a row even if a stored
+        // comparison on that row would need the Desktop engine.
+        proveBaseNoteProperties(cacheEntry.content, parsed, requiresObsidian, filterProperties);
+        for (const key of filterProperties) filterValueType(frontmatter[key]);
+        if (!matchesRequest()) continue;
+        throw error;
+      }
+      if (checkProperties) proveBaseNoteProperties(cacheEntry.content, parsed, requiresObsidian);
+
+      // Check every filter column even when a logical group could short-circuit.
+      // An absent value is meaningful only once the column is known.
+      for (const key of filterProperties) {
+        const type = filterValueType(frontmatter[key]);
+        if (type === undefined) continue;
+        if (filterTypes.has(key) && filterTypes.get(key) !== type) return requiresObsidian();
+        filterTypes.set(key, type);
+      }
+      const viewValues = viewSortKeys.map(key => frontmatter[key]);
+      if (!viewValues.every((value): value is number => typeof value === "number" && Number.isFinite(value))) {
+        return requiresObsidian();
+      }
+      if (viewSort.length) nativeValues.push(viewValues);
+      if (!matchesRequest()) continue;
+      const sortValues = sort.map(({ key }) => frontmatter[key]);
+      if (!sortValues.every((value): value is number => typeof value === "number" && Number.isFinite(value))) {
+        return requiresObsidian();
+      }
+
       const name = path.basename(entry.path, path.extname(entry.path));
-      const row = {
+      filtered.push({
         file: {
           path: entry.path,
           name,
@@ -315,29 +364,35 @@ export class LocalBasesService {
           "file.mtime": entry.mtime,
           "file.size": entry.size,
         },
-      };
-      if (filter.matches({ read: key => readProperty(row, key) }) && selected(normalizeBaseId(entry.path), frontmatter)) {
-        filtered.push(row);
+        sortValues,
+        viewValues,
+      });
+    }
+    if (unknownKeys.size) return requiresObsidian();
+
+    const compare = (a: OrderedRow, b: OrderedRow) => {
+      for (const [index, item] of sort.entries()) {
+        const comparison = a.sortValues[index]! - b.sortValues[index]!;
+        if (comparison) return item.dir === "desc" ? -comparison : comparison;
       }
+      return 0;
+    };
+    if (checkProperties) {
+      filtered.sort(compare);
+      try {
+        establishNativeTieOrder(filtered, compare, viewSort, nativeValues, false);
+      } catch (error) {
+        if (error instanceof McpError) return requiresObsidian();
+        throw error;
+      }
+    } else {
+      filtered.sort((a, b) => a.file.path.localeCompare(b.file.path));
     }
 
-    const sort = request.sort ?? [];
-    const sorted = [...filtered].sort((a, b) => {
-      for (const item of sort) {
-        const direction = item.dir === "desc" ? -1 : 1;
-        const comparison = compareValues(
-          readProperty(a, item.prop),
-          readProperty(b, item.prop),
-        );
-        if (comparison !== 0) return comparison * direction;
-      }
-      return a.file.path.localeCompare(b.file.path);
-    });
-
-    const limit = Math.min(Math.max(request.limit ?? 50, 1), 500);
-    const page = Math.max(request.page ?? 1, 1);
+    const limit = Math.min(Math.max(Math.trunc(request.limit ?? 50), 1), 500);
+    const page = Math.min(Math.max(Math.trunc(request.page ?? 1), 1), 1_000_000);
     const start = (page - 1) * limit;
-    const paged = sorted.slice(start, start + limit);
+    const paged = filtered.slice(start, start + limit).map(({ file, props }) => ({ file, props }));
 
     return {
       source: "local-fallback",

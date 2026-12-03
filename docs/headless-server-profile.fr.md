@@ -21,7 +21,7 @@ pièces jointes. Donner le chemin relatif exact du
 fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
-Une recherche explicite par propriété accepte le réglage d’évaluation par défaut si le cache sait appliquer les filtres de la Base, de la vue choisie et de la requête. Sans filtre de requête, demander un listing non évalué avec `evaluate: false`. Une vue inconnue, une sélection non prise en charge ou une formule requise entraîne le refus `base_query_requires_obsidian`.
+Une recherche explicite par propriété accepte le réglage d’évaluation par défaut si le cache sait appliquer les filtres de la Base, de la vue choisie et de la requête. Sans filtre de requête, demander un listing non évalué avec `evaluate: false`. Les filtres et tris de la requête acceptent les clés du frontmatter, comme `score` ou `note.score`. Le cache exige des valeurs scalaires de même type pour filtrer et des nombres finis sur les lignes retenues pour trier. Une vue inconnue, une sélection non prise en charge ou une propriété que le cache ne peut pas résoudre (dont `file.*` et `formula.*`) entraîne le refus `base_query_requires_obsidian`.
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
 d’extension, `file.inFolder()`, `file.path.startsWith("…")` et

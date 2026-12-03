@@ -10,7 +10,7 @@ import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./head
 import { requireTargetBaseExecution } from "./headlessTargetBaseCompiler.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
 import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
-import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
+import { readMarkdownFrontmatter, proveBaseNoteProperties, resolveBaseNoteProperty } from "./readMarkdownFrontmatter.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
 import {
   findSiblingPathCollisions,
@@ -22,12 +22,6 @@ const MAX_ENTRIES = 20_000;
 const MAX_PROPERTY_NOTES = 500;
 const MAX_PROPERTY_BYTES = 16 * 1024 * 1024;
 const fileProperties = new Set(["file.path", "file.name", "file.ext", "file.folder"]);
-const noteKey = /^(?:note\.)?([a-zA-Z][a-zA-Z0-9_-]*)$/u;
-const propertyName = String.raw`[\p{L}][\p{L}\d_-]*`;
-const scalar = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|"[a-zA-Z0-9 _-]*"|'[a-zA-Z0-9 _-]*'|[a-zA-Z][a-zA-Z0-9 _-]*|\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?)`;
-const safePropertyLine = new RegExp(`^${propertyName}: ${scalar}$`, "u");
-const listKey = new RegExp(`^${propertyName}:$`, "u");
-const listItem = /^  - (?:[a-zA-Z][a-zA-Z0-9 _-]*|"[a-zA-Z0-9 _-]*"|"\[\[[a-zA-Z0-9 _-]+\]\]")$/u;
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
 function changed(feature: string): never {
@@ -47,33 +41,7 @@ function clampInt(value: number, fallback: number, max: number): number {
 
 function propertyKey(reference: string): string | undefined {
   if (fileProperties.has(reference)) return undefined;
-  const key = noteKey.exec(reference)?.[1];
-  if (!key || key === "position" || Object.hasOwn(Object.prototype, key)) {
-    return requiresDesktop("property_reference");
-  }
-  return key;
-}
-
-function readProvenNoteProperties(content: string): Record<string, unknown> {
-  if (content.startsWith("\uFEFF\uFEFF")) return requiresDesktop("note_frontmatter");
-  const { frontmatter, body } = readMarkdownFrontmatter(content);
-  if (!/^\uFEFF?---(?:\s|$)/u.test(content)) return {};
-  // The typed parser intentionally returns an empty object on invalid YAML.
-  // Distinguish that case from an absent key before matching or sorting.
-  if (body === content) return requiresDesktop("note_frontmatter");
-  const lines = content.slice(0, content.length - body.length).trimEnd().split(/\r?\n/u).slice(1, -1);
-  let properties = 0;
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!;
-    properties++;
-    // YAML null keys become an empty key in Obsidian, but "null" in js-yaml.
-    if (/^(?:null|Null|NULL):/u.test(line)) return requiresDesktop("note_frontmatter");
-    if (safePropertyLine.test(line)) continue;
-    if (!listKey.test(line) || !listItem.test(lines[index + 1] ?? "")) return requiresDesktop("note_frontmatter");
-    while (listItem.test(lines[index + 1] ?? "")) index++;
-  }
-  if (Object.keys(frontmatter).length !== properties) return requiresDesktop("note_frontmatter");
-  return frontmatter;
+  return resolveBaseNoteProperty(reference) ?? requiresDesktop("property_reference");
 }
 
 function requestFilterReferences(filter: unknown, references: Set<string>, depth = 0): void {
@@ -251,7 +219,9 @@ export class HeadlessBaseSelectionService {
         propertyBytes += note.size;
         if (propertyBytes > MAX_PROPERTY_BYTES) return requiresDesktop("property_scan_limit");
         observed.set(entry.diskPath, sha256(note.content));
-        frontmatter = readProvenNoteProperties(note.content);
+        const parsed = readMarkdownFrontmatter(note.content);
+        proveBaseNoteProperties(note.content, parsed, () => requiresDesktop("note_frontmatter"));
+        frontmatter = parsed.frontmatter;
       }
       const readNativeProperty = (key: string) => {
         if (Object.hasOwn(frontmatter, key)) return frontmatter[key];
