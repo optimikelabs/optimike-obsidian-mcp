@@ -234,9 +234,14 @@ et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
 qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
 renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
 la même recherche insensible à la casse que pour les notes. La correspondance
-avec Desktop porte sur le texte ; le format JSON reste une projection locale,
-sans listes de liens. Les autres fichiers non Markdown sont signalés comme
-introuvables, et la route du cache continue de refuser les fichiers `.base`.
+avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés
+comme introuvables, et la route du cache continue de refuser les fichiers `.base`.
+La lecture directe refuse `format: "json"` avec `note_json_requires_obsidian` :
+le JSON de Desktop ajoute des listes de liens, des rétroliens et des métadonnées
+que le disque seul ne reproduit pas encore. Avec `includeStat: true`,
+`stats.createdTime` est la date de naissance du fichier, comme Desktop la donne
+sur le même disque, ou la date de changement si le système de fichiers n'en
+fournit pas. Une autre copie Sync a ses propres dates de naissance.
 Les fichiers à liens multiples peuvent apparaître dans les
 listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
 renvoie un conflit si le changement persiste. Un fichier partiellement écrit
@@ -395,9 +400,9 @@ coffre et la version de base d'une proposition de patch préparée hors ligne.
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour
 activer les statistiques vérifiées sur disque dans `obsidian_read_note` en
-mode `headless-*`. La valeur par défaut est `false`. Une lecture JSON ou
-Markdown avec `includeStat: true` vérifie alors sur disque la note trouvée
-dans le cache. Si la vérification échoue, le service renvoie une erreur.
+mode `headless-*`. La valeur par défaut est `false`. Une lecture JSON (route du
+cache seulement) ou Markdown avec `includeStat: true` vérifie alors sur disque
+la note trouvée dans le cache. Si la vérification échoue, le service renvoie une erreur.
 
 `stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
 `content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime

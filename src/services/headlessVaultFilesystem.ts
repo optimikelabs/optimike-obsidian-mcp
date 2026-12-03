@@ -161,7 +161,9 @@ function noteSnapshot(
   return {
     path: "/" + diskPath,
     content,
-    ctime: Math.round(Number(after.ctimeNs) / 1e6),
+    // Desktop reports the file's birthtime as `stat.ctime`; the change time
+    // stands in only where the filesystem reports no birthtime.
+    ctime: Math.round(observedCtimeMs),
     ctimeObservation: {
       milliseconds: Math.round(observedCtimeMs),
       source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
@@ -248,8 +250,12 @@ export class HeadlessVaultReader {
   // the extension and a unique case-insensitive match are accepted.
   private async target(requested: string, directory: boolean, kind: "note" | "base" | "baseFile" = "note") {
     const relative = relativeVaultPath(requested);
-    const extension = kind === "base" ? /\.base$/u : kind === "baseFile" ? /\.base$/iu : /\.md$/iu;
-    if (!this.visible(relative, directory) || (!directory && !extension.test(relative))) throw missing();
+    // Lower-case comparison, not a Unicode case-insensitive pattern: that one
+    // also folds the long s (U+017F) onto "s" and would accept other extensions.
+    const allowed = kind === "base" ? relative.endsWith(".base")
+      : kind === "baseFile" ? relative.toLowerCase().endsWith(".base")
+      : relative.toLowerCase().endsWith(".md");
+    if (!this.visible(relative, directory) || (!directory && !allowed)) throw missing();
     const root = await (this.canonicalRoot ??= realpath(this.vault).then(root => {
       // Resolve an alias again on the next read, since it can be retargeted.
       if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;

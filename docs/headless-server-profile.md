@@ -214,9 +214,13 @@ Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
 and line endings, and refuse notes over 16 MiB or with multiple hard links.
 With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
-The match with Desktop covers the text; the JSON format stays a local
-projection without link lists. Other non-Markdown files are reported as not
-found, and the cache route keeps refusing `.base` files.
+The match with Desktop covers the text. Other non-Markdown files are reported
+as not found, and the cache route keeps refusing `.base` files.
+Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
+Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
+does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
+birthtime, as Desktop reports it on the same disk, or the change time where the
+filesystem reports no birthtime. Another Sync replica has its own birthtimes.
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an
@@ -360,8 +364,8 @@ SHA-256 through the text plan tool's `proposal` argument.
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
 verified filesystem statistics for `obsidian_read_note` in a `headless-*` mode.
-The default is `false`. A JSON read or a Markdown read with `includeStat: true`
-then verifies the cache-matched note against disk. If that observation fails,
+The default is `false`. A JSON read (cache route only) or a Markdown read with
+`includeStat: true` then verifies the cache-matched note against disk. If that observation fails,
 the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric

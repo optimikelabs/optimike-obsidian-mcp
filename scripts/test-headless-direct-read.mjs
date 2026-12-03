@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { mock } from "node:test";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
+import { formatVaultTimestamp } from "../dist/utils/obsidian/timestampFormat.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -26,11 +27,17 @@ try {
   await writeFile(path.join(vault, ".hidden", "Hidden.md"), "Hidden fixture.");
   await writeFile(path.join(vault, "Excluded", "Excluded.md"), "Excluded fixture.");
   await writeFile(path.join(vault, "Other.canvas"), "{}");
+  // The long s (U+017F) folds onto "s" in Unicode case-insensitive matching.
+  const longS = "Other.ba" + String.fromCharCode(0x17f) + "e";
+  await writeFile(path.join(vault, longS), "filters: {}");
   const baseBytes = Buffer.from("filters:\r\n  and:\r\n    - file.hasTag(\"été\")\r\nviews:\r\n  - type: table\r\n    name: Tableau\r\n", "utf8");
   await writeFile(path.join(vault, "Project\u202fFolder", "Tasks.base"), baseBytes);
   await writeFile(path.join(vault, "Project\u202fFolder", "Upper.BASE"), baseBytes);
   await writeFile(path.join(scratch, "Elsewhere.md"), "Outside fixture.");
   await symlink(scratch, path.join(vault, "Alias"), process.platform === "win32" ? "junction" : "dir");
+  // Rewrite the same bytes a second later: the change time moves, the birthtime stays.
+  await new Promise(resolve => setTimeout(resolve, 1_100));
+  await writeFile(physical, bytes);
 
   const {
     OBSIDIAN_HEADLESS_DIRECT_READS: _directFlag,
@@ -122,17 +129,29 @@ try {
     const published = (await client.listTools()).tools.map(tool => tool.name).sort();
     assert.deepEqual(published, inactive, "the reader does not register additional tools");
     assert.ok(!published.includes("obsidian_update_note") && !published.includes("obsidian_note_replace_apply"));
-    const read = await call(client, "obsidian_read_note", { ...readArgs, format: "json" });
+    const read = await call(client, "obsidian_read_note", { ...readArgs, includeStat: true });
     assert.equal(read.failed, false, JSON.stringify(read.payload));
-    assert.equal(read.payload.content.content, bytes.toString("utf8"));
-    assert.equal(read.payload.content.path, "/Team\u00a0Note.md");
+    assert.equal(read.payload.content, bytes.toString("utf8"));
     assert.deepEqual(read.payload.headlessRead, responseFreshness);
-    assert.deepEqual(read.payload.content.frontmatter, { label: "fixture" });
-    assert.equal(read.payload.content.stat.size, bytes.length);
-    const originalStat = await fs.stat(physical, { bigint: true });
-    assert.equal(read.payload.content.stat.ctime, Math.round(Number(originalStat.ctimeNs) / 1e6));
+    // Desktop reports the birthtime as the creation time, not the last change.
+    const originalStat = await fs.stat(physical);
+    const hasBirthtime = originalStat.birthtimeMs > 0;
+    const created = hasBirthtime ? originalStat.birthtimeMs : originalStat.ctimeMs;
+    assert.equal(read.payload.stats.createdTime, formatVaultTimestamp(created));
+    assert.equal(read.payload.stats.modifiedTime, formatVaultTimestamp(originalStat.mtimeMs));
+    if (hasBirthtime) {
+      assert.notEqual(read.payload.stats.createdTime, formatVaultTimestamp(originalStat.ctimeMs),
+        "the fixture separates the birthtime from the last change");
+    }
     assert.equal(read.payload.statProvenance, undefined);
     assert.equal(read.payload.sha256, createHash("sha256").update(bytes).digest("hex"));
+    // Desktop's JSON note carries link lists the disk alone does not match yet.
+    const json = await call(client, "obsidian_read_note", { ...readArgs, format: "json" });
+    assert.equal(json.failed, true, "the JSON note format is refused without Obsidian");
+    assert.equal(json.payload.error.code, "SERVICE_UNAVAILABLE");
+    assert.equal(json.payload.error.details.reasonCode, "note_json_requires_obsidian");
+    assert.match(json.payload.error.message, /format "markdown"/);
+    assert.ok(!JSON.stringify(json.payload).includes("Read fixture"));
 
     const list = await call(client, "obsidian_list_notes", listArgs);
     assert.equal(list.failed, false);
@@ -141,10 +160,9 @@ try {
     assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Empty/", "Project Folder/", "Team Note.md"]);
     const nested = await call(client, "obsidian_list_notes", { ...listArgs, recursionDepth: 1 });
     assert.ok(nested.payload.entries.some(entry => entry.path === "Project Folder/Child.md"));
-    const child = await call(client, "obsidian_read_note", { filePath: "project folder/child.md", format: "json" });
+    const child = await call(client, "obsidian_read_note", { filePath: "project folder/child.md" });
     assert.equal(child.failed, false);
-    assert.equal(child.payload.content.content, "Nested fixture.");
-    assert.equal(child.payload.content.path, "/Project\u202fFolder/Child.md");
+    assert.equal(child.payload.content, "Nested fixture.");
     // Desktop serves a Bases file as its text: never report an existing one as missing.
     const base = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Tasks.base" });
     assert.equal(base.failed, false, JSON.stringify(base.payload));
@@ -158,6 +176,9 @@ try {
     const upper = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Upper.BASE" });
     assert.equal(upper.failed, false, JSON.stringify(upper.payload));
     assert.equal(upper.payload.content, baseBytes.toString("utf8"));
+    const otherExtension = await call(client, "obsidian_read_note", { filePath: longS });
+    assert.equal(otherExtension.failed, true, "only .base in any ASCII letter case is a Bases file");
+    assert.equal(otherExtension.payload.error.code, "NOT_FOUND");
     const missingBase = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Missing.base" });
     assert.equal(missingBase.failed, true);
     assert.equal(missingBase.payload.error.code, "NOT_FOUND");
@@ -295,20 +316,16 @@ try {
         createdTime: creationSource,
         modifiedTime: { source: "filesystem", reliability: "observed" },
       };
-      for (const format of ["json", "markdown"]) {
-        const { failed, payload } = await call(client, "obsidian_read_note", { filePath, format, includeStat: true });
-        assert.equal(failed, false, JSON.stringify(payload));
-        assert.equal(payload.headlessRead.source, "filesystem-direct");
-        actual.push({
-          filePath, format, statProvenance: payload.statProvenance,
-          createdTime: payload.stats.createdTime, modifiedTime: payload.stats.modifiedTime,
-          ...(format === "json" && { ctime: payload.content.stat.ctime }),
-        });
-        expected.push({
-          filePath, format, statProvenance, createdTime, modifiedTime: "07:05:05 AM | 05-05-2025",
-          ...(format === "json" && { ctime: Math.round(hasBirthtime ? disk.birthtimeMs : disk.ctimeMs) }),
-        });
-      }
+      const { failed, payload } = await call(client, "obsidian_read_note", { filePath, includeStat: true });
+      assert.equal(failed, false, JSON.stringify(payload));
+      assert.equal(payload.headlessRead.source, "filesystem-direct");
+      actual.push({
+        filePath, statProvenance: payload.statProvenance,
+        createdTime: payload.stats.createdTime, modifiedTime: payload.stats.modifiedTime,
+      });
+      expected.push({ filePath, statProvenance, createdTime, modifiedTime: "07:05:05 AM | 05-05-2025" });
+      const json = await call(client, "obsidian_read_note", { filePath, format: "json", includeStat: true });
+      assert.equal(json.payload.error?.details?.reasonCode, "note_json_requires_obsidian", filePath);
     }
     assert.deepEqual(actual, expected, "direct reads with statistics retain timestamp provenance");
   }, "headless-readonly", true);

@@ -270,7 +270,7 @@ export const processObsidianReadNote = async (
   const readFromDisk = async (reader: HeadlessVaultReader, requestedPath: string, basesFiles = false) => {
     // Desktop serves a Bases file as its text; the note reader only accepts Markdown.
     // Only direct reads serve it; the cache route keeps refusing it.
-    const file = await (basesFiles && /\.base$/iu.test(requestedPath.trim())
+    const file = await (basesFiles && requestedPath.trim().toLowerCase().endsWith(".base")
       ? reader.readBaseFile(requestedPath) : reader.readNote(requestedPath));
     const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
     const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
@@ -293,6 +293,14 @@ export const processObsidianReadNote = async (
   try {
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
+      // Desktop's JSON note adds link lists, backlinks and metadata that the
+      // disk alone does not match yet: refuse it rather than serve a partial one.
+      if (requestedFormat === "json") {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The JSON note format requires Obsidian.", {
+          ...context,
+          reasonCode: "note_json_requires_obsidian",
+        });
+      }
       const response = await readFromDisk(directReader, originalFilePath, true);
       const sync = readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync();
       return { ...response, headlessRead: directVaultFreshness(sync) };
