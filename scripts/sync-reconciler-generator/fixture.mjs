@@ -409,9 +409,13 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
             const clause = `${confirmedWrite ? "confirmed" : "unconfirmed"}/${episode.noAnnotation ? "repeated-run" : "annotated"}`;
             receptionCoverage[clause] = { triggered: latest.some(p => missing(p, "reception_not_proven") >= mergedCopies) };
           }
+          // A purge can take the server's upload and leave no later server upload holding its lines.
+          const uploadShown = versions.some(v => v.device === "server" &&
+            count(v.text, line) >= count(published.get(id).write.afterText, line));
           const knownLimit = episode.late ? "late_identical_insertion" :
             movedInsertionAnchor ? "identical_insertion_place_moved" :
-              episode.noAnnotation && !episode.extra && !episode.move ? "indistinguishable_upload" : undefined;
+              episode.noAnnotation && !episode.extra && !episode.move ? "indistinguishable_upload" :
+                episode.noAnnotation && !episode.move && !uploadShown ? "repeated_run_upload_purged" : undefined;
           check("I8", id, alertCitations >= mergedCopies, mergedCopies, alertCitations, knownLimit);
         }
         // A line the person typed too is never I7's business: an alert on it is allowed (in doubt, alert).

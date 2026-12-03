@@ -81,7 +81,10 @@ budget reaches them; their shapes follow production.
   reception window is recorded as `late_identical_insertion`. A replay whose
   version has the same bytes as the server's upload can record an
   `indistinguishable_upload` if it has no separate annotation, move, or extra
-  copy. These limits appear in the replay's `knownLimits` and the run summary.
+  copy. When a purge removed the server's upload and no later server upload
+  holds its lines, a repeated run alone is recorded as
+  `repeated_run_upload_purged`. These limits appear in the replay's
+  `knownLimits` and the run summary.
 
 The dimension `simultaneous` (family `ST`) models a person editing before
 receiving the server's upload. The two arrivals are 1 to 12,000 ms apart,

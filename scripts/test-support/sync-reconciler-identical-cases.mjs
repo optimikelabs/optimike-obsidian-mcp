@@ -1,7 +1,8 @@
 // Two identical insertions merged by Sync (a person typed the server's very line at the same place, Sync kept one copy)
 // are cited in these cases (generator invariant I8): a write left unconfirmed, the person's previous version older than
 // the history read, a purged history, a chain of writes. carried-304: a person who received the line through a later
-// server upload is not alerted (I7). Replayed through the generator's oracle in a child process; prints {id, violations}.
+// server upload is not alerted (I7). The documented limits are replayed too, so each stays a known limit.
+// Replayed through the generator's oracle in a child process; prints {id, violations}.
 import assert from "node:assert/strict";
 
 const { exercise } = await import("../sync-reconciler-generator/fixture.mjs");
@@ -19,12 +20,17 @@ unconfirmed[3] = { type: "failAfter", id: 1 };
 // The moved-anchor witness is visible in Sync alone while publication is in flight.
 const movedAnchor = identicalInsertion(1, { move: true, skewMs: 1 })
   .filter(e => e.type !== "confirm" && e.type !== "receive");
+// A purge takes the server's upload: without its time, a repeated run alone is a documented limit.
+const purgedRun = identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true });
+purgedRun.splice(5, 0, { type: "purge" });
 cases.push(
   ["three-insertions", identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true })],
   ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
   ["unconfirmed-repeated-run", unconfirmed],
   ["late-upload", identicalInsertion(1, { late: true })],
   ["moved-insertion-anchor", movedAnchor],
+  ["same-bytes", identicalInsertion(1, { skewMs: 1, noAnnotation: true })],
+  ["purged-repeated-run", purgedRun],
 );
 for (const [id, events] of cases) {
   let receptionCitations = 0;
@@ -41,7 +47,8 @@ for (const [id, events] of cases) {
     assert.equal(checked.I8, 1, id);
     assert.equal(receptionCitations, events[0].copies, id);
   }
-  const expectedLimit = { "late-upload": "late_identical_insertion", "moved-insertion-anchor": "identical_insertion_place_moved" }[id];
+  const expectedLimit = { "late-upload": "late_identical_insertion", "moved-insertion-anchor": "identical_insertion_place_moved",
+    "same-bytes": "indistinguishable_upload", "purged-repeated-run": "repeated_run_upload_purged" }[id];
   if (expectedLimit) {
     assert.deepEqual(knownLimits, [{ invariant: "I8", id: 1, expected: 1, actual: 0, reason: expectedLimit }]);
   } else {

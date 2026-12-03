@@ -1080,6 +1080,9 @@ and its own copy:
 - The person's upload may contain exactly the same bytes as the server's.
   Without another change or an extra copy, this history can be silent even
   when Sync collapsed the two insertions.
+- If Sync no longer shows the server's upload (a purged history) and no later
+  server upload holds its lines, the window cannot be applied. A repeated run
+  of copies with unchanged neighbouring lines then goes unreported.
 - Moving the only line that anchored the server's insertion from before the
   inserted run to after it can remove the evidence that the insertions share
   a place. A collapsed copy can go unreported.

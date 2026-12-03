@@ -1129,6 +1129,10 @@ l'historique Sync et sa propre copie.
 - L'envoi de la personne peut contenir exactement les mêmes octets que celui
   du serveur. Sans autre modification ni exemplaire supplémentaire, le
   contrôle peut rester silencieux même si Sync a fusionné les deux insertions.
+- Si Sync ne montre plus l'envoi du serveur (historique purgé) et qu'aucun
+  envoi ultérieur du serveur ne contient ses lignes, la fenêtre ne peut pas
+  s'appliquer. Une série d'exemplaires dont les lignes voisines n'ont pas
+  changé passe alors sans alerte.
 - Déplacer la seule ligne qui ancrait l'insertion du serveur, de l'avant
   vers l'après du bloc inséré, peut effacer l'indice que les insertions ont
   eu lieu au même endroit. Un exemplaire fusionné peut passer sans alerte.
