@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -37,12 +37,21 @@ childProcess.spawn = function (command, args, options) {
   mkdirSync(process.env.SHADOW_TEST_TRACE, { recursive: true });
   writeFileSync(path.join(process.env.SHADOW_TEST_TRACE, "worker"), "started");
   if (process.env.SHADOW_TEST_FAULT) {
+    const bootstrap = args.at(-1);
     args = [...args.slice(0, -1), "--allow-fs-read=" + launch, launch];
-    options = { ...options, env: { ...options.env, SHADOW_TEST_FAULT: process.env.SHADOW_TEST_FAULT } };
+    options = { ...options, env: { ...options.env, SHADOW_TEST_FAULT: process.env.SHADOW_TEST_FAULT,
+      // The capture worker runs the real bootstrap and the client module it loads.
+      ...(fault === "capture" && { SHADOW_TEST_BOOTSTRAP: bootstrap,
+        SHADOW_TEST_CLIENT: import.meta.resolve("@modelcontextprotocol/client") }) } };
   }
   const child = original(command, args, options);
   if (fault === "block") child.on("message", message => {
     if (message === "blocked") process.send?.("worker blocked");
+  });
+  if (fault === "capture") child.on("message", message => {
+    if (message?.shadowTestCapture) {
+      appendFileSync(path.join(process.env.SHADOW_TEST_TRACE, "capture.jsonl"), JSON.stringify(message.shadowTestCapture) + "\n");
+    }
   });
   if (fault === "crash") child.once("exit", code => {
     writeFileSync(path.join(process.env.SHADOW_TEST_TRACE, "worker-exit"), String(code));

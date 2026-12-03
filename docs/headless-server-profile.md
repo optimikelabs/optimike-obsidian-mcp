@@ -634,10 +634,26 @@ requires a current `OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to that copy and stable
 across the replay. The coordinator reads the receipt outside the worker. A
 running or changed receipt makes a sample inconclusive.
 These observations describe a bounded replay, not an atomic snapshot across
-Desktop and disk. Comparisons cover response fields such as note text,
-properties, link neighborhoods, members and order, ignoring backend-specific
-receipts, timestamps and other provenance fields. Missing data, refused reads,
-crashes and timeouts are excluded from the agreement rate.
+Desktop and disk. The comparison starts from the whole response served to the
+client, nested objects and arrays included, so a field added to a tool later is
+compared by default. Only the fields below are left out. The list, with one
+reason per field, is `shadowComparisonExclusions` in
+`src/services/shadowParity/compare.ts`. A test fails when a replayed tool
+serves a field that is neither compared nor listed there.
+
+| Tool | Fields left out | Reason |
+| --- | --- | --- |
+| `obsidian_read_note` | `headlessRead`, `provenance` | Read source and observation time that only the filesystem reader emits. Partial reads are refused before comparison. |
+| `obsidian_get_frontmatter` | `message` | Confirmation text that only the Desktop path emits. It restates the requested key. |
+| `obsidian_note_links` | `backend`, `provenance`, `outgoing[].provenance`, `cache.freshness.observedAt`, `cache.freshness.reason`, `indexFreshness`, `indexCoverage` | Serving backend, observation time and notices of the filesystem link index. Lagging or incomplete indexes are refused before comparison. |
+| `obsidian_global_search` | `message`, `headlessRead`, `provenance`, `scanStartedAt`, `mode`, `hybridSearch`, `results[].diskPath`, `results[].score` | Strategy text, filesystem notices and ranker details. Counts, pages, order and every result field are compared. Revision checks use `diskPath`. |
+| `bases_query` | `source`, `freshness`, `upstreamSync`, `baseSnapshot.bindingFingerprint` | Serving engine and its binding. The snapshot path, hash and contract version are compared. |
+| Operon list, query and saved filter | `source`, `capabilities`, `limitations`, `settingsSignature`, `generation`, `snapshotSchemaVersion`, versions, snapshot and refresh times, `freshness`, `cacheStatus`, `partial`, time-zone notices, and per task `revision`, `sourceKind`, `sourceMtime`, `operonVersion`, `bridgeVersion` | Read authority and freshness of each backend, as in the Operon headless parity check. Task fields and dates are compared. Partial answers are refused before comparison. |
+
+Two normalizations remain: a note path is compared in its vault-relative NFC
+spelling, and note tags as a set. Search results, Base rows and Operon tasks are
+matched row by row, so a difference names the missing, extra, changed or
+reordered row. `obsidian_list_notes` and `operon_find_tasks` are never compared.
 
 The default minimum gap is 15 seconds (`MCP_SHADOW_MIN_INTERVAL_MS`). At a zero
 gap the queue is bounded by `MCP_SHADOW_QUEUE_SIZE` (4 by default). Cold and warm
@@ -656,33 +672,55 @@ sample spacing, tool mix and vault size.
 
 Run `node dist/shadow-parity.js report` after a build. The private state lives
 under the normal local application state or `MCP_SHADOW_STATE_DIR`, outside the
-vault, replica and repository. For a seven-day campaign, start with a fresh
-private state directory and keep it across
-server restarts. Read `campaign.totals` for the whole run and `campaign.tools` for each
-allowlisted tool. Each coordinator atomically replaces its own small count file.
-The counters survive rotation of the detailed journal. An empty directory or a
-directory with only legacy JSONL returns `campaign: null` because its eligible
-traffic is unknown. Counter files from earlier builds without a clean-shutdown
-marker give provisional totals.
+vault, replica and repository. Start each campaign, for example a seven-day run,
+in a new, empty private state directory and keep it across server restarts.
+
+Before a coordinator can sample, it writes the campaign manifest `campaign.json`
+(campaign identifier and start date) if the directory has none, then its own
+registration `coordinator-<id>.json`. Both files are flushed to disk before the
+server serves traffic. A coordinator that cannot write them, for example in a
+read-only directory, samples nothing. It prints `shadow-campaign-unavailable`
+with its coordinator identifier on stderr at startup, and again with the number
+of unmeasured calls at shutdown. The existing report then still describes its
+own campaign. Each registered coordinator replaces its count file
+`coordinator-<id>.counts.json` after each change and marks it closed at a clean
+shutdown. The counts survive rotation of the detailed journal. Read
+`campaign.id`, `campaign.startedAt` and `campaign.coordinators`, which lists the
+`registered` coordinators with their start and clean-close times and those
+`closedCleanly`. Read `campaign.totals` for the whole run and `campaign.tools`
+for each allowlisted tool. An empty directory, or one with only legacy JSONL,
+returns `campaign: null` because its eligible traffic is unknown. A coordinator
+file that cannot be parsed or belongs to another campaign makes the report fail.
 
 | Campaign count | What it measures |
 | --- | --- |
 | `eligible` | Allowlisted calls observed by the active diagnostic, including rate, capacity and minimum-gap misses and reservations cancelled before delivery. |
-| `sampled` | Delivered live results admitted to measurement, including replays that fail or refuse. |
+| `delivered` | Sampled live results delivered to the client. Each is counted at delivery, before any replay, pause, shutdown or error. |
+| `sampled` | Delivered results in a terminal or unfinished measurement, including replays that fail, refuse or are paused. It equals `delivered` for each coordinator with consistent counts. |
 | `comparable` | Exact projected results plus differences established on the same content revision. |
 | `exact` | Complete public projections that agree on all compared fields. |
 | `headlessRefused` | A recognized explicit refusal returned by the headless tool. Coordinator skips, live errors and incomplete results are excluded. |
 | `inconclusive` | Other sampled results, including unfinished measurements, temporal differences and differences with unknown revisions. |
 
-Publish only after a graceful stop of every coordinator and a report with
-`campaign.publishable: true`. While a coordinator is running or its final
-checkpoint failed, the report shows its last saved counts as provisional.
+Publish only when the report shows `campaign.publishable: true`. This requires
+that every registered coordinator closed cleanly, that no save failed and that
+`sampled` equals `delivered` for each coordinator. `campaign.unpublishableReasons`
+names each missing condition: `no-coordinators`, `unclosed-coordinators`,
+`save-failures` or `uncounted-deliveries`. A coordinator registers before it can
+sample, so an active coordinator makes the report provisional from its start,
+even before its first sample. A coordinator that is killed or loses power never
+closes, so its campaign stays unpublishable. Start a new campaign in a new
+directory after such an interruption.
+
 Publish `agreementLowerBound = exact / sampled`. On the same sampled denominator,
 publish the refused (`headlessRefusedRate`), wrong (`engineRate`) and indeterminate
 (`indeterminateRate`) shares with reason counts. A target error, including NOT_FOUND
 on a stable note, counts as `engine`. Frequently changed files can conceal engine
 defects in `temporal`. The secondary `agreementRateAmongComparable = exact / (exact + engine)`
-is conditional. Each rate is null when its denominator is zero.
+is computed among comparable responses only. Refusals, timeouts, crashes, missing
+data, pauses and other inconclusive samples are excluded from it. They remain in
+the `sampled` denominator of `agreementLowerBound`. Each rate is null when its
+denominator is zero.
 
 For note reads, `sha256` protects hash-based write preconditions. The note
 path identifies the returned file and uses vault-relative NFC spelling. Raw
@@ -691,38 +729,48 @@ path identifies the returned file and uses vault-relative NFC spelling. Raw
 The creation-time provenance qualifies the claim made by the value. A
 local-only or unavailable creation date cannot substitute for a live value
 with a different provenance, even if the date strings or numbers coincide.
-For search, page number, page size, total pages and `hasMore` govern page
-navigation. For Bases, `page` identifies the requested slice and `evaluate`
-indicates whether formulas were evaluated. A missing or different projected
-field is a value difference. Same-revision differences count as `engine`.
+For search, the page fields, `hasMore`, `nextPage`, the off-page
+`alsoFoundInFiles` and their total govern navigation. For Bases, `page`
+identifies the requested slice, `evaluate` indicates whether formulas were
+evaluated and `baseSnapshot` binds the rows to the path and hash of the Base
+file. A missing or different served field is a value difference. Same-revision
+differences count as `engine`.
 
 On a difference, the worker checks files referenced by either response on the live
 mount. For search hits it uses the supplied disk spelling when it resolves to
 the same vault path identity as the display path. A missing live file or a live file with an mtime after delivery counts as `temporal`. A nonexistent path claimed only by the replay counts as an engine difference. If every
 file is regular and its mtime is at or before delivery, the difference counts as
 `engine`, including different bytes with equal mtimes. This is an operational
-mtime check: an edit preserving the timestamp can go undetected.
+mtime check: an edit preserving the timestamp can go undetected. Off-page paths
+in `alsoFoundInFiles` have no verified disk spelling, so the check skips them: a
+difference confined to them counts as `engine`.
 `unknownRevisionReasons` breaks down separate replicas, absent delivery times,
-missing or unsafe paths, stat errors and legacy counts. A setup failure increments
-`setupFailures` for sampled inconclusive calls. If the state directory remains
-unavailable, stderr carries anonymous `shadow-setup-failure` counts. These overlap
-the report after recovery. Each failed save emits an anonymous
-`shadow-save-failure` diagnostic with its stage and increments
-`campaign.saveFailures`, an attempt count. Failed admissions remain sampled
-and inconclusive in memory. A later checkpoint or graceful shutdown retries
-the cumulative counters. The detailed journal stays best effort. If the
-counters still cannot be saved at shutdown, the coordinator emits
-`shadow-campaign-unpublishable` and leaves its pending marker. A shutdown
-timeout also keeps the marker until a complete flush. The report can understate
-`saveFailures` if storage also rejected marker updates. Keep stderr for the
-campaign, including startup when there may be no writable location for the
-first marker.
+missing or unsafe paths, stat errors and legacy counts.
+
+The `pause` command stops replays, not counting. A response delivered while the
+campaign is paused stays in `sampled` as inconclusive with reason `paused`, and
+it starts the minimum gap like any other sample. A setup failure after
+registration, such as an unavailable vault, replica or state directory,
+increments `setupFailures` for the delivered sample and prints
+`shadow-setup-failure` with the coordinator identifier. An unexpected
+coordinator error leaves the sample inconclusive with reason `coordinator-error`
+and prints `shadow-coordinator-error`. Each failed save, including an append to
+the detailed journal, prints `shadow-save-failure` with its stage and coordinator
+identifier and increments that coordinator's `saveFailures`. The counts stay in
+memory, and the next successful save writes them with the failure count. Any
+failed save makes the campaign unpublishable. If the final save at shutdown
+fails, the coordinator prints `shadow-campaign-unpublishable` and never records a
+clean close. A shutdown that exceeds its budget prints `shadow-shutdown-timeout`
+and also leaves the coordinator unclosed. While saves keep failing, the report
+can show older counts and no save failure, but the coordinator stays unclosed.
+Keep stderr for the campaign.
 
 Top-level `tools`, `differences`, `inconclusive` and `replicaLagMs` are diagnostics
 over the retained JSONL rows, including legacy rows. Their inconclusive counts include
 refusals. The former `agreementRate` field is now `agreementRateAmongComparable`.
-Share `campaign.publishable`, `campaign.saveFailures` and the relevant
-`campaign.totals` or `campaign.tools` for campaign results. For a detailed
+Share `campaign.id`, `campaign.publishable`, `campaign.unpublishableReasons`,
+`campaign.saveFailures` and the relevant `campaign.totals` or `campaign.tools`
+for campaign results. For a detailed
 diagnostic, `shadow.jsonl` contains bounded shapes, outcome codes and keyed
 request and path fingerprints. The containing folder also has
 `fingerprint.key`, which must stay private. The `pause` and `resume` commands

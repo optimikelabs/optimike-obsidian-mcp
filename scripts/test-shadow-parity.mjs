@@ -1,23 +1,24 @@
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { spawn, spawnSync, execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
-import { link, symlink, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { chmod, link, symlink, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { envelope, fixture as httpRuntime, raw, token } from "./fixtures/mcp-2026/runtime.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { compareShadow, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
-import { appendShadowRecord, setShadowPaused, shadowDirectory, shadowReport } from "../dist/services/shadowParity/journal.js";
+import { appendShadowRecord, registerShadowCoordinator, setShadowPaused, shadowDirectory, shadowReport } from "../dist/services/shadowParity/journal.js";
 
 const native = typeof DatabaseSync.prototype.setAuthorizer === "function";
 const executable = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -62,12 +63,15 @@ async function bench(t) {
   const vault = path.join(root, "vault");
   await mkdir(vault);
   await writeFile(path.join(vault, note), markdown);
+  // Whole milliseconds, as Obsidian and the filesystem cache both report them.
+  const written = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  await utimes(path.join(vault, note), written, written);
   await writeFile(path.join(vault, base), `filters: 'file.ext == "md"'\nproperties:\n  note.label: {}\nviews:\n  - type: table\n    name: Select\n    order: [note.label]\n`);
   const calls = [];
   let content = different;
   let files = [note, base];
   let linksAvailable = true;
-  const rest = createServer((req, res) => {
+  const rest = createServer(async (req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
     calls.push([req.method, url]);
     const send = value => {
@@ -87,11 +91,21 @@ async function bench(t) {
     }
     if (url === "/extensions/obsidian-atomic-write-bridge/notes/links") return send({
       ok: true, contractVersion: 1, path: note,
-      backend: { kind: "obsidian-metadata-cache" }, cache: { available: linksAvailable },
+      backend: { kind: "obsidian-metadata-cache", bindingFingerprint: "f".repeat(64) },
+      cache: { available: linksAvailable, consistency: "best_effort_non_atomic_snapshot", freshness: {
+        status: linksAvailable ? "unknown" : "unavailable", observedAt: new Date().toISOString(),
+        observedFileMtimeMs: (await stat(path.join(vault, note))).mtimeMs,
+        reason: linksAvailable ? "public_metadata_cache_exposes_no_cache_timestamp" : "source_metadata_cache_unavailable",
+      } },
+      provenance: { sourceMetadata: "metadataCache.getFileCache", resolution: "metadataCache.getFirstLinkpathDest",
+        subpath: "resolveSubpath", backlinks: "metadataCache.resolvedLinks", unresolved: "metadataCache.unresolvedLinks" },
       outgoing: [], unresolved: [], backlinks: [], coverage: { outgoing: covered, unresolved: covered, backlinks: covered },
     });
     if (url === `/bases/${base}/query`) return send({
-      source: "engine", total: 1, page: 1, evaluate: true, rows: [
+      source: "engine", warnings: [], total: 1, page: 1, evaluate: true,
+      baseSnapshot: { contractVersion: 1, path: base, bindingFingerprint: "b".repeat(64),
+        sha256: createHash("sha256").update(await readFile(path.join(vault, base))).digest("hex") },
+      rows: [
         { file: { path: note, name: note.slice(0, -3) }, props: { "note.label": "private-property-value" } },
       ],
     });
@@ -142,24 +156,26 @@ async function bench(t) {
     root, vault, calls, cleanup, setContent(value) { content = value; },
     setFiles(value) { files = value; },
     setLinksAvailable(value) { linksAvailable = value; },
-    environment(overrides = {}) {
-      const state = path.join(root, "report-" + run);
-      const observed = path.join(root, "trace-" + run++);
-      return { state, observed, env: {
-        ...isolatedStateEnv(), SystemRoot: process.env.SystemRoot, APPDATA: root,
-        NODE_OPTIONS: "--import=" + trace, SHADOW_TEST_TRACE: observed,
-        OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_VAULT: vault,
-        OBSIDIAN_API_KEY: "fixture-loopback", OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
-        OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_STARTUP_BLOCKING: "false", OBSIDIAN_CACHE_EVENTS_ENABLED: "false",
-        OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "live-cache.sqlite"),
-        MCP_WRITE_MODE: "readonly", MCP_TOOL_PROFILE: "full", MCP_TRANSPORT_TYPE: "stdio", MCP_PROTOCOL_MODE: "legacy",
-        MCP_EXTERNAL_ROOTS_FILE: "", MCP_SKILLS_CONFIG_FILE: "", MCP_LOG_LEVEL: "error",
-        SEMANTIC_SEARCH_PREWARM: "false", ENABLE_QUERY_EMBEDDING: "false",
-        MCP_SHADOW_STATE_DIR: state, MCP_SHADOW_SAMPLE_RATE: "1", MCP_SHADOW_MIN_INTERVAL_MS: "0",
-        ...overrides,
-      } };
-    },
+    environment: (overrides = {}) => liveEnvironment(root, vault, rest, run++, overrides),
   };
+}
+
+function liveEnvironment(root, vault, rest, run, overrides) {
+  const state = path.join(root, "report-" + run);
+  const observed = path.join(root, "trace-" + run);
+  return { state, observed, env: {
+    ...isolatedStateEnv(), SystemRoot: process.env.SystemRoot, APPDATA: root,
+    NODE_OPTIONS: "--import=" + trace, SHADOW_TEST_TRACE: observed,
+    OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_VAULT: vault,
+    OBSIDIAN_API_KEY: "fixture-loopback", OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
+    OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_STARTUP_BLOCKING: "false", OBSIDIAN_CACHE_EVENTS_ENABLED: "false",
+    OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "live-cache.sqlite"),
+    MCP_WRITE_MODE: "readonly", MCP_TOOL_PROFILE: "full", MCP_TRANSPORT_TYPE: "stdio", MCP_PROTOCOL_MODE: "legacy",
+    MCP_EXTERNAL_ROOTS_FILE: "", MCP_SKILLS_CONFIG_FILE: "", MCP_LOG_LEVEL: "error",
+    SEMANTIC_SEARCH_PREWARM: "false", ENABLE_QUERY_EMBEDDING: "false",
+    MCP_SHADOW_STATE_DIR: state, MCP_SHADOW_SAMPLE_RATE: "1", MCP_SHADOW_MIN_INTERVAL_MS: "0",
+    ...overrides,
+  } };
 }
 
 async function stdio(t, fixture, overrides = {}) {
@@ -441,6 +457,224 @@ test("modern HTTP compares the actual public response without changing wire byte
   assert.equal(responses[0], responses[1]);
 });
 
+// A vault and a Desktop fixture that make every replayed tool return its
+// richest public shape: links, pagination with off-page files, Base rows and
+// an Operon task.
+const shapeNotes = {
+  "Cafe.md": "---\nlabel: fruit\ntags:\n  - hot\n---\nkiwi in [[Kiwi 0]] and [[Nowhere]]\n- [ ] Eat kiwi {{operonId:: k0}}\n",
+  "Kiwi 0.md": "---\nlabel: fruit\n---\n# Kiwi 0\nkiwi kiwi [[Cafe]]\n",
+  "Kiwi 1.md": "---\nlabel: fruit\n---\nkiwi one\n",
+  "Kiwi 2.md": "---\nlabel: fruit\n---\nkiwi two\n",
+};
+
+async function shapesBench(t) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "optimike-shadow-shapes-")));
+  const vault = path.join(root, "vault");
+  const operon = path.join(vault, ".obsidian", "plugins", "operon");
+  await mkdir(operon, { recursive: true });
+  const old = new Date("2024-01-02T03:04:05Z");
+  for (const [file, text] of Object.entries(shapeNotes)) {
+    await writeFile(path.join(vault, file), text);
+    await utimes(path.join(vault, file), old, old);
+  }
+  await writeFile(path.join(vault, base), `filters: 'file.ext == "md"'\nproperties:\n  note.label: {}\nviews:\n  - type: table\n    name: Select\n    order: [note.label]\n`);
+  await writeFile(path.join(operon, "data.json"), JSON.stringify({ schemaVersion: 3, taxonomy: { pipelines: { pipelines: [] } },
+    views: { filters: { filterIds: ["f1"], itemsById: { f1: { id: "f1", name: "Open", icon: null, rootGroup: { logic: "all", children: [] } } } } } }));
+  await writeFile(path.join(operon, "manifest.json"), JSON.stringify({ version: "4.6.0" }));
+  const count = n => ({ available: true, total: n, returned: n, truncated: false });
+  const task = { operonId: "k0", source: "inline", path: "Cafe.md", description: "Eat kiwi", checkbox: "open", status: null,
+    statusId: null, statusLabel: null, pipeline: null, pipelineId: null, priority: null, tags: [], parentTask: null,
+    blocking: [], blockedBy: [], dates: { due: null, scheduled: null, started: null, completed: null, cancelled: null,
+      datetimeStart: null, datetimeEnd: null, created: null, modified: null },
+    fields: { description: "Eat kiwi" }, recurrence: { repeating: false, seriesId: null, occurrenceDate: null }, tier: "warm",
+    line: 5, sourceMtime: 0, sourceKind: "operon-index", operonVersion: "4.6.0", bridgeVersion: "0.9.9", revision: "fnv1a32:01234567" };
+  const runtime = { ok: true, contractVersion: "1", source: "operon-runtime", stale: false, generation: 1,
+    settingsSignature: "fixture", limitations: [] };
+  const rest = createServer(async (req, res) => {
+    const url = decodeURIComponent(req.url.split("?")[0]);
+    const send = value => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(value));
+    };
+    if (url === "/") return send({ service: "Obsidian Local REST API", authenticated: true,
+      versions: { obsidian: "fixture", self: "fixture" } });
+    if (url === "/vault/") return send({ files: [...Object.keys(shapeNotes), base] });
+    const file = url.slice("/vault/".length);
+    if (url.startsWith("/vault/") && Object.hasOwn(shapeNotes, file)) {
+      const info = await stat(path.join(vault, file));
+      if (req.headers.accept === "text/markdown") {
+        res.setHeader("content-type", "text/markdown; charset=utf-8");
+        return res.end(shapeNotes[file]);
+      }
+      return send({ path: file, content: shapeNotes[file],
+        stat: { size: Buffer.byteLength(shapeNotes[file]), mtime: info.mtimeMs, ctime: info.birthtimeMs },
+        frontmatter: { label: "fruit", ...(file === "Cafe.md" && { tags: ["hot"] }) }, tags: file === "Cafe.md" ? ["hot"] : [] });
+    }
+    if (url === "/extensions/obsidian-atomic-write-bridge/notes/links") return send({
+      ok: true, contractVersion: 1, path: "Cafe.md",
+      backend: { kind: "obsidian-metadata-cache", bindingFingerprint: "f".repeat(64) },
+      cache: { available: true, consistency: "best_effort_non_atomic_snapshot", freshness: { status: "unknown",
+        observedAt: new Date().toISOString(), observedFileMtimeMs: old.getTime(), reason: "public_metadata_cache_exposes_no_cache_timestamp" } },
+      provenance: { sourceMetadata: "metadataCache.getFileCache", resolution: "metadataCache.getFirstLinkpathDest",
+        subpath: "resolveSubpath", backlinks: "metadataCache.resolvedLinks", unresolved: "metadataCache.unresolvedLinks" },
+      outgoing: [{ kind: "link", linkText: "Kiwi 0", original: "[[Kiwi 0]]",
+        position: { start: { line: 4, col: 8, offset: 40 }, end: { line: 4, col: 18, offset: 50 } },
+        linkPath: "Kiwi 0", subpath: "", resolution: { status: "resolved", targetPath: "Kiwi 0.md" },
+        subpathValidation: { status: "not_applicable" }, provenance: "metadataCache.links" }],
+      unresolved: [{ linkText: "Nowhere", count: 1 }], backlinks: [{ sourcePath: "Kiwi 0.md", count: 1 }],
+      coverage: { outgoing: count(1), unresolved: count(1), backlinks: count(1) },
+    });
+    if (url === `/bases/${base}/query`) return send({ source: "engine", warnings: [], total: 4, page: 1, evaluate: false,
+      baseSnapshot: { contractVersion: 1, path: base, bindingFingerprint: "b".repeat(64),
+        sha256: createHash("sha256").update(await readFile(path.join(vault, base))).digest("hex") },
+      rows: Object.keys(shapeNotes).map(name => ({ file: { path: name, name: name.slice(0, -3) }, props: { "note.label": "fruit" } })) });
+    if (url === "/search/simple/") return send(Object.keys(shapeNotes).map(filename =>
+      ({ filename, score: -1, matches: [{ match: { start: 0, end: 4 }, context: "kiwi" }] })));
+    if (url.endsWith("/tasks/query") || url.endsWith("/tasks/filter")) return send({ ...runtime, source: "operon-live",
+      cursor: "0", hasMore: false, tasks: [task], count: 1, total: 1 });
+    if (url.endsWith("/validate")) return send({ ...runtime, taskCount: 1, summary: { P0: 0, P1: 0, P2: 0 }, violations: [] });
+    if (url.endsWith("/configuration")) return send({ ...runtime, generation: undefined, operonVersion: "4.6.0", bridgeVersion: "0.9.9",
+      configuration: {
+        language: "auto", workflow: { language: "auto", defaultPipelineName: "", pipelines: [] },
+        priorities: { defaultPriority: null, items: [] }, keys: [],
+        creation: { fileTasksFolder: "", inlineTaskSaveMode: "", inlineTaskUseDailyNote: false,
+          inlineTaskTargetFile: "", inlineTaskHeading: "", inlineTaskDailyNoteAddStartDate: false,
+          inlineTaskDailyNoteAddScheduledDate: false, taskCreatorDefaultToFileTask: false,
+          taskCreatorDefaultFileTemplateId: null, fileTaskTemplateFolder: "", fileTaskParentInlineTargetMode: "",
+          fileTaskParentFileTargetMode: "", availableFileTaskTemplates: [] },
+        automation: { autoCompleteParentWhenAllChildrenTerminal: false, cascadeCancelToDescendants: false,
+          fileTaskAutoArchiveEnabled: false, fileTaskArchiveFolder: "", fileTaskArchiveDelaySeconds: 0,
+          fileTaskArchiveOnlyFromFileTasksFolder: false, fileRepeatDestination: "", fileRepeatCustomFolder: "" },
+        indexing: { excludedFolders: [], fullReindexOnStartup: false, indexEventDebounceMs: 0 },
+        docs: { folder: "", autoUpdateEnabled: false },
+        views: { filters: [{ id: "f1", name: "Open", icon: null, definition: { rootGroup: { logic: "all", children: [] } } }] },
+      } });
+    if (url.endsWith("/status")) return send({ ...runtime,
+      bridge: { id: "optimike-operon-bridge", version: "0.9.9", mode: "read-only" },
+      operon: { present: true, version: "4.6.0", compatible: true, testedAgainst: "4.6.0", supportedRange: "4.6.0" },
+      index: { ready: true, generation: 1, taskCount: 1, duplicateConflictCount: 0 },
+      capabilities: { status: true, configuration: true, list: true, get: true, query: true, validate: true,
+        finder: true, relationships: true, filterQuery: true, create: false, update: false, convert: false, transition: false },
+    });
+    res.statusCode = 404;
+    return send({});
+  }).listen(0, "127.0.0.1");
+  await once(rest, "listening");
+  const cleanup = [];
+  t.after(async () => {
+    await Promise.all(cleanup.map(fn => fn()));
+    rest.closeAllConnections();
+    await new Promise(resolve => rest.close(resolve));
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  });
+  let run = 0;
+  return { root, vault, cleanup, environment: (overrides = {}) => liveEnvironment(root, vault, rest, run++, overrides) };
+}
+
+// Comparison paths of a served response: "a.b" for a nested field and "a[]"
+// for the elements of an array. Each path maps to its first concrete location.
+function servedKeys(value, label = "", at = [], found = new Map()) {
+  if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length) {
+    for (const [key, item] of Object.entries(value)) servedKeys(item, label ? label + "." + key : key, [...at, key], found);
+  } else if (Array.isArray(value) && value.length) {
+    value.forEach((item, index) => servedKeys(item, label + "[]", [...at, index], found));
+  } else if (label && !found.has(label)) found.set(label, at);
+  return found;
+}
+
+function mutateAt(data, at) {
+  const copy = structuredClone(data);
+  const parent = at.slice(0, -1).reduce((node, key) => node[key], copy);
+  const value = parent[at.at(-1)];
+  parent[at.at(-1)] = typeof value === "number" ? value + 1 : typeof value === "string" ? value + "~" :
+    typeof value === "boolean" ? !value : Array.isArray(value) ? ["~"] : value && typeof value === "object" ? { "~": 1 } : "~";
+  return copy;
+}
+
+test("every key a replayed tool serves is compared or excluded with a reason", { skip: !native }, async t => {
+  const compare = await import("../dist/services/shadowParity/compare.js");
+  const { shadowTools } = await import("../dist/services/shadowParity/contract.js");
+  const exclusions = compare.shadowComparisonExclusions ?? {};
+  const invalid = [];
+  for (const [tool, fields] of Object.entries(exclusions)) {
+    if (!shadowTools.has(tool)) invalid.push(tool);
+    for (const [field, reason] of Object.entries(fields)) {
+      if (!/^[A-Za-z]\w*(\[\])?(\.[A-Za-z]\w*(\[\])?)*$/u.test(field) || typeof reason !== "string" || reason.trim().length < 20) {
+        invalid.push(`${tool} ${field}`);
+      }
+    }
+  }
+  assert.deepEqual(invalid, [], "each exclusion names a served field of a measured tool and gives its reason");
+  // The coordinator refuses these before any replay, so they are never compared.
+  const neverCompared = new Set(["obsidian_list_notes", "operon_find_tasks"]);
+  const calls = [
+    ["obsidian_read_note", { filePath: "Cafe.md" }],
+    ["obsidian_read_note", { filePath: "Cafe.md", format: "json", includeStat: true }],
+    ["obsidian_get_frontmatter", { filePath: "Cafe.md", key: "label" }],
+    ["obsidian_note_links", { filePath: "Cafe.md" }],
+    ["obsidian_global_search", { query: "kiwi", pageSize: 2, page: 1, responseMode: "detailed" }],
+    ["obsidian_global_search", { query: "kiwi", pageSize: 2, page: 2, responseMode: "compact" }],
+    ["bases_query", { base_id: base, view: "Select" }],
+    ["operon_list_tasks", {}],
+    ["operon_query_tasks", { search: "kiwi" }],
+    ["operon_query_saved_filter", { filterSetId: "f1" }],
+  ];
+  const desktop = await shapesBench(t);
+  const on = await stdio(t, desktop, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true",
+    OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_HEADLESS_OPERON_READS: "true", SHADOW_TEST_FAULT: "capture" });
+  const responses = [];
+  for (const [index, [name, args]] of calls.entries()) {
+    const { message } = await on.call({ name, arguments: args }, index + 1);
+    const live = compare.parseToolResult(message.result);
+    assert.equal(live.error, false, `${name} live: ${JSON.stringify(message)}`);
+    await journal(on.state, index + 1);
+    const captured = (await readFile(path.join(on.observed, "capture.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(captured.length, index + 1, `${name} was not replayed`);
+    const disk = compare.parseToolResult(captured.at(-1).result);
+    assert.equal(captured.at(-1).name, name);
+    assert.equal(disk.error, false, `${name} replay: ${JSON.stringify(captured.at(-1))}`);
+    responses.push([name, args, live.data], [name, args, disk.data]);
+  }
+  const excluded = (tool, label) => Object.keys(exclusions[tool] ?? {}).some(field =>
+    label === field || label.startsWith(field + ".") || label.startsWith(field + "[]"));
+  // A compared key that only one backend serves would make every comparison
+  // differ by construction. It needs a fix or an exclusion with its reason.
+  const oneSided = [];
+  for (let index = 0; index < responses.length; index += 2) {
+    const [[tool, , live], [, , disk]] = [responses[index], responses[index + 1]];
+    const compared = data => new Set([...servedKeys(data).keys()].filter(label => !excluded(tool, label)));
+    const [left, right] = [compared(live), compared(disk)];
+    for (const label of left) if (!right.has(label)) oneSided.push(`${tool} ${label} (Desktop only)`);
+    for (const label of right) if (!left.has(label)) oneSided.push(`${tool} ${label} (replay only)`);
+  }
+  assert.deepEqual([...new Set(oneSided)].sort(), [], "compared keys served by one backend only");
+  assert.deepEqual([...shadowTools].filter(tool => !neverCompared.has(tool) && !calls.some(([name]) => name === tool)), []);
+  const agrees = result => result.categories.length === 1 && result.categories[0] === "agreement";
+  const uncovered = new Set();
+  const misdeclared = new Set();
+  const seen = new Set();
+  for (const [tool, args, data] of responses) {
+    assert.ok(agrees(compare.compareShadow(tool, data, data, args)), `${tool} must agree with itself`);
+    for (const [label, at] of servedKeys(data)) {
+      seen.add(`${tool} ${label}`);
+      const changed = mutateAt(data, at);
+      const same = agrees(compare.compareShadow(tool, data, changed, args)) && agrees(compare.compareShadow(tool, changed, data, args));
+      if (same && !excluded(tool, label)) uncovered.add(`${tool} ${label}`);
+      if (!same && excluded(tool, label)) misdeclared.add(`${tool} ${label}`);
+    }
+  }
+  // The fixture must keep serving the fields of earlier silent agreements.
+  const required = ["obsidian_global_search nextPage", "obsidian_global_search alsoFoundInFiles[]",
+    "obsidian_global_search alsoFoundInFilesTotal", "obsidian_global_search results[].matches[].context",
+    "bases_query baseSnapshot.path", "bases_query baseSnapshot.sha256", "bases_query rows[].props.note.label",
+    "obsidian_note_links outgoing[].resolution.targetPath", "obsidian_note_links backlinks[].sourcePath",
+    "obsidian_read_note content.stat.mtime", "operon_list_tasks tasks[].operonId", "operon_query_saved_filter tasks[].operonId"];
+  assert.deepEqual(required.filter(key => !seen.has(key)), []);
+  t.diagnostic(`${seen.size} served keys checked`);
+  assert.deepEqual([...uncovered].sort(), [], "served keys that are neither compared nor excluded with a reason");
+  assert.deepEqual([...misdeclared].sort(), [], "excluded keys that are still compared");
+});
+
 test("only complete public shapes are compared and the served order matters", () => {
   assert.equal(responseShape(read.name, { provenance: { partial: true }, content: "partial" }), undefined);
   assert.equal(responseShape(read.name, { content: {} }), undefined);
@@ -500,19 +734,29 @@ test("note parity compares the digest, path and each served stat", () => {
   assert.deepEqual(missed, []);
 });
 
-test("search and Bases parity compare each pagination and evaluation field", () => {
+test("search and Bases parity compare pagination, off-page files and the Base snapshot", () => {
   const searchPage = { results: [{ path: note }], totalFilesFound: 12, totalMatchesFound: 27,
-    currentPage: 2, pageSize: 1, totalPages: 12, hasMore: true };
-  const basePage = { rows: [{ file: { path: note }, props: { rank: 2 } }], total: 3, page: 2, evaluate: true };
+    currentPage: 2, pageSize: 1, totalPages: 12, hasMore: true, nextPage: 3,
+    alsoFoundInFiles: ["Other.md"], alsoFoundInFilesTotal: 11 };
+  const snapshot = { contractVersion: 1, path: base, sha256: "a".repeat(64), bindingFingerprint: "b".repeat(64) };
+  const basePage = { rows: [{ file: { path: note }, props: { rank: 2 } }], total: 3, page: 2, evaluate: true,
+    baseSnapshot: snapshot };
   for (const [tool, live, changes] of [
-    [search.name, searchPage, { currentPage: 1, pageSize: 2, totalPages: 1, hasMore: false }],
-    [query.name, basePage, { page: 1, evaluate: false }],
+    [search.name, searchPage, { currentPage: 1, pageSize: 2, totalPages: 1, hasMore: false, nextPage: 4,
+      alsoFoundInFiles: ["Elsewhere.md"], alsoFoundInFilesTotal: 10 }],
+    [query.name, basePage, { page: 1, evaluate: false, "baseSnapshot.path": { ...snapshot, path: "Other.base" },
+      "baseSnapshot.sha256": { ...snapshot, sha256: "c".repeat(64) } }],
   ]) {
     assert.deepEqual(compareShadow(tool, live, structuredClone(live), {}).categories, ["agreement"]);
-    const missed = Object.entries(changes).flatMap(([field, value]) =>
-      compareShadow(tool, live, { ...live, [field]: value }, {}).categories.includes("value") ? [] : [field]);
+    const missed = Object.entries(changes).flatMap(([field, value]) => {
+      const changed = { ...live, [field.split(".")[0]]: value };
+      return compareShadow(tool, live, changed, {}).categories.includes("value") ? [] : [field];
+    });
     assert.deepEqual(missed, [], tool);
   }
+  // The binding fingerprint names the serving engine and mount, so it differs by construction.
+  const otherEngine = { ...basePage, baseSnapshot: { ...snapshot, bindingFingerprint: "d".repeat(64) } };
+  assert.deepEqual(compareShadow(query.name, basePage, otherEngine, {}).categories, ["agreement"]);
 });
 
 test("projection detects tags, frontmatter, search totals and changed row bodies", () => {
@@ -563,6 +807,7 @@ test("shadow state is refused inside the vault before writing anything", async t
   const vault = await temporary(t, "optimike-shadow-forbidden-");
   t.after(replaceEnv("MCP_SHADOW_STATE_DIR", path.join(vault, "child", "state")));
   await assert.rejects(shadowDirectory([vault], true), /outside the vault/u);
+  assert.throws(() => registerShadowCoordinator(randomUUID(), [vault]), /outside the vault/u);
   assert.deepEqual(await readdir(vault), []);
 });
 
@@ -654,8 +899,14 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   const { stdout } = await promisify(execFile)(process.execPath, [cli, "report"]);
   const report = JSON.parse(stdout);
   t.diagnostic(JSON.stringify(report.campaign?.totals));
+  // Both coordinators joined one campaign. The second is still running.
+  assert.deepEqual(report.campaign.coordinators.registered.map(entry => entry.id).sort(),
+    [runner.coordinatorId, second.coordinatorId].sort());
+  assert.deepEqual(report.campaign.coordinators.closedCleanly, [runner.coordinatorId]);
+  assert.equal(report.campaign.publishable, false);
+  assert.deepEqual(report.campaign.unpublishableReasons, ["unclosed-coordinators"]);
   assert.deepEqual(report.campaign?.totals, {
-    eligible: 9, sampled: 7, comparable: 3, exact: 1, headlessRefused: 1, inconclusive: 3,
+    eligible: 9, delivered: 7, sampled: 7, comparable: 3, exact: 1, headlessRefused: 1, inconclusive: 3,
     temporal: 1, engine: 2, unknownRevision: 1, unknownRevisionReasons: { "missing-path": 1 }, setupFailures: 0,
     otherInconclusiveReasons: { "live-error": 1 },
     headlessRefusedRate: 1 / 7, engineRate: 2 / 7, indeterminateRate: 3 / 7,
@@ -664,7 +915,9 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   assert.equal(report.campaign.tools[query.name].headlessRefused, 1);
   assert.equal(report.campaign.tools[query.name].agreementRateAmongComparable, null);
   await second.close();
-  assert.equal((await shadowReport(state)).campaign.publishable, true);
+  const closed = (await shadowReport(state)).campaign;
+  assert.equal(closed.publishable, true);
+  assert.equal(closed.coordinators.closedCleanly.length, 2);
 });
 
 test("sampling, minimum gap and pause are enforced before a replay", async t => {
@@ -681,8 +934,15 @@ test("sampling, minimum gap and pause are enforced before a replay", async t => 
   assert.equal(runner.reserve(list.name), true);
   runner.delivered({ ...job, tool: list.name });
   await runner.waitForIdle();
-  assert.deepEqual(await readdir(state), ["paused"]);
+  // A pause cancels the replay, not the count. No replay ran and no row was written.
+  assert.ok(!(await readdir(state)).some(name => name === "shadow.jsonl" || name.endsWith(".key")));
+  const paused = (await shadowReport(state)).campaign.tools[list.name];
+  assert.deepEqual([paused.eligible, paused.delivered, paused.sampled, paused.otherInconclusiveReasons],
+    [2, 1, 1, { paused: 1 }]);
   await setShadowPaused(state, false);
+  // The paused sample started the minimum gap like any other.
+  assert.equal(runner.reserve(list.name), false);
+  now += 15_000;
   assert.equal(runner.reserve(list.name), true);
   runner.delivered({ ...job, tool: list.name });
   await runner.waitForIdle();
@@ -918,22 +1178,134 @@ test("clean close preserves queued, missed and undelivered calls", async t => {
   assert.ok(runner.reserve(list.name));
   assert.equal(runner.reserve(job.tool), false);
   await runner.close();
-  const counts = (await shadowReport(state)).campaign?.totals;
-  assert.equal(counts?.eligible, 3);
-  assert.equal(counts.sampled, 1);
+  const campaign = (await shadowReport(state)).campaign;
+  assert.deepEqual([campaign.totals.eligible, campaign.totals.delivered, campaign.totals.sampled], [3, 1, 1]);
+  // The queued delivery gets an outcome. It is not left unfinished.
+  assert.deepEqual(campaign.totals.otherInconclusiveReasons, { lostOnShutdown: 1 });
+  assert.deepEqual(campaign.coordinators.closedCleanly, [runner.coordinatorId]);
+  assert.equal(campaign.publishable, true);
+});
+
+// Start a coordinator in a child process, deliver one sampled response and
+// kill the process before the coordinator's first drain.
+function killBeforeDrain(vault, state) {
+  const runner = pathToFileURL(fileURLToPath(new URL("../dist/services/shadowParity/runner.js", import.meta.url))).href;
+  const code = `const { ShadowRunner } = await import(${JSON.stringify(runner)});
+    const lane = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+    if (!lane.reserve("obsidian_list_notes")) process.exit(3);
+    lane.delivered({ tool: "obsidian_list_notes", args: {}, live: { content: [{ text: "{}" }] } });
+    process.kill(process.pid, "SIGKILL");`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env: {
+    ...isolatedStateEnv(), PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+    OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:", MCP_SHADOW_STATE_DIR: state } });
+  assert.equal(result.signal, "SIGKILL", result.stderr);
+}
+
+test("a coordinator registers its campaign before it samples, so a kill leaves it provisional", { skip: process.platform === "win32" }, async t => {
+  const { ShadowRunner, vault, state, job } = await runnerFixture(t);
+  // First start in an empty directory, killed before its first drain.
+  killBeforeDrain(vault, state);
+  const first = (await shadowReport(state)).campaign;
+  assert.ok(first, "the killed coordinator's campaign is reported");
+  assert.match(first.id, /^[0-9a-f-]{36}$/u);
+  assert.equal(first.publishable, false);
+  assert.deepEqual(first.unpublishableReasons, ["unclosed-coordinators"]);
+  assert.equal(first.coordinators.registered.length, 1);
+  // A later clean coordinator joins the same campaign. It cannot make the
+  // campaign publishable while the killed one never closed.
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+  const registered = await readdir(state);
+  assert.ok(registered.includes(`coordinator-${runner.coordinatorId}.json`), "registered before any sample");
+  assert.ok(runner.reserve(list.name));
+  runner.delivered({ ...job, tool: list.name });
+  await runner.close();
+  const joined = (await shadowReport(state)).campaign;
+  assert.equal(joined.id, first.id);
+  assert.equal(joined.startedAt, first.startedAt);
+  assert.deepEqual(joined.coordinators.closedCleanly, [runner.coordinatorId]);
+  assert.equal(joined.publishable, false);
+  // A kill after a clean campaign makes it provisional again.
+  const clean = await temporary(t, "optimike-shadow-clean-state-");
+  process.env.MCP_SHADOW_STATE_DIR = clean;
+  const seeded = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+  assert.ok(seeded.reserve(list.name));
+  seeded.delivered({ ...job, tool: list.name });
+  await seeded.close();
+  const before = (await shadowReport(clean)).campaign;
+  assert.equal(before.publishable, true);
+  killBeforeDrain(vault, clean);
+  const after = (await shadowReport(clean)).campaign;
+  assert.equal(after.id, before.id);
+  assert.equal(after.publishable, false);
+  assert.equal(after.coordinators.registered.length, 2);
+  assert.deepEqual(after.coordinators.closedCleanly, before.coordinators.closedCleanly);
+});
+
+test("a coordinator that cannot record the campaign does not sample", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const seeded = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+  assert.ok(seeded.reserve(list.name));
+  seeded.delivered({ ...job, tool: list.name });
+  await seeded.close();
+  const before = await shadowReport(state);
+  await chmod(state, 0o500);
+  try {
+    const diagnostics = [];
+    const stderr = process.stderr.write.bind(process.stderr);
+    t.mock.method(process.stderr, "write", (text, ...args) => {
+      if (typeof text !== "string" || !text.startsWith('{"diagnostic":"shadow-')) return stderr(text, ...args);
+      diagnostics.push(JSON.parse(text));
+      return true;
+    });
+    const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+    assert.deepEqual(diagnostics, [{ diagnostic: "shadow-campaign-unavailable", coordinator: runner.coordinatorId }]);
+    assert.equal(runner.reserve(list.name), false);
+    assert.equal(runner.reserve(read.name), false);
+    assert.deepEqual(await runner.close(),
+      { diagnostic: "shadow-campaign-unavailable", coordinator: runner.coordinatorId, unmeasured: 2 });
+  } finally { await chmod(state, 0o700); }
+  // The earlier campaign is unchanged and names its own coordinators.
+  const after = await shadowReport(state);
+  assert.deepEqual(after.campaign, before.campaign);
+  assert.deepEqual(after.campaign.coordinators.closedCleanly, [seeded.coordinatorId]);
+});
+
+test("a pause after delivery cancels the replay but keeps the response in the denominator", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const runner = new ShadowRunner({ sample: 1, queue: 2, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+  assert.ok(runner.reserve(list.name));
+  runner.delivered({ ...job, tool: list.name });
+  await runner.waitForIdle();
+  assert.ok(runner.reserve(list.name));
+  runner.delivered({ ...job, tool: list.name });
+  // The operator pauses before the coordinator drains this delivery.
+  writeFileSync(path.join(state, "paused"), "", { flag: "wx", mode: 0o600 });
+  await runner.waitForIdle();
+  await setShadowPaused(state, false);
+  await runner.close();
+  const campaign = (await shadowReport(state)).campaign;
+  const row = campaign.tools[list.name];
+  assert.deepEqual([row.eligible, row.delivered, row.sampled, row.inconclusive], [2, 2, 2, 2]);
+  assert.deepEqual(row.otherInconclusiveReasons, { scope: 1, paused: 1 });
+  assert.equal((await journal(state)).records.length, 1);
+  assert.equal(campaign.publishable, true);
 });
 
 test("clean close bounds a stalled campaign write and accounts for abandoned samples", async t => {
   const { ShadowRunner, state, job } = await runnerFixture(t);
-  const { CampaignCounts } = await import("../dist/services/shadowParity/campaign.js");
   const started = Promise.withResolvers();
   const resume = Promise.withResolvers();
-  const save = CampaignCounts.prototype.save;
-  t.mock.method(CampaignCounts.prototype, "save", async function (...args) {
-    started.resolve();
-    await resume.promise;
-    return save.apply(this, args);
+  const fs = createRequire(import.meta.url)("node:fs/promises");
+  const rename = fs.rename;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (to.endsWith(".counts.json")) {
+      started.resolve();
+      await resume.promise;
+    }
+    return rename(from, to);
   });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const runner = new ShadowRunner({ sample: 1, queue: 2, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100, closeBudgetMs: 30 });
   for (let i = 0; i < 2; i++) {
     assert.ok(runner.reserve(job.tool));
@@ -947,11 +1319,11 @@ test("clean close bounds a stalled campaign write and accounts for abandoned sam
   } finally { resume.resolve(); await runner.waitForIdle(); }
   const { totals } = (await shadowReport(state)).campaign;
   assert.equal(totals.otherInconclusiveReasons.lostOnShutdown, 2);
-  assert.equal(totals.sampled, 2);
+  assert.deepEqual([totals.delivered, totals.sampled], [2, 2]);
 });
 
 for (const recover of [true, false]) {
-  const outcome = recover ? "recovers missing admissions at close" : "marks a persistently unwritable campaign non-publishable";
+  const outcome = recover ? "is recorded at close and blocks publication" : "leaves an unclosed, unpublishable coordinator";
   test(`a campaign save failure ${outcome}`, async t => {
     const { ShadowRunner, state, job } = await runnerFixture(t);
     const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
@@ -965,7 +1337,7 @@ for (const recover of [true, false]) {
     const rename = fs.rename;
     let blocked = true;
     t.mock.method(fs, "rename", async (from, to) => {
-      if (blocked && path.dirname(to) === state && path.basename(to).startsWith("campaign-") && to.endsWith(".json")) {
+      if (blocked && path.dirname(to) === state && path.basename(to).endsWith(".counts.json")) {
         throw Object.assign(new Error("synthetic private filesystem detail"), { code: "EROFS" });
       }
       return rename(from, to);
@@ -987,15 +1359,21 @@ for (const recover of [true, false]) {
     await Promise.all([runner.close(), runner.close()]);
     const { campaign } = await shadowReport(state);
     const attempts = diagnostics.filter(entry => entry.diagnostic === "shadow-save-failure");
-    assert.deepEqual(attempts.map(entry => entry.stage), recover ? ["admission", "admission"] : ["admission", "admission", "close"]);
+    const stages = ["admission", "outcome", "admission", "outcome"];
+    assert.deepEqual(attempts.map(entry => entry.stage), recover ? stages : [...stages, "close"]);
+    assert.ok(attempts.every(entry => entry.coordinator === runner.coordinatorId));
+    // While saves fail, the report shows the last saved counts of a running coordinator.
     assert.equal(during.publishable, false);
-    assert.equal(during.saveFailures, 2);
-    assert.equal(campaign.saveFailures, attempts.length);
-    assert.equal(campaign.publishable, recover);
+    assert.deepEqual(during.unpublishableReasons, ["unclosed-coordinators"]);
+    assert.equal(campaign.publishable, false);
     if (recover) {
-      assert.equal(campaign.totals.sampled, 3);
-      assert.equal(campaign.totals.inconclusive, 3);
+      assert.deepEqual(campaign.unpublishableReasons, ["save-failures"]);
+      assert.equal(campaign.saveFailures, 4);
+      assert.deepEqual([campaign.totals.delivered, campaign.totals.sampled, campaign.totals.inconclusive], [3, 3, 3]);
+      assert.ok(diagnostics.some(entry => entry.diagnostic === "shadow-campaign-unpublishable" && entry.saveFailures === 4));
     } else {
+      assert.deepEqual(campaign.unpublishableReasons, ["unclosed-coordinators"]);
+      assert.deepEqual(campaign.coordinators.closedCleanly, []);
       assert.ok(diagnostics.some(entry => entry.diagnostic === "shadow-campaign-unpublishable"));
     }
   });
@@ -1018,10 +1396,41 @@ test("setup failure survives recovery", async t => {
   assert.equal(counts?.setupFailures, 2);
   assert.equal(counts.inconclusive, 2);
 });
-test("truncated campaign blocks the report", async t => {
-  const dir = await temporary(t, "shadow-truncated-");
-  await writeFile(path.join(dir, "campaign-12345678-1234-1234-1234-123456789abc.json"), '{"');
-  await assert.rejects(shadowReport(dir));
+test("a truncated or foreign campaign file blocks the report", async t => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const manifest = { version: 1, campaignId: id, startedAt: "2026-01-01T00:00:00.000Z" };
+  const registration = { version: 1, campaignId: id, coordinatorId: id, startedAt: manifest.startedAt };
+  for (const files of [
+    { "campaign.json": '{"' },
+    { "campaign.json": JSON.stringify(manifest), [`coordinator-${id}.json`]: '{"' },
+    { "campaign.json": JSON.stringify(manifest), [`coordinator-${id}.json`]: JSON.stringify(registration),
+      [`coordinator-${id}.counts.json`]: '{"' },
+    { "campaign.json": JSON.stringify(manifest),
+      [`coordinator-${id}.json`]: JSON.stringify({ ...registration, campaignId: "87654321-1234-1234-1234-123456789abc" }) },
+    { [`coordinator-${id}.json`]: JSON.stringify(registration) },
+    { "campaign.json": JSON.stringify(manifest), [`coordinator-${id}.counts.json`]: JSON.stringify({ version: 1,
+      campaignId: id, coordinatorId: id, closed: true, closedAt: manifest.startedAt, saveFailures: 0, tools: {} }) },
+  ]) {
+    const dir = await temporary(t, "shadow-truncated-");
+    for (const [name, text] of Object.entries(files)) await writeFile(path.join(dir, name), text);
+    await assert.rejects(shadowReport(dir), JSON.stringify(Object.keys(files)));
+  }
+});
+
+test("a coordinator whose deliveries exceed its sampled counts, or a campaign without coordinators, is unpublishable", async () => {
+  const { CampaignCounts, campaignReport } = await import("../dist/services/shadowParity/campaign.js");
+  const manifest = { version: 1, campaignId: randomUUID(), startedAt: new Date().toISOString() };
+  assert.deepEqual(campaignReport(manifest, []).unpublishableReasons, ["no-coordinators"]);
+  const registration = { version: 1, campaignId: manifest.campaignId, coordinatorId: randomUUID(), startedAt: manifest.startedAt };
+  const counts = new CampaignCounts(registration);
+  counts.deliver(read.name);
+  counts.settle(read.name, "exact");
+  const snapshot = counts.snapshot(true);
+  assert.equal(campaignReport(manifest, [{ registration, counts: snapshot }]).publishable, true);
+  snapshot.tools[read.name].delivered = 2;
+  const report = campaignReport(manifest, [{ registration, counts: snapshot }]);
+  assert.deepEqual([report.publishable, report.unpublishableReasons, report.uncountedDeliveries],
+    [false, ["uncounted-deliveries"], 1]);
 });
 
 test("fifty missing results in one hundred searches count as fifty disagreements", { skip: !native }, async t => {
@@ -1029,10 +1438,13 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 5000, coldBudgetMs: 30000 });
   t.after(() => runner.close());
   await writeFile(path.join(vault, note), markdown);
+  // The Desktop path serves the same projection as the replay.
+  const { projectSearchResponse } = await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/projection.js");
+  const params = { ...search.arguments, pageSize: 2, page: 1, maxMatchesPerFile: 5 };
   for (let i = 0; i < 100; i++) {
-    const results = i % 2 ? [{ path: note }] : [];
-    const paging = { currentPage: 1, totalPages: results.length, pageSize: 2, hasMore: false };
-    const live = { results, totalMatchesFound: results.length, totalFilesFound: results.length, ...paging };
+    const results = i % 2 ? [{ path: note, filename: note, matches: [], matchCount: 1, returnedMatchCount: 0,
+      modifiedTime: "", createdTime: "", numericMtime: 0 }] : [];
+    const live = projectSearchResponse(params, results, results.length, "Desktop search. ");
     assert.ok(runner.reserve(search.name));
     runner.delivered({ tool: search.name, args: { ...search.arguments, pageSize: 2 }, live: { content: [{ text: JSON.stringify(live) }] } });
     await runner.waitForIdle();
@@ -1069,13 +1481,16 @@ test("stable target errors including NOT_FOUND are wrong on the sampled denomina
     const observation = await attributeEngineError({ ...job, sameVault: true, deliveredAt: Date.now() + 1000 },
       { content: markdown }, { error: { code } }, vault);
     assert.equal(sampleBucket(observation), "engine");
-    const counts = new CampaignCounts();
-    counts.add(job.tool, "exact", 50);
-    counts.add(job.tool, sampleBucket(observation), 50);
-    await counts.save(state);
-    const file = (await readdir(state)).find(name => name.startsWith("campaign-"));
-    const report = campaignReport([JSON.parse(await readFile(path.join(state, file), "utf8"))]);
-    assert.deepEqual([report.totals.sampled, report.totals.engine, report.totals.agreementLowerBound], [100, 50, 0.5]);
-    await rm(path.join(state, file));
+    const registration = { version: 1, campaignId: randomUUID(), coordinatorId: randomUUID(),
+      startedAt: new Date().toISOString() };
+    const counts = new CampaignCounts(registration);
+    for (const bucket of [...Array(50).fill("exact"), ...Array(50).fill(sampleBucket(observation))]) {
+      counts.deliver(job.tool);
+      counts.settle(job.tool, bucket);
+    }
+    const manifest = { version: 1, campaignId: registration.campaignId, startedAt: registration.startedAt };
+    const report = campaignReport(manifest, [{ registration, counts: counts.snapshot(true) }]);
+    assert.deepEqual([report.totals.sampled, report.totals.engine, report.totals.agreementLowerBound, report.publishable],
+      [100, 50, 0.5, true]);
   }
 });

@@ -27,12 +27,12 @@ const singleMutations = [
   ["refusal counted as exact", campaign, 'return "headlessRefused";', 'return "exact";', "the campaign counts"],
   ["refusals excluded from headline", campaign, "agreementLowerBound: rate(exact)", "agreementLowerBound: exact / (sampled - headlessRefused)", "the campaign counts"],
   ["stable target errors escape attribution", compare, 'const revision = await attributeDifference(job, live, live, root);', 'const revision = { comparable: false, reason: "headless-error" };', "stable target errors"],
-  ["corrupt campaign ignored", journal, 'snapshots.push(JSON.parse(await readFile(file, "utf8")));',
-    'try { snapshots.push(JSON.parse(await readFile(file, "utf8"))); } catch {}', "truncated campaign"],
+  ["foreign or orphan coordinator accepted", journal, 'throw new Error("Shadow coordinator from another campaign.");', "continue;", "a truncated or foreign campaign"],
+  ["counts without a registration accepted", journal, 'throw new Error("Unregistered shadow coordinator counts.");', "continue;", "a truncated or foreign campaign"],
   ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],
   ["shutdown deadline ignored", runner, "this.settings.closeBudgetMs ?? 1500", "60_000", "bounds a stalled"],
   ["abandoned samples unreported", runner, 'this.campaign.other(job.tool, "lostOnShutdown");', "", "bounds a stalled"],
-  ["setup loss hidden", runner, 'this.campaign.detail(job.tool, "setup");', '', "setup failure survives"],
+  ["setup loss hidden", runner, 'this.campaign.detail(job.tool, "setup")', 'undefined', "setup failure survives"],
   ["stable files treated as unverifiable", compare, 'return { sameRevision: true };', 'return unknown("stat-error");', "revision attribution checks"],
   ["modified file treated as stable", compare, "if (liveFiles.has(file) && info.mtimeMs > job.deliveredAt)", "if (false)", "revision attribution checks"],
   ["directory link accepted as ordinary", compare, "if (!info.isDirectory())", "if (false)", "revision attribution checks"],
@@ -41,8 +41,10 @@ const singleMutations = [
   ["absent file treated as unverifiable", compare, 'if (error.code === "ENOENT")', 'if (false)', "revision attribution checks"],
   ["activation flag ignored", transport, 'process.env.MCP_SHADOW_PARITY !== "true" || ', "", inactive],
   ["sample rate silently defaults to one", transport, 'Number(process.env.MCP_SHADOW_SAMPLE_RATE)', 'Number(process.env.MCP_SHADOW_SAMPLE_RATE ?? 1)', inactive],
-  ["note text omitted from comparison", compare, 'content: typeof data.content === "string" ? data.content :', 'content: typeof data.content === "string" ? "" :', shapes],
-  ["ordered results compared as sets", compare, 'if (a.ordered && !categories.has', 'if (false && a.ordered && !categories.has', shapes],
+  ["note text omitted from comparison", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_read_note" && typeof copy.content === "string") copy.content = "";',
+    "every key a replayed tool serves"],
+  ["ordered results compared as sets", compare, 'if (list && !categories.has("missing")', 'if (false && list && !categories.has("missing")', shapes],
   ["missing search results accepted as empty", compare, 'if (rows(data.results, data.totalFilesFound) && typeof data.totalMatchesFound === "number")', 'if (typeof data.totalFilesFound === "number")', shapes],
   ["partial note accepted", compare, ' || object(data.provenance).partial === true', '', shapes],
   ["absent property accepted as agreement", compare, 'data.success === true && Object.hasOwn(data, "value")', 'data.success === true', shapes],
@@ -62,7 +64,7 @@ const singleMutations = [
     'if (!liveShape || !diskShape) return { categories: ["agreement"], paths, replica };', "an incomplete public read"],
   ["a running sync does not prevent worker startup", runner, 'if (before?.running || (separate && before?.().upstreamSync !== "current"))',
     "if (false)", "a replica requires"],
-  ["pause ignored", runner, "if (await shadowPaused(directory)) {", "if (false) {", admission],
+  ["pause ignored", runner, "if (!(await shadowPaused(directory)))", "if (true)", admission],
   ["REST settings passed to worker", runner, 'MCP_WRITE_MODE: "readonly",',
     'MCP_WRITE_MODE: "readonly", OBSIDIAN_API_KEY: process.env.OBSIDIAN_API_KEY, OBSIDIAN_BASE_URL: process.env.OBSIDIAN_BASE_URL,', permissions],
   ["worker granted vault writes", runner, '"--permission", "--allow-worker",',
@@ -73,8 +75,8 @@ const singleMutations = [
     "false", "activation without the SQLite authorizer"],
   ["warm deadline replaced by cold deadline", runner, "warm ? this.settings.budgetMs : this.settings.coldBudgetMs",
     "this.settings.coldBudgetMs", lifetime],
-  ["Bases row order ignored", compare, "item => object(item.file).path ?? item.path),",
-    'item => object(item.file).path ?? item.path).sort((a, b) => a.id.localeCompare(b.id)),', shapes],
+  ["Bases row order ignored", compare, "const rows = data[list.field].map(list.row);",
+    'const rows = data[list.field].map(list.row); if (tool === "bases_query") rows.sort((a, b) => a.id.localeCompare(b.id));', shapes],
   ["live error status ignored", compare, "error: envelope.isError === true || ", "error: ", shapes],
 
   // Regressions specific to the corrections.
@@ -89,11 +91,51 @@ const singleMutations = [
   ["changed sync receipt accepted", runner, "before?.receiptFingerprint !== after?.receiptFingerprint ||\n            ", "", "a changed Sync receipt"],
   ["read-only sync evidence never fingerprinted", receipt, 'receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),',
     "", "a changed Sync receipt"],
+
+  // Campaign registration and whole-response comparison.
+  ["a killed coordinator does not block publication", campaign, '...(registered.some(entry => !entry.closedAt) ? ["unclosed-coordinators"] : []),', "",
+    "registers its campaign before it samples"],
+  ["a campaign without coordinators is publishable", campaign, '...(registered.length ? [] : ["no-coordinators"]),', "",
+    "a coordinator whose deliveries"],
+  ["save failures do not block publication", campaign, '...(saveFailures ? ["save-failures"] : []),', "", "save failure is recorded at close"],
+  ["uncounted deliveries do not block publication", campaign, '...(uncountedDeliveries ? ["uncounted-deliveries"] : []),', "",
+    "a coordinator whose deliveries"],
+  ["an unregistered coordinator samples", runner, "if (!this.directory) {\n            this.unmeasured++;", "if (false) {\n            this.unmeasured++;",
+    "cannot record the campaign"],
+  ["a clean close is not recorded", runner, "this.campaign.snapshot(true)", "this.campaign.snapshot(false)", "clean close preserves"],
+  ["off-page search fields left out", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_global_search") { delete copy.nextPage; delete copy.alsoFoundInFiles; delete copy.alsoFoundInFilesTotal; }',
+    "off-page files and the Base snapshot"],
+  ["Base snapshot path and hash left out", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "bases_query" && copy.baseSnapshot) { delete copy.baseSnapshot.path; delete copy.baseSnapshot.sha256; }',
+    "off-page files and the Base snapshot"],
+  ["a served key left out without a reason", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_note_links") delete copy.coverage;', "every key a replayed tool serves"],
+  ["a field served by one backend compared", compare, "snapshotSchemaVersion: \"Format version", "snapshotSchemaVersionUnused: \"Format version",
+    "every key a replayed tool serves"],
+  ["an exclusion without a reason", compare, '"Ranking flag that only the filesystem search emits. The result order is compared."', '""',
+    "every key a replayed tool serves"],
 ];
 const cases = singleMutations.map(([description, file, from, to, target]) => [description, target, [[file, from, to]]]);
+// The coordinator registers on its first save instead of before sampling.
+cases.push(["registration deferred to the first save", "registers its campaign before it samples", [
+  [journal, 'if (!publishDurableSync(directory, "coordinator-" + coordinatorId + ".json", JSON.stringify(registration))) {',
+    'globalThis.lazyRegistration = [directory, "coordinator-" + coordinatorId + ".json", JSON.stringify(registration)]; if (false) {'],
+  [journal, "export async function saveCoordinatorCounts(directory, counts) {",
+    "export async function saveCoordinatorCounts(directory, counts) { const lazy = globalThis.lazyRegistration; if (lazy) { globalThis.lazyRegistration = undefined; publishDurableSync(...lazy); }"],
+]]);
+// A pause returns before the delivery is counted, as before registration.
+cases.push(["a pause erases a delivered response", "a pause after delivery cancels the replay", [
+  [runner, "this.campaign.deliver(job.tool);\n        this.countsChanged = true;\n        this.queue.push", "this.countsChanged = true;\n        this.queue.push"],
+  [runner, 'conclude(() => this.campaign.other(job.tool, "paused"));', "conclude(() => undefined);"],
+  [runner, "if (await paused())\n                return;\n            if (this.stopped)\n                return this.recordShutdownLoss(job, directory);\n            const authenticate",
+    "if (await paused())\n                return;\n            this.campaign.deliver(job.tool);\n            if (this.stopped)\n                return this.recordShutdownLoss(job, directory);\n            const authenticate"],
+]]);
 cases.push(["journal accepted in vault", "shadow state is refused inside the vault", [
-  [journal, "    check(expected);\n", ""],
-  [journal, "    check(actual);\n", ""],
+  [journal, "    check(expected);\n    if (!create)", "    if (!create)"],
+  [journal, "const actual = await realpath(location);\n    check(actual);\n", "const actual = await realpath(location);\n"],
+  [journal, "    check(expected);\n    mkdirSync(", "    mkdirSync("],
+  [journal, "const actual = realpathSync(location);\n    check(actual);\n", "const actual = realpathSync(location);\n"],
 ]]);
 cases.push(["worker reuses the live cache database", "public parity covers properties", [
   [runner, 'OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",', "OBSIDIAN_SHARED_CACHE_DB_PATH: config.obsidianSharedCacheDbPath,"],

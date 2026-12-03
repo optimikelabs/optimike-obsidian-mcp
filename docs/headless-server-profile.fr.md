@@ -686,11 +686,28 @@ Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
 reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
 le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
 cours ou un reçu modifié rend l’échantillon non concluant.
-La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
-les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
-horodatages et autres champs de provenance propres au moteur sont exclus de
-la comparaison. Les données manquantes, refus, plantages et délais dépassés
-sont exclus du taux d’accord.
+La mesure décrit un rejeu borné, pas un instantané atomique de Desktop et du
+disque. La comparaison part de la réponse entière servie au client, objets et
+tableaux imbriqués compris : un champ ajouté plus tard à un outil est donc
+comparé par défaut. Seuls les champs ci-dessous sont écartés. La liste, avec
+une raison par champ, est `shadowComparisonExclusions` dans
+`src/services/shadowParity/compare.ts`. Un test échoue si un outil rejoué sert
+un champ ni comparé ni listé.
+
+| Outil | Champs écartés | Raison |
+| --- | --- | --- |
+| `obsidian_read_note` | `headlessRead`, `provenance` | Source de lecture et heure d’observation émises par le seul lecteur filesystem. Les lectures partielles sont refusées avant comparaison. |
+| `obsidian_get_frontmatter` | `message` | Texte de confirmation émis par le seul chemin Desktop. Il répète la clé demandée. |
+| `obsidian_note_links` | `backend`, `provenance`, `outgoing[].provenance`, `cache.freshness.observedAt`, `cache.freshness.reason`, `indexFreshness`, `indexCoverage` | Moteur servant, heure d’observation et avis de l’index de liens filesystem. Un index en retard ou incomplet est refusé avant comparaison. |
+| `obsidian_global_search` | `message`, `headlessRead`, `provenance`, `scanStartedAt`, `mode`, `hybridSearch`, `results[].diskPath`, `results[].score` | Texte de stratégie, avis filesystem et détails du classement. Les comptes, les pages, l’ordre et chaque champ des résultats sont comparés. La vérification de révision utilise `diskPath`. |
+| `bases_query` | `source`, `freshness`, `upstreamSync`, `baseSnapshot.bindingFingerprint` | Moteur servant et sa liaison. Le chemin, l’empreinte et la version de contrat de l’instantané sont comparés. |
+| Liste, requête et filtre enregistré Operon | `source`, `capabilities`, `limitations`, `settingsSignature`, `generation`, `snapshotSchemaVersion`, versions, heures d’instantané et de rafraîchissement, `freshness`, `cacheStatus`, `partial`, avis de fuseau horaire et, par tâche, `revision`, `sourceKind`, `sourceMtime`, `operonVersion`, `bridgeVersion` | Autorité de lecture et fraîcheur de chaque moteur, comme dans la vérification de parité headless d’Operon. Les champs et dates des tâches sont comparés. Les réponses partielles sont refusées avant comparaison. |
+
+Deux normalisations demeurent : le chemin d’une note est comparé dans sa forme
+NFC relative au coffre, et ses tags comme un ensemble. Les résultats de
+recherche, les lignes Bases et les tâches Operon sont appariés ligne à ligne :
+un écart nomme la ligne absente, en trop, modifiée ou déplacée.
+`obsidian_list_notes` et `operon_find_tasks` ne sont jamais comparés.
 
 L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
 vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
@@ -713,34 +730,61 @@ l’espacement des échantillons, des outils sollicités et de la taille du coff
 Après compilation, `node dist/shadow-parity.js report` affiche les accords,
 les écarts et les cas non concluants. L’état reste dans le répertoire local
 de l’application ou dans `MCP_SHADOW_STATE_DIR`, hors coffre, copie et dépôt.
-Pour une campagne de sept jours, partir d’un dossier privé neuf et le conserver
-entre les redémarrages. Lire `campaign.totals` pour toute la période et
-`campaign.tools` pour le détail par outil. Chaque coordinateur remplace
-atomiquement son propre fichier de compteurs. Les totaux survivent à la rotation
-du journal détaillé. Un dossier vide ou contenant uniquement un ancien
-journal JSONL renvoie `campaign: null`, car le trafic éligible y est inconnu.
-Les compteurs des versions précédentes sans marqueur d’arrêt propre donnent
-des totaux provisoires.
+Démarrer chaque campagne, par exemple de sept jours, dans un dossier privé neuf
+et vide, puis le conserver entre les redémarrages.
+
+Avant de pouvoir échantillonner, un coordinateur écrit le manifeste de campagne
+`campaign.json` (identifiant et date de début) si le dossier n’en a pas, puis
+son propre enregistrement `coordinator-<id>.json`. Les deux fichiers sont
+écrits durablement sur disque avant que le serveur serve du trafic. Un
+coordinateur qui ne peut pas les écrire, par exemple dans un dossier en lecture
+seule, n’échantillonne rien. Il affiche `shadow-campaign-unavailable` avec son
+identifiant sur stderr au démarrage, puis de nouveau à l’arrêt avec le nombre
+d’appels non mesurés. Le rapport existant décrit alors toujours sa propre
+campagne. Chaque coordinateur enregistré remplace son fichier de compteurs
+`coordinator-<id>.counts.json` après chaque changement et le marque fermé lors
+d’un arrêt propre. Les compteurs survivent à la rotation du journal détaillé.
+Lire `campaign.id`, `campaign.startedAt` et `campaign.coordinators`, qui liste
+les coordinateurs enregistrés (`registered`) avec leurs heures de début et
+d’arrêt propre, et ceux arrêtés proprement (`closedCleanly`). Lire
+`campaign.totals` pour toute la période et `campaign.tools` pour le détail par
+outil. Un dossier vide ou contenant uniquement un ancien journal JSONL renvoie
+`campaign: null`, car le trafic éligible y est inconnu. Un fichier de
+coordinateur illisible ou appartenant à une autre campagne fait échouer le
+rapport.
 
 | Compteur de campagne | Ce qu’il mesure |
 | --- | --- |
 | `eligible` | Appels aux outils suivis observés par le diagnostic actif, y compris les appels écartés au tirage, par saturation ou par l’intervalle minimal, et les réservations annulées avant livraison. |
-| `sampled` | Résultats live livrés et admis à la mesure, y compris les rejeux en erreur ou refusés. |
+| `delivered` | Résultats live échantillonnés et livrés au client. Chacun est compté à la livraison, avant tout rejeu, pause, arrêt ou erreur. |
+| `sampled` | Résultats livrés dont la mesure est terminée ou inachevée, y compris les rejeux en erreur, refusés ou mis en pause. Égal à `delivered` pour chaque coordinateur aux comptes cohérents. |
 | `comparable` | Projections exactes et divergences établies sur la même révision du contenu. |
 | `exact` | Projections publiques complètes, identiques sur tous les champs comparés. |
 | `headlessRefused` | Refus explicites reconnus dans la réponse de l’outil headless. Les exclusions du coordinateur, erreurs live et réponses incomplètes sont comptées ailleurs. |
 | `inconclusive` | Autres résultats échantillonnés, dont les mesures inachevées, les écarts temporels et les écarts de révision inconnue. |
 
-Publier après l’arrêt propre de tous les coordinateurs et la lecture d’un
-rapport avec `campaign.publishable: true`. Tant qu’un coordinateur tourne ou
-que sa dernière sauvegarde a échoué, ses derniers comptes écrits restent
-provisoires. Publier `agreementLowerBound = exact / sampled`. Sur les mêmes appels échantillonnés,
+Publier seulement si le rapport indique `campaign.publishable: true`. Il faut
+que chaque coordinateur enregistré se soit arrêté proprement, qu’aucune
+sauvegarde n’ait échoué et que `sampled` égale `delivered` pour chaque
+coordinateur. `campaign.unpublishableReasons` nomme chaque condition manquante :
+`no-coordinators`, `unclosed-coordinators`, `save-failures` ou
+`uncounted-deliveries`. Un coordinateur s’enregistre avant de pouvoir
+échantillonner : un coordinateur actif rend donc le rapport provisoire dès son
+démarrage, avant même son premier échantillon. Un coordinateur tué ou privé
+d’alimentation ne s’arrête jamais proprement, et sa campagne reste non
+publiable. Après une telle interruption, démarrer une nouvelle campagne dans un
+nouveau dossier.
+
+Publier `agreementLowerBound = exact / sampled`. Sur les mêmes appels échantillonnés,
 publier les parts refusée (`headlessRefusedRate`), fausse (`engineRate`) et indéterminée
 (`indeterminateRate`), avec les comptes par raison. Une erreur du moteur, y compris
 NOT_FOUND sur une note stable, compte dans `engine`. Les fichiers souvent modifiés
 peuvent masquer un défaut dans `temporal`. Le taux secondaire
-`agreementRateAmongComparable = exact / (exact + engine)` est conditionnel.
-Chaque taux vaut null si son dénominateur est nul.
+`agreementRateAmongComparable = exact / (exact + engine)` se calcule parmi les
+seules réponses comparables. Refus, délais dépassés, plantages, données
+manquantes, pauses et autres non-concluants en sont exclus, mais restent dans
+le dénominateur `sampled` de `agreementLowerBound`. Chaque taux vaut null si son
+dénominateur est nul.
 
 Pour les lectures de notes, `sha256` protège les préconditions d’écriture
 fondées sur l’empreinte. Le chemin identifie le fichier renvoyé et utilise la
@@ -749,11 +793,12 @@ date de modification et celle de création. Les `stats` formatées incluent les
 dates affichées et l’estimation de jetons. La provenance qualifie la date de
 création annoncée. Une date locale ou indisponible ne peut remplacer une date
 live de provenance différente, même si les chaînes ou les nombres coïncident.
-Pour la recherche, le numéro de page, sa taille, le nombre total de pages et
-`hasMore` pilotent la navigation. Pour Bases, `page` identifie la tranche
-demandée et `evaluate` indique si les formules ont été calculées. Un champ
-projeté manquant ou différent constitue un écart de valeur. À révision
-identique, cet écart compte dans `engine`.
+Pour la recherche, les champs de page, `hasMore`, `nextPage`, les fichiers hors
+page `alsoFoundInFiles` et leur total pilotent la navigation. Pour Bases, `page`
+identifie la tranche demandée, `evaluate` indique si les formules ont été
+calculées et `baseSnapshot` lie les lignes au chemin et à l’empreinte du
+fichier Base. Un champ servi manquant ou différent constitue un écart de
+valeur. À révision identique, cet écart compte dans `engine`.
 
 Pour un écart, le worker vérifie sur le montage live les fichiers référencés par
 l’une ou l’autre réponse. Pour les résultats de recherche, il utilise le chemin
@@ -762,29 +807,38 @@ Un fichier cité par le live, absent ou modifié après livraison, donne
 `temporal`. Un chemin inexistant cité seulement au rejeu compte dans `engine`. Si tous sont ordinaires et ont un mtime antérieur ou égal à la livraison,
 l’écart compte dans `engine`, y compris si les octets diffèrent à mtime identique.
 Le mtime est un indice opérationnel : un changement qui préserve la date peut
-échapper à cette vérification. `unknownRevisionReasons` ventile les cas sans
-preuve (copie séparée, heure de livraison absente, chemin absent ou dangereux,
-échec du stat, anciens compteurs). Un échec de préparation est compté dans
-`setupFailures` et dans les non-concluants échantillonnés. Si le dossier d’état
-reste inaccessible, consulter les comptes anonymes `shadow-setup-failure` sur
-stderr. Ils recoupent le rapport après récupération. Chaque tentative de
-sauvegarde échouée émet un diagnostic anonyme `shadow-save-failure` avec
-l’étape et incrémente `campaign.saveFailures`. Les admissions dont la
-sauvegarde a échoué restent échantillonnées et indéterminées en mémoire.
-Une sauvegarde ultérieure ou l’arrêt propre réessaie les compteurs cumulés.
-Le journal détaillé reste écrit selon les possibilités. Si l’arrêt échoue à
-sauvegarder les compteurs, le coordinateur émet `shadow-campaign-unpublishable`
-et laisse son marqueur en attente. Un arrêt qui dépasse son délai garde ce
-marqueur jusqu’à la fin de la sauvegarde. Le rapport peut sous-estimer
-`saveFailures` si le stockage a aussi refusé les mises à jour du marqueur.
-Conserver stderr pour la campagne, notamment au démarrage si le premier marqueur
-ne peut pas être écrit.
+échapper à cette vérification. Les chemins hors page de `alsoFoundInFiles`
+n’ont pas d’orthographe disque vérifiée : la vérification les ignore, et un
+écart limité à eux compte dans `engine`. `unknownRevisionReasons` ventile les
+cas sans preuve (copie séparée, heure de livraison absente, chemin absent ou
+dangereux, échec du stat, anciens compteurs).
+
+La commande `pause` arrête les rejeux, pas le comptage. Une réponse livrée
+pendant la pause reste dans `sampled` comme non concluante, avec la raison
+`paused`, et ouvre l’intervalle minimal comme tout échantillon. Un échec de
+préparation après l’enregistrement (coffre, copie ou dossier d’état
+indisponible) est compté dans `setupFailures` pour l’échantillon livré et
+affiche `shadow-setup-failure` avec l’identifiant du coordinateur. Une erreur
+inattendue du coordinateur laisse l’échantillon non concluant avec la raison
+`coordinator-error` et affiche `shadow-coordinator-error`. Chaque sauvegarde
+échouée, y compris un ajout au journal détaillé, affiche `shadow-save-failure`
+avec l’étape et l’identifiant du coordinateur, et incrémente son
+`saveFailures`. Les compteurs restent en mémoire, et la sauvegarde réussie
+suivante les écrit avec le nombre d’échecs. Toute sauvegarde échouée rend la
+campagne non publiable. Si la sauvegarde finale de l’arrêt échoue, le
+coordinateur affiche `shadow-campaign-unpublishable` et n’enregistre jamais
+d’arrêt propre. Un arrêt qui dépasse son délai affiche `shadow-shutdown-timeout`
+et laisse lui aussi le coordinateur non fermé. Tant que les sauvegardes
+échouent, le rapport peut montrer des comptes plus anciens sans échec de
+sauvegarde, mais le coordinateur reste non fermé. Conserver stderr pour la
+campagne.
 
 À la racine du rapport, `tools`, `differences`, `inconclusive` et `replicaLagMs`
 décrivent les lignes JSONL conservées, y compris les anciennes. Les non-concluants
 de ce diagnostic incluent les refus. L’ancien champ `agreementRate` s’appelle
 désormais `agreementRateAmongComparable`. Pour partager les résultats de campagne,
-transmettre `campaign.publishable`, `campaign.saveFailures` et les comptes
+transmettre `campaign.id`, `campaign.publishable`,
+`campaign.unpublishableReasons`, `campaign.saveFailures` et les comptes
 pertinents dans `campaign.totals` ou `campaign.tools`. Pour un diagnostic détaillé,
 `shadow.jsonl` contient des formes bornées, des codes et des empreintes à clé
 pour les requêtes et les chemins. Le dossier contient aussi
