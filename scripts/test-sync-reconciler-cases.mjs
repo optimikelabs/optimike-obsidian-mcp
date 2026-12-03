@@ -848,7 +848,7 @@ if (process.platform !== "win32") {
 }
 
 // Alert notes in nominal use (real governed writes, simulated Sync): no note without a loss, even with Sync 20 minutes
-// late; with 10 real losses, 10 notes, each with its alert's identifier. The network goes down 5 minutes every 20
+// late; with 10 real losses, 10 notes, each with its alert's identifier, written at detection. The network goes down 5 minutes every 20
 // minutes: each closure is shorter than 30 minutes, so the ten outages are one incident episode, written once.
 {
   const { spawnSync } = await import("node:child_process");
@@ -862,7 +862,12 @@ if (process.platform !== "win32") {
     if (r.skipped) continue;
     assert.equal(r.alertNotes, notes, `alert noise ${variant}: ${JSON.stringify(r)}`);
     assert.ok(r.alertNoteIdsMatch, `alert noise ${variant}: identifiers ${JSON.stringify(r)}`);
-    if (variant === "lossControl") assert.equal(r.alertsOpenAtEnd, 10, `alert noise ${variant}: one open alert per loss ${JSON.stringify(r)}`);
+    if (variant === "lossControl") {
+      assert.equal(r.alertsOpenAtEnd, 10, `alert noise ${variant}: one open alert per loss ${JSON.stringify(r)}`);
+      // A real loss is noted on the pass that detects it; Sync 20 minutes late (slowSync) writes none.
+      assert.ok(r.realLosses.length === 10 && r.realLosses.every(x => x.individualNote && x.detectionToNoteMin === 0),
+        `alert noise ${variant}: each real loss noted at detection ${JSON.stringify(r.realLosses)}`);
+    }
   }
 }
 

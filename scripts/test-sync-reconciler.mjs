@@ -846,7 +846,7 @@ const detect = (versions, ledger, extra = {}) => {
 // through a writer keyed by that identifier. No duplicate after two passes, a retry, a restart, or a crash between the
 // governed commit and the ledger's update; a passing alert is never written; closing writes the state once.
 {
-  const { alertIdentity, renderAlertNote } = await import("../dist/services/syncReconciler/alerts.js");
+  const { citedLines, disappearanceIdentity, renderAlertNote } = await import("../dist/services/syncReconciler/alerts.js");
   const { syncAlertsView } = await import("../dist/mcp-server/tools/syncAlertsTool/registration.js");
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-alerts-")));
   let ledger;
@@ -894,16 +894,17 @@ const detect = (versions, ledger, extra = {}) => {
     await reconciler.checkAll();
     const [alert] = reconciler.alerts();
     assert.ok(alert, "the loss is recorded as an alert");
-    assert.equal(alert.alertId, alertIdentity("test-vault", alert.finding), "identifier derived from what defines the alert");
+    assert.equal(alert.alertId, disappearanceIdentity("test-vault", alert.path, citedLines(alert.finding)), "identifier derived from the note and the lines lost");
     assert.equal(alert.noteState, "none");
     // Readable through MCP at once, with the same identifier.
     const view = syncAlertsView(reconciler, {});
     assert.deepEqual(view.alerts.map(a => [a.alertId, a.state, a.note.state]), [[alert.alertId, "open", "none"]]);
     assert.ok(view.alerts[0].missingLines.includes("Ajout humain."), JSON.stringify(view.alerts[0]));
-    // Not stable yet: no note.
+    // A real loss (Sync held the line the server's write overwrote): written on the first delivery, not after 30 minutes.
+    assert.equal(view.alerts[0].realLoss, true);
     await reconciler.deliverAlerts();
-    assert.equal(calls.length, 0, "an alert open for less than 30 minutes is not written");
-    // 31 minutes later, two passes: one note, written once.
+    assert.deepEqual(calls.map(c => c[0]), ["create"], "a real loss is written at detection");
+    // 31 minutes and many passes later: still one note, written once.
     for (let pass = 0; pass < 31; pass++) { now += 60_000; await reconciler.tick(); }
     await reconciler.tick();
     assert.equal(notes.size, 1, "one note");
@@ -1026,7 +1027,7 @@ const detect = (versions, ledger, extra = {}) => {
       const finding = { kind: "server_content_missing", path: "Note.md", operationId: "op-1", missingLines: [], revivedLines: [], severity: "alert" };
       let lines = ["L1", "L2", "L3", "L4"], elapsed = 0;
       const due = [];
-      const sync = at => ledger.syncAlerts("Note.md", [{ alertId: alertIdentity("v", { ...finding, missingLines: lines }), finding: { ...finding, missingLines: lines } }], at);
+      const sync = at => ledger.syncAlerts("Note.md", [{ alertId: alertIdentity("v", { ...finding, missingLines: lines }), finding: { ...finding, missingLines: lines }, grouping: 0 }], at);
       sync(t);
       for (let step = 0; step < 3; step++) {
         ledger.advanceObserved(25 * MIN); elapsed += 25;
@@ -1042,12 +1043,12 @@ const detect = (versions, ledger, extra = {}) => {
       const ledger = ledgerAt("c");
       const finding = { kind: "server_content_missing", path: "Note.md", operationId: "op-1", missingLines: ["Ligne A"], revivedLines: [], severity: "alert" };
       const id = alertIdentity("v", finding);
-      ledger.syncAlerts("Note.md", [{ alertId: id, finding }], t);
+      ledger.syncAlerts("Note.md", [{ alertId: id, finding, grouping: 5 }], t);
       ledger.markAlertNote(id, { notePath: "A/x.md", state: "gone", revision: 0, operationId: null, atMs: t, receipt: null });
       ledger.advanceObserved(40 * MIN);
       assert.equal(ledger.alertsDueForNote(30 * MIN).length, 0, "deleted while open: handled, not written again");
       ledger.syncAlerts("Note.md", [], t + 41 * MIN);
-      ledger.syncAlerts("Note.md", [{ alertId: id, finding }], t + 60 * MIN);
+      ledger.syncAlerts("Note.md", [{ alertId: id, finding, grouping: 5 }], t + 60 * MIN);
       ledger.advanceObserved(31 * MIN);
       const row = ledger.alert(id);
       assert.deepEqual([row.state, row.noteState, row.noteKeySeq, ledger.alertsDueForNote(30 * MIN).length], ["open", "none", 1, 1], "a new episode gets a new note");
@@ -1115,7 +1116,7 @@ const detect = (versions, ledger, extra = {}) => {
       writeFileSync(path.join(vaultD, "n1.md"), base);
       now += 5_000; await reconciler.checkAll();
       for (let m = 0; m < 32; m++) { now += MIN; await reconciler.tick(); }
-      const loss = reconciler.alerts().find(a => a.path === "n1.md" && a.grouping === 0);
+      const loss = reconciler.alerts().find(a => a.path === "n1.md" && a.grouping === 5);
       assert.equal(loss?.noteState, "open", `the loss is written ${JSON.stringify(reconciler.alerts())}`);
       writeFileSync(path.join(vaultD, "n1.md"), lost.s);
       lost.versions.push(version(HUMAN, now + 1_000, lost.s));
@@ -1153,7 +1154,7 @@ const detect = (versions, ledger, extra = {}) => {
     let reconciler = make();
     const finding = i => ({ kind: "server_content_missing", path: `n${i}.md`, operationId: `op-${i}`, missingLines: [`Ligne ${i}`],
       revivedLines: [], severity: "alert" });
-    const open = i => { ledger.syncAlerts(`n${i}.md`, [{ alertId: `sra-${String(i).padStart(24, "0")}`, finding: finding(i) }], now++); };
+    const open = i => { ledger.syncAlerts(`n${i}.md`, [{ alertId: `sra-${String(i).padStart(24, "0")}`, finding: finding(i), grouping: 0 }], now++); };
     const close = i => { ledger.syncAlerts(`n${i}.md`, [], now++); };
     for (let i = 0; i < 405; i++) open(i);
     // The 201 alerts the client waits for (recorded while it was disconnected): the most recent ones and a few old ones.

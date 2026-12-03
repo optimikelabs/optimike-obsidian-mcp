@@ -15,17 +15,26 @@ export type AlertState = "open" | "closed";
 /** What the alert note says now: never written, written open, written closed, or removed by a person. */
 export type AlertNoteState = "none" | "open" | "closed" | "gone";
 
-/** 0: individual, 1/2: history outage member/incident, 3/4: Sync delay member/incident. */
-export type AlertGrouping = 0 | 1 | 2 | 3 | 4;
-export type IncidentReason = "history_unreachable" | "sync_delayed";
+/**
+ * 0: an alert with its own note (it cites no line). 1/2: history outage member/incident. 3/4: Sync delay member (the
+ * late part of an alert, rule 1 in `classifyCitations`)/incident. 5: a disappearance, with its own note (rule 2 in
+ * `disappearances`). 6: the incident of a Sync delay longer than six hours (its members stay in the delay incident).
+ */
+export type AlertGrouping = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export type IncidentReason = "history_unreachable" | "sync_delayed" | "sync_delay_exceeded";
+/** The incidents' groupings: vault-wide rows, without a note path of their own. */
+export const INCIDENT_GROUPINGS: readonly AlertGrouping[] = [2, 4, 6];
 
 export type AlertRow = {
   alertId: string;
   /** The note the alert is about ("" for an incident, which concerns the vault). */
   path: string;
   kind: Finding["kind"];
-  /** The finding as first recorded: the note is rendered from it, so a retry renders the very same bytes. */
-  finding: Finding & { affected?: string[] };
+  /**
+   * The finding as first recorded: the note is rendered from it, so a retry renders the very same bytes. For a
+   * disappearance, `constats` lists the kinds of alert that cited its lines when it was recorded.
+   */
+  finding: Finding & { affected?: string[]; constats?: Finding["kind"][] };
   state: AlertState;
   /** Each change of state adds one; the note follows the revisions. */
   revision: number;
@@ -36,8 +45,12 @@ export type AlertRow = {
   episodeId: number | null;
   closedAtMs: number | null;
   grouping: AlertGrouping;
-  /** A cited occurrence was found missing from the server's copy. */
+  /** A cited occurrence was found missing from the server's copy (in its place). */
   localLoss: boolean;
+  /** A Sync version held a cited line in its place: the loss was made in Sync. */
+  syncLoss: boolean;
+  /** A real loss: the bytes prove it (rule 1); its note is written at detection. */
+  provenLoss: boolean;
   notePath: string | null;
   noteState: AlertNoteState;
   noteRevision: number;
@@ -109,22 +122,16 @@ export function alertFindings(findings: readonly Finding[]): Finding[] {
 }
 
 /**
- * The occurrences that must still be on the server's disk for an alert to be explained by delayed publication: the lost
- * lines of a never-published write or of a missing-content alert of unknown intent, or the lines only the server's copy
- * has while it is ahead of the Sync head (its writes not uploaded yet). Empty: the alert cannot join the delay incident.
+ * The lines an alert cites that a late upload could explain (condition 1 of rule 1): the lost lines of a server write
+ * Sync never showed or of server content missing with unknown intent, the lines only the server's copy has while it is
+ * ahead of the Sync head, or the lines whose order differs between the server's copy and the Sync head.
  */
-export function syncDelayLines(finding: Finding): string[] {
-  if (finding.missingLines.length > 0 && finding.revivedLines.length === 0 &&
-    (finding.kind === "server_write_never_published" ||
-      (finding.kind === "server_content_missing" && finding.certainty === "intent_unknown"))) return finding.missingLines;
-  if (finding.kind === "local_copy_diverged" && finding.reason === "server_copy_differs_from_sync_head" &&
-    finding.missingLines.length === 0 && finding.revivedLines.length > 0) return finding.revivedLines;
+export function delayCapableLines(finding: Finding): string[] {
+  if (finding.kind === "server_write_never_published" ||
+    (finding.kind === "server_content_missing" && finding.certainty === "intent_unknown")) return finding.missingLines;
+  if (finding.kind === "local_copy_diverged" && finding.reason === "server_copy_differs_from_sync_head") return finding.revivedLines;
+  if (finding.kind === "local_copy_diverged" && finding.reason === "local_copy_order_differs") return finding.missingLines;
   return [];
-}
-
-/** Only these findings can be explained by delayed publication, with proof from the server copy. */
-export function canGroupSyncDelay(finding: Finding): boolean {
-  return syncDelayLines(finding).length > 0;
 }
 
 /** Two alerts of a note continue one loss when they share the governed operation or a cited line, lost or revived. */
@@ -134,10 +141,261 @@ export function alertsLinked(a: Finding, b: Finding): boolean {
   return [...b.missingLines, ...b.revivedLines].some(line => lines.has(line));
 }
 
+/** The occurrence keys of a text's non-blank lines: the k-th occurrence of a line is `line` NUL `k`. */
+function occurrenceKeys(lines: readonly string[]): string[] {
+  const seen = new Map<string, number>();
+  return lines.filter(line => line.trim()).map(line => {
+    const k = (seen.get(line) ?? 0) + 1;
+    seen.set(line, k);
+    return `${line}\u0000${k}`;
+  });
+}
+
+/** Length of the longest strictly increasing run of `seq` ending at each position (patience sorting). */
+function increasingEnding(seq: readonly number[]): number[] {
+  const tails: number[] = [];
+  return seq.map(x => {
+    let lo = 0, hi = tails.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (tails[mid] < x) lo = mid + 1; else hi = mid; }
+    tails[lo] = x;
+    return lo + 1;
+  });
+}
+
+/**
+ * The occurrences of `reference` that `copy` holds certainly in their place: present in the copy, and in every longest
+ * common subsequence of the two (k-th occurrences matched, blank lines aside). Lines added or removed elsewhere leave
+ * the others in place; a changed order takes at least one of the lines it moves out of every such subsequence.
+ */
+export function occurrencesInPlace(reference: readonly string[], copy: readonly string[]): Set<string> {
+  const at = new Map(occurrenceKeys(copy).map((key, i) => [key, i]));
+  const common = occurrenceKeys(reference).filter(key => at.has(key));
+  const seq = common.map(key => at.get(key)!);
+  const ending = increasingEnding(seq);
+  const starting = increasingEnding(seq.map(x => -x).reverse()).reverse();
+  const longest = Math.max(0, ...ending);
+  const onSome = seq.map((_, i) => ending[i] + starting[i] - 1 === longest);
+  const perRank = new Map<number, number>();
+  seq.forEach((_, i) => { if (onSome[i]) perRank.set(ending[i], (perRank.get(ending[i]) ?? 0) + 1); });
+  return new Set(common.filter((_, i) => onSome[i] && perRank.get(ending[i]) === 1));
+}
+
+/** Whether `copy` holds every occurrence `reference` has of `line`, each in its place (and the line is in `reference`). */
+function heldInPlace(line: string, reference: readonly string[], placed: ReadonlySet<string>): boolean {
+  const need = line.trim() ? reference.filter(l => l === line).length : 0;
+  if (!need) return false;
+  for (let k = 1; k <= need; k++) if (!placed.has(`${line}\u0000${k}`)) return false;
+  return true;
+}
+
+/**
+ * The cited lines a Sync version held (condition 3 of rule 1): a line of the server's last governed result held in its
+ * place, any other line held at all. Only from the versions of a complete history read.
+ */
+export function syncHeldLines(last: readonly string[] | undefined, versions: readonly (readonly string[])[], lines: Iterable<string>): Set<string> {
+  const wanted = [...new Set(lines)];
+  const held = new Set<string>();
+  for (const version of versions) {
+    const placed = last ? occurrencesInPlace(last, version) : undefined;
+    const present = new Set(version);
+    for (const line of wanted) {
+      if (held.has(line)) continue;
+      if (last && placed && last.includes(line) ? heldInPlace(line, last, placed) : present.has(line)) held.add(line);
+    }
+  }
+  return held;
+}
+
+/** Readings that prove no loss by themselves: a check that could not judge, an occurrence it could not place. */
+const UNJUDGED_REASONS = new Set(["ambiguous_occurrence", "reception_not_proven", "place_not_found", "kept_in_conflict_copy",
+  "raw_floor_ambiguous", "raw_floor_restored", "raw_floor_deleted", "format_equivalent", "plausible_retouch",
+  "ledger_invariant_restored", "ledger_invariant_deleted", "ledger_invariant_ambiguous", "local_copy_missing", "local_copy_unreadable",
+  "publication_unconfirmed"]);
+
+/** Whether an alert can prove a loss: not a check that could not judge, not an uncertain reading. */
+export function judgesLoss(finding: Finding): boolean {
+  if (finding.kind === "check_unverified" || finding.kind === "deleted_note_restored" || finding.certainty === "unknown") return false;
+  return !UNJUDGED_REASONS.has(finding.reason ?? "");
+}
+
+/** What rule 1 reads about a note, besides the alert. */
+export type DelayEvidence = {
+  /** The note as the server's last governed write left it (its lines); undefined when no write is known. */
+  last?: readonly string[];
+  /** The server's copy now (its lines); undefined when it cannot be read. */
+  copy?: readonly string[];
+  /** The cited lines a Sync version of the last complete check held (`syncHeldLines`); undefined without one. */
+  syncHeld?: ReadonlySet<string>;
+  /** Lines of the note's open Sync delay members: without a complete history, a line stays late only if it was. */
+  wasLate: ReadonlySet<string>;
+  /** Lines of the note's open disappearances: a loss never turns back into a delay. */
+  disappeared: ReadonlySet<string>;
+};
+/** Rule 1's verdict on one alert: its late lines, its lost lines, and among these the ones the bytes prove lost. */
+export type CitationVerdict = { late: string[]; lost: string[]; proven: string[]; localLoss: string[]; syncLoss: string[] };
+
+/**
+ * Rule 1, the only place it is decided: is each line an alert cites late (Sync has not received it) or has it
+ * disappeared? A line is late only when (1) the alert can come from a late upload (`delayCapableLines`), (2) the
+ * server's copy still holds it in its place, every occurrence of the server's last governed result in every longest
+ * common subsequence (order kept, not only the count), (3) no Sync version of a complete check held it there (without
+ * one, only if it was late already), and (4) no open disappearance holds it. Otherwise it disappeared: a lost line
+ * order, a loss made in Sync, a line the copy lost. A disappeared line is proven lost when the copy lost it in its
+ * place or a Sync version held it there, and the alert can judge (`judgesLoss`): a real loss, noted at detection.
+ */
+export function classifyCitations(finding: Finding, evidence: DelayEvidence): CitationVerdict {
+  const capable = new Set(delayCapableLines(finding));
+  const placed = evidence.last && evidence.copy ? occurrencesInPlace(evidence.last, evidence.copy) : undefined;
+  const verdict: CitationVerdict = { late: [], lost: [], proven: [], localLoss: [], syncLoss: [] };
+  for (const line of citedLines(finding)) {
+    const kept = placed !== undefined && heldInPlace(line, evidence.last!, placed);
+    const lostLocally = placed !== undefined && !kept && evidence.last!.includes(line) && line.trim() !== "";
+    const lostInSync = evidence.syncHeld?.has(line) ?? false;
+    const neverInSync = evidence.syncHeld ? !lostInSync : evidence.wasLate.has(line);
+    if (capable.has(line) && kept && neverInSync && !evidence.disappeared.has(line)) {
+      verdict.late.push(line);
+      continue;
+    }
+    verdict.lost.push(line);
+    if (lostLocally) verdict.localLoss.push(line);
+    if (lostInSync) verdict.syncLoss.push(line);
+    if ((lostLocally || lostInSync) && judgesLoss(finding)) verdict.proven.push(line);
+  }
+  return verdict;
+}
+
+/** An alert restricted to some of the lines it cites (each kept with its own repetitions). */
+export function restrictedFinding(finding: Finding, lines: readonly string[]): Finding {
+  const keep = new Set(lines);
+  return { ...finding, missingLines: finding.missingLines.filter(line => keep.has(line)),
+    revivedLines: finding.revivedLines.filter(line => keep.has(line)) };
+}
+
 /** A failed history read with no cited lines or operation belongs to the vault's incident. */
 export function groupedInIncident(finding: Finding): boolean {
   return finding.kind === "check_unverified" && finding.checkFailure === "history" &&
     finding.missingLines.length === 0 && finding.revivedLines.length === 0 && !finding.operationId;
+}
+
+/** The lines an alert cites, lost or revived, each once, in the order it cites them. */
+export function citedLines(finding: Finding): string[] {
+  return [...new Set([...finding.missingLines, ...finding.revivedLines])];
+}
+
+/** Identifier of a disappearance: the note's identity and the lines it holds as first recorded, nothing else. */
+export function disappearanceIdentity(scope: string | null, notePath: string, lines: readonly string[]): string {
+  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), note: normalizeVaultPathIdentity(notePath),
+    disappearance: [...new Set(lines)].sort() })).slice(0, 24);
+}
+
+/**
+ * A disappearance of the note a pass may keep (open) or reopen (closed less than 30 observed minutes ago); `noted` once
+ * its note was attempted.
+ */
+export type KnownDisappearance = { alertId: string; finding: AlertRow["finding"]; lines: string[]; open: boolean; noted: boolean };
+/** Lost lines an alert of this pass cites, with what rule 1 proved about them. */
+export type LostCitation = { finding: Finding; lines: string[]; proven?: string[]; localLoss?: string[]; syncLoss?: string[] };
+export type Disappearance = { alertId: string; finding: AlertRow["finding"]; lines: string[]; members: LostCitation[] };
+
+/** The kind a new disappearance's note leads with when several alerts cite its lines (the most specific first). */
+const KIND_ORDER: Finding["kind"][] = ["server_content_missing", "other_overwrote_server", "server_overwrote_server", "deleted_after_server_write",
+  "server_overwrote_other", "other_overwrote_other", "server_write_never_published", "conflict_copy_overwritten", "conflict_copy_pending",
+  "overlapping_edit", "deleted_note_restored", "local_copy_diverged", "check_unverified"];
+const kindRank = (kind: Finding["kind"]) => (KIND_ORDER.indexOf(kind) + KIND_ORDER.length + 1) % (KIND_ORDER.length + 1);
+
+/**
+ * Rule of identity of a disappearance, the only place it is decided. A disappearance is the content of one note found
+ * lost together: lost lines cited together by one alert, or by alerts of the same write, in one pass (transitively). Its
+ * identifier comes
+ * from the note's identity and its lines when first recorded (`disappearanceIdentity`), never from the kind of alert,
+ * a Sync version or the lines still missing later. Every later alert citing one of its lines belongs to it (another
+ * kind, another overwriting version, part of the lines restored); until its note is written, lines cited together with
+ * its own join it (one removal seen in stages stays one note); after, they are a new disappearance with its own note.
+ * It stays open while an alert of the note (`cited`: every line the note's alerts cite in this pass) cites one of its
+ * lines, or while one of its lost lines is not `established` (back on the server's copy, unless the server's own
+ * writes removed it): it closes only when all its content is back. A disappearance closed less than 30 observed
+ * minutes ago reopens when lines of it alone are lost again. One disappearance, one identifier, one note.
+ */
+export function disappearances(scope: string | null, notePath: string, known: readonly KnownDisappearance[],
+  lost: readonly LostCitation[], cited: ReadonlySet<string>, established: (line: string) => boolean): Disappearance[] {
+  const kept: KnownDisappearance[] = [];
+  const held = new Set<string>();
+  for (const d of known) {
+    const own = new Set(d.lines);
+    const keep = d.open
+      ? d.lines.some(line => cited.has(line)) || d.finding.missingLines.some(line => !established(line))
+      : lost.some(c => c.lines.some(line => own.has(line)) && c.lines.every(line => own.has(line)));
+    if (!keep) continue;
+    kept.push(d);
+    for (const line of d.lines) held.add(line);
+  }
+  // Lines no disappearance holds, joined when one alert cites them together; a kept open disappearance whose note was
+  // never attempted joins its group and takes its lines.
+  const parent = new Map<string, string>();
+  for (const c of lost) for (const line of c.lines) if (!held.has(line)) parent.set("l:" + line, "l:" + line);
+  const absorbing = kept.filter(d => d.open && !d.noted);
+  for (const d of absorbing) parent.set("d:" + d.alertId, "d:" + d.alertId);
+  const root = (node: string): string => parent.get(node) === node ? node : root(parent.get(node)!);
+  const rank = (node: string) => node.startsWith("d:") ? absorbing.findIndex(d => "d:" + d.alertId === node) : absorbing.length;
+  const operations = [...new Set(lost.map(c => c.finding.operationId).filter(op => op !== undefined))];
+  const together = [...lost.map(c => c.lines), ...operations.map(op => lost.filter(c => c.finding.operationId === op).flatMap(c => c.lines))];
+  for (const lines of together) {
+    const nodes = [...lines.filter(line => !held.has(line)).map(line => "l:" + line),
+      ...absorbing.filter(d => d.lines.some(line => lines.includes(line))).map(d => "d:" + d.alertId)];
+    for (const node of nodes.slice(1)) {
+      // The oldest disappearance stays the root of its group.
+      const [a, b] = [root(node), root(nodes[0])].sort((x, y) => rank(x) - rank(y));
+      if (a !== b) parent.set(b, a);
+    }
+  }
+  const extra = new Map<string, string[]>();
+  for (const node of parent.keys()) {
+    if (!node.startsWith("l:")) continue;
+    const r = root(node);
+    extra.set(r, [...(extra.get(r) ?? []), node.slice(2)]);
+  }
+  const membersOf = (lines: readonly string[]) => lost.filter(c => c.lines.some(line => lines.includes(line)));
+  const result: Disappearance[] = kept.map(d => {
+    const added = extra.get("d:" + d.alertId) ?? [];
+    extra.delete("d:" + d.alertId);
+    const lines = [...d.lines, ...added];
+    const members = membersOf(lines);
+    return { alertId: d.alertId, lines, members, finding: added.length ? extendedFinding(d.finding, added, members) : d.finding };
+  });
+  for (const [r, lines] of extra) {
+    if (r.startsWith("d:")) continue;
+    const members = membersOf(lines);
+    result.push({ alertId: disappearanceIdentity(scope, notePath, lines), finding: disappearanceFinding(notePath, lines, members), lines, members });
+  }
+  return result;
+}
+
+/** How many times the alerts of a disappearance cite a line at most, as lost or revived. */
+function multiplicity(members: readonly LostCitation[], pick: (f: Finding) => string[], line: string): number {
+  return Math.max(0, ...members.map(m => pick(m.finding).filter(l => l === line).length));
+}
+
+/** A disappearance not yet noted, with lines cited together with its own: its facts stay, the lines are added. */
+function extendedFinding(finding: AlertRow["finding"], added: string[], members: LostCitation[]): AlertRow["finding"] {
+  const missing = added.filter(line => multiplicity(members, f => f.missingLines, line) > 0);
+  const revived = added.filter(line => !missing.includes(line));
+  const constats = [...new Set([...(finding.constats ?? [finding.kind]), ...members.map(m => m.finding.kind)])].sort((a, b) => kindRank(a) - kindRank(b));
+  return {
+    ...finding,
+    missingLines: [...finding.missingLines, ...missing.flatMap(line => Array<string>(multiplicity(members, f => f.missingLines, line)).fill(line))],
+    revivedLines: [...finding.revivedLines, ...revived.flatMap(line => Array<string>(multiplicity(members, f => f.revivedLines, line)).fill(line))],
+    ...(constats.length > 1 ? { constats } : {}),
+  };
+}
+
+/** What a new disappearance's note says: the leading alert's facts, restricted to the disappearance's lines. */
+function disappearanceFinding(notePath: string, lines: string[], members: LostCitation[]): AlertRow["finding"] {
+  const lead = [...members].sort((a, b) => kindRank(a.finding.kind) - kindRank(b.finding.kind))[0].finding;
+  const missingLines = lines.flatMap(line => Array<string>(multiplicity(members, f => f.missingLines, line)).fill(line));
+  const revivedLines = lines.filter(line => !missingLines.includes(line)).flatMap(line => Array<string>(multiplicity(members, f => f.revivedLines, line)).fill(line));
+  const constats = [...new Set(members.map(m => m.finding.kind))].sort((a, b) => kindRank(a) - kindRank(b));
+  const { missingLines: _m, revivedLines: _r, checkFailure: _c, ...facts } = lead;
+  return { ...facts, path: notePath, missingLines, revivedLines, ...(constats.length > 1 ? { constats } : {}) };
 }
 
 function folderOf(folder: string): string {
@@ -201,7 +459,7 @@ function frontmatter(alert: Pick<AlertRow, "alertId" | "kind" | "createdAtMs">):
 
 /** The alert note as first written. It depends only on the stored alert, so a retry renders the same bytes. */
 export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind" | "finding" | "createdAtMs" | "grouping">): string {
-  if (alert.grouping === 2 || alert.grouping === 4) return renderIncidentNote(alert);
+  if (INCIDENT_GROUPINGS.includes(alert.grouping)) return renderIncidentNote(alert);
   const f = alert.finding;
   const since = new Date(alert.createdAtMs).toISOString();
   const lines = [
@@ -209,6 +467,7 @@ export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind
     `Alerte Sync sur [[${link(alert.path)}]] (\`${alert.path.replace(/`/gu, "'")}\`).`,
     "",
     MEANING[alert.kind] ?? `Constat : ${alert.kind}.`,
+    ...(f.constats && f.constats.length > 1 ? ["", `Une même disparition, citée par plusieurs constats : ${f.constats.join(", ")}.`] : []),
     "",
     "## Depuis quand",
     "",
@@ -228,25 +487,39 @@ export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind
     f.lostUid !== undefined
       ? `- La version perdue est aussi dans l'historique des versions Sync de la note (version ${f.lostUid}).`
       : "- Les versions antérieures sont dans l'historique des versions Sync de la note et dans la récupération de fichiers.",
-    "- Quand la note est de nouveau entière, le contrôle suivant ferme cette alerte : son état passe à « closed » ici.",
+    "- Quand tout ce contenu est de nouveau dans la note, le contrôle suivant ferme cette alerte : son état passe à « closed » ici. Un retour partiel la laisse ouverte.",
     "- Supprimer cette note vaut traitement : elle n'est pas réécrite, sauf si la perte revient plus tard.",
     "",
   );
   return lines.join("\n");
 }
 
-/** The vault's incident note: the history could not be read; the notes concerned are listed. */
+/** The vault's incident note (history unreadable, Sync late, Sync late for more than six hours), with its notes. */
 function renderIncidentNote(alert: Pick<AlertRow, "alertId" | "kind" | "finding" | "createdAtMs">): string {
   const since = new Date(alert.createdAtMs).toISOString();
   const affected = alert.finding.affected ?? [];
-  const delayed = alert.finding.reason === "sync_delayed";
+  const reason = alert.finding.reason as IncidentReason | undefined;
+  const text = reason === "sync_delayed" ? {
+    title: "Incident Sync : Sync en retard.",
+    meaning: "Sync ne présente pas encore certaines lignes conservées à leur place dans la copie du serveur. L'outil MCP liste chaque alerte et ses lignes.",
+    todo: ["- Suivre les alertes dans `obsidian_sync_alerts`. Une ligne perdue (copie du serveur, ou perte faite dans Sync) en sort aussitôt et a sa propre note.",
+      "- L'incident se ferme quand Sync a reçu toutes ses lignes : son état passe à « closed » ici."],
+  } : reason === "sync_delay_exceeded" ? {
+    title: "Incident Sync : Sync en retard depuis plus de six heures.",
+    meaning: "Six heures après, Sync ne présente toujours pas certaines lignes conservées à leur place dans la copie du serveur. Elles restent dans l'incident « Sync en retard » et l'outil MCP liste chaque alerte.",
+    todo: ["- Vérifier que le client Sync du serveur envoie bien ses modifications.",
+      "- L'incident se ferme quand plus aucune ligne n'attend depuis six heures : son état passe à « closed » ici."],
+  } : {
+    title: "Incident Sync : l'historique Sync ne peut pas être lu.",
+    meaning: "Les contrôles des notes écrites par le serveur sont en attente : une perte ne peut pas être exclue tant que l'historique ne répond pas.",
+    todo: ["- Au retour de l'historique, les notes sont contrôlées aussitôt ; une perte trouvée aura sa propre note d'alerte.",
+      "- Quand l'historique répond de nouveau, cet incident se ferme : son état passe à « closed » ici."],
+  };
   return [
     ...frontmatter(alert),
-    delayed ? "Incident Sync : Sync en retard." : "Incident Sync : l'historique Sync ne peut pas être lu.",
+    text.title,
     "",
-    delayed
-      ? "Sync ne présente pas encore certaines lignes conservées dans la copie du serveur. L'outil MCP liste chaque alerte et ses lignes."
-      : "Les contrôles des notes écrites par le serveur sont en attente : une perte ne peut pas être exclue tant que l'historique ne répond pas.",
+    text.meaning,
     "",
     "## Depuis quand",
     "",
@@ -259,11 +532,7 @@ function renderIncidentNote(alert: Pick<AlertRow, "alertId" | "kind" | "finding"
     "## Que faire",
     "",
     "- Vérifier la connexion du serveur et son client Sync.",
-    ...(delayed
-      ? ["- Suivre les alertes dans `obsidian_sync_alerts`. Une perte constatée sur le serveur est signalée individuellement.",
-        "- L'incident se ferme lorsque toutes ses alertes se résorbent ou reprennent leur propre note."]
-      : ["- Au retour de l'historique, les notes sont contrôlées aussitôt ; une perte trouvée aura sa propre note d'alerte.",
-        "- Quand l'historique répond de nouveau, cet incident se ferme : son état passe à « closed » ici."]),
+    ...text.todo,
     "",
   ].join("\n");
 }

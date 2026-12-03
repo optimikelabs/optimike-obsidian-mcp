@@ -901,16 +901,25 @@ detects both cases after the fact. It never applies a repair.
   later loss notifies again, even the same day. The episode is closed per
   loss: an occurrence restored then lost again notifies again while another
   loss stays open.
-- **Alerts and alert notes.** Each finding that is not a digest is an alert,
-  with a stable identifier (`sra-` and 24 hex digits) derived from what defines
-  it in the vault: the note's path, the kind, the governed operation, the
-  lines it cites, and for an overwrite the two Sync versions (other findings
-  cite the current head, which moves with every upload, so it stays out). No
-  spelling of the vault's path enters it: a link, another drive-letter case or
-  a moved vault give the same identifier. Renaming the watched note gives new
-  alerts (the path is part of what defines them). The same alert seen again (a
-  restart, a retry, a second pass) keeps its identifier and is never a second
-  alert. Three words, three states:
+- **Alerts and alert notes.** Each finding that is not a digest is an alert.
+  An alert that cites lines belongs to a **disappearance**: content of one
+  note found lost together (the lines one alert cites, or the alerts of one
+  governed write cite, in one check). A lost line order counts as a
+  disappearance. A disappearance has one stable identifier (`sra-` and 24 hex
+  digits) derived from the note's path and the lines it held when first
+  recorded, never from the kind of alert, the Sync versions or what is still
+  missing later: several kinds of alert citing its lines, or an overwrite whose
+  Sync head moves, keep that identifier and give one note. Until its note is
+  written, lines found lost together with its own join it, so one removal seen
+  in stages stays one note. A line lost after the note is written is a new
+  disappearance with its own note. An alert that cites no line (an unverified
+  check, for example) has its own identifier, derived from the note's path,
+  the kind and the governed operation. No spelling of the vault's path enters
+  an identifier: a link, another drive-letter case or a moved vault give the
+  same identifier. Renaming the watched note gives new alerts (the path is part
+  of what defines them). The same alert seen again (a restart, a retry, a
+  second pass) keeps its identifier and is never a second alert. Three words,
+  three states:
   - **recorded**: the alert is in the ledger and readable at once through the
     MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
     `state: "closed"` or `"all"`), with its identifier. Each list page holds up
@@ -939,26 +948,29 @@ detects both cases after the fact. It never applies a repair.
     (30 by default, observed time: the server's downtime is not counted) is
     written as one note, `<folder>/<identifier>.md`, in French, through the
     governed path (exclusive creation keyed by the identifier, with its plan and
-    receipt). The episode, not the identifier, sets the delay. Each alert
-    belongs to an episode that holds its start, and every deadline counts
-    from that start. An alert that reopens less than 30 observed minutes
-    after it closed stays in its episode. A new alert of the note that shares
-    the operation or a cited line (lost or revived) with an alert open, or
-    closed less than 30 observed minutes ago, joins that alert's episode (a
-    part of the lines restored, other citations, a server line more while Sync
-    is late). New alerts of one check that share the operation or a line form
-    one group, whatever their order, and join the earliest such episode.
-    After a closure of 30 observed minutes or more, or after a person deleted
-    the alert note, a new episode waits its own delay. The note says which
-    note, what disappeared, since when, and how to recover;
+    receipt). Each alert belongs to an episode that holds its start, and
+    every deadline counts from that start. A disappearance is its own episode:
+    it starts when the disappearance is first recorded and keeps that start
+    while it stays open, and when it reopens less than 30 observed minutes
+    after it closed (lines of it alone lost again). An alert without cited
+    lines, or the late part of an alert (below), joins the episode of an alert
+    of the note that shares its operation or a cited line (lost or revived),
+    open or closed less than 30 observed minutes ago, and keeps its start when
+    it reopens within that time. After a closure of 30 observed minutes
+    or more, or after a person deleted the alert note, a new episode waits its
+    own delay. A real loss (below) is written at detection, without waiting.
+    The note says which note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
     `"closed"`), `note.operationId` and `note.receipt: "governed"` in the MCP
     tool are the receipt of that governed write: this is what "delivered" means
     here (`note.receipt: "existing"`: a note already there bore this
     identifier, an earlier attempt whose receipt was lost). Nothing tells
     whether a person read it;
-  - **handled**: the alert closes when a later check finds the note whole (a
-    person restored the lines, or the repair was applied by hand). Its note is
+  - **handled**: a disappearance closes only when all its content is back: no
+    alert of the note cites its lines any more, and each of its lost lines is
+    back in the server's copy (or a governed write of the server removed it
+    itself). A partial return leaves it open, with the same note. An alert
+    without cited lines closes when a later check no longer finds it. Its note is
     then patched (`sync_alert_state: closed`, `sync_alert_closed_at`) by a
     governed frontmatter patch that changes only these keys: a person's edits
     of the alert note are kept. Deleting the alert note also counts as handled:
@@ -968,11 +980,10 @@ detects both cases after the fact. It never applies a repair.
   network outage of a few minutes) is never written in a note: it stays
   readable through MCP. A loss that stays is written at most
   `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` of observed time after its episode
-  began, plus one pass, when the write succeeds. Experimental, off by default:
-  with `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE=true`, an alert outside every
-  incident whose cited line is gone from the server's own copy (`localLoss:
-  true`) is written on the pass that records it, without the delay (`/statusz`
-  reports `alertNotes.lossImmediate`). A write that fails is shown in
+  began, plus one pass, when the write succeeds. A real loss is written on the
+  pass that records it, without the delay; nothing turns this off (the
+  earlier `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE` setting is gone and
+  ignored). A write that fails is shown in
   the MCP tool (`note.write: "retrying"`, then `"failing"` after three failures
   in a row, with `note.error`) and tried again after 30 s, doubling up to every
   30 minutes, for as long as the alert needs it. An attempt that ended without
@@ -992,32 +1003,46 @@ detects both cases after the fact. It never applies a repair.
   when history access returns. An incident that reopens less than 30 observed
   minutes after it closed keeps its identifier, its note and its deadline;
   after a longer closure, a new incident waits its own delay. Incomplete or
-  oversized histories and losses with cited lines have individual notes.
-  With an alert folder configured, a never-published write, a missing-content
-  alert of uncertain intent, or a server copy ahead of the Sync head (it cites
-  only lines Sync has not received, `reason:
-  "server_copy_differs_from_sync_head"`) can share a separate Sync delay
-  incident note per vault. Every cited occurrence must still be in the server
-  copy, and neither the alert nor any alert of its episode may have a note
-  yet; other findings with revived lines have individual notes. The delay note is due once a current
-  member's episode has lasted 30 observed minutes. A member replaced by another
-  identifier (Sync received part of its lines, the others are still missing)
-  stays in its episode, so the delay does not start again. Like the history
-  incident, the delay incident reopens within 30 observed minutes with its
-  identifier and note. The MCP still lists each alert with its identifier,
-  citations and `groupedIn` incident identifier. A member leaves the incident
-  when a cited occurrence is found missing from the server copy (`localLoss:
-  true` is then recorded with the exit), when that copy cannot be read, when
-  another alert of its episode gets a note (at the next pass, without waiting
-  for a check of its note), or six observed hours after its episode began.
-  Before a member leaves at six hours, the server copy is read, so the exit
-  and `localLoss` are recorded together.
-  An alert leaving the incident, and every later alert of its episode, gets an
-  individual note at most 30 observed minutes after the episode began (at
-  once if that time has passed; the stability delay if it is shorter).
-  Without an alert folder there is no delay incident: the reconciler drops the
-  grouping when it starts, before the MCP tool can read it, so the first call
-  after a restart lists no `groupedIn` member and no open delay incident.
+  oversized histories and disappearances have individual notes.
+  With an alert folder configured, each line an alert cites is **late** or
+  has **disappeared** (rule 1). A line is late only when the alert can come
+  from a late upload (a never-published write, missing content of unknown
+  intent, a server copy ahead of the Sync head, `reason:
+  "server_copy_differs_from_sync_head"`, or an order that differs between the
+  server copy and the Sync head, `reason: "local_copy_order_differs"`), the
+  server copy still holds it in its place (as many occurrences as the
+  server's last governed write left, in the same order), no Sync version of
+  a complete check ever held it there, and no open disappearance holds it.
+  Late lines share one Sync delay incident note per vault, under the
+  identifier of the alert's late part; the MCP still lists each with its
+  citations and `groupedIn` incident identifier. Every other cited line has
+  disappeared: a lost line order, a loss made in Sync (even before the server
+  receives it), a line the server copy lost. A line that turned out lost
+  never goes back to the delay incident. A disappearance is a **real loss**
+  (`realLoss: true`) when the bytes prove it: the server copy lost the line
+  in its place (`localLoss: true`) or a Sync version held it there
+  (`syncLoss: true`), and the alert can judge (not an unverified check, not
+  an uncertain reading such as `ambiguous_occurrence` or `place_not_found`).
+  Its note is written on the pass that records it. Other disappearances
+  (an unreadable copy, an incomplete history, an uncertain reading) wait the
+  stability delay from their own start. Between checks, every pass judges
+  again the alerts of each note with a late line, or with a disappearance
+  not yet proven and not yet noted, on its copy as it is now: a line the copy
+  loses leaves the incident in the same pass, and a disappearance the copy
+  now proves real is written in that pass, even while the history read is in
+  backoff. When the history was not read in full, a line
+  stays late only if it already was. The delay note is due once a member's
+  episode has lasted 30 observed minutes. Like the history incident, the delay
+  incident reopens within 30 observed minutes with its identifier and note.
+  If a line is still late six observed hours after it was first found late
+  (counted per line, never per episode), one more vault incident note says that Sync has been late for more than six
+  hours (`reason: "sync_delay_exceeded"`, written at once, closed when no
+  line has waited that long); no member leaves the delay incident, so the
+  bound never writes a burst of notes.
+  Without an alert folder there is no delay incident: every cited line
+  belongs to a disappearance, and the reconciler drops the grouping when it
+  starts, before the MCP tool can read it, so the first call after a restart
+  lists no `groupedIn` member and no open delay incident.
   `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without
@@ -1119,8 +1144,6 @@ MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
 # Optional: one note per stable alert, in this existing vault folder.
 MCP_SYNC_RECONCILER_ALERT_FOLDER=Agents/Sync alerts
 MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES=30
-# Experimental, off by default: a local loss gets its note at detection.
-MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE=false
 ```
 
 Known behaviours to expect:

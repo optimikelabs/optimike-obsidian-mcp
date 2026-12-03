@@ -42,8 +42,6 @@ const V = {
 }[variant];
 if (!V) throw Error("variant?");
 if (process.env.DELAY_MS) V.delayMs = Number(process.env.DELAY_MS);
-// ALERT_LOSS_IMMEDIATE=true measures the experimental variant: a local loss gets its note on the pass that records it.
-const lossImmediate = process.env.ALERT_LOSS_IMMEDIATE === "true";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "nominal-"));
 const vault = path.join(root, "vault");
@@ -94,8 +92,7 @@ function open() {
   journal = new ObsidianNoteReplaceJournal(state, { now: () => T, monotonicNow: mono });
   backend = new FilesystemNoteBackend(vault, state, journal, () => T);
   ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
-  reconciler = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: ["server"], now: () => T, monotonicNow: mono, alertWriter: writer,
-    alertLossImmediate: lossImmediate });
+  reconciler = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: ["server"], now: () => T, monotonicNow: mono, alertWriter: writer });
   backend.setPublishedListener(w => { upload(w.path, w.afterText, "server", T + V.delayMs); reconciler.recordWrite(w); });
   reconciler.setPendingSource({ list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) });
   adapter = new ObsidianNoteReplaceOperationAdapter(backend, journal, undefined, { filesystem: backend });
@@ -159,12 +156,12 @@ const result = {
   notifiedWithAlert: notified.filter(p => p.findings.some(f => (f.severity ?? "alert") === "alert")).length,
   notifiedReasons: reasons, allReasons,
   pendingLeft: journal.pendingPublications().length,
-  openAtEnd: ledger.proposals({ state: "open" }).length, delayMs: V.delayMs, lossImmediate,
+  openAtEnd: ledger.proposals({ state: "open" }).length, delayMs: V.delayMs,
   // Each real loss: minutes from the removal, and from the first alert citing it, to its first individual note.
   realLosses: [...lossAt].map(([line, removedAt]) => {
     const citing = alerts.filter(a => a.finding.missingLines?.includes(line));
     const detected = Math.min(...citing.map(a => a.createdAtMs));
-    const noted = Math.min(...citing.filter(a => a.grouping === 0 && noteMinute.has(a.notePath)).map(a => noteMinute.get(a.notePath)));
+    const noted = Math.min(...citing.filter(a => (a.grouping === 0 || a.grouping === 5) && noteMinute.has(a.notePath)).map(a => noteMinute.get(a.notePath)));
     return { line, individualNote: Number.isFinite(noted), removalToNoteMin: Number.isFinite(noted) ? (noted - removedAt) / MIN : null,
       detectionToNoteMin: Number.isFinite(noted) && Number.isFinite(detected) ? (noted - detected) / MIN : null };
   }),

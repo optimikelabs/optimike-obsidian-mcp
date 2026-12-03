@@ -2,7 +2,8 @@ import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { alertsLinked, type AlertGrouping, type AlertNoteState, type AlertRow, type AlertState, type IncidentReason } from "./alerts.js";
+import { alertsLinked, citedLines, type AlertGrouping, type AlertNoteState, type AlertRow, type AlertState, type IncidentReason,
+  type KnownDisappearance } from "./alerts.js";
 import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
 
 /**
@@ -79,10 +80,20 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, sql: stri
 const ALERT_EPISODE_GRACE_MS = 30 * 60_000;
 /** A Sync delay incident is due once one of its members' episodes lasted this long. */
 export const SYNC_DELAY_STABLE_MS = 30 * 60_000;
-/** An episode stays in the Sync delay incident at most this long after its start, then has its own note. */
+/**
+ * A line still late this long after it was first found late opens the vault's "late for more than six hours" incident;
+ * its alert stays in the delay incident (no note of its own, no burst).
+ */
 export const SYNC_DELAY_LIMIT_MS = 6 * 3_600_000;
 const LEDGER_BUSY_TIMEOUT_MS = 5_000;
 const LEDGER_OPEN_RETRY_MS = 15_000;
+
+/**
+ * One alert of a note in a pass: its identifier, the finding its note is rendered from, its grouping (rule 1 and rule 2
+ * in `alerts.ts`), and for a disappearance what the bytes proved.
+ */
+export type AlertInput = { alertId: string; finding: AlertRow["finding"]; grouping: AlertGrouping; provenLoss?: boolean;
+  localLoss?: boolean; syncLoss?: boolean };
 
 /** Alert rows with their episode's start (`a.*` first, so the row keeps the alert's own columns). */
 const ALERT_COLUMNS = "a.*, e.started_observed_ms AS episode_started_observed_ms";
@@ -98,7 +109,7 @@ function alertRow(row: Record<string, unknown>): AlertRow {
     openedObservedMs: Number(row.episode_started_observed_ms ?? row.opened_observed_ms),
     episodeId: row.episode_id === null || row.episode_id === undefined ? null : Number(row.episode_id),
     closedAtMs: row.closed_at_ms === null ? null : Number(row.closed_at_ms), grouping: Number(row.grouping) as AlertGrouping,
-    localLoss: Number(row.local_loss ?? 0) === 1,
+    localLoss: Number(row.local_loss ?? 0) === 1, syncLoss: Number(row.sync_loss ?? 0) === 1, provenLoss: Number(row.proven_loss ?? 0) === 1,
     notePath: text(row.note_path), noteState: row.note_state as AlertNoteState,
     noteRevision: Number(row.note_revision), noteOperationId: text(row.note_operation_id),
     noteReceipt: text(row.note_receipt) as AlertRow["noteReceipt"],
@@ -209,7 +220,7 @@ export class SyncReconcilerLedger {
     for (const [column, ddl] of [
       ["grouping", "INTEGER NOT NULL DEFAULT 0"], ["closed_observed_ms", "INTEGER"], ["note_receipt", "TEXT"], ["note_failures", "INTEGER NOT NULL DEFAULT 0"],
       ["note_key_seq", "INTEGER NOT NULL DEFAULT 0"], ["note_next_attempt_observed_ms", "INTEGER NOT NULL DEFAULT 0"],
-      ["local_loss", "INTEGER NOT NULL DEFAULT 0"],
+      ["local_loss", "INTEGER NOT NULL DEFAULT 0"], ["sync_loss", "INTEGER NOT NULL DEFAULT 0"], ["proven_loss", "INTEGER NOT NULL DEFAULT 0"],
     ] as const) ensureColumn(this.db, "sync_reconciler_alerts", column, `ALTER TABLE sync_reconciler_alerts ADD COLUMN ${column} ${ddl}`);
     // All states share one permanent paging key. Legacy rows keep their insertion order, independent of any later
     // open_seq or closed_seq. Store the key explicitly so even a SQLite VACUUM cannot change a cursor's meaning.
@@ -222,6 +233,10 @@ export class SyncReconcilerLedger {
     // the same loss (other citations, a reopening) joins the episode instead of copying its start.
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_alert_episodes (
       episode_id INTEGER PRIMARY KEY, started_observed_ms INTEGER NOT NULL) STRICT`);
+    // Each line of a note found late (rule 1), since when (observed): the six-hour bound counts per line, never per
+    // episode, so a steady delay shorter than six hours never reaches it.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_late_lines (
+      path TEXT NOT NULL, line TEXT NOT NULL, since_observed_ms INTEGER NOT NULL, PRIMARY KEY (path, line)) STRICT`);
     ensureColumn(this.db, "sync_reconciler_alerts", "episode_id", "ALTER TABLE sync_reconciler_alerts ADD COLUMN episode_id INTEGER");
     // Whether the episode ever joined the Sync delay incident: its own note is then due 30 minutes after its start.
     ensureColumn(this.db, "sync_reconciler_alert_episodes", "sync_delay",
@@ -282,39 +297,39 @@ export class SyncReconcilerLedger {
   /**
    * The alerts a note has now (from its open proposal). A new identifier is inserted open; a closed one seen again is
    * reopened (one revision more); an open alert of the note no longer seen is closed. Deadlines follow the alert's
-   * episode, never its identifier (see `assignEpisodes`). `delayed`: every cited occurrence is still in the server's copy
-   * and the finding can come from a late upload; the alert then joins the Sync delay incident while its episode is
-   * younger than six hours and no alert of the episode has had a note attempt. `localLoss`: a cited occurrence is
-   * missing from the server's copy. Returns the identifiers opened.
+   * episode, never its identifier (see `assignEpisodes`); a disappearance (grouping 5) has its own episode, kept while it
+   * is open or reopens within 30 observed minutes. The grouping is rule 1's verdict (late: 3), never decided here. What
+   * the bytes proved about a disappearance (`provenLoss`, `localLoss`, `syncLoss`) stays recorded while its row lives:
+   * a real loss stays one. Returns the identifiers opened.
    */
-  syncAlerts(notePath: string, alerts: { alertId: string; finding: Finding; grouped?: boolean; delayed?: boolean; localLoss?: boolean }[],
-    nowMs: number): string[] {
+  syncAlerts(notePath: string, alerts: AlertInput[], nowMs: number): string[] {
     const opened: string[] = [];
     this.transaction(() => {
       const observed = this.observedNow();
       const keepIds = new Set(alerts.map(a => a.alertId));
-      const rows = new Map(alerts.map(({ alertId }) => [alertId, this.db.prepare(`SELECT state, note_state, note_attempts,
-        closed_observed_ms, grouping, local_loss, episode_id FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId)]));
-      const episodes = this.assignEpisodes(notePath, alerts, rows, observed);
-      for (const { alertId, finding, grouped, delayed, localLoss } of alerts) {
+      const rows = new Map(alerts.map(({ alertId }) => [alertId, this.db.prepare(`SELECT state, note_state, closed_observed_ms,
+        grouping, episode_id FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId)]));
+      const episodes = this.assignEpisodes(notePath, alerts.filter(a => a.grouping !== 5), rows, observed);
+      for (const a of alerts) if (a.grouping === 5) episodes.set(a.alertId, this.ownEpisode(a.alertId, rows.get(a.alertId), observed));
+      for (const { alertId, finding, grouping, provenLoss, localLoss, syncLoss } of alerts) {
         const row = rows.get(alertId);
         const episode = episodes.get(alertId)!;
         const start = this.episodeStart(episode);
-        // An episode whose own delivery started keeps it (a pending write may already have reached the vault).
-        const grouping = grouped ? 1 : delayed && observed - start < SYNC_DELAY_LIMIT_MS &&
-          (!row || (row.note_state === "none" && Number(row.note_attempts) === 0)) && !this.episodeDelivered(episode) ? 3 : 0;
-        if (grouping === 3) this.db.prepare(`UPDATE sync_reconciler_alert_episodes SET sync_delay = 1 WHERE episode_id = ?`).run(episode);
-        const loss = localLoss ? 1 : 0;
-        if (row && (row.grouping !== grouping || row.local_loss !== loss)) {
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = ?, local_loss = ?,
-            finding_json = CASE WHEN note_attempts = 0 AND grouping != ? THEN ? ELSE finding_json END WHERE alert_id = ?`)
-            .run(grouping, loss, grouping, JSON.stringify(finding), alertId);
+        const [proven, local, sync] = [provenLoss, localLoss, syncLoss].map(flag => flag ? 1 : 0);
+        if (row && row.grouping !== grouping) {
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = ?,
+            finding_json = CASE WHEN note_attempts = 0 THEN ? ELSE finding_json END WHERE alert_id = ?`)
+            .run(grouping, JSON.stringify(finding), alertId);
+        }
+        if (row) {
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET proven_loss = MAX(proven_loss, ?), local_loss = MAX(local_loss, ?),
+            sync_loss = MAX(sync_loss, ?) WHERE alert_id = ?`).run(proven, local, sync, alertId);
         }
         if (!row) {
           // opened_observed_ms mirrors the episode's start for older builds reading the same ledger.
           this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms,
-            grouping, local_loss, episode_id) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`)
-            .run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouping, loss, episode);
+            grouping, local_loss, sync_loss, proven_loss, episode_id) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`)
+            .run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouping, local, sync, proven, episode);
           opened.push(alertId);
         } else if (row.state === "closed") {
           // A note a person deleted counted as handled; the loss is back: a new note, under a new key (the old one committed).
@@ -327,6 +342,11 @@ export class SyncReconcilerLedger {
         } else if (Number(row.episode_id) !== episode) {
           this.db.prepare(`UPDATE sync_reconciler_alerts SET episode_id = ?, opened_observed_ms = ? WHERE alert_id = ?`).run(episode, start, alertId);
         }
+        // A disappearance not yet noted takes the lines found lost with its own (its note is rendered from this finding).
+        if (row && grouping === 5) {
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND note_attempts = 0 AND note_state = 'none'`)
+            .run(JSON.stringify(finding), alertId);
+        }
       }
       for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
         if (keepIds.has(String(row.alert_id))) continue;
@@ -337,11 +357,31 @@ export class SyncReconcilerLedger {
     return opened;
   }
 
-  /** Whether an alert of the episode has had its own note attempted: the episode stays individual. */
-  episodeDelivered(episode: number | null): boolean {
-    if (episode === null) return false;
-    return Boolean(this.db.prepare(`SELECT 1 FROM sync_reconciler_alerts WHERE episode_id = ? AND grouping NOT IN (1, 3)
-      AND (note_attempts > 0 OR note_state != 'none') LIMIT 1`).get(episode));
+  /** A disappearance's own episode: kept while it is open or closed less than 30 observed minutes ago, else a new one. */
+  private ownEpisode(alertId: string, row: Record<string, unknown> | undefined, observed: number): number {
+    if (row && (row.state === "open" || (row.note_state !== "gone" && row.closed_observed_ms !== null && row.closed_observed_ms !== undefined &&
+      observed - Number(row.closed_observed_ms) < ALERT_EPISODE_GRACE_MS))) {
+      return row.episode_id === null || row.episode_id === undefined ? this.attachEpisode(alertId) : Number(row.episode_id);
+    }
+    return this.newEpisode(observed);
+  }
+
+  /**
+   * The note's disappearances a pass may keep or reopen: open ones, and ones closed less than 30 observed minutes ago
+   * (not after a person deleted the note). An open alert of an earlier build that cites lines (one row per finding) is
+   * one too: its note covers those lines and stays until they are back.
+   */
+  knownDisappearances(notePath: string): KnownDisappearance[] {
+    const observed = this.observedNow();
+    return this.db.prepare(`SELECT alert_id, finding_json, state, note_attempts, note_state FROM sync_reconciler_alerts WHERE path = ? AND grouping IN (0, 5)
+        AND (state = 'open' OR (note_state != 'gone' AND closed_observed_ms > ?)) ORDER BY created_seq, alert_id`)
+      .all(notePath, observed - ALERT_EPISODE_GRACE_MS)
+      .map(row => {
+        const finding = JSON.parse(String(row.finding_json)) as AlertRow["finding"];
+        return { alertId: String(row.alert_id), finding, lines: citedLines(finding), open: row.state === "open",
+          noted: Number(row.note_attempts) > 0 || row.note_state !== "none" };
+      })
+      .filter(d => d.lines.length > 0);
   }
 
   /**
@@ -354,7 +394,7 @@ export class SyncReconcilerLedger {
     }
     return this.db.prepare(`SELECT a.alert_id, a.finding_json, a.episode_id, e.started_observed_ms FROM sync_reconciler_alerts a
         JOIN sync_reconciler_alert_episodes e ON e.episode_id = a.episode_id
-        WHERE a.path = ? AND (a.state = 'open' OR (a.note_state != 'gone' AND a.closed_observed_ms > ?))`)
+        WHERE a.path = ? AND a.grouping != 5 AND (a.state = 'open' OR (a.note_state != 'gone' AND a.closed_observed_ms > ?))`)
       .all(notePath, observed - ALERT_EPISODE_GRACE_MS)
       .map(row => ({ alertId: String(row.alert_id), finding: JSON.parse(String(row.finding_json)) as Finding,
         episode: Number(row.episode_id), start: Number(row.started_observed_ms) }));
@@ -415,9 +455,13 @@ export class SyncReconcilerLedger {
     reason: IncidentReason = "history_unreachable"): AlertRow | undefined {
     return this.transaction(() => {
       const observed = this.observedNow();
-      const [memberGrouping, grouping] = reason === "sync_delayed" ? [3, 4] : [1, 2];
-      const members = this.db.prepare(`SELECT path FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open'
-        ORDER BY path`).all(memberGrouping);
+      const [memberGrouping, grouping] = reason === "sync_delayed" ? [3, 4] : reason === "sync_delay_exceeded" ? [3, 6] : [1, 2];
+      // The six-hour incident holds the notes with a delay member and a line late for six observed hours or more.
+      const members = reason === "sync_delay_exceeded"
+        ? this.db.prepare(`SELECT DISTINCT l.path FROM sync_reconciler_late_lines l WHERE l.since_observed_ms <= ? AND EXISTS (
+            SELECT 1 FROM sync_reconciler_alerts a WHERE a.path = l.path AND a.grouping = ? AND a.state = 'open') ORDER BY l.path`)
+          .all(observed - SYNC_DELAY_LIMIT_MS, memberGrouping)
+        : this.db.prepare(`SELECT path FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open' ORDER BY path`).all(memberGrouping);
       const open = this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open'`).get(grouping);
       if (!members.length) {
         if (open) this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?,
@@ -460,18 +504,42 @@ export class SyncReconcilerLedger {
   clearDelayGrouping(): void {
     this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = CASE WHEN grouping = 3 THEN 0 ELSE grouping END, local_loss = 0
       WHERE grouping = 3 OR local_loss != 0`).run();
+    this.db.prepare(`DELETE FROM sync_reconciler_late_lines`).run();
   }
 
-  /** Open members of the Sync delay incident, by path, with their episode's start. */
-  delayMembers(): AlertRow[] {
-    return this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.grouping = 3 AND a.state = 'open' ORDER BY a.path, a.alert_id`)
-      .all().map(alertRow);
+  /** The lines of a note late now (rule 1): a line keeps the time it was first found late while it stays late. */
+  syncLateLines(notePath: string, lines: ReadonlySet<string>): void {
+    this.transaction(() => {
+      const observed = this.observedNow();
+      for (const row of this.db.prepare(`SELECT line FROM sync_reconciler_late_lines WHERE path = ?`).all(notePath)) {
+        if (!lines.has(String(row.line))) this.db.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ? AND line = ?`).run(notePath, row.line);
+      }
+      for (const line of lines) {
+        this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_late_lines (path, line, since_observed_ms) VALUES (?, ?, ?)`).run(notePath, line, observed);
+      }
+    });
   }
 
-  /** A member leaves the Sync delay incident, with what the server's copy showed. Its episode and start are kept. */
-  releaseDelay(alertId: string, localLoss: boolean): void {
-    this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = 0, local_loss = ? WHERE alert_id = ? AND grouping = 3 AND state = 'open'`)
-      .run(localLoss ? 1 : 0, alertId);
+  /**
+   * The notes rule 1 judges again between checks: an open Sync delay member, or an open disappearance not yet proven
+   * real and without a note (its copy may now prove it).
+   */
+  pathsToJudge(): string[] {
+    return this.db.prepare(`SELECT DISTINCT path FROM sync_reconciler_alerts WHERE state = 'open' AND
+      (grouping = 3 OR (grouping = 5 AND proven_loss = 0 AND note_state = 'none')) ORDER BY path`).all()
+      .map(row => String(row.path));
+  }
+
+  /** The lines a note's open Sync delay members cite (rule 1's fallback without a complete history). */
+  delayLines(notePath: string): string[] {
+    return this.db.prepare(`SELECT finding_json FROM sync_reconciler_alerts WHERE path = ? AND grouping = 3 AND state = 'open'`).all(notePath)
+      .flatMap(row => citedLines(JSON.parse(String(row.finding_json)) as Finding));
+  }
+
+  /** The note's open alert for its last failed check, if any (kept when its alerts are judged again between checks). */
+  openCheckFailure(notePath: string): Finding | undefined {
+    return this.db.prepare(`SELECT finding_json FROM sync_reconciler_alerts WHERE path = ? AND state = 'open' ORDER BY created_seq`).all(notePath)
+      .map(row => JSON.parse(String(row.finding_json)) as Finding).find(finding => finding.checkFailure !== undefined);
   }
 
   alerts(filter: { state?: AlertState; limit?: number } = {}): AlertRow[] {
@@ -503,22 +571,23 @@ export class SyncReconcilerLedger {
   /**
    * Alerts whose note is behind, once their backoff is over: an open alert never written whose episode lasted
    * `stableMs` of observed time, and a written note whose alert changed state since. The deadline counts from the
-   * episode's start, whatever identifier the alert has now: 30 minutes at most for an episode that was in the Sync
-   * delay incident. The Sync delay incident is due once a member's episode lasted 30 minutes. Alerts grouped into an
-   * incident have no note of their own. A note a person removed is not written again within the same episode.
+   * episode's start, whatever identifier the alert has now (30 minutes at most for an episode an older build put in the
+   * Sync delay incident). A real loss (a disappearance the bytes prove, rule 1) is due at once. The Sync delay incident
+   * is due once a member's episode lasted 30 minutes; the six-hour incident is due as soon as it opens. Alerts grouped
+   * into an incident have no note of their own. A note a person removed is not written again within the same episode.
    */
-  alertsDueForNote(stableMs: number, lossImmediate = false): AlertRow[] {
+  alertsDueForNote(stableMs: number): AlertRow[] {
     const observed = this.observedNow();
     const delayDue = observed - Math.min(stableMs, SYNC_DELAY_STABLE_MS);
     return this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.grouping NOT IN (1, 3) AND a.note_state != 'gone'
       AND a.note_next_attempt_observed_ms <= ? AND (
         (a.note_state IN ('open', 'closed') AND a.note_revision < a.revision) OR
         (a.note_state = 'none' AND a.state = 'open' AND (
-          (a.grouping IN (0, 2) AND COALESCE(e.started_observed_ms, a.opened_observed_ms) <= CASE WHEN e.sync_delay = 1 THEN ? ELSE ? END) OR
-          (? AND a.grouping = 0 AND a.local_loss = 1) OR
+          (a.grouping IN (0, 2, 5) AND COALESCE(e.started_observed_ms, a.opened_observed_ms) <= CASE WHEN e.sync_delay = 1 THEN ? ELSE ? END) OR
+          (a.grouping = 5 AND a.proven_loss = 1) OR a.grouping = 6 OR
           (a.grouping = 4 AND EXISTS (SELECT 1 FROM sync_reconciler_alerts m JOIN sync_reconciler_alert_episodes me ON me.episode_id = m.episode_id
             WHERE m.grouping = 3 AND m.state = 'open' AND me.started_observed_ms <= ?))))
-      ) ORDER BY a.created_at_ms, a.alert_id`).all(observed, delayDue, observed - stableMs, lossImmediate ? 1 : 0, observed - SYNC_DELAY_STABLE_MS).map(alertRow);
+      ) ORDER BY a.created_at_ms, a.alert_id`).all(observed, delayDue, observed - stableMs, observed - SYNC_DELAY_STABLE_MS).map(alertRow);
   }
 
   /** The governed operation that wrote the note is committed (or the note already bore this identifier). */
@@ -692,6 +761,7 @@ export class SyncReconcilerLedger {
 
   unwatch(notePath: string): void {
     this.db.prepare(`DELETE FROM sync_reconciler_watch WHERE path = ?`).run(notePath);
+    this.db.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ?`).run(notePath);
   }
 
   openProposal(notePath: string): ProposalRow | undefined {

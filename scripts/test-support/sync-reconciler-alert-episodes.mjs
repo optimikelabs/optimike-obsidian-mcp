@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,7 +17,7 @@ process.env.OPTIMIKE_VAULT_TIMEZONE = "UTC";
 
 const { SyncReconciler } = await import("../../dist/services/syncReconciler/reconciler.js");
 const { SyncReconcilerLedger } = await import("../../dist/services/syncReconciler/ledger.js");
-const { alertIdentity, groupedInIncident } = await import("../../dist/services/syncReconciler/alerts.js");
+const { alertIdentity, citedLines, disappearanceIdentity, groupedInIncident } = await import("../../dist/services/syncReconciler/alerts.js");
 const { setActiveSyncReconciler } = await import("../../dist/services/syncReconciler/registry.js");
 const { registerSyncAlertsTool, syncAlertsView } = await import("../../dist/mcp-server/tools/syncAlertsTool/registration.js");
 
@@ -28,20 +29,22 @@ const loss = {
   kind: "server_content_missing", path: "Note.md", operationId: "op-1",
   missingLines: ["Ligne perdue."], revivedLines: [], severity: "alert",
 };
+/** The identifier of the disappearance a finding citing lines opens when first recorded. */
+const lossId = finding => disappearanceIdentity(null, finding.path, citedLines(finding));
 
-function fixture(t, name, { writer = true, stableMs, lossImmediate } = {}) {
+function fixture(t, name, { writer = true, stableMs } = {}) {
   const vaultRoot = path.join(isolatedStateDirectory, name);
   mkdirSync(vaultRoot);
   const ledger = new SyncReconcilerLedger(path.join(vaultRoot, "ledger.sqlite"));
   t.after(() => ledger.close());
   let now = Date.UTC(2026, 11, 3);
-  const notes = new Map(), failed = new Set(), findings = new Map(), detectionFailed = new Set();
+  const notes = new Map(), failed = new Set(), findings = new Map(), detectionFailed = new Set(), syncVersions = new Map();
   const service = new SyncReconciler({
-    vaultRoot, ledger, now: () => now, serverDevices: ["server"], alertStableMs: stableMs, alertLossImmediate: lossImmediate,
+    vaultRoot, ledger, now: () => now, serverDevices: ["server"], alertStableMs: stableMs,
     history: {
       async list(note) {
         if (failed.has(note)) throw Error("network down");
-        return { versions: [], complete: true };
+        return { versions: syncVersions.get(note) ?? [], complete: true };
       },
       state: () => ({ state: "ready" }), close() {},
     },
@@ -75,7 +78,20 @@ function fixture(t, name, { writer = true, stableMs, lossImmediate } = {}) {
   };
   const incidents = () => syncAlertsView(service, { state: "open" }).alerts.filter(a => a.scope === "vault");
   const writeLocal = (name, lines) => writeFileSync(path.join(vaultRoot, name), lines.join("\n") + "\n");
-  return { ledger, service, vaultRoot, writeLocal, notes, failed, findings, detectionFailed, check, advance, incidents, now: () => now };
+  // The server's copy of a note: an alert citing lines closes only once they are back in it.
+  const disk = (note, lines) => writeFileSync(path.join(vaultRoot, note), lines.map(line => `${line}\n`).join(""));
+  // The server's governed write leaving `lines` (rule 1's reference), and a Sync version of the note.
+  const text = lines => lines.map(line => `${line}\n`).join("");
+  const sha = value => createHash("sha256").update(value).digest("hex");
+  let written = 0;
+  const governed = (note, lines, before = []) => ledger.recordWrite({ operationId: `op-${note}-${++written}`, path: note,
+    beforeSha256: sha(text(before)), afterSha256: sha(text(lines)), beforeText: text(before), afterText: text(lines), committedAtMs: now - MIN,
+    seenObservedMs: ledger.observedNow() });
+  let uid = 0;
+  const sync = (note, lines, device = "phone") => syncVersions.set(note, [...(syncVersions.get(note) ?? []),
+    { uid: ++uid, device, ts: now, deleted: false, sha256: sha(text(lines)), text: text(lines) }]);
+  return { ledger, service, vaultRoot, writeLocal, notes, failed, findings, detectionFailed, check, advance, incidents, disk, governed, sync,
+    now: () => now };
 }
 
 test("F: every 35-minute outage on the same note produces an incident", async t => {
@@ -134,7 +150,7 @@ test("G: only access failures join an incident, even on a note already unverifie
   assert.match(f.notes.get(incident.note.path), /\[\[Grosse\]\]/u);
   assert.match(f.notes.get(incident.note.path), /\[\[Note\]\]/u);
   assert.ok(!f.notes.get(incident.note.path).includes(loss.missingLines[0]));
-  assert.equal(f.ledger.alert(alertIdentity(null, loss)).state, "open");
+  assert.equal(f.ledger.alert(lossId(loss)).state, "open");
   f.failed.clear();
   await f.check(big.path);
   await f.check(loss.path);
@@ -150,16 +166,19 @@ test("G: only access failures join an incident, even on a note already unverifie
 
 test("H: a briefly closed, unwritten loss is due in its original episode", async t => {
   const f = fixture(t, "flapping");
-  const id = alertIdentity(null, loss);
+  const id = lossId(loss);
   f.findings.set(loss.path, [loss]);
   await f.check(loss.path);
   f.advance(25);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 0);
   f.findings.delete(loss.path);
+  f.disk(loss.path, loss.missingLines);
   await f.check(loss.path);
+  assert.equal(f.ledger.alert(id).state, "closed", "closed once the line is back");
   f.advance(1);
   f.findings.set(loss.path, [loss]);
+  f.disk(loss.path, []);
   await f.check(loss.path);
   f.advance(4);
   await f.service.deliverAlerts();
@@ -167,23 +186,42 @@ test("H: a briefly closed, unwritten loss is due in its original episode", async
   assert.equal(f.notes.size, 1);
 });
 
-test("a replacement with changed citations inherits the earlier deadline and keeps a distinct identifier", async t => {
-  const f = fixture(t, "replacement");
-  const original = { ...loss, kind: "local_copy_diverged", lostUid: 5, missingLines: ["Common.", "First."] };
-  const sameLines = { ...original, lostUid: 6, missingLines: [...original.missingLines].reverse() };
-  const replacement = { ...sameLines, missingLines: ["Common.", "Second."] };
-  const id = alertIdentity(null, original);
-  assert.equal(alertIdentity(null, sameLines), id);
-  assert.notEqual(alertIdentity(null, replacement), id);
+test("one disappearance seen in stages keeps its identifier and its deadline until its note is written", async t => {
+  // D3/D5: the identifier follows the note and the lines first found lost, not the alert that cites them (kind, lost
+  // version, overwriting version). Lines cited with them before the note is written join it; after, they are another
+  // disappearance, with its own identifier, delay and note.
+  const f = fixture(t, "stages");
+  const original = { ...loss, kind: "server_overwrote_server", operationId: undefined, lostUid: 5, overwriterUid: 6, missingLines: ["Common.", "First."] };
+  const otherHead = { ...original, overwriterUid: 7, missingLines: [...original.missingLines].reverse() };
+  const otherKind = { ...original, kind: "other_overwrote_server", overwriterUid: 8, missingLines: ["Common.", "Second."] };
+  const id = lossId(original);
+  assert.notEqual(alertIdentity(null, otherHead), alertIdentity(null, original), "the per-alert identifier follows the Sync head");
 
   f.findings.set(loss.path, [original]);
   await f.check(loss.path);
-  f.advance(35);
-  f.findings.set(loss.path, [replacement]);
+  f.advance(10);
+  f.findings.set(loss.path, [otherHead, otherKind]);
   await f.check(loss.path);
+  assert.deepEqual(f.ledger.alerts({}).map(a => a.alertId), [id], "one disappearance, whatever head or kind cites it");
+  f.advance(25);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1, "due 30 observed minutes after the disappearance began");
+  const [content] = f.notes.values();
+  for (const line of ["Common.", "First.", "Second."]) assert.ok(content.includes(line), line);
+  assert.match(content, /plusieurs constats : other_overwrote_server, server_overwrote_server/u);
+
+  const later = { ...otherKind, overwriterUid: 9, missingLines: ["Common.", "Third."] };
+  f.findings.set(loss.path, [otherKind, later]);
+  await f.check(loss.path);
+  const fresh = f.ledger.alerts({}).find(a => a.alertId !== id);
+  assert.equal(fresh?.alertId, disappearanceIdentity(null, loss.path, ["Third."]), "a line lost after the note is a new disappearance");
+  f.advance(29);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 1);
-  assert.ok([...f.notes.values()][0].includes("Second."));
+  f.advance(1);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 2, "its own note, after its own delay");
+  assert.equal(f.ledger.alert(id).state, "open");
 });
 
 test("H: a 30-minute closure starts a fresh episode", async t => {
@@ -192,9 +230,11 @@ test("H: a 30-minute closure starts a fresh episode", async t => {
   await f.check(loss.path);
   f.advance(25);
   f.findings.delete(loss.path);
+  f.disk(loss.path, loss.missingLines);
   await f.check(loss.path);
   f.advance(30, 1);
   f.findings.set(loss.path, [loss]);
+  f.disk(loss.path, []);
   await f.check(loss.path);
   f.advance(29);
   await f.service.deliverAlerts();
@@ -236,21 +276,23 @@ for (const gap of [1, 30]) {
   });
 }
 
-test("H: a new identifier continuing a briefly closed loss keeps its episode deadline", async t => {
+test("H: part of a disappearance lost again within 30 minutes reopens it with its identifier and deadline", async t => {
   const f = fixture(t, "continued-after-closure");
   const original = { ...loss, missingLines: ["Ligne perdue.", "Autre ligne."] };
+  const id = lossId(original);
   f.findings.set(loss.path, [original]);
   await f.check(loss.path);
   f.advance(20);
   f.findings.delete(loss.path);
+  f.disk(loss.path, original.missingLines);
   await f.check(loss.path);
+  assert.equal(f.ledger.alert(id).state, "closed");
   f.advance(5);
-  // The same write's loss comes back with other citations: a new identifier, the same episode.
+  // One of its lines is lost again: the same disappearance, not a new identifier.
   f.findings.set(loss.path, [loss]);
+  f.disk(loss.path, ["Autre ligne."]);
   await f.check(loss.path);
-  const replacement = f.ledger.alert(alertIdentity(null, loss));
-  assert.notEqual(replacement.alertId, alertIdentity(null, original));
-  assert.equal(replacement.episodeId, f.ledger.alert(alertIdentity(null, original)).episodeId);
+  assert.deepEqual(f.ledger.alerts({}).map(a => [a.alertId, a.state]), [[id, "open"]]);
   f.advance(4);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 0);
@@ -259,8 +301,32 @@ test("H: a new identifier continuing a briefly closed loss keeps its episode dea
   assert.equal(f.notes.size, 1, "due 30 observed minutes after the episode began");
 });
 
-test("an alert citing revived lines keeps its episode while the server adds lines", async t => {
-  // Sync late: the server's copy gets a line more every 10 minutes, so the alert's identifier changes each time.
+test("D7: a partial return keeps the disappearance open; it closes once all its content is back", async t => {
+  const f = fixture(t, "partial-return");
+  const lost = { ...loss, missingLines: ["Un.", "Deux."] };
+  const id = lossId(lost);
+  f.findings.set(loss.path, [lost]);
+  f.disk(loss.path, []);
+  await f.check(loss.path);
+  f.advance(31);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1);
+  // "Un." is back; the detector no longer cites anything (the head holds the restore), "Deux." still missing.
+  f.findings.delete(loss.path);
+  f.disk(loss.path, ["Un."]);
+  for (let pass = 0; pass < 3; pass++) { f.advance(10); await f.check(loss.path); await f.service.deliverAlerts(); }
+  assert.equal(f.ledger.alert(id).state, "open", "a partial return leaves it open");
+  assert.equal(f.notes.size, 1, "and opens no second note");
+  f.disk(loss.path, ["Un.", "Deux."]);
+  await f.check(loss.path);
+  await f.service.deliverAlerts();
+  assert.equal(f.ledger.alert(id).state, "closed", "closed when the whole content is back");
+  assert.equal(f.notes.size, 1);
+});
+
+test("an alert citing revived lines keeps its disappearance while the server adds lines", async t => {
+  // Sync late: the server's copy gets a line more every 10 minutes; each alert has another per-alert identifier, the
+  // disappearance keeps the first one and takes the new lines until its note is written.
   const f = fixture(t, "revived-lines");
   const diverged = count => ({ kind: "local_copy_diverged", path: "N.md", lostDevice: "server", overwriterUid: 5, overwriterDevice: "server",
     missingLines: [], revivedLines: [...Array(count)].map((_, i) => `Ligne serveur ${i}.`), reason: "server_copy_differs_from_sync_head",
@@ -274,13 +340,13 @@ test("an alert citing revived lines keeps its episode while the server adds line
     f.advance(10);
   }
   assert.equal(ids.size, 3);
-  assert.equal(new Set(f.ledger.alerts({}).map(a => a.episodeId)).size, 1, "one episode across identifiers");
+  assert.deepEqual(f.ledger.alerts({}).map(a => [a.alertId, a.finding.revivedLines.length]), [[lossId(diverged(1)), 3]], "one disappearance");
   await f.service.deliverAlerts();
-  assert.equal(f.notes.size, 1, "due 30 observed minutes after the first identifier");
+  assert.equal(f.notes.size, 1, "due 30 observed minutes after the first alert");
 });
 
-test("alerts first seen together join an episode whatever their order", async t => {
-  // B shares only the operation with C; C shares a line with the live alert A. B joins A's episode even when listed first.
+test("alerts first seen together join a disappearance whatever their order", async t => {
+  // B shares only the operation with C; C shares a line with the open disappearance of A. B joins it even when listed first.
   for (const order of ["operation first", "line first"]) {
     const f = fixture(t, `same-pass-${order.replace(" ", "-")}`);
     const a = { ...loss, operationId: undefined, kind: "server_overwrote_other" };
@@ -291,9 +357,7 @@ test("alerts first seen together join an episode whatever their order", async t 
     const c = { ...loss, operationId: "op-3" };
     f.findings.set(loss.path, order === "operation first" ? [b, c] : [c, b]);
     await f.check(loss.path);
-    const episode = id => f.ledger.alert(alertIdentity(null, id)).episodeId;
-    assert.equal(episode(b), episode(a), order);
-    assert.equal(episode(c), episode(a), order);
+    assert.deepEqual(f.ledger.alerts({}).map(row => [row.alertId, citedLines(row.finding).sort()]), [[lossId(a), ["Autre ligne.", "Ligne perdue."]]], order);
   }
 });
 
@@ -338,7 +402,7 @@ test("a restart after the wall clock moved back keeps counting observed time", a
 function record(ledger, path, now, options = {}) {
   const finding = { ...loss, path, ...options.finding };
   const alertId = alertIdentity(null, finding);
-  ledger.syncAlerts(path, [{ alertId, finding, grouped: options.grouped }], now);
+  ledger.syncAlerts(path, [{ alertId, finding, grouping: options.grouping ?? (options.grouped ? 1 : 0) }], now);
   return alertId;
 }
 
@@ -608,10 +672,29 @@ function mcpRows(f, limit = 50) {
   return rows;
 }
 
+/** A note whose lines the server wrote and still holds: what a late upload leaves behind (rule 1, conditions 1 to 3). */
+function lateNote(f, note, lines) {
+  f.governed(note, lines);
+  f.writeLocal(note, lines);
+}
+
+async function firstDeliveryMinute(f, from, to, predicate) {
+  for (let minute = from; ; minute++) {
+    await f.service.deliverAlerts();
+    if ([...f.notes.values()].some(predicate)) return minute;
+    if (minute >= to) return null;
+    f.advance(1);
+  }
+}
+const delayNote = content => /Incident Sync : Sync en retard\./u.test(content);
+const exceededNote = content => /plus de six heures/u.test(content);
+const individualNote = content => !/Incident Sync/u.test(content);
+const disappearanceOf = (f, line) => mcpRows(f).find(r => r.disappearance && r.missingLines.concat(r.revivedLines).includes(line));
+
 test("Delay MCP: every member keeps its citations and identifier across pages", async t => {
   const f = fixture(t, "delay-mcp");
   const findings = [delayedFinding(loss.path), delayedFinding(loss.path, "server_write_never_published")];
-  f.writeLocal(loss.path, loss.missingLines);
+  lateNote(f, loss.path, loss.missingLines);
   f.findings.set(loss.path, findings);
   await f.check(loss.path);
   f.failed.add("Outage.md");
@@ -633,11 +716,11 @@ test("Delay MCP: every member keeps its citations and identifier across pages", 
   assert.equal(rows.find(r => r.path === "Outage.md").groupedIn, outage.alertId);
 });
 
-test("Delay stability: the incident waits for a member still missing for 30 minutes", async t => {
+test("Delay stability: the incident waits for a member still late for 30 minutes", async t => {
   const f = fixture(t, "delay-stability", { stableMs: MIN });
   const a = delayedFinding("A.md"), b = delayedFinding("B.md");
-  f.writeLocal(a.path, a.missingLines);
-  f.writeLocal(b.path, b.missingLines);
+  lateNote(f, a.path, a.missingLines);
+  lateNote(f, b.path, b.missingLines);
   f.findings.set(a.path, [a]);
   await f.check(a.path);
   f.advance(20);
@@ -648,7 +731,7 @@ test("Delay stability: the incident waits for a member still missing for 30 minu
   await f.check(a.path);
   f.advance(28);
   await f.service.deliverAlerts();
-  assert.equal(f.notes.size, 0, "the current member is 29 minutes old");
+  assert.equal(f.notes.size, 0, "the current member is 29 minutes old: a late line is never noted before the delay");
   f.advance(1);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 1);
@@ -658,79 +741,168 @@ test("Delay stability: the incident waits for a member still missing for 30 minu
   assert.doesNotMatch(note, /\[\[A\]\]/u);
 });
 
-test("Delay local loss: a missing occurrence is visible immediately and keeps its original deadline", async t => {
-  const f = fixture(t, "delay-local-loss", { stableMs: 120 * MIN });
-  const finding = delayedFinding(loss.path, "server_content_missing", { missingLines: ["Même ligne.", "Même ligne."] });
-  const id = alertIdentity(null, finding);
-  f.findings.set(loss.path, [finding]);
-  f.writeLocal(loss.path, finding.missingLines);
-  await f.check(loss.path);
-  const opened = f.ledger.alert(id).openedObservedMs;
-  f.advance(30);
+test("D1: a lost line order is a disappearance noted at once, never a delay", async t => {
+  const order = ["Un.", "Deux.", "Trois."];
+  const reordered = ["Un.", "Trois.", "Deux."];
+  const differs = note => ({ kind: "local_copy_diverged", path: note, lostDevice: "phone", overwriterUid: 2, overwriterDevice: "server",
+    missingLines: ["Deux.", "Trois."], revivedLines: [], reason: "local_copy_order_differs", severity: "alert" });
+  const f = fixture(t, "d1-order", { stableMs: 120 * MIN });
+  // The server's copy lost the order its own write left (same lines, same count).
+  f.governed("Copy.md", order);
+  f.writeLocal("Copy.md", reordered);
+  f.findings.set("Copy.md", [delayedFinding("Copy.md", "server_content_missing", { missingLines: ["Deux."] })]);
+  await f.check("Copy.md");
+  // Sync had the server's order (its upload), then a phone put the old order back; the server has not received it yet.
+  lateNote(f, "Sync.md", order);
+  f.sync("Sync.md", order, "server");
+  f.sync("Sync.md", reordered);
+  f.findings.set("Sync.md", [differs("Sync.md")]);
+  await f.check("Sync.md");
+  // The server reordered and Sync never showed that order: only this is late.
+  lateNote(f, "Late.md", order);
+  f.sync("Late.md", reordered);
+  f.findings.set("Late.md", [differs("Late.md")]);
+  await f.check("Late.md");
   await f.service.deliverAlerts();
-  const grouped = mcpRows(f).find(a => a.alertId === id);
-  assert.ok(grouped.groupedIn);
-  assert.equal(grouped.note.path, null);
-  f.writeLocal(loss.path, ["Même ligne."]);
-  // No history read: revalidation runs even while the history is in backoff.
-  await f.service.deliverAlerts();
-  const row = mcpRows(f).find(a => a.alertId === id);
-  assert.equal(row.localLoss, true);
-  assert.equal(row.groupedIn, undefined);
-  assert.deepEqual(row.missingLines, finding.missingLines);
-  assert.equal(f.ledger.alert(id).openedObservedMs, opened);
-  assert.ok(f.notes.has(row.note.path), "the individual note is due in this pass");
-  f.writeLocal(loss.path, finding.missingLines);
-  await f.check(loss.path);
-  assert.equal(mcpRows(f).find(a => a.alertId === id).groupedIn, undefined, "a written note stays individual");
+  const rows = mcpRows(f);
+  const copy = rows.find(r => r.path === "Copy.md"), sync = rows.find(r => r.path === "Sync.md");
+  assert.deepEqual([copy.disappearance, copy.realLoss, copy.localLoss, copy.groupedIn], [true, true, true, undefined]);
+  assert.deepEqual([sync.disappearance, sync.realLoss, sync.syncLoss, sync.groupedIn], [true, true, true, undefined]);
+  assert.ok(rows.find(r => r.path === "Late.md").groupedIn, "an order Sync never had is late");
+  assert.deepEqual([copy.note.state, sync.note.state], ["open", "open"], "both noted at detection, not after 120 minutes");
+  assert.equal([...f.notes.values()].filter(individualNote).length, 2);
 });
 
-test("Delay eligibility: local losses, revived lines and other findings stay individual", async t => {
+test("D6: a loss made in Sync that the server has not received yet is a real loss, noted at once", async t => {
+  const f = fixture(t, "d6-sync-loss", { stableMs: 120 * MIN });
+  lateNote(f, "N.md", ["A.", "B."]);
+  f.sync("N.md", ["A.", "B."], "server");
+  f.sync("N.md", ["A."]);
+  f.findings.set("N.md", [delayedFinding("N.md", "server_content_missing", { missingLines: ["B."] })]);
+  await f.check("N.md");
+  await f.service.deliverAlerts();
+  const row = mcpRows(f).find(r => r.path === "N.md");
+  assert.deepEqual([row.groupedIn, row.realLoss, row.syncLoss, row.localLoss, row.note.state], [undefined, true, true, undefined, "open"]);
+  assert.equal(f.incidents().length, 0, "never explained as Sync late");
+});
+
+test("D2: a late line the copy loses leaves the incident alone, noted in the same pass; the others stay late", async t => {
+  const f = fixture(t, "d2-local-loss", { stableMs: 120 * MIN });
+  const lines = ["Même ligne.", "Même ligne.", "Autre."];
+  const finding = delayedFinding(loss.path, "server_content_missing", { missingLines: lines });
+  lateNote(f, loss.path, lines);
+  f.findings.set(loss.path, [finding]);
+  await f.check(loss.path);
+  f.advance(30);
+  await f.service.deliverAlerts();
+  assert.ok(mcpRows(f).find(a => a.alertId === alertIdentity(null, finding)).groupedIn);
+  assert.equal([...f.notes.values()].filter(delayNote).length, 1);
+  // One occurrence leaves the server's copy. No history read: the delivery pass judges the copy again.
+  f.writeLocal(loss.path, ["Même ligne.", "Autre."]);
+  await f.service.deliverAlerts();
+  const lost = disappearanceOf(f, "Même ligne.");
+  assert.deepEqual([lost.realLoss, lost.localLoss, lost.groupedIn, lost.note.state], [true, true, undefined, "open"]);
+  assert.deepEqual(lost.missingLines, ["Même ligne.", "Même ligne."]);
+  const late = mcpRows(f).find(r => r.alertId === alertIdentity(null, restricted(finding, ["Autre."])));
+  assert.ok(late?.groupedIn, "the line still late stays in the incident");
+  assert.equal([...f.notes.values()].filter(individualNote).length, 1, "one note: the real loss only");
+  // The line comes back to the copy: a loss never turns back into a delay.
+  f.writeLocal(loss.path, lines);
+  await f.check(loss.path);
+  assert.equal(disappearanceOf(f, "Même ligne.").groupedIn, undefined);
+  assert.ok(!mcpRows(f).some(r => r.groupedIn && r.missingLines.includes("Même ligne.")));
+});
+
+test("Rule 1: what can be late, and which disappearances are real losses", async t => {
   const f = fixture(t, "delay-eligibility");
-  const findings = [
-    delayedFinding("A.md"),
-    delayedFinding("B.md", "server_write_never_published", { revivedLines: ["Revenu."] }),
-    delayedFinding("C.md", "server_content_missing", { certainty: undefined }),
-    delayedFinding("D.md", "other_overwrote_server"),
-    delayedFinding("E.md", "server_write_never_published", { missingLines: [] }),
-    delayedFinding("F.md"),
+  const cases = [
+    // The copy lost the line its write left: a real loss.
+    [delayedFinding("A.md"), ["autre contenu"]],
+    // A revived line cannot come from a late upload: the missing line is late, the revived one disappeared (unproven).
+    [delayedFinding("B.md", "server_write_never_published", { revivedLines: ["Revenu."] }), loss.missingLines],
+    // Content missing without "intent unknown" is not a delay; nothing proves the loss here.
+    [delayedFinding("C.md", "server_content_missing", { certainty: undefined }), loss.missingLines],
+    // An overwrite of the server's version Sync held: a real loss.
+    [delayedFinding("D.md", "other_overwrote_server", { certainty: undefined }), loss.missingLines],
+    // No cited line: an alert of its own.
+    [delayedFinding("E.md", "server_write_never_published", { missingLines: [] }), loss.missingLines],
+    // A copy that cannot be read proves nothing: not late, not a real loss.
+    [delayedFinding("F.md"), null],
   ];
-  for (const finding of findings) {
-    if (finding.path === "F.md") writeFileSync(path.join(f.vaultRoot, finding.path), Buffer.from([0xff]));
-    else f.writeLocal(finding.path, finding.path === "A.md" ? ["autre contenu"] : loss.missingLines);
+  for (const [finding, local] of cases) {
+    f.governed(finding.path, loss.missingLines);
+    if (local) f.writeLocal(finding.path, local);
+    else writeFileSync(path.join(f.vaultRoot, finding.path), Buffer.from([0xff]));
+    if (finding.path === "D.md") { f.sync("D.md", loss.missingLines, "server"); f.sync("D.md", []); }
     f.findings.set(finding.path, [finding]);
     await f.check(finding.path);
   }
   const rows = mcpRows(f);
-  assert.equal(rows.length, findings.length);
-  assert.ok(rows.every(a => a.groupedIn === undefined));
-  assert.equal(rows.find(a => a.path === "A.md").localLoss, true);
-  assert.equal(rows.find(a => a.path === "F.md").localLoss, undefined);
-});
-
-test("Delay bound: after six hours even a still eligible member gets its own note", async t => {
-  const f = fixture(t, "delay-bound", { stableMs: 10 * 60 * MIN });
-  const finding = delayedFinding(loss.path);
-  const id = alertIdentity(null, finding);
-  f.findings.set(loss.path, [finding]);
-  f.writeLocal(loss.path, finding.missingLines);
-  await f.check(loss.path);
-  f.advance(359);
+  const of = note => rows.filter(r => r.path === note);
+  assert.deepEqual(of("A.md").map(r => [r.disappearance, r.realLoss, r.localLoss, r.groupedIn]), [[true, true, true, undefined]]);
+  assert.deepEqual(of("B.md").map(r => [r.disappearance ?? false, r.realLoss ?? false, Boolean(r.groupedIn)]).sort(),
+    [[false, false, true], [true, false, false]]);
+  assert.deepEqual(of("C.md").map(r => [r.disappearance, r.realLoss, r.groupedIn]), [[true, undefined, undefined]]);
+  assert.deepEqual(of("D.md").map(r => [r.disappearance, r.realLoss, r.syncLoss]), [[true, true, true]]);
+  assert.deepEqual(of("E.md").map(r => [r.disappearance, r.groupedIn]), [[undefined, undefined]]);
+  assert.deepEqual(of("F.md").map(r => [r.disappearance, r.realLoss, r.localLoss, r.groupedIn]), [[true, undefined, undefined, undefined]]);
+  // Real losses are noted at once; the others wait the confirmation delay.
   await f.service.deliverAlerts();
-  assert.ok(mcpRows(f).find(a => a.alertId === id).groupedIn);
-  assert.equal(f.notes.size, 1);
+  assert.deepEqual(rows.filter(r => r.disappearance).map(r => [r.path, f.ledger.alert(r.alertId).noteState]).sort(),
+    [["A.md", "open"], ["B.md", "none"], ["C.md", "none"], ["D.md", "open"], ["F.md", "none"]]);
+  f.advance(29);
+  await f.service.deliverAlerts();
+  assert.equal(f.ledger.alert(of("C.md")[0].alertId).noteState, "none", "an ambiguous disappearance is not noted before 30 minutes");
   f.advance(1);
   await f.service.deliverAlerts();
-  assert.equal(f.notes.size, 2);
-  assert.equal(mcpRows(f).find(a => a.alertId === id).groupedIn, undefined);
-  assert.equal(f.ledger.alert(id).noteState, "open");
-  assert.equal(f.ledger.alerts({ state: "closed" }).find(a => a.finding.reason === "sync_delayed").noteState, "closed");
+  assert.equal(f.ledger.alert(of("C.md")[0].alertId).noteState, "open");
 });
 
-test("Delay opt-out: without a writer the #331 MCP rows are unchanged", async t => {
+test("D4: six hours late writes one more incident note; no member leaves the delay incident", async t => {
+  const f = fixture(t, "delay-bound", { stableMs: 10 * 60 * MIN });
+  const ids = [];
+  for (const note of ["A.md", "B.md", "C.md"]) {
+    const finding = delayedFinding(note, "server_content_missing", { missingLines: ["A", "B"] });
+    lateNote(f, note, ["A", "B"]);
+    f.findings.set(note, [finding]);
+    await f.check(note);
+    ids.push(alertIdentity(null, finding));
+  }
+  assert.equal(await firstDeliveryMinute(f, 0, 400, exceededNote), 360, "at six hours, not before");
+  assert.equal(f.notes.size, 2, "the delay incident (at 30) and the six-hour incident: no burst");
+  // Sync receives A on one note: other citations, the same line still late, still no note of its own.
+  f.findings.set("A.md", [delayedFinding("A.md", "server_content_missing", { missingLines: ["B"] })]);
+  await f.check("A.md");
+  for (let minute = 0; minute < 60; minute++) { f.advance(1); await f.service.deliverAlerts(); }
+  assert.equal(f.notes.size, 2);
+  assert.ok(mcpRows(f).filter(r => r.path).every(r => r.groupedIn && r.note.state === "none"));
+  // Sync catches up: both incidents close.
+  for (const note of ["A.md", "B.md", "C.md"]) { f.findings.delete(note); await f.check(note); }
+  assert.equal(f.incidents().length, 0);
+});
+
+test("D4: a steady four-hour delay with a write every ten minutes never reaches the six-hour bound", async t => {
+  const f = fixture(t, "delay-steady");
+  const written = [];
+  for (let minute = 0; minute <= 8 * 60; minute += 10) {
+    written.push({ line: `Ligne ${minute}.`, at: minute });
+    const lines = written.map(w => w.line);
+    f.governed("N.md", lines, lines.slice(0, -1));
+    f.writeLocal("N.md", lines);
+    const late = written.filter(w => minute - w.at < 240).map(w => w.line);
+    f.findings.set("N.md", [delayedFinding("N.md", "server_write_never_published", { missingLines: late, operationId: undefined })]);
+    await f.check("N.md");
+    for (let step = 0; step < 10; step++) { f.advance(1); await f.service.deliverAlerts(); }
+  }
+  assert.equal([...f.notes.values()].filter(exceededNote).length, 0, "no line waited six hours");
+  assert.equal(f.notes.size, 1, "one delay incident note, nothing individual");
+});
+
+test("Delay opt-out: without a writer nothing is late, and no grouping is shown", async t => {
   const f = fixture(t, "delay-opt-out", { writer: false });
   const present = delayedFinding("A.md"), missing = delayedFinding("B.md");
-  f.writeLocal(present.path, present.missingLines);
+  lateNote(f, present.path, present.missingLines);
+  f.governed(missing.path, missing.missingLines);
   for (const finding of [present, missing]) {
     f.findings.set(finding.path, [finding]);
     await f.check(finding.path);
@@ -743,7 +915,7 @@ test("Delay opt-out: without a writer the #331 MCP rows are unchanged", async t 
   assert.equal(f.notes.size, 0);
 
   const active = fixture(t, "delay-folder-removed");
-  active.writeLocal(present.path, present.missingLines);
+  lateNote(active, present.path, present.missingLines);
   active.findings.set(present.path, [present]);
   await active.check(present.path);
   assert.ok(mcpRows(active).some(r => r.reason === "sync_delayed"));
@@ -754,21 +926,10 @@ test("Delay opt-out: without a writer the #331 MCP rows are unchanged", async t 
   assert.equal(mcpRows(active).length, 1, "the old incident closes when delivery is disabled");
 });
 
-async function firstDeliveryMinute(f, from, to, predicate) {
-  for (let minute = from; ; minute++) {
-    await f.service.deliverAlerts();
-    if ([...f.notes.values()].some(predicate)) return minute;
-    if (minute >= to) return null;
-    f.advance(1);
-  }
-}
-const delayNote = content => /Sync en retard/u.test(content);
-const individualNote = content => !/Incident Sync/u.test(content);
-
 test("Delay episode: a member whose citations change at minute 29 keeps its episode, the incident is due at 30", async t => {
   const f = fixture(t, "delay-episode-citations");
   const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
-  f.writeLocal("N.md", ["A", "B"]);
+  lateNote(f, "N.md", ["A", "B"]);
   f.findings.set("N.md", [both]);
   await f.check("N.md");
   f.advance(29);
@@ -781,41 +942,25 @@ test("Delay episode: a member whose citations change at minute 29 keeps its epis
   assert.equal(await firstDeliveryMinute(f, 29, 70, delayNote), 30);
 });
 
-test("Delay episode: a replacement found lost locally is due at the group's 30 minutes, not the individual delay", async t => {
+test("Delay episode: a late line the copy loses is noted at once, whatever the stability delay", async t => {
   const f = fixture(t, "delay-episode-local-loss", { stableMs: 120 * MIN });
   const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
-  f.writeLocal("N.md", ["A", "B"]);
+  lateNote(f, "N.md", ["A", "B"]);
   f.findings.set("N.md", [both]);
   await f.check("N.md");
   f.advance(29);
   f.writeLocal("N.md", ["A"]);
   f.findings.set("N.md", [{ ...both, missingLines: ["B"] }]);
   await f.check("N.md");
-  const row = mcpRows(f).find(a => a.path === "N.md");
-  assert.equal(row.localLoss, true);
-  assert.equal(row.groupedIn, undefined);
-  assert.equal(await firstDeliveryMinute(f, 29, 130, individualNote), 30);
+  const row = disappearanceOf(f, "B");
+  assert.deepEqual([row.localLoss, row.realLoss, row.groupedIn], [true, true, undefined]);
+  assert.equal(await firstDeliveryMinute(f, 29, 130, individualNote), 29);
 });
 
-test("Delay episode: at six hours, a replacement with other citations is due at once", async t => {
-  const f = fixture(t, "delay-episode-six-hours", { stableMs: 10 * 60 * MIN });
-  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
-  f.writeLocal("N.md", ["A", "B"]);
-  f.findings.set("N.md", [both]);
-  await f.check("N.md");
-  f.advance(359);
-  await f.service.deliverAlerts();
-  assert.equal([...f.notes.values()].filter(individualNote).length, 0);
-  f.advance(1);
-  f.findings.set("N.md", [{ ...both, missingLines: ["B"] }]);
-  await f.check("N.md");
-  assert.equal(await firstDeliveryMinute(f, 360, 610, individualNote), 360);
-});
-
-test("Delay episode: an expiring member's local copy is read before it leaves, even when another note is checked first", async t => {
+test("Delay episode: a member's copy is judged again on every pass, even when another note is checked first", async t => {
   const f = fixture(t, "delay-episode-expiry");
   const member = delayedFinding("X.md", "server_content_missing", { missingLines: ["A"] });
-  f.writeLocal("X.md", ["A"]);
+  lateNote(f, "X.md", ["A"]);
   f.findings.set("X.md", [member]);
   await f.check("X.md");
   f.writeLocal("Z.md", ["other"]);
@@ -823,19 +968,34 @@ test("Delay episode: an expiring member's local copy is read before it leaves, e
   f.advance(360);
   f.writeLocal("X.md", []);
   await f.check("Z.md");
-  assert.ok(mcpRows(f).find(a => a.path === "X.md").groupedIn, "a check of another note never releases a member unread");
+  assert.ok(mcpRows(f).find(a => a.path === "X.md").groupedIn, "a check of another note never judges this one");
   await f.service.deliverAlerts();
   const row = mcpRows(f).find(a => a.path === "X.md");
-  assert.equal(row.groupedIn, undefined);
-  assert.equal(row.localLoss, true);
-  assert.equal(row.note.state, "open");
+  assert.deepEqual([row.groupedIn, row.localLoss, row.realLoss, row.note.state], [undefined, true, true, "open"]);
+});
+
+test("A disappearance not yet proven is judged again on every pass: once the copy proves it, it is noted at once", async t => {
+  const f = fixture(t, "unproven-disappearance");
+  const finding = delayedFinding("U.md", "server_content_missing", { certainty: undefined, missingLines: ["Ligne perdue."] });
+  f.governed("U.md", ["Autre ligne.", "Ligne perdue."]);
+  f.writeLocal("U.md", ["Autre ligne.", "Ligne perdue."]);
+  f.findings.set("U.md", [finding]);
+  await f.check("U.md");
+  await f.service.deliverAlerts();
+  let row = disappearanceOf(f, "Ligne perdue.");
+  assert.deepEqual([row.realLoss, f.notes.size], [undefined, 0], "nothing proves the loss yet: the confirmation delay applies");
+  f.advance(5);
+  f.writeLocal("U.md", ["Autre ligne."]);
+  await f.service.deliverAlerts();
+  row = disappearanceOf(f, "Ligne perdue.");
+  assert.deepEqual([row.localLoss, row.realLoss, row.note?.state, f.notes.size], [true, true, "open", 1], "noted on the pass, before any new check");
 });
 
 test("Delay opt-out at startup: a reconciler without a writer lists no Sync delay grouping from its first read", async t => {
   const f = fixture(t, "delay-startup");
   for (const name of ["A.md", "B.md"]) {
     const finding = delayedFinding(name);
-    f.writeLocal(name, finding.missingLines);
+    lateNote(f, name, finding.missingLines);
     f.findings.set(name, [finding]);
     await f.check(name);
   }
@@ -848,7 +1008,7 @@ test("Delay opt-out at startup: a reconciler without a writer lists no Sync dela
   // A writer still to come (the runtime sets it after start) keeps the grouping until it is set or refused.
   const other = fixture(t, "delay-startup-pending");
   const finding = delayedFinding("C.md");
-  other.writeLocal("C.md", finding.missingLines);
+  lateNote(other, "C.md", finding.missingLines);
   other.findings.set("C.md", [finding]);
   await other.check("C.md");
   const pending = new SyncReconciler({ ledger: other.ledger, vaultRoot: other.vaultRoot, serverDevices: [], history, alertWriterPending: true });
@@ -857,33 +1017,25 @@ test("Delay opt-out at startup: a reconciler without a writer lists no Sync dela
   assert.equal(syncAlertsView(pending, { state: "open" }).alerts.find(r => r.path === "C.md").groupedIn, undefined);
 });
 
-test("Delay episode: a member leaves at the next pass once another alert of its episode has a note", async t => {
+test("D2: a note for a real loss never takes the other late lines of its episode out of the incident", async t => {
   const f = fixture(t, "delay-episode-delivered");
-  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "A"] });
-  f.writeLocal("N.md", ["A", "A"]);
+  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
+  lateNote(f, "N.md", ["A", "B"]);
   f.findings.set("N.md", [both]);
   await f.check("N.md");
   f.advance(20);
-  // One occurrence is lost on the server: that alert leaves the group; another alert citing the remaining one joins it.
-  const remaining = delayedFinding("N.md", "server_write_never_published", { missingLines: ["A"] });
-  f.writeLocal("N.md", ["A"]);
-  f.findings.set("N.md", [both, remaining]);
+  f.writeLocal("N.md", ["B"]);
   await f.check("N.md");
-  const member = alertIdentity(null, remaining);
-  assert.ok(mcpRows(f).find(r => r.alertId === member).groupedIn);
-  f.advance(10);
   await f.service.deliverAlerts();
-  assert.equal(f.ledger.alert(alertIdentity(null, both)).noteState, "open", "the lost alert's note at 30");
-  f.advance(1);
-  // No check of N.md: the delivery pass alone releases the member, whose episode is already 31 minutes old.
-  await f.service.deliverAlerts();
-  const row = mcpRows(f).find(r => r.alertId === member);
-  assert.equal(row.groupedIn, undefined);
-  assert.equal(row.note.state, "open");
-  assert.equal(f.incidents().filter(r => r.reason === "sync_delayed").length, 0);
+  assert.equal(disappearanceOf(f, "A").note.state, "open", "the real loss is noted at once");
+  for (let minute = 20; minute < 40; minute++) { f.advance(1); await f.service.deliverAlerts(); }
+  const late = mcpRows(f).find(r => r.alertId === alertIdentity(null, restricted(both, ["B"])));
+  assert.deepEqual([Boolean(late.groupedIn), late.note.state], [true, "none"], "B stays late, without a note of its own");
+  assert.equal([...f.notes.values()].filter(individualNote).length, 1);
+  assert.equal([...f.notes.values()].filter(delayNote).length, 1, "B's incident is due 30 minutes after its episode began");
 });
 
-test("Delay: a server copy ahead of the Sync head joins the incident while its lines stay on disk", async t => {
+test("Delay: a server copy ahead of the Sync head joins the incident while its lines stay in place", async t => {
   // Sync late: each server write gives a new identifier citing only the lines Sync has not received.
   const f = fixture(t, "delay-server-ahead");
   const ahead = count => ({ kind: "local_copy_diverged", path: "N.md", lostDevice: "server", overwriterUid: 5, overwriterDevice: "server",
@@ -891,6 +1043,7 @@ test("Delay: a server copy ahead of the Sync head joins the incident while its l
     severity: "alert" });
   for (let write = 1; write <= 3; write++) {
     const finding = ahead(write);
+    f.governed("N.md", ["Note.", ...finding.revivedLines], ["Note.", ...finding.revivedLines.slice(0, -1)]);
     f.writeLocal("N.md", ["Note.", ...finding.revivedLines]);
     f.findings.set("N.md", [finding]);
     await f.check("N.md");
@@ -900,27 +1053,33 @@ test("Delay: a server copy ahead of the Sync head joins the incident while its l
   }
   assert.equal(f.notes.size, 1, "one incident note, no individual note");
   assert.equal(f.incidents().filter(r => r.reason === "sync_delayed").length, 1);
-  // The server's own line disappears: a local loss, out of the group at once.
-  const lost = ahead(3);
+  // The server's own lines disappear: a real loss, out of the group and noted at once.
   f.writeLocal("N.md", ["Note.", "Ligne serveur 0."]);
   await f.check("N.md");
-  const row = mcpRows(f).find(r => r.alertId === alertIdentity(null, lost));
-  assert.equal(row.localLoss, true);
-  assert.equal(row.groupedIn, undefined);
+  await f.service.deliverAlerts();
+  const row = disappearanceOf(f, "Ligne serveur 1.");
+  assert.deepEqual([row.localLoss, row.realLoss, row.groupedIn, row.note.state], [true, true, undefined, "open"]);
+  assert.ok(mcpRows(f).find(r => r.alertId === alertIdentity(null, restricted(ahead(3), ["Ligne serveur 0."]))).groupedIn);
 });
 
-for (const lossImmediate of [false, true]) {
-  test(`Loss note ${lossImmediate ? "at detection with the experimental setting" : "after the stability delay by default"}`, async t => {
-    const f = fixture(t, `loss-immediate-${lossImmediate}`, { lossImmediate });
-    const finding = delayedFinding(loss.path, "server_content_missing", { missingLines: ["Ligne perdue."] });
-    f.writeLocal(loss.path, ["Autre ligne."]);
-    f.findings.set(loss.path, [finding]);
-    await f.check(loss.path);
-    assert.equal(mcpRows(f).find(r => r.alertId === alertIdentity(null, finding)).localLoss, true);
-    await f.service.deliverAlerts();
-    assert.equal(f.notes.size, lossImmediate ? 1 : 0);
-    f.advance(30);
-    await f.service.deliverAlerts();
-    assert.equal(f.notes.size, 1);
-  });
+test("A real loss is noted at detection; a late line is not noted before the delay", async t => {
+  const f = fixture(t, "loss-immediate");
+  const finding = delayedFinding(loss.path, "server_content_missing", { missingLines: ["Ligne perdue."] });
+  f.governed(loss.path, ["Autre ligne.", "Ligne perdue."]);
+  f.writeLocal(loss.path, ["Autre ligne."]);
+  f.findings.set(loss.path, [finding]);
+  lateNote(f, "Late.md", ["Ligne en retard."]);
+  f.findings.set("Late.md", [delayedFinding("Late.md", "server_content_missing", { missingLines: ["Ligne en retard."] })]);
+  await f.check(loss.path);
+  await f.check("Late.md");
+  const row = disappearanceOf(f, "Ligne perdue.");
+  assert.deepEqual([row.localLoss, row.realLoss], [true, true]);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1, "the real loss, on the pass that records it");
+  assert.equal(await firstDeliveryMinute(f, 0, 60, delayNote), 30, "the delay incident after 30 minutes, not before");
+});
+
+/** The alert restricted to some of its lines, as the delay incident records its late part. */
+function restricted(finding, lines) {
+  return { ...finding, missingLines: finding.missingLines.filter(l => lines.includes(l)), revivedLines: finding.revivedLines.filter(l => lines.includes(l)) };
 }

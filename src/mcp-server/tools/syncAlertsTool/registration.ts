@@ -4,7 +4,7 @@ import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { activeSyncReconciler, syncReconcilerStatus } from "../../../services/syncReconciler/index.js";
 import type { SyncReconciler } from "../../../services/syncReconciler/reconciler.js";
-import type { AlertRow } from "../../../services/syncReconciler/alerts.js";
+import { INCIDENT_GROUPINGS, type AlertRow } from "../../../services/syncReconciler/alerts.js";
 
 const alertState = z.enum(["open", "closed", "all"]);
 const alertId = z.string().regex(/^sra-[0-9a-f]{24}$/u);
@@ -80,15 +80,23 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
   // The shared projection of list and lookup rows: a member's open incident (history outage 1 -> 2, Sync delay 3 -> 4).
   const incidents = new Map(rows.some(a => (a.grouping === 1 || a.grouping === 3) && a.state === "open")
     ? reconciler.alerts("open").filter(a => a.grouping === 2 || a.grouping === 4).map(a => [a.grouping - 1, a.alertId]) : []);
+  const vault = (alert: AlertRow) => INCIDENT_GROUPINGS.includes(alert.grouping);
   const alerts = rows.map(alert => ({
     alertId: alert.alertId,
     state: alert.state,
-    ...(alert.grouping === 2 || alert.grouping === 4 ? { scope: "vault", affected: alert.finding.affected ?? [] } : { path: alert.path }),
-    // Grouped: a failed history read with no cited lines or operation, or a loss a late upload explains; the incident
-    // note covers it.
+    ...(vault(alert) ? { scope: "vault", affected: alert.finding.affected ?? [] } : { path: alert.path }),
+    // Grouped: a failed history read with no cited lines or operation, or lines Sync has not received yet (rule 1); the
+    // incident note covers it.
     ...(alert.grouping === 1 || alert.grouping === 3 ? { groupedIn: alert.state === "open" ? incidents.get(alert.grouping) ?? null : null } : {}),
+    // A disappearance (rule 2): `realLoss` when the bytes prove it (its note is written at detection), `localLoss` when
+    // the server's copy lost a line in its place, `syncLoss` when a Sync version held it there.
+    ...(alert.grouping === 5 ? { disappearance: true } : {}),
+    ...(alert.provenLoss ? { realLoss: true } : {}),
     ...(alert.localLoss ? { localLoss: true } : {}),
+    ...(alert.syncLoss ? { syncLoss: true } : {}),
     kind: alert.kind,
+    // A disappearance cited by several kinds of alert: one identifier, one note, every kind listed.
+    ...(alert.finding.constats ? { constats: alert.finding.constats } : {}),
     ...(alert.finding.reason ? { reason: alert.finding.reason } : {}),
     ...(alert.finding.certainty ? { certainty: alert.finding.certainty } : {}),
     missingLines: alert.finding.missingLines.slice(lineStart, lineEnd),
@@ -100,7 +108,7 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     ...(alert.finding.operationId ? { operationId: alert.finding.operationId } : {}),
     recordedAt: new Date(alert.createdAtMs).toISOString(),
     closedAt: alert.closedAtMs === null ? null : new Date(alert.closedAtMs).toISOString(),
-    proposalId: alert.state === "open" && alert.grouping !== 2 && alert.grouping !== 4 ? proposals.get(alert.path) ?? null : null,
+    proposalId: alert.state === "open" && !vault(alert) ? proposals.get(alert.path) ?? null : null,
     note: {
       path: alert.notePath,
       state: alert.noteState,

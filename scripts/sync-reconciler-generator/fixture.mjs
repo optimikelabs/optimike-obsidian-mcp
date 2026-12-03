@@ -20,8 +20,9 @@ async function build(directory = process.env.SYNC_RECONCILER_DIST) {
   if (!builds.has(root)) {
     const load = file => import(new URL(file, root).href);
     builds.set(root, Promise.all([load("services/syncReconciler/ledger.js"), load("services/syncReconciler/reconciler.js"),
-      load("services/operations/obsidianNoteReplaceJournal.js")]).then(([l, r, j]) =>
-      ({ SyncReconcilerLedger: l.SyncReconcilerLedger, SyncReconciler: r.SyncReconciler, ObsidianNoteReplaceJournal: j.ObsidianNoteReplaceJournal })));
+      load("services/operations/obsidianNoteReplaceJournal.js"), load("services/syncReconciler/detectRunner.js")]).then(([l, r, j, d]) =>
+      ({ SyncReconcilerLedger: l.SyncReconcilerLedger, SyncReconciler: r.SyncReconciler, ObsidianNoteReplaceJournal: j.ObsidianNoteReplaceJournal,
+        inlineRunner: d.inlineRunner })));
   }
   return builds.get(root);
 }
@@ -49,7 +50,7 @@ const count = (text, line) => (text ?? "").split("\n").filter(s => s === line).l
 // `tailMinutes` keeps polling after the deadline (diagnosis of a late finding);
 // `inspect` sees the ledger before it closes.
 export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) {
-  const { SyncReconcilerLedger, SyncReconciler, ObsidianNoteReplaceJournal } = await build(dist);
+  const { SyncReconcilerLedger, SyncReconciler, ObsidianNoteReplaceJournal, inlineRunner } = await build(dist);
   const root = mkdtempSync(path.join(os.tmpdir(), "sync-scenario-"));
   const vaultRoot = path.join(root, "vault");
   mkdirSync(vaultRoot);
@@ -106,13 +107,19 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       return { operationId: alertOps.get(key), outcome: "committed" };
     },
   };
+  // The Sync versions the reconciler's last check of the note judged (rule 1 reads what Sync held from them); a new
+  // process starts without any.
+  let judged;
   function open() {
     processStart = real;
+    judged = undefined;
     oracle.opened();
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
     journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
       vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], ...(alertNotesEnabled ? { alertWriter } : {}),
+      runner: { async run(input) { if (input.path === note) judged = input.versions.filter(v => !v.deleted && v.text !== null).map(v => v.text); return inlineRunner.run(input); },
+        close: () => inlineRunner.close?.() },
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {
         async list(p, since) {
@@ -143,7 +150,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
   async function pass() {
     oracle.clock(wall(), mono(), Math.round((real - Date.UTC(2026, 0, 4)) / MINUTE));
     await service.tick();
-    oracle.sample(ledger.alerts?.() ?? [], disk, ledger.observedNow());
+    oracle.sample(ledger.alerts?.() ?? [], disk, ledger.observedNow(), { writes: ledger.writesFor(note), judged,
+      findings: (ledger.openProposal(note)?.findings ?? []).filter(f => f.severity !== "digest") });
   }
   async function tick() {
     await pass();
