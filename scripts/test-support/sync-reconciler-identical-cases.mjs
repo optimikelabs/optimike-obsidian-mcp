@@ -16,12 +16,15 @@ const identicalInsertion = (copies, variation) => [
 ];
 const unconfirmed = identicalInsertion(2, { extra: 1, skewMs: 1, noAnnotation: true });
 unconfirmed[3] = { type: "failAfter", id: 1 };
+// The moved-anchor witness is visible in Sync alone while publication is in flight.
+const movedAnchor = identicalInsertion(1, { move: true, skewMs: 1 })
+  .filter(e => e.type !== "confirm" && e.type !== "receive");
 cases.push(
   ["three-insertions", identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true })],
   ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
   ["unconfirmed-repeated-run", unconfirmed],
   ["late-upload", identicalInsertion(1, { late: true })],
-  ["moved-insertion-anchor", identicalInsertion(1, { move: true, skewMs: 1 })],
+  ["moved-insertion-anchor", movedAnchor],
 );
 for (const [id, events] of cases) {
   let receptionCitations = 0;
