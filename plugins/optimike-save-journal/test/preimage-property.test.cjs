@@ -67,6 +67,9 @@ function* orderScenarios() {
     if (extra) after.splice(pick(after.length + 1), 0, "Unrelated remote addition");
     const route = ["sync", "console", "vault", "stale editor", "plugin editor", "Mike"][pick(6)];
     yield { old, saved, before, after, route, extra };
+    // Keep the original seeded cases and replay selected writes with an
+    // additional occurrence of a shared line, which can fit both histories.
+    if (i % 24 === 0) yield { old, saved, before, after: [...after, old[0]], route, extra };
   }
 }
 
@@ -83,10 +86,10 @@ function lostPairs({ old, saved, before, after }) {
     const [original, change, prior, final] = [old, saved, before, after].map(lines =>
       lines.filter(line => line === left || line === right));
     if ([original, change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
-    if (contains(prior, change) && !contains(prior, original) &&
-        contains(final, original) && !contains(final, change)) {
-      pairs.push({ names: [left, right], repeated: original.length > 2 || change.length > 2 ||
-        prior.length > 2 || final.length > 2, exact: contains(change, prior) && contains(original, final) });
+    if (contains(prior, change) && !contains(prior, original) && contains(final, original)) {
+      pairs.push({ names: [left, right], ambiguous: contains(final, change),
+        repeated: original.length > 2 || change.length > 2 || prior.length > 2 || final.length > 2,
+        exact: contains(change, prior) && contains(original, final) });
     }
   }
   return pairs;
@@ -259,6 +262,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
   checks.order = 0;
   checks.orderWithExtra = 0;
   checks.orderSilent = 0;
+  checks.orderAmbiguous = 0;
   checks.repeatedExactReversals = 0;
   checks.repeatedExactSilentLosses = 0;
   checks.orderSilentLosses = 0;
@@ -303,9 +307,13 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
         checks.repeatedExactReversals++;
         if (!findings.length) checks.repeatedExactSilentLosses++;
       }
-      const flagged = order?.details?.reordered;
-      const valid = flagged && pairs.some(pair => pair.names.includes(flagged[0]) && pair.names.includes(flagged[1]) &&
-        flagged[0] !== flagged[1]);
+      const ambiguous = pairs.every(pair => pair.ambiguous);
+      if (ambiguous) checks.orderAmbiguous++;
+      const field = ambiguous ? "orderAmbiguous" : "reordered";
+      const flagged = order?.details?.[field];
+      const valid = flagged && !order.details[ambiguous ? "reordered" : "orderAmbiguous"] &&
+        pairs.some(pair => pair.ambiguous === ambiguous && pair.names.includes(flagged[0]) &&
+          pair.names.includes(flagged[1]) && flagged[0] !== flagged[1]);
       const label = extra ? "e: order loss with an unrelated addition" : "e: order loss";
       if ((!valid || !reader.restore(order.sha256)?.equals(Buffer.from(contents(saved)))) && !failures.has(label)) {
         failures.set(label, { i, ...scenario, expected: pairs, alerted: Boolean(order), flagged });

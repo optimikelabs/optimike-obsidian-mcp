@@ -79,9 +79,9 @@ function* linePositions(bytes) {
   return { positions, lines };
 }
 
-function* orderChanged(before, after) {
-  // Insertion or deletion alone cannot reverse an order. Project to the
-  // shared texts and test the shorter sequence, including all occurrences.
+function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
+  // Unrelated additions and deletions disappear from this projection. An
+  // extra occurrence of a shared text can make two orders fit the new head.
   const common = function* (version, other) {
     const result = [];
     for (let i = 0; i < version.lines.length; i++) {
@@ -92,6 +92,7 @@ function* orderChanged(before, after) {
   };
   const old = yield* common(before, after);
   const next = yield* common(after, before);
+  if (includeNewOccurrences && next.length > old.length) return true;
   const [shorter, longer] = old.length <= next.length ? [old, next] : [next, old];
   let matched = 0;
   for (let i = 0; i < longer.length && matched < shorter.length; i++) {
@@ -136,6 +137,7 @@ function* repeatedPair(previous, saved, before, after) {
     }
     return matched === pattern.length;
   }
+  let ambiguous;
   for (const a of repeated) for (const b of shared) {
     if ((++work & 2047) === 0) yield;
     if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
@@ -146,12 +148,14 @@ function* repeatedPair(previous, saved, before, after) {
     const prior = yield* pair(a.positions[2], b.positions[2]);
     if (!(yield* contains(prior, kept)) || (yield* contains(prior, old))) continue;
     const head = yield* pair(a.positions[3], b.positions[3]);
-    if ((yield* contains(head, old)) && !(yield* contains(head, kept))) {
-      const changed = old.findIndex((value, i) => value !== kept[i]);
-      return kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
-    }
+    if (!(yield* contains(head, old))) continue;
+    const changed = old.findIndex((value, i) => value !== kept[i]);
+    const lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
+    if (!(yield* contains(head, kept))) return { lines };
+    // Both histories fit. Prefer a confirmed loss if another pair proves it.
+    ambiguous ??= { lines, ambiguous: true };
   }
-  return null;
+  return ambiguous ?? null;
 }
 
 function* reversedPair(previous, saved, before, after, beforeLength) {
@@ -287,7 +291,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     if (!orderContexts.has(name)) {
       const before = yield* linePositions(bytes(prior));
       const after = yield* linePositions(bytes(hash));
-      orderContexts.set(name, (yield* orderChanged(before, after)) ? { before, after } : null);
+      orderContexts.set(name, (yield* orderMayBeAffected(before, after, true)) ? { before, after } : null);
     }
     return orderContexts.get(name);
   }
@@ -301,8 +305,12 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     const previousOrder = entry.previousSha256 === hash ? context.after : yield* linePositions(previous);
     priorOrderHash = entry.previousSha256;
     priorOrder = previousOrder;
+    // If the save only inserted or removed occurrences, it cannot have
+    // established a pair that distinguishes its order from its preimage.
+    if (!(yield* orderMayBeAffected(previousOrder, savedOrder))) return null;
     const positions = [previousOrder, savedOrder, context.before, context.after].map(version => version.positions);
-    return (yield* reversedPair(...positions, context.before.lines.length)) ?? (yield* repeatedPair(...positions));
+    const lines = yield* reversedPair(...positions, context.before.lines.length);
+    return lines ? { lines } : yield* repeatedPair(...positions);
   }
 
   for (const observed of externalHistory ? entries : [...entries].reverse()) {
@@ -333,7 +341,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     const missing = [];
     const revived = [];
     let saved;
-    let reordered;
+    let orderEvidence;
     if (entry.event === "delete") {
       if (!hash || (beforeHeads && prior)) continue;
     } else if (entry.event === "rename") {
@@ -362,9 +370,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       priorSaveHash = entry.previousSha256;
       priorSaveBytes = previous;
       if (!externalHistory && entry.origin === "editor-save") {
-        const pair = yield* orderLoss(entry, prior, hash, previous, saved);
-        if (pair) reordered = pair.map(line => Buffer.from(line.slice(0, EXCERPT_BYTES), "latin1").toString("utf8") +
-          (line.length > EXCERPT_BYTES ? "…" : ""));
+        orderEvidence = yield* orderLoss(entry, prior, hash, previous, saved);
       }
       const delta = orderOnly ? [] : changedLines(previous, saved);
       if (delta.length) {
@@ -377,7 +383,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           return shortlist.size && shortlist.has(fingerprint(line)) &&
             ((after.get(line) ?? 0) - (before.get(line) ?? 0)) * direction < 0;
         });
-        if (!relevant.length && !reordered) continue;
+        if (!relevant.length && !orderEvidence) continue;
         const full = relevant.length && delta.length > 12 ? lineCounts(saved) : null;
         const thresholds = full ?? new Map();
         const expected = line => {
@@ -402,13 +408,17 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       // Retain the exact preimage reversal rule even when matching pairs
       // cannot explain it (for example, identical texts with different EOLs).
       const returnedToPreimage = exactReversal && (orderOnly ? !changedLines(previous, saved).length : !delta.length);
-      if (!missing.length && !revived.length && !reordered && !returnedToPreimage) continue;
+      if (!missing.length && !revived.length && !orderEvidence && !returnedToPreimage) continue;
     }
+    const order = orderEvidence && {
+      [orderEvidence.ambiguous ? "orderAmbiguous" : "reordered"]: orderEvidence.lines.map(line =>
+        Buffer.from(line.slice(0, EXCERPT_BYTES), "latin1").toString("utf8") + (line.length > EXCERPT_BYTES ? "…" : "")),
+    };
     yield {
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
       seq: entry.seq, path: entry.path, savedAt: entry.savedAt, event: entry.event,
       sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256: from,
-      details: { missing, revived, ...(reordered ? { reordered } : {}), sourcePresent: Boolean(from),
+      details: { missing, revived, ...order, sourcePresent: Boolean(from),
         savedExcerpt: excerpt(saved ?? bytes(entry.sha256)) },
     };
   }

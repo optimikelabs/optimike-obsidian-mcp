@@ -494,16 +494,18 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       }
       return (french ? "Vérification impossible. " : "Verification impossible. ") + explain(finding.reason);
     }
-    const { missing, revived, reordered, sourcePresent, savedExcerpt } = finding.details;
+    const { missing, revived, reordered, orderAmbiguous, sourcePresent, savedExcerpt } = finding.details;
+    const order = reordered ?? orderAmbiguous;
     const warning = finding.comparisonWarning &&
       (french ? "Vérification incomplète. " : "Verification incomplete. ") + explain(finding.comparisonWarning);
-    if (missing.length || revived.length || reordered) {
+    if (missing.length || revived.length || order) {
       const orderLine = line => line === "" ? (french ? "ligne vide" : "empty line") : JSON.stringify(line);
+      const orderLabel = reordered ? (french ? "Ordre sauvegardé perdu : " : "Saved order lost: ")
+        : (french ? "Ordre sauvegardé incertain (lignes répétées) : " : "Saved order uncertain (repeated lines): ");
       return [
         ...missing.map(line => (french ? "Manquant : " : "Missing: ") + JSON.stringify(line)),
         ...revived.map(line => (french ? "Réapparu : " : "Reappeared: ") + JSON.stringify(line)),
-        ...(reordered ? [(french ? "Ordre sauvegardé perdu : " : "Saved order lost: ") +
-          orderLine(reordered[0]) + " / " + orderLine(reordered[1])] : []),
+        ...(order ? [orderLabel + orderLine(order[0]) + " / " + orderLine(order[1])] : []),
         ...(warning ? [warning] : []),
       ].join("\n");
     }

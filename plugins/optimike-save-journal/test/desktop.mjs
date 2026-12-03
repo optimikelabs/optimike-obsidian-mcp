@@ -921,6 +921,15 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     app.plugins.plugins[id].lossNotices.get(path)?.notice.noticeEl.textContent, { id, path: lostPath });
   assert.match(detail, /(?:Saved order lost|Ordre sauvegardé perdu).*Step B.*Step A/);
 
+  const ambiguousPath = "Order ambiguous.md";
+  await saveNote(ambiguousPath, oldOrder);
+  const ambiguousSave = await saveNote(ambiguousPath, savedOrder);
+  await syncDown(ambiguousPath, oldOrder + "Step A\nUnrelated remote addition\n");
+  await waitForAlert(ambiguousSave.seq);
+  const warning = await evaluate(({ id, path }) =>
+    app.plugins.plugins[id].lossNotices.get(path)?.notice.noticeEl.textContent, { id, path: ambiguousPath });
+  assert.match(warning, /(?:Saved order uncertain|Ordre sauvegardé incertain).*Step B.*Step A/);
+
   mark("CodeMirror only excuses an annotated human edit on the displayed order");
   const cmSaves = new Map();
   for (const route of ["Mike", "replaceRange", "dispatch"]) {

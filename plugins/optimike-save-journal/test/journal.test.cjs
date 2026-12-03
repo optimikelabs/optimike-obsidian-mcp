@@ -1574,19 +1574,41 @@ test("a pending late-retention check survives reopen and a restored effect can b
     Buffer.from("Title\nImportant\n"));
 });
 
-test("an unrelated external edit cannot hide the loss of a saved line order", t => {
-  const { open, put, save, read } = disappearanceFixture(t);
-  const journal = open();
-  put(journal, "Step A\nStep B\n");
-  const saved = save(journal, "Step B\nStep A\n");
-  const restored = put(journal, "Step A\nStep B\nUnrelated remote addition\n");
-  const [lost, ...other] = journal.checkDisappearances();
-  assert.deepEqual(other, []);
-  assert.equal(lost.seq, saved.seq);
-  assert.equal(lost.triggerSeq, restored.seq);
-  assert.deepEqual(lost.details.reordered, ["Step B", "Step A"]);
-  assert.deepEqual(lost.details.missing, []);
-  assert.deepEqual(read(journal.directory).restore(saved.sha256), Buffer.from("Step B\nStep A\n"));
+test("a later write leaves persistent evidence for a lost or ambiguous saved order", async t => {
+  const cases = [
+    ["exact E1 replay with an unrelated addition", "A\nB\n", "B\nA\n", "A\nB\nExternal line.\n", "reordered"],
+    ["extra occurrence fits both orders", "A\nB\n", "B\nA\n", "A\nB\nA\nExternal line.\n", "orderAmbiguous"],
+    ["repeated lines fit both orders", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
+    ["unrelated addition preserves the saved order", "A\nB\n", "B\nA\n", "B\nA\nExternal line.\n"],
+    ["extra occurrence preserves only the saved order", "A\nB\n", "B\nA\n", "B\nA\nA\nExternal line.\n"],
+  ];
+  for (const [label, before, saved, after, component] of cases) await t.test(label, t => {
+    const path = "Order.md";
+    const opts = { ...fixture(t), now: () => start, monotonicNow: () => 0,
+      settings: { retentionDays: 30, maxBytes: 128 * 1024, actorId: "e1-client" } };
+    const journal = openJournal(opts);
+    let receipt, overwrite;
+    try {
+      append(journal, before, { path });
+      receipt = append(journal, saved, { path, origin: "editor-save" });
+      overwrite = append(journal, after, { path });
+      journal.checkDisappearances();
+    } finally { journal.close(); }
+    const reader = openReader(journal.directory);
+    try {
+      assert.deepEqual(reader.restore(receipt.sha256), Buffer.from(saved));
+      const alerts = [...reader.disappearances({ path })];
+      assert.deepEqual(alerts.map(finding => [finding.seq, finding.triggerSeq, finding.sha256]),
+        component ? [[receipt.seq, overwrite.seq, receipt.sha256]] : []);
+      if (component) {
+        const { missing, reordered, orderAmbiguous } = alerts[0].details;
+        assert.deepEqual({ missing, reordered, orderAmbiguous }, {
+          missing: [], reordered: component === "reordered" ? ["B", "A"] : undefined,
+          orderAmbiguous: component === "orderAmbiguous" ? ["B", "A"] : undefined,
+        });
+      }
+    } finally { reader.close(); }
+  });
 });
 
 test("an existing journal keeps pending comparisons when it learns to check order", t => {
@@ -1710,7 +1732,6 @@ test("order follows repeated and blank lines without confusing additional copies
     ["duplicate", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\n", ["B", "A"]],
     ["duplicate with addition", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\nX\n", ["B", "A"]],
     ["added duplicate", "A\nB\n", "B\nA\n", "A\nA\nB\n", ["B", "A"]],
-    ["ambiguous added duplicate", "A\nB\n", "B\nA\n", "A\nB\nA\n", undefined],
     ["blank", "A\n\n", "\nA\n", "A\n\n", ["", "A"]],
     ["spaced", " A\nB\n", "B\nA\n", " A\nB\n", undefined],
     ["distinct-space", "A\nA \n", "A \nA\n", "A\nAddition\nA \n", ["A ", "A"]],
@@ -1722,6 +1743,16 @@ test("order follows repeated and blank lines without confusing additional copies
     put(journal, after, { path });
     assert.deepEqual(journal.checkDisappearances().find(f => f.seq === receipt.seq)?.details.reordered, expectation, name);
   }
+});
+
+test("a repeated line added to a large note with no saved reordering stays silent", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const common = Array.from({ length: 800 }, (_, n) => `Entry ${n}\nEntry ${n}\n`).join("");
+  put(journal, common);
+  save(journal, common + "One addition\n");
+  put(journal, common + "One addition\nEntry 0\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
 });
 
 test("an edited line has no exact identity to connect its earlier move to a later reversal", t => {
