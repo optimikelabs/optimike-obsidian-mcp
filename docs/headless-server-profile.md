@@ -277,11 +277,15 @@ With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
 The match with Desktop covers the text. Other non-Markdown files are reported
 as not found, and the cache route keeps refusing `.base` files.
+Larger `.base` files return `VALIDATION_ERROR` with reason
+`headless_base_file_too_large` and a message that states the 256 KiB limit.
 Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
 Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
 does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
 birthtime, as Desktop reports it on the same disk, or the change time where the
 filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Linux, this includes reported birthtimes before 1970. A zero value falls
+back to the change time.
 On Windows, the reported birthtime is used even when it is the epoch itself.
 The cache route keeps reporting the change time. With
 `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from

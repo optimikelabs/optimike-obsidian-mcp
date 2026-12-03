@@ -305,12 +305,17 @@ renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, av
 la même recherche insensible à la casse que pour les notes. La correspondance
 avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés
 comme introuvables, et la route du cache continue de refuser les fichiers `.base`.
+Au-delà de 256 Kio, la lecture directe d'un fichier `.base` renvoie
+`VALIDATION_ERROR` avec le motif `headless_base_file_too_large` et un message
+qui indique cette limite.
 La lecture directe refuse `format: "json"` avec `note_json_requires_obsidian` :
 le JSON de Desktop ajoute des listes de liens, des rétroliens et des métadonnées
 que le disque seul ne reproduit pas encore. Avec `includeStat: true`,
 `stats.createdTime` est la date de naissance du fichier, comme Desktop la donne
 sur le même disque, ou la date de changement si le système de fichiers n'en
 fournit pas. Une autre copie Sync a ses propres dates de naissance.
+Sous Linux, une date de naissance antérieure à 1970 est utilisée si elle est
+fournie. Une valeur nulle fait utiliser la date de changement.
 Sous Windows, la date de naissance donnée par le système sert même quand elle
 vaut l'origine des temps (1970). La route du cache continue de donner la date de
 changement. Avec `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`,

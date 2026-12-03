@@ -275,6 +275,24 @@ try {
     assert.equal(hardlink.payload.error.code, "FORBIDDEN");
     assert.match(hardlink.payload.error.message, /hard links/);
 
+    const largeBase = { filePath: "Large.base" };
+    const largeBasePath = path.join(vault, largeBase.filePath);
+    const atLimit = "# " + "é".repeat(131_071); // 262,144 UTF-8 bytes.
+    await writeFile(largeBasePath, atLimit);
+    const acceptedBase = await call(client, "obsidian_read_note", largeBase);
+    assert.equal(acceptedBase.failed, false, JSON.stringify(acceptedBase.payload.error));
+    assert.equal(acceptedBase.payload.content, atLimit);
+
+    await writeFile(largeBasePath, atLimit + "x");
+    const oversizedBase = await call(client, "obsidian_read_note", largeBase);
+    assert.equal(oversizedBase.failed, true);
+    const { code, message, details } = oversizedBase.payload.error;
+    assert.deepEqual({ code, message, reasonCode: details.reasonCode }, {
+      code: "VALIDATION_ERROR",
+      message: "This Base exceeds the 256 KiB limit for direct Base file reads.",
+      reasonCode: "headless_base_file_too_large",
+    });
+
     const nestedDir = path.join(vault, "Dir");
     await mkdir(nestedDir);
     await writeFile(path.join(nestedDir, "B.md"), "Upper case");
