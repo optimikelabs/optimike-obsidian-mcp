@@ -1656,7 +1656,11 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   t.after(() => runner.close());
   const measurements = [];
   const measure = runner.measure;
+  let liveWindow;
   t.mock.method(runner, "measure", async function (job, ...args) {
+    // The test drives stdio from another process. Use the serving process's
+    // clock for both edges, as the real shadow transport does.
+    job = { ...job, startedAt: liveWindow.startedAt, deliveredAt: liveWindow.endedAt };
     const result = await measure.call(this, job, ...args);
     measurements.push({
       call: measurements.length + 1,
@@ -1667,11 +1671,14 @@ test("fifty missing results in one hundred searches count as fifty disagreements
     });
     return result;
   });
-  const filesystem = await filesystemStdio(t, rest);
+  const filesystem = await filesystemStdio(t, rest, rest.vault, { SHADOW_TEST_CAPTURE_WINDOW: "1" });
   const params = { ...search, arguments: { ...search.arguments, pageSize: 2, freshRead: true } };
   for (let i = 0; i < 100; i++) {
     const startedAt = Date.now();
-    const live = (await filesystem.call(params, i + 1)).message.result;
+    const { message } = await filesystem.call(params, i + 1);
+    const live = message.result;
+    liveWindow = message.shadowTestWindow;
+    assert.ok(liveWindow, "expected the serving process's observation window");
     if (i % 2) {
       const a = parseToolResult(live);
       assert.equal(a.error, false);
@@ -1684,7 +1691,7 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   const { totals } = (await shadowReport(state)).campaign;
   t.diagnostic(JSON.stringify({ platform: process.platform, totals, measurements }));
   assert.equal(totals.engine, 50);
-  assert.equal(totals.exact, 50);
+  assert.equal(totals.exact, 50, "all fifty unchanged searches must agree");
   assert.equal(totals.agreementRateAmongComparable, 0.5);
   assert.equal(totals.agreementLowerBound, 0.5);
   await runner.close();

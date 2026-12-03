@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-// Exercise a local build. Each mutation is rebuilt from the original emitted
-// bytes and restored before the next test. Run without other dist consumers.
+// Exercise a local build. Each patched file is restored before the next test.
+// Run without other consumers of the build or the test fixtures.
 const campaign = "dist/services/shadowParity/campaign.js";
 const compare = "dist/services/shadowParity/compare.js";
 const worker = "dist/services/shadowParity/worker.js";
@@ -23,6 +23,9 @@ const listScope = "list inventories with unproven scope";
 const permissions = "the launched worker cannot read";
 const report = "the journal report never counts";
 const singleMutations = [
+  ["the stdio driver's clock bounds the server scan", "scripts/test-shadow-parity.mjs",
+    "job = { ...job, startedAt: liveWindow.startedAt, deliveredAt: liveWindow.endedAt };", "",
+    "fifty missing results"],
   ["temporal counted as engine", campaign, 'return "temporal";', 'return "engine";', "the campaign counts"],
   ["refusal counted as exact", campaign, 'return "headlessRefused";', 'return "exact";', "the campaign counts"],
   ["refusals excluded from headline", campaign, "agreementLowerBound: rate(exact)", "agreementLowerBound: exact / (sampled - headlessRefused)", "the campaign counts"],
@@ -208,6 +211,9 @@ for (const [description, target, patches] of cases) {
     }
     if (target.startsWith("public response witness:")) {
       assert.match(result.stdout, /expected value, got agreement/u, `Mutation must restore a false agreement: ${description}`);
+    }
+    if (target === "fifty missing results") {
+      assert.match(result.stdout, /all fifty unchanged searches must agree/u);
     }
     caught++;
     console.log(`Caught: ${description}`);
