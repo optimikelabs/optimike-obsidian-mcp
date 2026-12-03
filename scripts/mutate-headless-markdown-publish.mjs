@@ -215,7 +215,7 @@ const cases = [
   // review-9: the three survivors of the 8th review, then one mutant per correction of the 9th round.
   ["overflow-ignored", "review-9", exchange, "if (mask & WATCH_LOST)", "if (mask & WATCH_LOST & ~IN_Q_OVERFLOW)", "quarantine", { posix: true }],
   ["raced-as-success-on-recovery", "review-9", publication,
-    /        if \((?:removal|linked) === "raced"\)\n            return settle\(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE\);\n/gu,
+    /        if \(removal === "raced"\)\n            return settle\(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE, await keptNames\(\)\);\n/gu,
     "", "quarantine", { posix: true }],
   ["eraced-as-removed", "review-9", publication, '    if (code === "ERACED")\n        return "raced";',
     '    if (code === "ERACED")\n        return "removed";', "quarantine", { posix: true }],
@@ -225,8 +225,9 @@ const cases = [
   ["raced-reported-as-plain-conflict", "review-9", planner,
     '        if (reason === REMOVAL_RACED_EXTERNAL_CHANGE)\n            return { status: "failed", reason, mutationMayHaveApplied: true };\n', "", "quarantine", { posix: true }],
   ["move-back-race-as-kept", "review-9", publication, 'return code === "ERACED" ? "raced" : "kept";', 'return "kept";', "quarantine", { posix: true }],
-  ["rollback-clear-error-swallowed", "review-9", publication, '"publish_before_clear") === "raced";',
-    '"publish_before_clear").catch(() => "kept") === "raced";', "quarantine", { posix: true }],
+  ["rollback-clear-error-swallowed", "review-9", publication, 'entry => entry.nlink === 1n && entry.digest === after, "publish_before_clear");',
+    'entry => entry.nlink === 1n && entry.digest === after, "publish_before_clear").catch(() => ({ removed: false, reason: "headless_exchange_rolled_back" }));',
+    "quarantine", { posix: true }],
   ["publishes-without-race-detection", "review-9", publication,
     "        if (!removalRaceDetection().available)\n            throw removalRaceDetectionUnavailable();\n", "", "quarantine"],
 ];
