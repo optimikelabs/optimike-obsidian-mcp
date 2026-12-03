@@ -1995,7 +1995,7 @@ async function createMcpServerInstance(
         isHeadlessFilesystem,
       );
       await registerBasesListTool(server, undefined, localBasesService);
-      await registerBasesGetSchemaTool(server, undefined, localBasesService);
+      await registerBasesGetSchemaTool(server, undefined);
       await registerBasesQueryTool(server, undefined, headlessBaseSelection);
     } else if (!isHeadlessReadonly && obsidianService) {
       await registerObsidianNoteLinksTool(server, obsidianService);
@@ -2034,7 +2034,7 @@ async function createMcpServerInstance(
       registerBasesEngineTools(server, obsidianService);
     } else if (isHeadlessReadonly && localBasesService) {
       await registerBasesListTool(server, undefined, localBasesService);
-      await registerBasesGetSchemaTool(server, undefined, localBasesService);
+      await registerBasesGetSchemaTool(server, undefined);
       await registerBasesQueryTool(server, undefined, headlessBaseSelection);
     } else {
       logger.info(
