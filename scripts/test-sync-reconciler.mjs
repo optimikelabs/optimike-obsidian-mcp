@@ -1137,4 +1137,79 @@ const detect = (versions, ledger, extra = {}) => {
   }
 }
 
+// Paging (E1 lab, qual/e1-train-2026-12-03): with 405 open alerts and limit at most 200, a client must reach every
+// alert, the 201 it expects included. A stable cursor walks the list without duplicate or gap, survives a client restart
+// (the cursor is data, not a server session), and alerts created or closed between two pages never hide another one.
+{
+  const { syncAlertsView } = await import("../dist/mcp-server/tools/syncAlertsTool/registration.js");
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-alerts-paging-")));
+  let ledger;
+  try {
+    const file = path.join(root, "reconciler.sqlite");
+    ledger = new SyncReconcilerLedger(file);
+    const history = { list: async () => ({ versions: [], complete: true }), state: () => ({ state: "ready" }), close() {} };
+    let now = 90_000_000;
+    const make = () => new SyncReconciler({ vaultRoot: root, ledger, history, serverDevices: [SERVER], now: () => now, vaultKey: "paging" });
+    let reconciler = make();
+    const finding = i => ({ kind: "server_content_missing", path: `n${i}.md`, operationId: `op-${i}`, missingLines: [`Ligne ${i}`],
+      revivedLines: [], severity: "alert" });
+    const open = i => { ledger.syncAlerts(`n${i}.md`, [{ alertId: `sra-${String(i).padStart(24, "0")}`, finding: finding(i) }], now++); };
+    const close = i => { ledger.syncAlerts(`n${i}.md`, [], now++); };
+    for (let i = 0; i < 405; i++) open(i);
+    // The 201 alerts the client waits for (recorded while it was disconnected): the most recent ones and a few old ones.
+    const expected = new Set([...Array(201)].map((_, k) => `sra-${String(k < 190 ? 215 + k : (k - 190) * 7).padStart(24, "0")}`));
+    const walk = (first = {}, between = () => {}) => {
+      const seen = [];
+      let cursor;
+      for (let page = 0; page < 20; page++) {
+        const view = syncAlertsView(reconciler, { limit: 200, ...first, ...(cursor ? { cursor } : {}) });
+        seen.push(...view.alerts.map(a => a.alertId));
+        cursor = view.nextCursor;
+        if (!cursor) break;
+        between(page, cursor);
+      }
+      return seen;
+    };
+    // Every open alert, once.
+    const all = walk();
+    assert.equal(all.length, 405, `every open alert reached (${all.length})`);
+    assert.equal(new Set(all).size, 405, "no duplicate");
+    assert.ok([...expected].every(id => all.includes(id)), `the 201 expected alerts are reached (${[...expected].filter(id => all.includes(id)).length})`);
+    // Alerts created and closed between two pages: none of those still open is missed or repeated; the new ones come.
+    const stillOpenAtStart = new Set(all);
+    let created = 405;
+    const moving = walk({}, page => {
+      if (page !== 0) return;
+      for (let k = 0; k < 10; k++) open(created++);
+      for (const i of [3, 250, 300, 404]) { close(i); stillOpenAtStart.delete(`sra-${String(i).padStart(24, "0")}`); }
+    });
+    assert.equal(new Set(moving).size, moving.length, "no duplicate while alerts move");
+    assert.ok([...stillOpenAtStart].every(id => moving.includes(id)), "no alert still open is missed");
+    assert.ok([...Array(10)].every((_, k) => moving.includes(`sra-${String(405 + k).padStart(24, "0")}`)), "alerts created meanwhile come");
+    // A reopened alert comes again (its reopening is news); a closed one, listed with `state: "closed"`, is reachable too.
+    const closedIds = walk({ state: "closed" });
+    assert.deepEqual(closedIds.sort(), [3, 250, 300, 404].map(i => `sra-${String(i).padStart(24, "0")}`).sort(), "closed alerts reachable");
+    // Resume after a client restart, and a server restart: the cursor of the first page still continues the walk.
+    const first = syncAlertsView(reconciler, { limit: 200 });
+    ledger.close();
+    ledger = new SyncReconcilerLedger(file);
+    reconciler = make();
+    const rest = [];
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const view = syncAlertsView(reconciler, { limit: 200, cursor });
+      rest.push(...view.alerts.map(a => a.alertId));
+      cursor = view.nextCursor;
+    }
+    const resumed = [...first.alerts.map(a => a.alertId), ...rest];
+    assert.equal(new Set(resumed).size, resumed.length, "no duplicate across a restart");
+    assert.equal(resumed.length, reconciler.alerts("open").length, "every open alert across a restart");
+    // A cursor belongs to its filter: reusing it for another state is refused, never silently misread.
+    assert.throws(() => syncAlertsView(reconciler, { state: "closed", cursor: first.nextCursor }), /cursor/u);
+  } finally {
+    try { ledger?.close(); } catch { /* closed */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 console.log("sync reconciler: ok");

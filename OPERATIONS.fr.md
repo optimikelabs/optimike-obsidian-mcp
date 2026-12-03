@@ -938,7 +938,14 @@ après coup. Il n'applique jamais de réparation.
   identifiant et ne devient jamais une seconde alerte. Trois mots, trois états :
   - **enregistrée** : l'alerte est dans le registre et consultable aussitôt par
     l'outil MCP `obsidian_sync_alerts` (alertes ouvertes par défaut, closes
-    avec `state: "closed"` ou `"all"`), avec son identifiant ;
+    avec `state: "closed"` ou `"all"`), avec son identifiant. Une page contient
+    au plus 200 alertes : renvoyer `nextCursor` comme `cursor` jusqu'à ce qu'il
+    soit null. Le curseur est la clé de pagination de la dernière alerte servie
+    (les alertes ouvertes dans l'ordre de leur ouverture, les closes dans
+    l'ordre de leur fermeture) : le parcours n'a ni doublon ni trou, même quand
+    des alertes s'ouvrent ou se ferment entre deux pages (elles viennent plus
+    loin ; une alerte rouverte revient), et il reprend après un redémarrage du
+    client ou du serveur ;
   - **écrite dans la note** : avec `MCP_SYNC_RECONCILER_ALERT_FOLDER` réglé,
     une alerte dont l'épisode de perte a duré
     `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` (30 par défaut, en temps

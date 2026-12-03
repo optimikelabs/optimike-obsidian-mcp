@@ -913,7 +913,13 @@ detects both cases after the fact. It never applies a repair.
   alert. Three words, three states:
   - **recorded**: the alert is in the ledger and readable at once through the
     MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
-    `state: "closed"` or `"all"`), with its identifier;
+    `state: "closed"` or `"all"`), with its identifier. Pages hold at most 200
+    alerts: pass `nextCursor` back as `cursor` until it is null. The cursor is
+    the paging key of the last alert served (open alerts in the order they
+    opened, closed ones in the order they closed), so the walk has no duplicate
+    and no gap even when alerts open or close between two pages (they come
+    later in it; a reopened alert comes again), and it resumes after a restart
+    of the client or of the server;
   - **written in the note**: with `MCP_SYNC_RECONCILER_ALERT_FOLDER` set, an
     alert whose loss episode lasted `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
     (30 by default, observed time: the server's downtime is not counted) is
