@@ -633,27 +633,43 @@ By default the worker reads the live vault from disk. An absolute
 requires a current `OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to that copy and stable
 across the replay. The coordinator reads the receipt outside the worker. A
 running or changed receipt makes a sample inconclusive.
-These observations describe a bounded replay, not an atomic snapshot across
-Desktop and disk. The comparison starts from the whole response served to the
-client, nested objects and arrays included, so a field added to a tool later is
-compared by default. Only the fields below are left out. The list, with one
-reason per field, is `shadowComparisonExclusions` in
-`src/services/shadowParity/compare.ts`. A test fails when a replayed tool
-serves a field that is neither compared nor listed there.
+The comparison covers the whole MCP result, including all content blocks,
+envelope metadata, nested objects and array positions. When structured content
+is present, it must agree with the JSON in the first text block. Fields served
+by only one engine count as differences, including authority, capabilities,
+binding fingerprints, revision tokens, paths and creation dates. This describes
+a bounded replay of a public response.
 
-| Tool | Fields left out | Reason |
-| --- | --- | --- |
-| `obsidian_read_note` | `headlessRead`, `provenance` | Read source and observation time that only the filesystem reader emits. Partial reads are refused before comparison. |
-| `obsidian_get_frontmatter` | `message` | Confirmation text that only the Desktop path emits. It restates the requested key. |
-| `obsidian_note_links` | `backend`, `provenance`, `outgoing[].provenance`, `cache.freshness.observedAt`, `cache.freshness.reason`, `indexFreshness`, `indexCoverage` | Serving backend, observation time and notices of the filesystem link index. Lagging or incomplete indexes are refused before comparison. |
-| `obsidian_global_search` | `message`, `headlessRead`, `provenance`, `scanStartedAt`, `mode`, `hybridSearch`, `results[].diskPath`, `results[].score` | Strategy text, filesystem notices and ranker details. Counts, pages, order and every result field are compared. Revision checks use `diskPath`. |
-| `bases_query` | `source`, `freshness`, `upstreamSync`, `baseSnapshot.bindingFingerprint` | Serving engine and its binding. The snapshot path, hash and contract version are compared. |
-| Operon list, query and saved filter | `source`, `capabilities`, `limitations`, `settingsSignature`, `generation`, `snapshotSchemaVersion`, versions, snapshot and refresh times, `freshness`, `cacheStatus`, `partial`, time-zone notices, and per task `revision`, `sourceKind`, `sourceMtime`, `operonVersion`, `bridgeVersion` | Read authority and freshness of each backend, as in the Operon headless parity check. Task fields and dates are compared. Partial answers are refused before comparison. |
+Fresh filesystem searches and note reads produce independent `scanStartedAt`
+and `provenance.observedAt` timestamps. Each must be an integer millisecond
+timestamp inside its own observed call window, from request dispatch to
+response delivery. The endpoints are inclusive at the host clock's millisecond
+resolution. No extra clock skew is allowed because both reads run on the same
+host. An absent, malformed or out-of-window observation cannot establish an
+agreement under this rule.
 
-Two normalizations remain: a note path is compared in its vault-relative NFC
-spelling, and note tags as a set. Search results, Base rows and Operon tasks are
-matched row by row, so a difference names the missing, extra, changed or
-reordered row. `obsidian_list_notes` and `operon_find_tasks` are never compared.
+A forced filesystem Operon list with a ready, complete cache has four
+calibrated observations. `lastRefreshCompletedAt` and `lastRefreshAt` must be
+in the call window and in that order. `snapshotAt` must be the canonical UTC
+timestamp for `lastRefreshAt`. The duration `snapshotAgeMs` must be a
+nonnegative integer, and adding it to the snapshot timestamp must yield a time
+inside that same call window. These checks cover the refresh and the moment
+from which the producer measures age.
+
+Note tags are collected as a set. Comparison ignores their order for string
+arrays while preserving types, membership and multiplicity. JSON object key
+order and properties omitted on the wire do not affect agreement. Numbers in
+the primary JSON text are compared as exact decimals, so `1.5` and `1.50`
+agree while a number that merely rounds to the same binary float differs.
+The structured value is compared as decoded by the MCP transport. The
+comparison detects differences in subsequent blocks. The same contradictory
+second block on both sides can still agree. Internal tool semantics are
+outside this differential measurement. The tests mutate each concrete served
+leaf in both directions.
+
+Search results, Base rows and Operon tasks are matched row by row to report
+missing, extra, changed or reordered rows. `obsidian_list_notes` and
+`operon_find_tasks` are never compared.
 
 The default minimum gap is 15 seconds (`MCP_SHADOW_MIN_INTERVAL_MS`). At a zero
 gap the queue is bounded by `MCP_SHADOW_QUEUE_SIZE` (4 by default). Cold and warm

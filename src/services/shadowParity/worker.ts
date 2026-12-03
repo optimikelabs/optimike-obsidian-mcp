@@ -3,7 +3,7 @@ import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { config } from "../../config/index.js";
 import { installMcpToolPublicErrorBoundary } from "../../mcp-server/toolErrorBoundary.js";
 import type { ShadowVaultCache } from "./cache.js";
-import { attributeDifference, attributeEngineError, compareShadow, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
+import { attributeDifference, attributeEngineError, compareToolResults, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
 import { shadowStartupOrderExitCode, shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
 if (!Reflect.get(globalThis, Symbol.for("optimike.shadow.sqlite-guard")) || !process.send ||
@@ -81,7 +81,10 @@ async function measure(job: ShadowJob): Promise<Measurement> {
       ...(job.tool === "obsidian_global_search" && { freshRead: true }),
       ...(operon && { forceRefresh: true }),
     };
-    const disk = parseToolResult(await client.callTool({ name: job.tool, arguments: args }));
+    const replayStartedAt = Date.now();
+    const replay = await client.callTool({ name: job.tool, arguments: args });
+    const replayEndedAt = Date.now();
+    const disk = parseToolResult(replay);
     replica = { ...unknownReplica, lastRefreshAt: usesCache ? cache!.getRefreshEvidence().lastRefreshAt : null };
     if (disk.error) {
       if (isExplicitRefusal(disk.data)) return inconclusive("headless-refusal");
@@ -92,7 +95,10 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     if (!liveShape || !diskShape) return inconclusive("incomplete");
     if (job.tool === "obsidian_global_search" && Object.hasOwn(disk.data, "hybridSearch") &&
         object(disk.data.hybridSearch).semanticStatus !== "ready") return inconclusive("hybrid");
-    const result = compareShadow(job.tool, live.data, disk.data, job.args);
+    const result = compareToolResults(job.tool, live, disk, job.args, {
+      live: { start: job.startedAt, end: job.deliveredAt },
+      disk: { start: replayStartedAt, end: replayEndedAt },
+    });
     const revision = result.categories.includes("agreement") ? {} : await attributeDifference(job, live.data, disk.data, config.obsidianVaultPath!);
     return { ...result, ...revision, shapes: [liveShape, diskShape], replica };
   } catch { return inconclusive("headless-error", "error"); }

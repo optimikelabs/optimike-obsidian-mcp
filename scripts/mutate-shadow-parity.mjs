@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-// Exercise a local build. Each mutation is rebuilt from the original emitted
-// bytes and restored before the next test. Run without other dist consumers.
+// Exercise a local build. Each patched file is restored before the next test.
+// Run without other consumers of the build or the test fixtures.
 const campaign = "dist/services/shadowParity/campaign.js";
 const compare = "dist/services/shadowParity/compare.js";
 const worker = "dist/services/shadowParity/worker.js";
@@ -23,6 +23,9 @@ const listScope = "list inventories with unproven scope";
 const permissions = "the launched worker cannot read";
 const report = "the journal report never counts";
 const singleMutations = [
+  ["the stdio driver's clock bounds the server scan", "scripts/test-shadow-parity.mjs",
+    "job = { ...job, startedAt: liveWindow.startedAt, deliveredAt: liveWindow.endedAt };", "",
+    "fifty missing results"],
   ["temporal counted as engine", campaign, 'return "temporal";', 'return "engine";', "the campaign counts"],
   ["refusal counted as exact", campaign, 'return "headlessRefused";', 'return "exact";', "the campaign counts"],
   ["refusals excluded from headline", campaign, "agreementLowerBound: rate(exact)", "agreementLowerBound: exact / (sampled - headlessRefused)", "the campaign counts"],
@@ -39,7 +42,7 @@ const singleMutations = [
   ["directory link accepted as ordinary", compare, "if (!info.isDirectory())", "if (false)", "revision attribution checks"],
   ["hard link accepted as ordinary", compare, " || info.nlink !== 1", "", "revision attribution checks"],
   ["invented paths excused as temporal", compare, "if (liveFiles.has(file))", "if (true)", "two hundred search"],
-  ["absent file treated as unverifiable", compare, 'if (error.code === "ENOENT")', 'if (false)', "revision attribution checks"],
+  ["absent file treated as unverifiable", compare, 'if (error.code === "ENOENT" ||', 'if (false ||', "revision attribution checks"],
   ["activation flag ignored", transport, 'process.env.MCP_SHADOW_PARITY !== "true" || ', "", inactive],
   ["sample rate silently defaults to one", transport, 'Number(process.env.MCP_SHADOW_SAMPLE_RATE)', 'Number(process.env.MCP_SHADOW_SAMPLE_RATE ?? 1)', inactive],
   ["note text omitted from comparison", compare, "const copy = structuredClone(data);",
@@ -111,10 +114,56 @@ const singleMutations = [
     "off-page files and the Base snapshot"],
   ["a served key left out without a reason", compare, "const copy = structuredClone(data);",
     'const copy = structuredClone(data); if (tool === "obsidian_note_links") delete copy.coverage;', "every key a replayed tool serves"],
-  ["a field served by one backend compared", compare, "snapshotSchemaVersion: \"Format version", "snapshotSchemaVersionUnused: \"Format version",
+  ["only the second search filename omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_global_search" && copy.results?.[1]) delete copy.results[1].filename;',
     "every key a replayed tool serves"],
-  ["an exclusion without a reason", compare, '"Ranking flag that only the filesystem search emits. The result order is compared."', '""',
+  ["creation time omitted from search", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_global_search") for (const item of copy.results ?? []) delete item.createdTime;',
     "every key a replayed tool serves"],
+  ["search disk path omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); for (const item of copy.results ?? []) delete item.diskPath;',
+    "public response witness: disk path"],
+  ["reported freshness omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (copy.headlessRead) delete copy.headlessRead.freshness;',
+    "public response witness: freshness"],
+  ["note tags coerced to strings", compare,
+    'if (Array.isArray(note.tags) && note.tags.every(tag => typeof tag === "string")) {\n            note.tags.sort();',
+    'if (Array.isArray(note.tags)) {\n            note.tags = note.tags.map(String).sort();',
+    "public response witness: tag type"],
+  ["Base binding omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (copy.baseSnapshot) delete copy.baseSnapshot.bindingFingerprint;',
+    "public response witness: Base binding"],
+  ["additional MCP block omitted", compare, "content: [block, ...rest]", "content: [block]",
+    "public response witness: additional MCP block"],
+  ["structured MCP content ignored", compare, "const { content, structuredContent, ...envelope } = object(result);",
+    "const { content, structuredContent: ignored, ...envelope } = object(result); const structuredContent = undefined;",
+    "public response witness: contradictory structured content"],
+  ...[
+    ["revision", "revision"],
+    ["sourceMtime", "mtime"],
+    ["sourceKind", "source kind"],
+  ].map(([field, label]) => [`task ${label} omitted`, compare, "const copy = structuredClone(data);",
+    `const copy = structuredClone(data); for (const task of copy.tasks ?? []) delete task.${field};`,
+    `public response witness: task ${label}`]),
+  ["update capability omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (copy.capabilities) delete copy.capabilities.update;',
+    "public response witness: task update capability"],
+  ["observation timestamps accepted outside their call", compare,
+    'return epochMilliseconds(value) && epochMilliseconds(start) && epochMilliseconds(end) &&\n        value >= start && value <= end;',
+    'return typeof value === "number" && Number.isSafeInteger(value) && value > 0;',
+    "fresh filesystem reads calibrate"],
+  ["scan timestamp required to match exactly", compare, 'if (tool === "obsidian_global_search" && [a, b].every',
+    'if (false && tool === "obsidian_global_search" && [a, b].every', "fresh filesystem reads calibrate"],
+  ["note observation time required to match exactly", compare, 'if (tool === "obsidian_read_note" && [a, b].every',
+    'if (false && tool === "obsidian_read_note" && [a, b].every', "fresh filesystem reads calibrate"],
+  ["Operon refresh clocks required to match exactly", compare, 'if (tool === "operon_list_tasks" && args.forceRefresh === true',
+    'if (false && tool === "operon_list_tasks" && args.forceRefresh === true', "forced Operon list reads calibrate"],
+  ["Operon snapshot age accepted beyond the response", compare, '!withinObservation(refresh + age, window)',
+    'false', "forced Operon list reads calibrate"],
+  ["number spelling lost before comparison", compare, "const source = context?.source;", "const source = String(value);",
+    "the first MCP text block compares exact decimals"],
+  ["Bases use the display spelling for file stats", compare, "target = await resolveUniqueVaultDiskPath(root, relative);",
+    "target = path.join(root, relative);", "Bases attribute differences using the unique physical spelling"],
 
   // Campaign completeness: every served call and every handed-over response.
   ["calls served before registration dropped", journal, "...(unmeasuredBeforeRegistration > 0 && { unmeasuredBeforeRegistration }),", "",
@@ -178,6 +227,12 @@ for (const [description, target, patches] of cases) {
       process.stdout.write(result.stdout);
       process.stderr.write(result.stderr);
       throw new Error(`Mutation did not cause an assertion failure: ${description}`);
+    }
+    if (target.startsWith("public response witness:")) {
+      assert.match(result.stdout, /expected value, got agreement/u, `Mutation must restore a false agreement: ${description}`);
+    }
+    if (target === "fifty missing results") {
+      assert.match(result.stdout, /all fifty unchanged searches must agree/u);
     }
     caught++;
     console.log(`Caught: ${description}`);

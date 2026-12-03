@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import type { RevisionIssue, ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
 
 export type Data = Record<string, unknown>;
@@ -28,102 +29,47 @@ function relativePath(value: unknown): string | undefined {
     ? relative : undefined;
 }
 
-// The comparison starts from the whole response served to the client. Only the
-// fields below are left out, each for the stated reason. Everything else is
-// compared, nested objects and arrays included, so a field added to a tool
-// later is compared by default. "a.b" names a nested field and "a[].b" that
-// field in every element of the array "a".
-const observedAt = "Time at which this request was observed. Two independent reads never share it.";
-const backend = "Names or describes the serving backend (Obsidian Desktop or the filesystem reader), so it differs by construction.";
-const filesystemNotice = "Freshness notice that only the filesystem reader emits. Desktop answers never carry it.";
-const operonAuthority = "Describes the read authority or the copy's mtime, as in the Operon headless parity check.";
-const operon = {
-  source: backend,
-  capabilities: "Capability set of the serving backend, so it differs by construction.",
-  limitations: "Limitations of the serving backend, so they differ by construction.",
-  settingsSignature: "Each backend signs its own view of the settings in its own format.",
-  generation: "Snapshot counter of the serving index. Each backend numbers its own snapshots.",
-  snapshotSchemaVersion: "Format version of the serving task snapshot. The Desktop saved-filter query has no snapshot envelope and a legacy Bridge snapshot reports version 1.",
-  operonVersion: operonAuthority,
-  bridgeVersion: operonAuthority,
-  snapshotAt: observedAt,
-  snapshotAgeMs: observedAt,
-  lastRefreshAt: observedAt,
-  lastRefreshCompletedAt: observedAt,
-  freshness: filesystemNotice,
-  cacheStatus: filesystemNotice,
-  partial: "Completeness flag of the filesystem cache. Partial answers are refused before comparison.",
-  timeZone: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
-  timeZoneSource: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
-  timeZoneWarning: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
-  "tasks[].revision": operonAuthority,
-  "tasks[].sourceKind": operonAuthority,
-  "tasks[].sourceMtime": operonAuthority,
-  "tasks[].operonVersion": operonAuthority,
-  "tasks[].bridgeVersion": operonAuthority,
-};
-export const shadowComparisonExclusions: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  obsidian_read_note: {
-    headlessRead: filesystemNotice,
-    provenance: "Read source and observation time that only the filesystem reader emits. Partial reads are refused before comparison.",
-  },
-  obsidian_get_frontmatter: {
-    message: "Confirmation prose that only the Desktop path emits. It restates the requested key.",
-  },
-  obsidian_note_links: {
-    backend,
-    provenance: backend,
-    "outgoing[].provenance": backend,
-    "cache.freshness.observedAt": observedAt,
-    "cache.freshness.reason": "Explains the freshness limit of the serving backend, so it differs by construction.",
-    indexFreshness: "Lag of the filesystem link index, emitted only by the filesystem reader. Lagging or degraded answers are refused before comparison.",
-    indexCoverage: "Completeness of the filesystem link index, emitted only by the filesystem reader. Incomplete answers are refused before comparison.",
-  },
-  obsidian_global_search: {
-    message: "Prose that names the search strategy. Its counts repeat compared fields.",
-    headlessRead: filesystemNotice,
-    provenance: "Read source that only the filesystem search emits. Partial answers are refused before comparison.",
-    scanStartedAt: observedAt,
-    mode: "Ranking flag that only the filesystem search emits. The result order is compared.",
-    hybridSearch: "Semantic ranker provenance that only the filesystem search emits. The replay is inconclusive unless it is ready.",
-    "results[].diskPath": "On-disk spelling that only the filesystem search emits when it differs from the display path. Revision checks use it.",
-    "results[].score": "Relevance score of the filesystem ranker, on a scale Desktop does not share. The result order is compared.",
-  },
-  bases_query: {
-    source: backend,
-    freshness: filesystemNotice,
-    upstreamSync: filesystemNotice,
-    "baseSnapshot.bindingFingerprint": "Binds the snapshot to the serving engine and mount, so it differs by construction. The path, hash and contract version are compared.",
-  },
-  operon_list_tasks: operon,
-  operon_query_tasks: operon,
-  operon_query_saved_filter: operon,
-};
-
-function remove(node: unknown, [head, ...rest]: string[]) {
-  if (!node || typeof node !== "object" || Array.isArray(node) || head === undefined) return;
-  const each = head.endsWith("[]");
-  const key = each ? head.slice(0, -2) : head;
-  const record = node as Data;
-  if (!Object.hasOwn(record, key)) return;
-  if (!rest.length) delete record[key];
-  else for (const child of each ? array(record[key]) : [record[key]]) remove(child, rest);
-}
-
-// The served response without its excluded fields. Two earlier rules remain:
-// a note path is compared as its vault-relative NFC spelling, and note tags
-// as a set.
+// Compare the complete JSON by default. Note tags are collected as a set
+// by extractTags. Sorting strings preserves membership, types and multiplicity.
 function served(tool: string, data: Data): Data {
   const copy = structuredClone(data);
-  for (const field of Object.keys(shadowComparisonExclusions[tool] ?? {})) remove(copy, field.split("."));
-  const content = copy.content;
-  if (tool === "obsidian_read_note" && content && typeof content === "object" && !Array.isArray(content)) {
-    const note = content as Data;
-    if (Object.hasOwn(note, "path")) note.path = relativePath(note.path) ?? note.path;
-    if (Array.isArray(note.tags)) note.tags = note.tags.map(String).sort();
+  if (tool === "obsidian_read_note") {
+    const note = object(copy.content);
+    if (Array.isArray(note.tags) && note.tags.every(tag => typeof tag === "string")) {
+      note.tags.sort();
+    }
   }
-  if (tool === "obsidian_note_links" && Object.hasOwn(copy, "path")) copy.path = relativePath(copy.path) ?? copy.path;
   return copy;
+}
+
+function freshFilesystemRead(data: Data): boolean {
+  const read = object(data.headlessRead);
+  return read.source === "filesystem-direct" && read.freshness === "local-disk";
+}
+
+type ObservationWindow = { start?: number; end?: number };
+type ObservationWindows = { live: ObservationWindow; disk: ObservationWindow };
+
+function epochMilliseconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000;
+}
+
+function withinObservation(value: unknown, { start, end }: ObservationWindow): value is number {
+  // Both workers use the same host clock. Inclusive endpoints account for
+  // Date.now() rounding within a millisecond without admitting earlier reads.
+  return epochMilliseconds(value) && epochMilliseconds(start) && epochMilliseconds(end) &&
+    value >= start && value <= end;
+}
+
+const operonClocks = ["snapshotAt", "snapshotAgeMs", "lastRefreshAt", "lastRefreshCompletedAt"] as const;
+
+function operonClockValid(data: Data, window: ObservationWindow, spellings: NumberSpellings) {
+  const { snapshotAt, snapshotAgeMs: age, lastRefreshAt: refresh, lastRefreshCompletedAt: completed } = data;
+  if (!withinObservation(refresh, window) || !withinObservation(completed, window) ||
+      completed > refresh || typeof snapshotAt !== "string" || snapshotAt !== new Date(refresh).toISOString() ||
+      typeof age !== "number" || !Number.isSafeInteger(age) || age < 0 ||
+      !withinObservation(refresh + age, window)) return false;
+  return operonClocks.every(key => !spellings.get(data)?.has(key));
 }
 
 type Row = { id: string; path?: string; digest: string };
@@ -155,26 +101,136 @@ const rowLists: Record<string, { field: string; row: (entry: unknown) => Row }> 
   operon_query_saved_filter: { field: "tasks", row: taskRow },
 };
 
+type NumberSpellings = WeakMap<object, Map<string, string>>;
+const parseWithSource = JSON.parse as (text: string, reviver: (
+  this: object, key: string, value: unknown, context?: { source?: string },
+) => unknown) => unknown;
+
+// Canonicalize decimal spellings without passing the coefficient or exponent
+// through binary floating point. Trailing zeroes and exponent notation can
+// describe the same decimal.
+function decimal(source: string): string {
+  const [mantissa, exponent = "0"] = source.toLowerCase().split("e");
+  const negative = mantissa.startsWith("-");
+  const [integer, fraction = ""] = (negative ? mantissa.slice(1) : mantissa).split(".");
+  const digits = (integer + fraction).replace(/^0+/u, "");
+  if (!digits) return "0";
+  const coefficient = digits.replace(/0+$/u, "");
+  const scale = BigInt(exponent) + BigInt(digits.length - coefficient.length - fraction.length);
+  return (negative ? "-" : "") + coefficient + "e" + scale;
+}
+
+function precisionDifferences(data: Data, spellings: NumberSpellings) {
+  const differences: Record<string, string> = {};
+  function visit(value: unknown, path: string[]) {
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value)) {
+      const location = [...path, key];
+      const source = spellings.get(value)?.get(key);
+      if (source !== undefined) {
+        const exact = decimal(source);
+        if (!Number.isFinite(child) || exact !== decimal(String(child))) {
+          differences[JSON.stringify(location)] = exact;
+        }
+      }
+      visit(child, location);
+    }
+  }
+  visit(data, []);
+  return differences;
+}
+
 export function parseToolResult(result: unknown) {
-  const envelope = object(result);
-  const text = object(array(envelope.content)[0]).text;
-  if (typeof text !== "string") return { data: {}, error: true };
+  const { content, structuredContent, ...envelope } = object(result);
+  const [first, ...rest] = array(content);
+  const { text, ...block } = object(first);
+  // The primary JSON is compared as data. A consistent structured copy has
+  // the same value, and its presence remains visible in the envelope.
+  const wire = { ...envelope, content: [block, ...rest],
+    ...(structuredContent !== undefined && { structuredContent: true }) };
+  const spellings: NumberSpellings = new WeakMap();
   try {
-    const data = object(JSON.parse(text));
-    return { data, error: envelope.isError === true || data.ok === false || data.success === false };
-  } catch { return { data: {}, error: true }; }
+    let hasAlternateNumbers = false;
+    const parsed = typeof text === "string" ? parseWithSource(text, function (key, value, context) {
+      if (typeof value !== "number") return value;
+      const source = context?.source;
+      if (source === undefined) throw new Error("JSON number source is unavailable");
+      if (source !== String(value)) {
+        const local = spellings.get(this) ?? new Map<string, string>();
+        local.set(key, source);
+        spellings.set(this, local);
+        hasAlternateNumbers = true;
+      }
+      return value;
+    }) : null;
+    const data = object(parsed);
+    const precision = hasAlternateNumbers ? precisionDifferences(data, spellings) : {};
+    return {
+      data, wire, precision, spellings,
+      error: envelope.isError === true || parsed !== data || data.ok === false || data.success === false,
+      consistent: structuredContent === undefined ||
+        (Object.keys(precision).length === 0 && fingerprint(structuredContent) === fingerprint(data)),
+    };
+  } catch { return { data: {}, wire, precision: {}, spellings, error: true, consistent: false }; }
+}
+
+export function compareToolResults(
+  tool: string, live: ReturnType<typeof parseToolResult>, disk: ReturnType<typeof parseToolResult>, args: Data,
+  windows?: ObservationWindows,
+) {
+  let a = live.data;
+  let b = disk.data;
+  let envelopeDiff = !live.consistent || !disk.consistent || fingerprint(live.wire) !== fingerprint(disk.wire) ||
+    fingerprint(live.precision) !== fingerprint(disk.precision);
+  if (windows) {
+    const sides = [[live, windows.live], [disk, windows.disk]] as const;
+    if (tool === "obsidian_global_search" && [a, b].every(freshFilesystemRead)) {
+      if (sides.every(([reply, window]) => withinObservation(reply.data.scanStartedAt, window) &&
+        !reply.spellings.get(reply.data)?.has("scanStartedAt"))) {
+        const { scanStartedAt: left, ...normalizedLive } = a;
+        const { scanStartedAt: right, ...normalizedDisk } = b;
+        [a, b] = [normalizedLive, normalizedDisk];
+      } else envelopeDiff = true;
+    }
+    if (tool === "obsidian_read_note" && [a, b].every(data =>
+      freshFilesystemRead(data) && object(data.provenance).source === "filesystem")) {
+      if (sides.every(([reply, window]) => {
+        const provenance = object(reply.data.provenance);
+        return withinObservation(provenance.observedAt, window) && !reply.spellings.get(provenance)?.has("observedAt");
+      })) {
+        const { observedAt: left, ...liveProvenance } = object(a.provenance);
+        const { observedAt: right, ...diskProvenance } = object(b.provenance);
+        a = { ...a, provenance: liveProvenance };
+        b = { ...b, provenance: diskProvenance };
+      } else envelopeDiff = true;
+    }
+    if (tool === "operon_list_tasks" && args.forceRefresh === true && [a, b].every(data =>
+      data.source === "filesystem" && data.stale === false && data.partial === false &&
+      data.freshness === "observed" && data.cacheStatus === "ready")) {
+      if (sides.every(([reply, window]) => operonClockValid(reply.data, window, reply.spellings))) {
+        a = { ...a };
+        b = { ...b };
+        for (const field of operonClocks) {
+          delete a[field];
+          delete b[field];
+        }
+      } else envelopeDiff = true;
+    }
+  }
+  return compareShadow(tool, a, b, args, envelopeDiff);
 }
 
 export function compareShadow(
-  tool: string, live: Data, disk: Data, args: Data,
+  tool: string, live: Data, disk: Data, args: Data, envelopeDiff = false,
 ): { categories: ShadowCategory[]; paths: string[]; comparable?: false } {
   const a = served(tool, live);
   const b = served(tool, disk);
   const list = rowLists[tool];
+  const compareRows = list && Array.isArray(a[list.field]) && Array.isArray(b[list.field]);
   const rowsOf = (data: Data) => {
-    if (!list || !Array.isArray(data[list.field])) return [];
+    if (!compareRows || !Array.isArray(data[list.field])) return [];
     const rows = (data[list.field] as unknown[]).map(list.row);
-    data[list.field] = "compared by row";
+    delete data[list.field];
     return rows;
   };
   const left = rowsOf(a);
@@ -185,7 +241,7 @@ export function compareShadow(
     categories.add(category);
     if (path && paths.size < 4) paths.add(path);
   };
-  if (fingerprint(a) !== fingerprint(b)) mark("value", relativePath(args.filePath ?? args.base_id));
+  if (envelopeDiff || fingerprint(a) !== fingerprint(b)) mark("value", relativePath(args.filePath ?? args.base_id));
   const byIdentity = (entries: Row[]) => {
     const counts = new Map<string, number>();
     return new Map(entries.map(entry => {
@@ -256,25 +312,33 @@ Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionI
     if (typeof file !== "string" || !file) { issue ??= "missing-path"; continue; }
     if (!relativePath(file)) { issue ??= "unsafe-path"; continue; }
     let current = root;
-    const parts = file.replace(/^\//u, "").split("/");
+    const relative = file.replace(/^\//u, "");
     try {
-      for (const part of parts.slice(0, -1)) {
-        current = path.join(current, part);
-        if (directories.has(current)) continue;
-        const info = await lstat(current);
-        if (!info.isDirectory()) { issue ??= "unsafe-path"; break; }
-        directories.add(current);
+      let target: string;
+      if (job.tool === "bases_query") {
+        target = await resolveUniqueVaultDiskPath(root, relative);
+      } else {
+        const parts = relative.split("/");
+        for (const part of parts.slice(0, -1)) {
+          current = path.join(current, part);
+          if (directories.has(current)) continue;
+          const info = await lstat(current);
+          if (!info.isDirectory()) { issue ??= "unsafe-path"; break; }
+          directories.add(current);
+        }
+        if (current !== root && !directories.has(current)) continue;
+        target = path.join(current, parts.at(-1)!);
       }
-      if (current !== root && !directories.has(current)) continue;
-      const info = await lstat(path.join(current, parts.at(-1)!));
+      const info = await lstat(target);
       if (!info.isFile() || info.nlink !== 1) { issue ??= "unsafe-path"; continue; }
       if (liveFiles.has(file) && info.mtimeMs > job.deliveredAt) return temporal;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" ||
+          (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) {
         if (liveFiles.has(file)) return temporal;
         continue; // Only the replay claims this nonexistent file.
       }
-      issue ??= "stat-error";
+      issue ??= error instanceof McpError ? "unsafe-path" : "stat-error";
     }
   }
   if (!files.size || issue) return unknown(issue ?? "missing-path");

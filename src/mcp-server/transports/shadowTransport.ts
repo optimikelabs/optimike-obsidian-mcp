@@ -46,6 +46,7 @@ async function observeModernShadow(body: unknown, signal: AbortSignal, dispatch:
   const lane = mirror;
   if (!lane || !activeModern || request?.method !== "tools/call" ||
       !isShadowTool(request.params?.name) || !lane.reserve(request.params.name)) return dispatch();
+  const startedAt = Date.now();
   const tool = request.params.name;
   const args = request.params.arguments;
   const capture: { tool: string; result?: unknown } = { tool };
@@ -73,6 +74,7 @@ async function observeModernShadow(body: unknown, signal: AbortSignal, dispatch:
       if (completion === "response" && response.ok && capture.result !== undefined) {
         lane.delivered({
           tool,
+          startedAt,
           args: args && typeof args === "object" && !Array.isArray(args)
             ? args as Record<string, unknown> : {},
           live: capture.result,
@@ -92,6 +94,7 @@ export function installShadowTransport(
   if (!lane) return;
   const pending = new Map<string | number, {
     tool: string;
+    startedAt: number;
     args: Record<string, unknown>;
   }>();
   const cancel = (id: string | number) => {
@@ -116,6 +119,7 @@ export function installShadowTransport(
         const input = message.params?.arguments;
         pending.set(message.id, {
           tool: message.params.name as string,
+          startedAt: Date.now(),
           args: input && typeof input === "object" && !Array.isArray(input)
             ? input as Record<string, unknown> : {},
         });

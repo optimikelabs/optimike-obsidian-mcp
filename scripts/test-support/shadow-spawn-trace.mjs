@@ -5,6 +5,31 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
+if (process.env.SHADOW_TEST_CAPTURE_WINDOW === "1") {
+  // Force the server's clock to disagree with the driver even on hosts that
+  // don't reproduce the sub-millisecond Windows skew.
+  const now = Date.now;
+  Date.now = () => now() - 1000;
+  const { StdioServerTransport } = await import("@modelcontextprotocol/server/stdio");
+  const start = StdioServerTransport.prototype.start;
+  const send = StdioServerTransport.prototype.send;
+  const starts = new Map();
+  StdioServerTransport.prototype.start = function () {
+    const receive = this.onmessage;
+    this.onmessage = (message, extra) => {
+      if (message.method === "tools/call") starts.set(message.id, Date.now());
+      return receive?.(message, extra);
+    };
+    return start.call(this);
+  };
+  StdioServerTransport.prototype.send = function (message, options) {
+    if (!("result" in message) || !starts.has(message.id)) return send.call(this, message, options);
+    const startedAt = starts.get(message.id);
+    starts.delete(message.id);
+    return send.call(this, { ...message, shadowTestWindow: { startedAt, endedAt: Date.now() } }, options);
+  };
+}
+
 // Observe actual starts, and simulate faults only in the worker subprocess.
 if (process.env.SHADOW_TEST_NO_AUTHORIZER) delete DatabaseSync.prototype.setAuthorizer;
 

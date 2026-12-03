@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { envelope, fixture as httpRuntime, raw, token } from "./fixtures/mcp-2026/runtime.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
-import { compareShadow, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
+import { compareShadow, compareToolResults, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
 import { appendShadowRecord, registerShadowCoordinator, setShadowPaused, shadowDirectory, shadowReport } from "../dist/services/shadowParity/journal.js";
 
 const native = typeof DatabaseSync.prototype.setAuthorizer === "function";
@@ -360,7 +360,7 @@ test("public parity covers properties, refreshes the link inventory and runs sea
     const { records } = await journal(on.state, id);
     assert.equal(records.at(-1).tool, params.name);
     assert.ok(records.at(-1).shapes, JSON.stringify(records.at(-1)));
-    assert.ok(records.at(-1).categories.includes("agreement"), JSON.stringify(records.at(-1)));
+    assert.deepEqual(records.at(-1).categories, ["value"], JSON.stringify(records.at(-1)));
   }
   await on.call({ ...query, arguments: { ...query.arguments, sort: [{ prop: "file.name" }] } }, ++id);
   const refused = (await journal(on.state, id)).records.at(-1);
@@ -426,7 +426,7 @@ test("a replica requires an available and current Sync receipt bound to that cop
   await writeReceipt("ok");
   await on.call(read, 3);
   const { records } = await journal(on.state, 3);
-  assert.deepEqual(records[2].categories, ["agreement"], JSON.stringify(records[2]));
+  assert.deepEqual(records[2].categories, ["value"], JSON.stringify(records[2]));
   assert.equal(records[2].replica.upstreamSync, "current");
   await on.call({ ...search, arguments: { ...search.arguments, mode: "ranked" } }, 4);
   assert.equal((await journal(on.state, 4)).records[3].reason, "hybrid");
@@ -507,7 +507,7 @@ async function shapesBench(t) {
         return res.end(shapeNotes[file]);
       }
       return send({ path: file, content: shapeNotes[file],
-        stat: { size: Buffer.byteLength(shapeNotes[file]), mtime: info.mtimeMs, ctime: info.birthtimeMs },
+        stat: { size: Buffer.byteLength(shapeNotes[file]), mtime: info.mtimeMs, ctime: old.getTime() },
         frontmatter: { label: "fruit", ...(file === "Cafe.md" && { tags: ["hot"] }) }, tags: file === "Cafe.md" ? ["hot"] : [] });
     }
     if (url === "/extensions/obsidian-atomic-write-bridge/notes/links") return send({
@@ -571,40 +571,43 @@ async function shapesBench(t) {
   return { root, vault, cleanup, environment: (overrides = {}) => liveEnvironment(root, vault, rest, run++, overrides) };
 }
 
-// Comparison paths of a served response: "a.b" for a nested field and "a[]"
-// for the elements of an array. Each path maps to its first concrete location.
-function servedKeys(value, label = "", at = [], found = new Map()) {
-  if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length) {
-    for (const [key, item] of Object.entries(value)) servedKeys(item, label ? label + "." + key : key, [...at, key], found);
-  } else if (Array.isArray(value) && value.length) {
-    value.forEach((item, index) => servedKeys(item, label + "[]", [...at, index], found));
-  } else if (label && !found.has(label)) found.set(label, at);
-  return found;
+// Keep each concrete occurrence, including array indexes and both engines.
+function* servedLeaves(value, at = []) {
+  if (value && typeof value === "object" && Object.keys(value).length) {
+    for (const [key, item] of Object.entries(value)) {
+      yield* servedLeaves(item, [...at, Array.isArray(value) ? Number(key) : key]);
+    }
+  } else {
+    yield at;
+  }
 }
 
 function mutateAt(data, at) {
   const copy = structuredClone(data);
   const parent = at.slice(0, -1).reduce((node, key) => node[key], copy);
-  const value = parent[at.at(-1)];
-  parent[at.at(-1)] = typeof value === "number" ? value + 1 : typeof value === "string" ? value + "~" :
+  const key = at.at(-1);
+  const value = parent[key];
+  parent[key] = typeof value === "number" && ["scanStartedAt", "observedAt"].includes(key) ? 0 :
+    typeof value === "number" ? value + 1 : typeof value === "string" ? value + "~" :
     typeof value === "boolean" ? !value : Array.isArray(value) ? ["~"] : value && typeof value === "object" ? { "~": 1 } : "~";
   return copy;
 }
 
-test("every key a replayed tool serves is compared or excluded with a reason", { skip: !native }, async t => {
-  const compare = await import("../dist/services/shadowParity/compare.js");
+// A JSON response has a JSON value within the first text block. Enumerate
+// those leaves and the enclosing MCP result without counting that value twice.
+function unpackResult(result) {
+  const [first, ...rest] = result.content;
+  return { ...result, content: [{ ...first, text: JSON.parse(first.text) }, ...rest] };
+}
+function packResult(result) {
+  const [first, ...rest] = result.content;
+  return { ...result, content: [{ ...first, text: JSON.stringify(first.text) }, ...rest] };
+}
+
+const agrees = result => result.categories.length === 1 && result.categories[0] === "agreement";
+
+test("every key a replayed tool serves is compared at each concrete occurrence", { skip: !native }, async t => {
   const { shadowTools } = await import("../dist/services/shadowParity/contract.js");
-  const exclusions = compare.shadowComparisonExclusions ?? {};
-  const invalid = [];
-  for (const [tool, fields] of Object.entries(exclusions)) {
-    if (!shadowTools.has(tool)) invalid.push(tool);
-    for (const [field, reason] of Object.entries(fields)) {
-      if (!/^[A-Za-z]\w*(\[\])?(\.[A-Za-z]\w*(\[\])?)*$/u.test(field) || typeof reason !== "string" || reason.trim().length < 20) {
-        invalid.push(`${tool} ${field}`);
-      }
-    }
-  }
-  assert.deepEqual(invalid, [], "each exclusion names a served field of a measured tool and gives its reason");
   // The coordinator refuses these before any replay, so they are never compared.
   const neverCompared = new Set(["obsidian_list_notes", "operon_find_tasks"]);
   const calls = [
@@ -625,54 +628,149 @@ test("every key a replayed tool serves is compared or excluded with a reason", {
   const responses = [];
   for (const [index, [name, args]] of calls.entries()) {
     const { message } = await on.call({ name, arguments: args }, index + 1);
-    const live = compare.parseToolResult(message.result);
-    assert.equal(live.error, false, `${name} live: ${JSON.stringify(message)}`);
+    const live = message.result;
+    assert.equal(parseToolResult(live).error, false, `${name} live: ${JSON.stringify(message)}`);
     await journal(on.state, index + 1);
     const captured = (await readFile(path.join(on.observed, "capture.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     assert.equal(captured.length, index + 1, `${name} was not replayed`);
-    const disk = compare.parseToolResult(captured.at(-1).result);
+    const disk = captured.at(-1).result;
     assert.equal(captured.at(-1).name, name);
-    assert.equal(disk.error, false, `${name} replay: ${JSON.stringify(captured.at(-1))}`);
-    responses.push([name, args, live.data], [name, args, disk.data]);
+    assert.equal(parseToolResult(disk).error, false, `${name} replay: ${JSON.stringify(captured.at(-1))}`);
+    responses.push({ tool: name, args, live, disk });
   }
-  const excluded = (tool, label) => Object.keys(exclusions[tool] ?? {}).some(field =>
-    label === field || label.startsWith(field + ".") || label.startsWith(field + "[]"));
-  // A compared key that only one backend serves would make every comparison
-  // differ by construction. It needs a fix or an exclusion with its reason.
-  const oneSided = [];
-  for (let index = 0; index < responses.length; index += 2) {
-    const [[tool, , live], [, , disk]] = [responses[index], responses[index + 1]];
-    const compared = data => new Set([...servedKeys(data).keys()].filter(label => !excluded(tool, label)));
-    const [left, right] = [compared(live), compared(disk)];
-    for (const label of left) if (!right.has(label)) oneSided.push(`${tool} ${label} (Desktop only)`);
-    for (const label of right) if (!left.has(label)) oneSided.push(`${tool} ${label} (replay only)`);
-  }
-  assert.deepEqual([...new Set(oneSided)].sort(), [], "compared keys served by one backend only");
   assert.deepEqual([...shadowTools].filter(tool => !neverCompared.has(tool) && !calls.some(([name]) => name === tool)), []);
-  const agrees = result => result.categories.length === 1 && result.categories[0] === "agreement";
-  const uncovered = new Set();
-  const misdeclared = new Set();
-  const seen = new Set();
-  for (const [tool, args, data] of responses) {
-    assert.ok(agrees(compare.compareShadow(tool, data, data, args)), `${tool} must agree with itself`);
-    for (const [label, at] of servedKeys(data)) {
-      seen.add(`${tool} ${label}`);
-      const changed = mutateAt(data, at);
-      const same = agrees(compare.compareShadow(tool, data, changed, args)) && agrees(compare.compareShadow(tool, changed, data, args));
-      if (same && !excluded(tool, label)) uncovered.add(`${tool} ${label}`);
-      if (!same && excluded(tool, label)) misdeclared.add(`${tool} ${label}`);
+  const uncovered = [];
+  let total = 0;
+  let secondFilename = 0;
+  for (const [index, { tool, args, live, disk }] of responses.entries()) {
+    for (const [source, result] of [["Desktop", live], ["filesystem", disk]]) {
+      const original = parseToolResult(result);
+      const unpacked = unpackResult(result);
+      assert.ok(agrees(compareToolResults(tool, original, original, args)), `${tool} must agree with itself`);
+      for (const at of servedLeaves(unpacked)) {
+        total++;
+        const location = JSON.stringify(at);
+        if (tool === search.name && location === '["content",0,"text","results",1,"filename"]') secondFilename++;
+        const changed = parseToolResult(packResult(mutateAt(unpacked, at)));
+        if (agrees(compareToolResults(tool, original, changed, args)) ||
+            agrees(compareToolResults(tool, changed, original, args))) {
+          uncovered.push(`${index} ${source} ${tool} ${location}`);
+        }
+      }
     }
   }
-  // The fixture must keep serving the fields of earlier silent agreements.
-  const required = ["obsidian_global_search nextPage", "obsidian_global_search alsoFoundInFiles[]",
-    "obsidian_global_search alsoFoundInFilesTotal", "obsidian_global_search results[].matches[].context",
-    "bases_query baseSnapshot.path", "bases_query baseSnapshot.sha256", "bases_query rows[].props.note.label",
-    "obsidian_note_links outgoing[].resolution.targetPath", "obsidian_note_links backlinks[].sourcePath",
-    "obsidian_read_note content.stat.mtime", "operon_list_tasks tasks[].operonId", "operon_query_saved_filter tasks[].operonId"];
-  assert.deepEqual(required.filter(key => !seen.has(key)), []);
-  t.diagnostic(`${seen.size} served keys checked`);
-  assert.deepEqual([...uncovered].sort(), [], "served keys that are neither compared nor excluded with a reason");
-  assert.deepEqual([...misdeclared].sort(), [], "excluded keys that are still compared");
+  t.diagnostic(`${total - uncovered.length}/${total} concrete leaf occurrences covered in both directions`);
+  assert.equal(secondFilename, 4, "both paged searches must exercise the second row on both engines");
+  assert.deepEqual(uncovered, [], "concrete leaves whose mutation survived in at least one direction");
+
+  let exact = 0;
+  let exactWithoutCreationTime = 0;
+  let searchResultsExact = 0;
+  let searchResultsExactWithoutCreationTime = 0;
+  for (const { tool, args, live, disk } of responses) {
+    const [a, b] = [live, disk].map(parseToolResult);
+    const matches = (a, b) => Number(agrees(compareToolResults(tool, a, b, args)));
+    exact += matches(a, b);
+    if (tool !== search.name) {
+      exactWithoutCreationTime += matches(a, b);
+      continue;
+    }
+    const withoutCreationTime = result => {
+      const unpacked = unpackResult(result);
+      for (const row of unpacked.content[0].text.results) delete row.createdTime;
+      return parseToolResult(packResult(unpacked));
+    };
+    const [left, right] = [live, disk].map(withoutCreationTime);
+    exactWithoutCreationTime += matches(left, right);
+    const rowsMatch = (a, b) => Number(agrees(compareShadow(
+      tool, { results: a.data.results }, { results: b.data.results }, args,
+    )));
+    searchResultsExact += rowsMatch(a, b);
+    searchResultsExactWithoutCreationTime += rowsMatch(left, right);
+  }
+  t.diagnostic(`Simulated Desktop full replies: ${exact}/10 exact, ${exactWithoutCreationTime}/10 without search createdTime`);
+  t.diagnostic(`Search rows: ${searchResultsExact}/2 exact, ${searchResultsExactWithoutCreationTime}/2 without createdTime`);
+  assert.deepEqual([searchResultsExact, searchResultsExactWithoutCreationTime], [0, 2]);
+});
+
+const response = data => ({ isError: false, content: [{ type: "text", text: JSON.stringify(data) }] });
+const expectValue = categories => assert.deepEqual(categories, ["value"], `expected value, got ${categories.join(", ")}`);
+
+for (const [label, tool, data, change] of [
+  ["disk path", search.name, { results: [{ path: "A A.md", diskPath: "A\u00a0A.md" }] },
+    data => { data.results[0].diskPath = "B.md"; }],
+  ["freshness", search.name, { results: [], headlessRead: { freshness: "local-disk" } },
+    data => { data.headlessRead.freshness = "cached"; }],
+  ["tag type", read.name, { content: { content: markdown, tags: ["hot", "cold"] } },
+    data => { data.content.tags = [["hot"], ["cold"]]; }],
+  ["Base binding", query.name, { rows: [], baseSnapshot: { bindingFingerprint: "a".repeat(64) } },
+    data => { delete data.baseSnapshot.bindingFingerprint; }],
+  ["task revision", tasks.name, { tasks: [{ operonId: "t", revision: "filesystem-sha256:abc" }] },
+    data => { delete data.tasks[0].revision; }],
+  ["task mtime", tasks.name, { tasks: [{ operonId: "t", sourceMtime: 1704164645000 }] },
+    data => { data.tasks[0].sourceMtime = 0; }],
+  ["task source kind", tasks.name, { tasks: [{ operonId: "t", sourceKind: "operon-index" }] },
+    data => { data.tasks[0].sourceKind = "filesystem-path"; }],
+  ["task update capability", tasks.name, { tasks: [], capabilities: { update: false } },
+    data => { data.capabilities.update = true; }],
+]) {
+  test(`public response witness: ${label}`, () => {
+    const changed = structuredClone(data);
+    change(changed);
+    assert.ok(agrees(compareShadow(tool, data, data, {})));
+    expectValue(compareShadow(tool, data, changed, {}).categories);
+  });
+}
+
+test("public response witness: additional MCP block", () => {
+  const values = { rows: [{ file: { path: "A.md" } }], total: 1 };
+  const clean = response(values);
+  const warning = { type: "text", text: "Row selection is incomplete." };
+  const multiply = { ...clean, content: [...clean.content, warning] };
+  const check = (a, b) => compareToolResults(query.name, parseToolResult(a), parseToolResult(b), {}).categories;
+  assert.deepEqual(check(multiply, multiply), ["agreement"]);
+  expectValue(check(clean, multiply));
+  assert.deepEqual(check(multiply, { ...multiply, content: [clean.content[0], { ...warning, text: "Another warning" }] }), ["value"]);
+});
+
+test("public response witness: contradictory structured content", () => {
+  const values = { rows: [{ file: { path: "A.md" } }], total: 1 };
+  const text = response(values);
+  const matching = { ...text, structuredContent: { total: 1, rows: values.rows } };
+  const contradictory = { ...text, structuredContent: { total: 0, rows: [] } };
+  const check = (a, b) => compareToolResults(query.name, parseToolResult(a), parseToolResult(b), {}).categories;
+  assert.deepEqual(check(matching, matching), ["agreement"]);
+  expectValue(check(text, contradictory));
+  assert.deepEqual(check(text, matching), ["value"]);
+  assert.deepEqual(check(contradictory, contradictory), ["value"]);
+});
+
+test("the first MCP text block compares exact decimals", () => {
+  const numeric = number => parseToolResult({
+    content: [{ type: "text", text: '{"content":{"content":"note","frontmatter":{"serial":' + number + '}}}' }],
+  });
+  const check = (a, b) => compareToolResults(read.name, numeric(a), numeric(b), read.arguments).categories;
+  for (const [a, b] of [["1.5", "1.50"], ["15e-1", "1.5"], ["1.50000000000000010", "15.000000000000001e-1"]]) {
+    assert.deepEqual(check(a, b), ["agreement"]);
+  }
+  for (const [a, b] of [["1.5000000000000001", "1.5"], ["9007199254740993", "9007199254740992"],
+    ["1e-500", "0"], ["1e400", "2e400"]]) {
+    assert.deepEqual(check(a, b), ["value"]);
+    assert.deepEqual(check(b, a), ["value"]);
+  }
+  const roundedStructured = parseToolResult({
+    content: [{ type: "text", text: '{"content":{"content":"note","frontmatter":{"serial":1.5000000000000001}}}' }],
+    structuredContent: { content: { content: "note", frontmatter: { serial: 1.5 } } },
+  });
+  assert.equal(roundedStructured.consistent, false);
+});
+
+test("note tags preserve string membership and multiplicity", () => {
+  const note = tags => ({ content: { content: markdown, tags } });
+  const hotCold = note(["hot", "cold"]);
+  assert.deepEqual(compareShadow(read.name, hotCold, note(["cold", "hot"]), {}).categories, ["agreement"]);
+  assert.deepEqual(compareShadow(read.name, hotCold, note(["cold", "hot", "hot"]), {}).categories, ["value"]);
+  assert.deepEqual(compareShadow(read.name, hotCold, note(["warm", "hot"]), {}).categories, ["value"]);
 });
 
 test("only complete public shapes are compared and the served order matters", () => {
@@ -754,9 +852,8 @@ test("search and Bases parity compare pagination, off-page files and the Base sn
     });
     assert.deepEqual(missed, [], tool);
   }
-  // The binding fingerprint names the serving engine and mount, so it differs by construction.
   const otherEngine = { ...basePage, baseSnapshot: { ...snapshot, bindingFingerprint: "d".repeat(64) } };
-  assert.deepEqual(compareShadow(query.name, basePage, otherEngine, {}).categories, ["agreement"]);
+  assert.deepEqual(compareShadow(query.name, basePage, otherEngine, {}).categories, ["value"]);
 });
 
 test("projection detects tags, frontmatter, search totals and changed row bodies", () => {
@@ -820,8 +917,14 @@ function replaceEnv(key, value) {
   };
 }
 
-async function runnerFixture(t) {
-  const vault = await temporary(t, "optimike-shadow-clock-vault-");
+function filesystemStdio(t, fixture, vault = fixture.vault, overrides = {}) {
+  return stdio(t, fixture, { OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_VAULT: vault,
+    OBSIDIAN_API_KEY: "", OBSIDIAN_HEADLESS_SEARCH: "true",
+    OBSIDIAN_HEADLESS_DIRECT_READS: "true", OBSIDIAN_HEADLESS_READ_PROVENANCE: "true", ...overrides });
+}
+
+async function runnerFixture(t, vault = undefined) {
+  vault ??= await temporary(t, "optimike-shadow-clock-vault-");
   const state = await temporary(t, "optimike-shadow-clock-state-");
   t.after(replaceEnv("OBSIDIAN_RUNTIME_MODE", "headless-readonly"));
   t.after(replaceEnv("OBSIDIAN_VAULT", vault));
@@ -850,7 +953,9 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   const delivered = Date.now() - 10_000;
   const changed = new Date(delivered + 3_000);
   await utimes(file, changed, changed);
-  t.mock.method(Date, "now", () => delivered);
+  const wallNow = Date.now.bind(Date);
+  let deliveryClock = delivered;
+  t.mock.method(Date, "now", () => deliveryClock);
   const rest = await bench(t);
   const desktop = await stdio(t, rest);
   const jsonRead = { ...read, arguments: { ...read.arguments, format: "json" } };
@@ -863,7 +968,12 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   }
   assert.equal(runner.reserve(job.tool), true);
   assert.equal(runner.reserve(job.tool), false); // capacity miss
-  runner.delivered(job); // exact
+  const filesystem = await filesystemStdio(t, rest, vault);
+  const startedAt = wallNow();
+  const live = (await filesystem.call(read)).message.result;
+  deliveryClock = wallNow();
+  runner.delivered({ ...job, live, startedAt }); // exact
+  deliveryClock = delivered;
   await runner.waitForIdle();
   await writeFile(file, different);
   rest.setContent(different);
@@ -1159,6 +1269,29 @@ test("search pagination differences are attributed using verified disk spellings
   assert.equal((await attributeDifference(searchJob, unrelated, unrelated, vault)).reason, "temporal");
 });
 
+test("Bases attribute differences using the unique physical spelling", async t => {
+  const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
+  const { vault, job } = await runnerFixture(t);
+  const old = new Date(Date.now() - 10_000);
+  const physical = path.join(vault, "Folder\u202fOne");
+  await mkdir(physical);
+  for (const file of [path.join(vault, base), path.join(physical, "Note\u00a0One.md")]) {
+    await writeFile(file, "fixture");
+    await utimes(file, old, old);
+  }
+  const live = { rows: [{ file: { path: "Folder One/Note One.md" }, props: { rank: 1 } }] };
+  const disk = { rows: [{ file: live.rows[0].file, props: { rank: 2 } }] };
+  const check = () => attributeDifference({
+    ...job, tool: query.name, args: query.arguments, sameVault: true, deliveredAt: old.getTime() + 2_000,
+  }, live, disk, vault);
+  assert.deepEqual(await check(), { sameRevision: true });
+  await writeFile(path.join(physical, "Note One.md"), "alias");
+  assert.deepEqual(await check(), { comparable: false, reason: "unknown-revision", revisionIssue: "unsafe-path" });
+  await rm(path.join(physical, "Note One.md"));
+  await utimes(path.join(physical, "Note\u00a0One.md"), new Date(), new Date());
+  assert.deepEqual(await check(), { comparable: false, reason: "temporal" });
+});
+
 test("two hundred search results including one hundred invented paths count as engine", async t => {
   const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
   const { vault, job } = await runnerFixture(t);
@@ -1444,25 +1577,132 @@ test("a coordinator whose deliveries exceed its sampled counts, or a campaign wi
     [false, ["uncounted-deliveries"], 1]);
 });
 
+test("fresh filesystem reads calibrate their independent clocks", { skip: !native }, async t => {
+  const rest = await bench(t);
+  const epoch = Date.now();
+  const clock = "data:text/javascript," + encodeURIComponent(`let now = ${epoch}; Date.now = () => ++now;`);
+  const filesystem = await filesystemStdio(t, rest, rest.vault, { NODE_OPTIONS: "--import=" + clock });
+  const unchanged = await tree(rest.vault);
+  const calls = [
+    [read, ["provenance", "observedAt"]],
+    [{ ...read, arguments: { ...read.arguments, format: "json" } }, ["provenance", "observedAt"]],
+    [{ ...search, arguments: { query: "private", responseMode: "compact", freshRead: true } }, ["scanStartedAt"]],
+    [{ ...search, arguments: { query: "private", responseMode: "detailed", freshRead: true } }, ["scanStartedAt"]],
+  ];
+  let id = 0;
+  for (const [params, at] of calls) {
+    const first = (await filesystem.call(params, ++id)).message.result;
+    const second = (await filesystem.call(params, ++id)).message.result;
+    const [a, b] = [first, second].map(parseToolResult);
+    assert.equal(a.error || b.error, false);
+    const readTime = data => at.reduce((value, key) => value[key], data);
+    const [firstTime, secondTime] = [a, b].map(result => readTime(result.data));
+    assert.ok(firstTime >= epoch && firstTime < secondTime, `${params.name} must stamp each observation`);
+    const window = time => ({ start: time, end: time });
+    const check = (left, right) => compareToolResults(params.name, left, right, params.arguments, {
+      live: window(firstTime), disk: window(secondTime),
+    }).categories;
+    assert.deepEqual(check(a, b), ["agreement"]);
+    assert.deepEqual(compareToolResults(params.name, a, b, params.arguments).categories, ["value"]);
+    const cached = ({ data }) => parseToolResult(response({
+      ...data, headlessRead: { ...data.headlessRead, freshness: "cached" },
+    }));
+    assert.deepEqual(check(cached(a), cached(b)), ["value"]);
+    for (const value of [undefined, 0, null, Number.MAX_SAFE_INTEGER, Math.floor(firstTime / 1000),
+      firstTime - 1, secondTime, new Date(firstTime).toISOString()]) {
+      const wrong = structuredClone(a.data);
+      const parent = at.slice(0, -1).reduce((data, key) => data[key], wrong);
+      parent[at.at(-1)] = value;
+      assert.deepEqual(check(parseToolResult(response(wrong)), b), ["value"]);
+    }
+    const nonIntegerFormat = { ...first, content: [{ ...first.content[0],
+      text: first.content[0].text.replace(String(firstTime), String(firstTime) + ".0"),
+    }] };
+    assert.deepEqual(check(parseToolResult(nonIntegerFormat), b), ["value"]);
+  }
+  assert.deepEqual(await tree(rest.vault), unchanged);
+});
+
+test("forced Operon list reads calibrate coherent clocks", { skip: !native }, async t => {
+  const fixture = await shapesBench(t);
+  const epoch = Date.now();
+  // Increasing ticks make the elapsed duration vary as well as the timestamps.
+  const clock = "data:text/javascript," + encodeURIComponent(`let now = ${epoch}, calls = 0; Date.now = () => now += ++calls;`);
+  const filesystem = await filesystemStdio(t, fixture, fixture.vault, {
+    OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_HEADLESS_OPERON_READS: "true",
+    NODE_OPTIONS: "--import=" + clock,
+  });
+  const before = await tree(fixture.vault);
+  const args = { forceRefresh: true };
+  const params = { ...tasks, arguments: args };
+  const replies = [];
+  for (let id = 1; id <= 3; id++) replies.push(parseToolResult((await filesystem.call(params, id)).message.result));
+  const [a, b, c] = replies;
+  for (const item of replies) {
+    assert.equal(item.error, false, JSON.stringify(item.data));
+    assert.ok(item.data.tasks.length > 0);
+    assert.deepEqual(item.data.tasks, a.data.tasks);
+  }
+  const clockFields = ["snapshotAt", "snapshotAgeMs", "lastRefreshAt", "lastRefreshCompletedAt"];
+  for (const field of clockFields) assert.ok(new Set(replies.map(item => item.data[field])).size > 1, field);
+  const window = data => ({ start: data.lastRefreshCompletedAt, end: data.lastRefreshAt + data.snapshotAgeMs });
+  const check = (left, right, input = args) => compareToolResults(tasks.name, left, right, input, {
+    live: window(a.data), disk: window(b.data),
+  }).categories;
+  assert.deepEqual(check(a, b), ["agreement"]);
+  assert.deepEqual(check(a, c, {}), ["value"]);
+  for (const wrong of [
+    { snapshotAt: a.data.snapshotAt.replace("Z", "+00:00") }, { snapshotAt: b.data.snapshotAt },
+    { snapshotAgeMs: -1 }, { snapshotAgeMs: a.data.snapshotAgeMs + 1 },
+    { lastRefreshAt: 1 }, { lastRefreshCompletedAt: a.data.lastRefreshAt + 1 },
+    { lastRefreshCompletedAt: undefined }, { freshness: "uncertain" },
+  ]) assert.deepEqual(check(parseToolResult(response({ ...a.data, ...wrong })), b), ["value"]);
+  assert.deepEqual(await tree(fixture.vault), before);
+});
+
 test("fifty missing results in one hundred searches count as fifty disagreements", { skip: !native }, async t => {
-  const { ShadowRunner, state, vault } = await runnerFixture(t);
+  const rest = await bench(t);
+  const { ShadowRunner, state } = await runnerFixture(t, rest.vault);
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 5000, coldBudgetMs: 30000 });
   t.after(() => runner.close());
-  await writeFile(path.join(vault, note), markdown);
-  // The Desktop path serves the same projection as the replay.
-  const { projectSearchResponse } = await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/projection.js");
-  const params = { ...search.arguments, pageSize: 2, page: 1, maxMatchesPerFile: 5 };
+  const measurements = [];
+  const measure = runner.measure;
+  let liveWindow;
+  t.mock.method(runner, "measure", async function (job, ...args) {
+    // The test drives stdio from another process. Use the serving process's
+    // clock for both edges, as the real shadow transport does.
+    job = { ...job, startedAt: liveWindow.startedAt, deliveredAt: liveWindow.endedAt };
+    const result = await measure.call(this, job, ...args);
+    measurements.push({
+      call: measurements.length + 1,
+      injected: parseToolResult(job.live).data.results.length > 0,
+      startedAt: job.startedAt, deliveredAt: job.deliveredAt,
+      scanStartedAt: parseToolResult(job.live).data.scanStartedAt,
+      categories: result.categories, reason: result.reason, revisionIssue: result.revisionIssue,
+    });
+    return result;
+  });
+  const filesystem = await filesystemStdio(t, rest, rest.vault, { SHADOW_TEST_CAPTURE_WINDOW: "1" });
+  const params = { ...search, arguments: { ...search.arguments, pageSize: 2, freshRead: true } };
   for (let i = 0; i < 100; i++) {
-    const results = i % 2 ? [{ path: note, filename: note, matches: [], matchCount: 1, returnedMatchCount: 0,
-      modifiedTime: "", createdTime: "", numericMtime: 0 }] : [];
-    const live = projectSearchResponse(params, results, results.length, "Desktop search. ");
+    const startedAt = Date.now();
+    const { message } = await filesystem.call(params, i + 1);
+    const live = message.result;
+    liveWindow = message.shadowTestWindow;
+    assert.ok(liveWindow, "expected the serving process's observation window");
+    if (i % 2) {
+      const a = parseToolResult(live);
+      assert.equal(a.error, false);
+      live.content[0].text = JSON.stringify({ ...a.data, results: [{ path: note }], totalFilesFound: 1 });
+    }
     assert.ok(runner.reserve(search.name));
-    runner.delivered({ tool: search.name, args: { ...search.arguments, pageSize: 2 }, live: { content: [{ text: JSON.stringify(live) }] } });
+    runner.delivered({ tool: search.name, args: params.arguments, live, startedAt });
     await runner.waitForIdle();
   }
   const { totals } = (await shadowReport(state)).campaign;
+  t.diagnostic(JSON.stringify({ platform: process.platform, totals, measurements }));
   assert.equal(totals.engine, 50);
-  assert.equal(totals.exact, 50);
+  assert.equal(totals.exact, 50, "all fifty unchanged searches must agree");
   assert.equal(totals.agreementRateAmongComparable, 0.5);
   assert.equal(totals.agreementLowerBound, 0.5);
   await runner.close();
