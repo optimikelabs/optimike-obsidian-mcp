@@ -813,7 +813,7 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (reasonCode === "headless_note_case_ambiguous")
     return "Multiple notes match this case-insensitive vault path. Use the exact path.";
   if (reasonCode === "base_query_requires_obsidian")
-    return "The local cache cannot serve this Base query exactly. Use Obsidian for this selection.";
+    return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

@@ -164,19 +164,17 @@ function combine(operator: "and" | "or", children: Predicate[]): Predicate {
 }
 
 /** Compile every request node before visiting rows. Stored Base filters use Obsidian's own syntax. */
-export function compileBaseQueryFilter(filter: unknown, live: boolean) {
+export function compileBaseQueryFilter(filter: unknown, live: boolean): Predicate & { usesPropertyTable: boolean } {
   let usesPropertyTable = false;
-  let usesLiveCalls = false;
-  const references = new Set<string>();
 
   function property(key: string, node: string, match: (value: unknown) => boolean): Predicate {
     const usesFormula = key.startsWith("formula.");
     const unsupportedFile = key.startsWith("file.") && !FILE_PROPERTIES.has(key) &&
-      key !== "file.ext" && key !== "file.folder";
-    if (!key.trim() || key !== key.trim() || (live && unsupportedFile)) {
+      !(live && (key === "file.ext" || key === "file.folder"));
+    if (!key.trim() || key !== key.trim() || unsupportedFile ||
+      (!live && (usesFormula || key.startsWith("note.")))) {
       throw new BaseQueryFilterError(node);
     }
-    references.add(key);
     return predicate(usesFormula, (row) => match(normalizeValue(key, row.read(key))));
   }
 
@@ -196,8 +194,7 @@ export function compileBaseQueryFilter(filter: unknown, live: boolean) {
     if (value.startsWith("not ") || value.startsWith("!")) {
       return negate(compile(value.slice(value.startsWith("!") ? 1 : 4), node, depth + 1));
     }
-    if (LIVE_CALLS.some((pattern) => pattern.test(value))) {
-      usesLiveCalls = true;
+    if (live && LIVE_CALLS.some((pattern) => pattern.test(value))) {
       const usesFormula = /\]\.contains\(\s*formula\./u.test(value);
       return predicate(usesFormula, (row) => row.evaluateLiveCall!(value));
     }
@@ -240,5 +237,5 @@ export function compileBaseQueryFilter(filter: unknown, live: boolean) {
   }
 
   const compiled = compile(filter === undefined ? {} : filter, "filter", 0);
-  return { ...compiled, usesPropertyTable, usesLiveCalls, references };
+  return { ...compiled, usesPropertyTable };
 }

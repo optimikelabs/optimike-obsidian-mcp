@@ -99,7 +99,6 @@ async function createTempVault() {
     [
       "---",
       "type: root",
-      "score: 1",
       "---",
       "",
       "Root smoke note with searchable keyword alphasmoke.",
@@ -145,7 +144,8 @@ async function createTempVault() {
       "      - property: file.name",
       "        direction: ASC",
       "  - type: table",
-      "    name: Cache scan",
+      "    name: Root",
+      "    filters: 'file.path == \"Root.md\"'",
       "",
     ].join("\n"),
     "utf8",
@@ -739,17 +739,16 @@ async function main() {
           name: "bases_query",
           arguments: {
             base_id: "Smoke.base",
-            view: "Cache scan",
+            view: "Root",
             evaluate: false,
-            filter: { and: [{ type: { eq: "root" } }, "note.score >= 1"] },
-            sort: [{ prop: "note.score", dir: "asc" }],
+            filter: { type: { eq: "root" } },
             limit: 10,
             page: 1,
           },
         }),
         "bases query",
       );
-      assertTextIncludes(query, "local-fallback", "bases query");
+      assertTextIncludes(query, "filesystem-selection", "bases query");
       assertTextIncludes(query, "Root.md", "bases query");
       assertTextIncludes(query, '"total": 1', "bases query");
 

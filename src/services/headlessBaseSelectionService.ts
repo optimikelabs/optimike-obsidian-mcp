@@ -73,7 +73,13 @@ type ViewRow = OrderedRow & { read: (ref: string) => unknown };
 export class HeadlessBaseSelectionService {
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 
-  constructor(private readonly vault: string, readonly targetCompiler = false) {}
+  /**
+   * @param obsidianRefusal Report an unsupported selection with the public
+   * `base_query_requires_obsidian` refusal used by `bases_query` without the
+   * opt-in settings. Collisions, locale and transient refusals are unchanged.
+   */
+  constructor(private readonly vault: string, readonly targetCompiler = false,
+    private readonly obsidianRefusal = false) {}
 
   private async inventory(root: string) {
     const paths = new Map<string, InventoryEntry>();
@@ -113,6 +119,19 @@ export class HeadlessBaseSelectionService {
   }
 
   async queryBase(baseId: string, request: BaseQueryRequest): Promise<BaseQueryResponse> {
+    try {
+      return await this.selectFromDisk(baseId, request);
+    } catch (error) {
+      if (this.obsidianRefusal && error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN &&
+          error.details?.reasonCode === "base_row_selection_requires_desktop") {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Base selection requires Obsidian.",
+          { reasonCode: "base_query_requires_obsidian", feature: error.details.feature });
+      }
+      throw error;
+    }
+  }
+
+  private async selectFromDisk(baseId: string, request: BaseQueryRequest): Promise<BaseQueryResponse> {
     try {
       return await this.queryDisk(baseId, request);
     } catch (error) {

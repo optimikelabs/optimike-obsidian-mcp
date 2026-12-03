@@ -33,6 +33,17 @@ function localeComparators(): CompareString[] {
   return otherComparators = desktopLocales.map(locale => new Intl.Collator(locale, options).compare);
 }
 
+// A folder prefix shared by every tied row cannot decide their order. The cut
+// ends at a slash, so no digit run or contraction spans it.
+function decidingSuffixes(group: OrderedRow[]): string[] {
+  const paths = group.map(row => row.file.path);
+  let shared = paths[0]!.slice(0, paths[0]!.lastIndexOf("/") + 1);
+  for (const file of paths) {
+    while (!file.startsWith(shared)) shared = shared.slice(0, shared.lastIndexOf("/", shared.length - 2) + 1);
+  }
+  return paths.map(file => file.slice(shared.length));
+}
+
 function viewComparison(sort: StoredSort[], compare: CompareString, left: OrderedRow, right: OrderedRow): number {
   if (!sort.length) return compare(left.file.name, right.file.name);
   for (const [index, column] of sort.entries()) {
@@ -70,7 +81,9 @@ export function establishNativeTieOrder(
     if (end > start + 1) {
       const group = rows.slice(start, end);
       if (group.some(row => !ascii.test(row.file.path))) return requiresDesktop("native_order_locale");
-      if (group.some(row => unqualifiedDigitRun.test(row.file.path))) return requiresDesktop("native_order_numeric_width");
+      if (decidingSuffixes(group).some(suffix => unqualifiedDigitRun.test(suffix))) {
+        return requiresDesktop("native_order_numeric_width");
+      }
       const locales = localeComparators();
       const comparePath = locales[0]!;
       group.sort((a, b) => comparePath(a.file.path, b.file.path));

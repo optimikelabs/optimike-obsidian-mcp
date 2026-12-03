@@ -18,6 +18,8 @@ import { pinnedDigest } from "./native-oracle/corpus.mjs";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
+import { makeSample } from "./native-oracle/host-judge/cases.mjs";
+import { benchMarkers } from "./native-oracle/host-judge/fixtures.mjs";
 import { compare, loadReplaySelector } from "./native-oracle/replay.mjs";
 
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
@@ -26,11 +28,7 @@ process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
 const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/errorHandler.js");
 const { HeadlessBaseSelectionService } = await import("../dist/services/headlessBaseSelectionService.js");
 const { HeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
-const { LocalBasesService } = await import("../dist/services/localBasesService.js");
-const { config } = await import("../dist/config/index.js");
-
-import { compareSample, makeSample } from "./native-oracle/host-judge/cases.mjs";
-import { benchMarkers, prefix } from "./native-oracle/host-judge/fixtures.mjs";
+const { BasesQueryDispatchSchema, processBasesQuery } = await import("../dist/mcp-server/tools/basesQueryTool/logic.js");
 
 const oracle = new URL("./native-oracle/fixtures/", import.meta.url);
 const fixture = async file => JSON.parse(await readFile(new URL(file + ".json", oracle), "utf8"));
@@ -463,17 +461,10 @@ test("native exclusions and supported selection options match the captured rows"
   assert.equal((await service.queryBase("B/column-width-view-sort.base", {})).total, 2);
   await writeFile(path.join(root, "C", "column-width-view-sort", "b.md"), "---\nscore: 2\n---\n");
   assert.equal((await service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] })).total, 2);
-  const sortedCapture = capture.probes.find(probe => probe.path === "B/ign-sorted.base");
-  const cached = cachedBase(t, root, Object.keys(capture.files), sortedCapture.path);
-  const scan = { filter: { score: { gte: 1 } }, sort: [{ prop: "note.score", dir: "asc" }], limit: 1 };
-  const result = await cached(scan);
-  assert.deepEqual([result.total, result.rows.map(row => row.file.path.slice(1))],
-    [sortedCapture.expected.total, sortedCapture.expected.rows.map(row => row.file.path)]);
   for (const settings of ['{', '{"userIgnoreFilters":"a.md"}', '{"userIgnoreFilters":["/(a+)+/"]}']) {
     await writeFile(path.join(root, ".obsidian", "app.json"), settings);
     await assert.rejects(service.queryBase("B/ign-only.base", {}),
       error => requiresDesktop(error) && error.details.feature === "obsidian_excluded_files");
-    await assert.rejects(cached(scan), requiresCacheFallback);
   }
 });
 
@@ -585,108 +576,67 @@ for (const [feature, target, content] of [
 
 const pilotBase = 'filters: \'file.ext == "md"\'\nproperties:\n  note.score: {}\nviews:\n  - type: table\n    name: Pilot\n';
 const pilotNote = (score, rank = 0) => `---\ntype: pilot\nscore: ${score}\nrank: ${rank}\n---\n`;
-const requiresCacheFallback = { details: { reasonCode: "base_query_requires_obsidian" } };
+const obsidianRequired = "base_query_requires_obsidian";
+const requiresObsidian = feature => error => error.code === "SERVICE_UNAVAILABLE" &&
+  error.details?.reasonCode === obsidianRequired && (!feature || error.details.feature === feature);
 
-function cachedBase(t, root, files, baseId = "Pilot.base") {
-  const previous = config.obsidianVaultPath;
-  config.obsidianVaultPath = root;
-  t.after(() => { config.obsidianVaultPath = previous; });
-  const cache = new LocalBasesService({
-    isReady: () => true,
-    waitUntilReady: async () => true,
-    getEntriesByPrefix: () => files.map(file => ({ path: "/" + file })),
-    getEntry: async file => ({ content: await readFile(path.join(root, file.slice(1)), "utf8") }),
-  });
-  return request => cache.queryBase(baseId, request, {});
+// The default headless route: no Obsidian and no opt-in setting.
+function publicRoute(root, baseId = "Pilot.base") {
+  const selection = new HeadlessBaseSelectionService(root, false, true);
+  return request => processBasesQuery(BasesQueryDispatchSchema.parse({ base_id: baseId, ...request }), {}, undefined, selection);
 }
+const firstRows = async (query, request) => (await query(request)).rows.map(row => row.file.path);
 
-for (const [dir, expected, behavior] of [
-  ["desc", ["/B.md", 9], "Unicode in frontmatter"],
-  ["asc", ["/A.md", 1], "native default listing order"],
-]) {
-  test("cache property sort resolves note.score before taking the first " + dir + " row, with " + behavior, async t => {
-    const root = await vault(t, { "Pilot.base": pilotBase, "A.md": pilotNote(1), "B.md": pilotNote(9) });
-    const files = ["A.md", "B.md"];
-    const query = cachedBase(t, root, files);
+test("the default route reads property values, frontmatter keys and identities from disk", async t => {
+  const root = await vault(t, { "Pilot.base": pilotBase, "A.md": pilotNote(1), "B.md": pilotNote(9) });
+  const query = publicRoute(root);
+  for (const [dir, expected] of [["desc", ["B.md", 9]], ["asc", ["A.md", 1]]]) {
     const result = await query({ filter: { type: "pilot" }, sort: [{ prop: "note.score", dir }], limit: 1 });
-    assert.equal(result.total, 2);
-    assert.deepEqual(result.rows.map(row => [row.file.path, row.props.score]), [expected]);
-    const qualifiedFilter = await query({ filter: { "note.score": expected[1] } });
-    assert.deepEqual(qualifiedFilter.rows.map(row => row.file.path), [expected[0]]);
-    if (dir === "desc") {
-      const request = { filter: { type: "pilot" }, sort: [{ prop: "score", dir }], limit: 1 };
-      const note = pilotNote(1).replace("type: pilot", "type: pilot\ntitle: Été");
-      await writeFile(path.join(root, "A.md"), note);
-      assert.deepEqual((await query(request)).rows.map(row => row.file.path), ["/B.md"]);
-      await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\nmeta:\n  rank: 7"));
-      await assert.rejects(query(request), requiresCacheFallback);
-      await assert.rejects(new HeadlessBaseSelectionService(root).queryBase("Pilot.base", request), {
-        details: { reasonCode: desktopRequired, feature: "note_frontmatter" },
-      });
-      await writeFile(path.join(root, "A.md"), note.replace("title: Été", "client name: Été"));
-      assert.deepEqual((await query(request)).rows.map(row => row.file.path), ["/B.md"]);
-      assert.deepEqual((await new HeadlessBaseSelectionService(root).queryBase("Pilot.base", request)).rows
-        .map(row => row.file.path), ["B.md"]);
-      await writeFile(path.join(root, "A.md"), note);
-      assert.deepEqual((await query({ filter: { "note.title": "Été" } })).rows.map(row => row.file.path), ["/A.md"]);
-      await assert.rejects(query({ filter: { "note.SCORE": 1 } }), requiresCacheFallback);
-      await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\ncafé: 7\nteam name: 7\nmeta:\n  rank: 7"));
-      for (const reference of ["note.team name", "note.café", "note.meta.rank"]) {
-        await assert.rejects(query({ filter: { [reference]: 7 } }), requiresCacheFallback);
-      }
-    } else {
-      await rename(path.join(root, "A.md"), path.join(root, "Row10.md"));
-      await rename(path.join(root, "B.md"), path.join(root, "Row2.md"));
-      files.splice(0, files.length, "Row10.md", "Row2.md");
-      const listing = await query({ evaluate: false, limit: 1 });
-      assert.deepEqual([listing.total, listing.rows[0].file.path], [2, "/Row2.md"]);
-
-      for (const [index, digits] of ["9".repeat(80), "1" + "0".repeat(80)].entries()) {
-        const long = "N" + digits + ".md";
-        await rename(path.join(root, files[index]), path.join(root, long));
-        files[index] = long;
-      }
-      const request = { evaluate: false, limit: 1 };
-      await assert.rejects(query(request), requiresCacheFallback);
-      await assert.rejects(new HeadlessBaseSelectionService(root).queryBase("Pilot.base", request), {
-        details: { reasonCode: desktopRequired, feature: "native_order_numeric_width" },
-      });
-
-      const alias = "Cafe\u0301\u00a0Note.md";
-      await rename(path.join(root, files[0]), path.join(root, alias));
-      files[0] = alias;
-      const scan = { filter: { type: "pilot" }, sort: [{ prop: "score", dir }], limit: 1 };
-      const { rows: [first] } = await query(scan);
-      assert.deepEqual([first.file, first.props["file.path"], first.props["file.name"]],
-        [{ path: "/Café Note.md", name: "Café Note" }, "/Café Note.md", "Café Note"]);
-      await writeFile(path.join(root, "Café Note.md"), pilotNote(-1));
-      files.push("Café Note.md");
-      await assert.rejects(query(scan), { details: { reasonCode: "path_normalization_collision" } });
-    }
-  });
-}
-
-test("cache property scans refuse unresolvable request references and mixed types", async t => {
-  const root = await vault(t, { "Pilot.base": pilotBase, "A.md": pilotNote(1), "B.md": pilotNote('"9"') });
-  const query = cachedBase(t, root, ["A.md", "B.md"]);
-  for (const prop of ["note.score", "note.unknown", "file.name", "formula.score"]) {
-    await assert.rejects(query({ filter: { type: "pilot" }, sort: [{ prop, dir: "desc" }], limit: 1 }), requiresCacheFallback);
-    // Validation covers every branch even when an earlier predicate already matches.
-    await assert.rejects(query({ filter: { or: [{ type: "pilot" }, { [prop]: 1 }] } }), requiresCacheFallback);
+    assert.equal(result.source, "filesystem-selection");
+    assert.deepEqual([result.total, result.rows.map(row => [row.file.path, row.props["note.score"]])], [2, [expected]]);
+    assert.deepEqual(await firstRows(query, { filter: { "note.score": expected[1] } }), [expected[0]]);
   }
-  await writeFile(path.join(root, "A.md"), pilotNote(1).replace("type: pilot", "type: false"));
-  await writeFile(path.join(root, "B.md"), pilotNote(9));
   const request = { filter: { type: "pilot" }, sort: [{ prop: "score", dir: "desc" }], limit: 1 };
-  const result = await query(request);
-  assert.deepEqual([result.total, result.rows.map(row => row.file.path)], [1, ["/B.md"]]);
+  const note = pilotNote(1).replace("type: pilot", "type: pilot\ntitle: Été");
+  await writeFile(path.join(root, "A.md"), note);
+  assert.deepEqual(await firstRows(query, request), ["B.md"]);
+  await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\nmeta:\n  rank: 7"));
+  await assert.rejects(query(request), requiresObsidian("note_frontmatter"));
+  await writeFile(path.join(root, "A.md"), note.replace("title: Été", "client name: Été"));
+  assert.deepEqual(await firstRows(query, request), ["B.md"]);
+  await writeFile(path.join(root, "A.md"), pilotNote(1).replace("type: pilot", "type: false"));
+  assert.deepEqual(await query(request).then(result => [result.total, result.rows.map(row => row.file.path)]), [1, ["B.md"]]);
+  await writeFile(path.join(root, "A.md"), pilotNote('"1"'));
+  await assert.rejects(query(request), requiresObsidian("request_sort_type"));
+
+  await rename(path.join(root, "A.md"), path.join(root, "Café Note.md"));
+  await writeFile(path.join(root, "Café Note.md"), pilotNote(10));
+  const { rows: [first] } = await query(request);
+  assert.deepEqual(first.file, { path: "Café Note.md", name: "Café Note" });
+  await writeFile(path.join(root, "Café Note.md"), pilotNote(-1));
+  await assert.rejects(query(request), { code: "CONFLICT", details: { reasonCode: "path_normalization_collision" } });
 });
 
-test("cache property pages agree with the strict selector or refuse (240 cases, seed 341)", async t => {
+test("the default route refuses a native listing order it cannot prove", async t => {
+  const root = await vault(t, { "Pilot.base": pilotBase, "Row10.md": pilotNote(1), "Row2.md": pilotNote(9) });
+  const query = publicRoute(root);
+  const listing = await query({ evaluate: false, limit: 1 });
+  assert.deepEqual([listing.total, listing.rows[0].file.path], [2, "Row2.md"]);
+  for (const [index, digits] of ["9".repeat(80), "1" + "0".repeat(80)].entries()) {
+    await rename(path.join(root, ["Row10.md", "Row2.md"][index]), path.join(root, "N" + digits + ".md"));
+  }
+  await assert.rejects(query({ evaluate: false, limit: 1 }), requiresObsidian("native_order_numeric_width"));
+  // A folder shared by every tied row cannot decide their order.
+  const dated = await vault(t, { "Pilot.base": pilotBase, "2026/Z.md": pilotNote(1), "2026/a.md": pilotNote(1), "2026/B.md": pilotNote(1) });
+  assert.deepEqual(await firstRows(publicRoute(dated), { evaluate: false }), ["2026/a.md", "2026/B.md", "2026/Z.md"]);
+});
+
+test("the default route serves the selector's exact page or refuses (240 cases, seed 341)", async t => {
   const names = ["Row1.md", "Row2.md", "Row10.md", "A.md", "B.md", "C.md"];
   const root = await vault(t, { "Pilot.base": pilotBase, ".obsidian/app.json": "{}" });
   const strict = new HeadlessBaseSelectionService(root);
+  const query = publicRoute(root);
   const files = [];
-  const cache = cachedBase(t, root, files);
   let state = 341;
   const randomInt = max => {
     state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -714,18 +664,19 @@ test("cache property pages agree with the strict selector or refuse (240 cases, 
     const settings = { userIgnoreFilters: family === 1 ? [files[randomInt(files.length)]] : [] };
     await writeFile(path.join(root, ".obsidian", "app.json"), JSON.stringify(settings));
     const label = `seed 341, case ${iteration}: ${JSON.stringify(request)}`;
-    let actual;
-    try {
-      actual = await cache(request);
-    } catch (error) {
-      assert.equal(error.details?.reasonCode, requiresCacheFallback.details.reasonCode, label);
+    const parsed = BasesQueryDispatchSchema.parse({ base_id: "Pilot.base", ...request });
+    const expected = await strict.queryBase("Pilot.base", parsed).catch(error => error);
+    const actual = await query(request).catch(error => error);
+    if (expected instanceof Error) {
+      assert.ok(actual instanceof Error, label);
+      const desktop = requiresDesktop(expected);
+      assert.equal(actual.details?.reasonCode, desktop ? obsidianRequired : expected.details?.reasonCode, label);
+      assert.equal(actual.details?.feature, expected.details?.feature, label);
       refused++;
       continue;
     }
-    const expected = await strict.queryBase("Pilot.base", request);
-    const page = (result, cacheRow) => [result.total, result.page, result.rows.map(row =>
-      cacheRow ? [row.file.path.slice(1), row.props.score] : [row.file.path, row.props["note.score"]])];
-    assert.deepEqual(page(actual, true), page(expected, false), label);
+    const page = result => [result.total, result.page, result.rows];
+    assert.deepEqual(page(actual), page(expected), label);
     matched++;
   }
   assert.ok(matched > 0 && refused > 0, "exercise both exact pages and refusals");
@@ -744,6 +695,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
     "ViewFilter.base": 'views:\n  - type: table\n    name: Selected\n    filters: \'file.hasTag("outside")\'\n',
     "Rows.base": 'filters: \'file.path == "A.md"\'\nviews:\n  - type: table\n    name: Rows\n',
     "Empty.base": 'filters: \'file.path == "Missing.md"\'\nviews:\n  - type: table\n    name: Empty\n',
+    "Formula.base": 'formulas:\n  twice: \'note.score * 2\'\nviews:\n  - type: table\n    name: Formula\n',
     "A.md": "---\nlabel: \"open\"\n---\n",
     "B.md": "# B",
   });
@@ -766,9 +718,10 @@ test("the five runtime modes and every tool profile preserve the default Bases d
   t.after(() => new Promise(resolve => fakeDesktop.close(resolve)));
   const env = { ...getDefaultEnvironment(), ...isolatedStateEnv() };
   const args = { base_id: "Rows.base", evaluate: false };
-  async function run(mode, profile, enabled, verify, vaultPath = root) {
+  let runs = 0;
+  async function run(mode, profile, enabled, verify, vaultPath = root, settings = {}) {
     // The next process can start before the preceding child fully exits on Windows.
-    const database = path.join(root, ".scratch", [mode, profile, enabled].join("-") + ".sqlite");
+    const database = path.join(root, ".scratch", [mode, profile, enabled, ++runs].join("-") + ".sqlite");
     const client = new Client({ name: "bases-dispatch-fixture", version: "1" });
     try {
       await client.connect(new StdioClientTransport({
@@ -790,6 +743,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
           MCP_LOG_LEVEL: "error",
           SEMANTIC_SEARCH_PREWARM: "false",
           ...(enabled && { OBSIDIAN_HEADLESS_BASES_SELECTION: "true" }),
+          ...settings,
         },
       }));
       await verify(client, (await client.listTools()).tools.some(tool => tool.name === "bases_query"));
@@ -799,37 +753,79 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       await client.close();
     }
   }
+  const obsidianRefusal = ["SERVICE_UNAVAILABLE", obsidianRequired];
+  const page = payload => payload.error ? [payload.error.code, payload.error.details.reasonCode]
+    : [payload.total, payload.rows.map(row => row.file.path.replace(/^\//u, ""))];
 
-  await t.test("cache property scans and views replay the host judge", async t => {
+  // The warm shared cache holds an excluded or stale inventory. These replies
+  // must come from the disk read of the current request.
+  await t.test("the default route never serves a page the disk selector would not serve", async t => {
+    const rankBase = 'filters: \'file.ext == "md"\'\nproperties:\n  note.rank: {}\nviews:\n  - type: table\n    name: Rows\n';
+    const rankNote = rank => `---\nrank: ${rank}\n---\n`;
+    const capture = await fixture("bases-query-markdown-1.15.1");
+    const [probe] = capture.probes;
+    const request = { base_id: probe.path, view: probe.view, evaluate: false, ...probe.request };
+    const captured = await vault(t, capture.files);
+    await t.test("an excluded Markdown row refuses instead of shrinking the total", async () => {
+      await run("headless-guarded", "operational", false, async client => {
+        const { payload } = await call(client, request);
+        assert.deepEqual(page(payload), [probe.expected.total, probe.expected.rows.map(row => row.file.path)]);
+      }, captured);
+      await run("headless-guarded", "operational", false, async client => {
+        assert.deepEqual(page((await call(client, request)).payload), obsidianRefusal);
+      }, captured, { OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "C/markdown-rows/upper.MD" });
+      const built = await vault(t, { "P.base": rankBase, "a.md": rankNote(1), "build/b.md": rankNote(2) });
+      await run("headless-guarded", "operational", false, async client => {
+        assert.deepEqual(page((await call(client, { base_id: "P.base", evaluate: false })).payload), obsidianRefusal);
+      }, built);
+    });
+    await t.test("a rename or a new collision is visible to the next query", async () => {
+      const renamed = await vault(t, { "P.base": rankBase, "a.md": rankNote(1), "Café.md": rankNote(2) });
+      const scan = { base_id: "P.base", evaluate: false, sort: [{ prop: "rank", dir: "asc" }], limit: 1, page: 2 };
+      await run("headless-guarded", "operational", false, async client => {
+        assert.deepEqual(page((await call(client, scan)).payload), [2, ["Café.md"]]);
+        await rename(path.join(renamed, "Café.md"), path.join(renamed, "New Name.md"));
+        assert.deepEqual(page((await call(client, scan)).payload), [2, ["New Name.md"]]);
+        await writeFile(path.join(renamed, "New Name.md"), rankNote(3));
+        assert.deepEqual(page((await call(client, scan)).payload), ["CONFLICT", "path_normalization_collision"]);
+      }, renamed);
+    });
+    await t.test("file properties come from the file, not from its frontmatter", async () => {
+      const spoofed = await vault(t, {
+        "P.base": 'filters: \'file.ext == "md"\'\nproperties:\n  file.ext: {}\n  file.folder: {}\nviews:\n  - type: table\n    name: Rows\n',
+        "X.md": "---\nfile.ext: pdf\nfile.folder: Other\n---\n",
+      });
+      await run("headless-guarded", "operational", false, async client => {
+        const { payload } = await call(client, { base_id: "P.base", evaluate: false });
+        assert.deepEqual(payload.rows.map(({ props }) => [props["file.ext"], props["file.folder"]]), [["md", ""]]);
+      }, spoofed);
+      // Desktop projects the configured file.ext column on every row.
+      await run("headless-guarded", "operational", false, async client => {
+        const { payload } = await call(client, request);
+        assert.deepEqual(payload.rows?.map(row => row.props), probe.expected.rows.map(row => row.props));
+      }, captured);
+    });
+  });
+  await t.test("host judge Bases with compound stored expressions require Obsidian", async t => {
     const judgeRoot = await vault(t, { ...sample.files,
       "Combined.base": 'filters: \'note.judge_score > 1\'\nviews:\n  - type: table\n    name: Both\n    filters: \'note.judge_flag == true\'\n',
     });
-    const entries = sample.bases.filter(base => base.entry);
-    const native = { notes: {}, bases: entries.map(({ path, view, entry }) =>
-      ({ path, view, status: "observed", paths: entry.expected.map(name => prefix + name) })) };
-    const results = {};
+    const requests = sample.requests.filter(item => /^(view|scan)-(score|label)$/u.test(item.id));
+    requests.push({ id: "combined", args: { base_id: "Combined.base", filter: { judge_case: "parity_sample" } } });
     await run("headless-guarded", "operational", false, async client => {
-      await t.test("apply both stored filters to a wider client scan", async () => {
-        const { payload } = await call(client, { base_id: "Combined.base", filter: { judge_case: "parity_sample" } });
-        assert.deepEqual([payload.total, payload.rows], [0, []]);
-      });
-      for (const { id, args } of sample.requests.filter(item => /^(view|scan)-(score|label)$/u.test(item.id))) {
-        const { isError, payload } = await call(client, args);
-        results[id] = isError ? { refused: payload.error.details.reasonCode, code: payload.error.code } : { data: payload };
-      }
+      for (const { id, args } of requests) assert.deepEqual(page((await call(client, args)).payload), obsidianRefusal, id);
     }, judgeRoot);
-    // Replay the dated oracle contract; its temporary expected refusals expire in production.
-    for (const { id, status } of compareSample(sample, native, results, "2026-11-30").filter(check => check.id in results)) {
-      await t.test(id, () => assert.equal(status, id.startsWith("scan-") ? "match" : "expected-refusal"));
-    }
   });
   await run("headless-readonly", "full", false, async client => {
     const refusal = async args => {
       const { payload } = await call(client, args);
-      assert.equal(payload.error?.details.reasonCode, "base_query_requires_obsidian", JSON.stringify(payload));
+      assert.equal(payload.error?.details.reasonCode, obsidianRequired, JSON.stringify(payload));
       assert.equal(payload.rows, undefined);
     };
-    await t.test("unsupported default view without an explicit view name", () => refusal({ base_id: "Empty.base" }));
+    await t.test("default view without an explicit view name", async () => {
+      const { payload } = await call(client, { base_id: "Empty.base" });
+      assert.deepEqual([payload.source, payload.total, payload.rows], ["filesystem-selection", 0, []]);
+    });
     await t.test("validate nested request filter before refusing selection", async () => {
       const { payload } = await call(client, { base_id: "Empty.base", filter: { not: { status: { unsupported: "open" } } } });
       assert.equal(payload.error.code, "VALIDATION_ERROR");
@@ -839,24 +835,27 @@ test("the five runtime modes and every tool profile preserve the default Bases d
     await t.test("unknown view with evaluation disabled", () => refusal({ ...args, view: "Missing" }));
     await t.test("empty view with evaluation disabled", async () => {
       const { payload } = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: false });
-      if (payload.error) assert.equal(payload.error.details.reasonCode, "base_query_requires_obsidian");
-      else assert.deepEqual([payload.total, payload.rows], [0, []]);
+      assert.deepEqual([payload.total, payload.rows], [0, []]);
     });
     await t.test("a client filter cannot mask an unsupported stored view filter", () =>
       refusal({ base_id: "ViewFilter.base", filter: { label: "open" }, evaluate: false }));
     await t.test("Markdown-only base and client property filter", async () => {
       const { payload } = await call(client, { base_id: "Pilot.base", filter: { label: "open" } });
-      assert.deepEqual(payload.rows?.map(row => row.file.path), ["/A.md"]);
+      assert.deepEqual(payload.rows?.map(row => row.file.path), ["A.md"]);
+    });
+    await t.test("an unevaluated listing omits formulas", async () => {
+      const { payload } = await call(client, { base_id: "Formula.base", evaluate: false });
+      assert.deepEqual(page(payload), [2, ["A.md", "B.md"]]);
     });
   });
   for (const mode of ["headless-filesystem", "headless-guarded", "headless-readonly"]) {
-    await t.test("local fallback refuses evaluated rows in " + mode, () =>
+    await t.test("evaluated formulas require Obsidian in " + mode, () =>
       run(mode, "full", mode !== "headless-readonly", async client => {
         for (const evaluate of [true, undefined]) {
-          const reply = await call(client, { base_id: "Empty.base", view: "Empty", evaluate });
+          const reply = await call(client, { base_id: "Formula.base", evaluate });
           assert.equal(reply.isError, true, JSON.stringify(reply.payload));
-          assert.equal(reply.payload.error.details.reasonCode, "base_query_requires_obsidian");
-          assert.equal(reply.payload.rows, undefined);
+          assert.deepEqual(page(reply.payload), obsidianRefusal);
+          assert.equal(reply.payload.error.details.feature, undefined);
         }
       }));
   }
@@ -866,10 +865,9 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       if (!registered) return;
       const reply = await call(client, args);
       assert.equal(reply.isError, false, profile);
-      assert.equal(reply.payload.source, "local-fallback", profile);
-      assert.equal(reply.payload.total, 1, profile);
-      assert.equal(reply.payload.freshness, undefined, profile);
-      assert.deepEqual(reply.payload.rows.map(row => row.file.path).sort(), ["/A.md"], profile);
+      assert.equal(reply.payload.source, "filesystem-selection", profile);
+      assert.equal(reply.payload.freshness, "local-disk", profile);
+      assert.deepEqual(page(reply.payload), [1, ["A.md"]], profile);
     });
   }
   for (const mode of ["live", "hybrid", "headless-guarded", "headless-filesystem"]) {
@@ -879,9 +877,8 @@ test("the five runtime modes and every tool profile preserve the default Bases d
         const reply = await call(client, args);
         const desktop = ["live", "hybrid"].includes(mode);
         assert.equal(reply.isError, false, mode);
-        assert.equal(reply.payload.source, desktop ? "engine" : "local-fallback", mode);
-        assert.equal(reply.payload.total, 1, mode);
-        if (desktop) assert.equal(reply.payload.rows[0].file.path, "Desktop.md");
+        assert.equal(reply.payload.source, desktop ? "engine" : "filesystem-selection", mode);
+        assert.deepEqual(page(reply.payload), [1, [desktop ? "Desktop.md" : "A.md"]], mode);
       });
     }
   }
