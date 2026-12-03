@@ -1136,13 +1136,18 @@ l'historique Sync et sa propre copie.
   contient deux séparés par une autre ligne à cet endroit
   (`R / Note. / R`), le contrôle reste silencieux. Les mêmes octets peuvent
   aussi venir d'une personne qui a reçu la ligne du serveur, puis ajouté la
-  ligne intermédiaire et un exemplaire.
+  ligne intermédiaire et un exemplaire. Signaler cette forme signalerait aussi
+  chacune de ces modifications faites après réception dans la fenêtre.
 - Dans la fenêtre, copier une ligne juste à côté d'un exemplaire reçu peut
-  déclencher une fausse alerte, avec ou sans annotation distincte. Sans envoi
-  intermédiaire prouvant la réception, un banc synthétique a produit cinq
-  notifications pour 50 modifications dans chaque variante à 8 secondes,
-  et zéro à 30 secondes. Ajouter une autre ligne à côté d'une ligne tout
-  juste reçue peut aussi déclencher une fausse alerte.
+  déclencher une fausse alerte, avec ou sans annotation distincte. Obsidian
+  Sync ne crée aucune version quand un appareil reçoit une note : rien ne
+  prouve la réception. Sur deux bancs synthétiques, chacune de ces
+  modifications envoyée 8 secondes après le serveur a produit un faux constat
+  `reception_not_proven` : 50 constats pour 50 modifications, notifiés en une
+  proposition par note (5 et 10 notes). À 30 secondes, aucun. Sans
+  annotation distincte, ce coût vient de la règle de la série répétée,
+  appliquée à toute la fenêtre. Ajouter une autre ligne à côté d'une ligne
+  tout juste reçue peut aussi déclencher une fausse alerte.
 - Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
   est indiscernable d'une perte par Sync.
 - Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre

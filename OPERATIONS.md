@@ -1086,13 +1086,18 @@ and its own copy:
 - When the server inserted one copy and the person's version contains two
   copies separated by another line at that site (`R / Note. / R`), this check
   stays quiet. The same bytes can also come from someone who received the
-  server's line and then added the intervening line and one copy.
+  server's line and then added the intervening line and one copy. Reporting
+  this shape would also flag every such edit made after receipt within the
+  window.
 - Within the window, copying a line directly next to a copy just received can
-  produce a false alert, with or without a separate annotation. In a
-  synthetic run with no intermediate upload to establish receipt, these two
-  variants each produced five notifications per 50 edits at 8 seconds and
-  zero at 30 seconds. Adding a different line next to one just received can
-  also trigger a false alert.
+  produce a false alert, with or without a separate annotation. Obsidian Sync
+  creates no version when a device receives a note, so nothing proves receipt.
+  In two synthetic benches, each such edit uploaded 8 seconds after the
+  server produced a false `reception_not_proven` finding: 50 findings for
+  50 edits, notified as one proposal per note (5 and 10 notes). At 30 seconds
+  there were none. Without the separate annotation, this cost comes from
+  applying the repeated-run rule to the whole window. Adding a different line
+  next to one just received can also trigger a false alert.
 - A device that deletes or retypes its own line. Inside the window, this is
   indistinguishable from Sync dropping it.
 - A deliberate deletion of a person's line within the window after receiving
