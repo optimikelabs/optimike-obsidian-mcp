@@ -229,8 +229,8 @@ Les lectures directes, les listes et le statut indiquent `headlessRead.source`
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 `unknown`.
 
-La lecture accepte le Markdown UTF-8 sans octet NUL et conserve le BOM UTF-8
-et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
+La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
+le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
 qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
 renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
 la même recherche insensible à la casse que pour les notes. La correspondance
@@ -275,8 +275,8 @@ Les modes live et hybrid ignorent ce réglage.
   d’une note vérifie l’identité et la version du fichier. Avec ce réglage, la
   voie cache lit le fichier sur disque sans attendre le scan de l’inventaire.
   Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
-  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide ou des octets
-  nuls, et les chemins ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
+  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide et les chemins
+  ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
   sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
   `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
   le `sha256` du Markdown UTF-8 renvoyé. Les listes directes

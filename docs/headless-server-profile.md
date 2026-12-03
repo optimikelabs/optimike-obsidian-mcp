@@ -210,8 +210,8 @@ Direct reads, listings and runtime status report `headlessRead.source` as
 behind Sync. The optional Sync receipt described below supplies the last observed
 pull. With no valid evidence, `upstreamSync` is `unknown`.
 
-Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
-and line endings, and refuse notes over 16 MiB or with multiple hard links.
+Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
+UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
 With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
 The match with Desktop covers the text. Other non-Markdown files are reported
@@ -250,7 +250,7 @@ and path normalization collisions. Live and hybrid ignore this setting.
   verify the file identity and version during reading. With this setting, the
   cache route reads the file on disk without waiting for the inventory scan.
   The bounded reader rejects multiple hard links, files larger than 16 MiB,
-  Markdown with invalid UTF-8 or NUL bytes, and ambiguous paths. A missing note
+  Markdown with invalid UTF-8, and ambiguous paths. A missing note
   still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
   direct reads. Successful reads report `observedAt` and `mtime` in epoch
   milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
