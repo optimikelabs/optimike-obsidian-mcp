@@ -31,7 +31,8 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       outcome.proof));
   }
-  if (outcome.status === plan.status && (outcome.status !== "outcome_unknown" || plan.failure === outcome.reason)) return plan;
+  if (outcome.status === plan.status && (outcome.status !== "outcome_unknown" ||
+    (plan.failure === outcome.reason && plan.observedVaultPath === outcome.observedVaultPath))) return plan;
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], outcome.status, outcome.reason,
     plan.status === "applying" ? plan.executionOwner?.attemptId : undefined, "observedVaultPath" in outcome ? outcome.observedVaultPath : undefined));
 }
@@ -75,11 +76,13 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
     };
   }
   if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === "publication_private_cleanup_pending") {
-    return { reasonCode: plan.failure, message: "The private publication link still needs cleanup. Request status to retry.",
+    return { reasonCode: plan.failure, ...(plan.observedVaultPath && { observedVaultPath: plan.observedVaultPath }),
+      message: "The private publication link still needs cleanup. Request status to retry.",
       mutationMayHaveApplied: true, retryable: true };
   }
   if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === "publication_displacement_unresolved") {
-    return { reasonCode: plan.failure, message: "The publication directory moved. Request status to locate the note.",
+    return { reasonCode: plan.failure, ...(plan.observedVaultPath && { observedVaultPath: plan.observedVaultPath }),
+      message: "The publication directory moved. Request status to locate the note.",
       mutationMayHaveApplied: true, retryable: true };
   }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;

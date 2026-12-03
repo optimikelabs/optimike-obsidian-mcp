@@ -39,7 +39,7 @@ export type HeadlessSealRefusal = "seal" | "binding" | "vault_root" | "permissio
 export type HeadlessPublicationOutcome =
   | { status: "committed"; proof?: OperationProof }
   | { status: "pending" }
-  | { status: "outcome_unknown"; reason: string }
+  | { status: "outcome_unknown"; reason: string; observedVaultPath?: string }
   | { status: "retry"; reason: string }
   | { status: "conflict" | "rejected" | "failed"; reason: string; mutationMayHaveApplied: boolean; observedVaultPath?: string };
 
@@ -365,8 +365,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           syncReceiptRenewed: intent.syncReceiptRenewed },
       } } : {}) };
     }
-    if (result.reason === "publication_private_cleanup_pending" || result.reason === "publication_displacement_unresolved")
-      return { status: "outcome_unknown", reason: result.reason };
+    if (result.reason === "publication_private_cleanup_pending" || result.reason === "publication_displacement_unresolved") {
+      const observedVaultPath = new HeadlessOperationJournal(this.authority)
+        .transaction(tx => tx.publication(result.operationId)?.observedVaultPath);
+      return { status: "outcome_unknown", reason: result.reason, ...(observedVaultPath && { observedVaultPath }) };
+    }
     if (result.phase === "idle") return { status: "pending" };
     const publication = result.publication
       ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;

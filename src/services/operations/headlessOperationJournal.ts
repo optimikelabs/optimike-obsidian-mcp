@@ -429,12 +429,14 @@ class HeadlessJournalTransaction {
     return row ? publicationRow(row) : undefined;
   }
 
-  /** An intent only moves forward. A published intent is never downgraded,
-   * and an unconfirmed one can only be confirmed by later proof. */
-  recordDisplacement(id: string) {
-    this.db.prepare("UPDATE headless_markdown_publications SET reason = 'publication_displacement_unresolved' WHERE operation_id = ? AND state = 'intent'").run(id);
+  recordDisplacement(id: string, observedPath?: string) {
+    this.db.prepare(`UPDATE headless_markdown_publications SET reason = 'publication_displacement_unresolved',
+      observed_path = COALESCE(?, observed_path), updated_at = ? WHERE operation_id = ? AND state = 'intent'`)
+      .run(observedPath ?? null, new Date().toISOString(), id);
   }
 
+  /** An intent only moves forward. A published intent is never downgraded,
+   * and an unconfirmed one can only be confirmed by later proof. */
   setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">, reason?: string, observedPath?: string): void {
     const current = this.publication(id);
     if (!current || current.state === state || current.state === "published" || current.state === "not_published") return;

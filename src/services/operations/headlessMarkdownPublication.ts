@@ -82,7 +82,7 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
   root: string, relative: string, identity?: string | null) {
   const actual = await displacedNote(root, path.basename(relative), identity).catch(() => undefined);
   const reason = actual ? "published_at_displaced_path" : identity ? "publication_displacement_unresolved" : DIRECTORY_CHANGED;
-  if (identity) journal.transaction(tx => tx.recordDisplacement(row.id));
+  if (identity) journal.transaction(tx => tx.recordDisplacement(row.id, actual));
   const image = journal.transaction(tx => tx.beforeWrite(row.id), true);
   if (identity && image && PRIVATE_STAGE.test(image.stageName)) {
     const privateStage = path.join(path.dirname(journal.recoveryPath()), image.stageName);
@@ -96,7 +96,8 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
     "displaced_private_stage").catch(() => "kept");
   }
   const result: FilesystemWriteResult = reason === "publication_displacement_unresolved"
-    ? { phase: "idle", operationId: row.id, reason }
+    ? { phase: "idle", operationId: row.id, reason: identity && image && PRIVATE_STAGE.test(image.stageName) &&
+      privateLinkPending(path.join(path.dirname(journal.recoveryPath()), image.stageName), identity) ? CLEANUP_PENDING : reason }
     : settle(journal, row, "conflict", "unconfirmed", reason, actual);
   process.send?.({ kind: "publication-alert", reason, operationId: row.id });
   return result;
@@ -610,7 +611,10 @@ export async function publishMarkdown(
     if (second?.identity === ownStage) {
       // Still a link of the note, or our own file alone once the note name was replaced.
       removal = await removeVerified(stage, command.relativePath, ownStage,
-        observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, command.bytes)), "publish_before_clear");
+        observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, command.bytes)), "publish_before_clear").catch(error => {
+          if (privateLinkPending(stage, ownStage)) return "kept" as const;
+          throw error;
+        });
     }
   }
   if (removal === "kept") return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");
