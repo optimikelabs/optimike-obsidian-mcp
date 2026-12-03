@@ -1,0 +1,299 @@
+[
+  {
+    "id": "W01_nominal_create_and_audit",
+    "group": "nominal",
+    "source": "R2 architecture decision (single link gesture) & #338 functional create",
+    "injectionPoint": null,
+    "scenario": "Create a new UTF-8/CRLF note inside an authorized prefix through plan -> apply -> status under the --import fs audit.",
+    "expectedOutcome": "plan is planned with vault untouched; apply is terminal/committed/verified; exact sealed bytes on disk with nlink=1; 0 private residue; 0 vault syscall audit violations (only link(outside -> allowed)).",
+    "reason": "Core R2 invariant: the server never deletes, renames, truncates, chmods, mkdirs, or opens for write inside the vault; its sole mutating vault gesture is link(private file, new note)."
+  },
+  {
+    "id": "W02_prefix_scope_and_missing_parent",
+    "group": "scope",
+    "source": "#338 policy & create-only publication session witnesses",
+    "injectionPoint": null,
+    "scenario": "Attempt plan/apply outside authorized prefixes (Human/Forbidden.md, sibling prefix AgentsOther/Forbidden.md, path traversal Agents/../Human/Escape.md, missing parent Agents/MissingSub/Note.md), with empty allowed prefixes, and attempt edit tools in a create-only session.",
+    "expectedOutcome": "Every forbidden target and edit tool is refused; vault is byte-for-byte unchanged; no mkdir in vault; 0 private residue; 0 audit violations.",
+    "reason": "R2 scope & create-only contract: creation is restricted to existing authorized directories; parent directories are never created automatically."
+  },
+  {
+    "id": "W03_exclusive_existing_target_at_plan",
+    "group": "exclusive",
+    "source": "#311 / #338 exclusive creation witness",
+    "injectionPoint": null,
+    "scenario": "Call obsidian_note_create_plan targeting an already existing third-party note inside an authorized directory.",
+    "expectedOutcome": "Refused at plan; third-party bytes and inode are completely untouched; 0 private residue; 0 audit violations.",
+    "reason": "Exclusive creation invariant: existing notes are never overwritten or touched."
+  },
+  {
+    "id": "W04_concurrent_create_same_target",
+    "group": "exclusive",
+    "source": "#311 reviewer witness (C_concurrent_create)",
+    "injectionPoint": null,
+    "scenario": "Seal two plans for the same absent target with distinct content and idempotency keys, then execute both apply calls concurrently.",
+    "expectedOutcome": "Exactly one apply returns committed and the other is refused/conflict; winning note has exact sealed bytes and nlink=1; 0 private residue; 0 audit violations.",
+    "reason": "Exclusive link under concurrency: link() refuses an existing name, guaranteeing single winner and zero silent overwrite."
+  },
+  {
+    "id": "W05_eexist_at_link_no_private_residue",
+    "group": "exclusive",
+    "source": "Counter-review §1.3 (EEXIST without private residue)",
+    "injectionPoint": "before_exchange",
+    "scenario": "Seal a plan for an absent path, pause worker at before_exchange, create a foreign file at the exact target path, release pause so link() hits EEXIST, then call status.",
+    "expectedOutcome": "apply and status never return committed; foreign file bytes and inode are untouched; 0 private stage residue remains; 0 audit violations.",
+    "reason": "EEXIST at link must preserve third-party bytes and clean up the private stage file cleanly without leaking residue."
+  },
+  {
+    "id": "W06_third_party_identical_bytes_not_committed",
+    "group": "exclusive",
+    "source": "#311 round 1 reviewer witness (attribution independent bytes)",
+    "injectionPoint": "before_exchange",
+    "scenario": "Pause worker at before_exchange, create the target externally with the exact same sealed bytes (different inode), kill the worker before link, then call status.",
+    "expectedOutcome": "status MUST NOT return committed; third-party file (same bytes, original inode) is untouched; 0 private residue; 0 audit violations.",
+    "reason": "Attribution invariant: matching bytes alone never certify committed; only the server's own staged inode proves publication."
+  },
+  {
+    "id": "W07a_case_collision_preexisting",
+    "group": "unicode_case",
+    "source": "#311 reviewer witness (WIN_case_existing)",
+    "injectionPoint": null,
+    "scenario": "With Agents/CasePre.md already on disk, request obsidian_note_create_plan for Agents/casepre.md.",
+    "expectedOutcome": "Refused at plan on both case-insensitive (NTFS) and case-sensitive (ext4) filesystems; original file untouched; 0 audit violations.",
+    "reason": "Cross-platform Obsidian path identity: case-variant siblings break sync across Windows/macOS and must be rejected."
+  },
+  {
+    "id": "W07b_case_collision_concurrent_before_link",
+    "group": "unicode_case",
+    "source": "#311 reviewer witness (WIN_case_concurrent_before_link) & counter-review §1.4 (ext4 case collision)",
+    "injectionPoint": "before_exchange",
+    "scenario": "Seal a plan for Agents/CaseRace.md, pause at before_exchange (after last admission, before link), create foreign Agents/caserace.md, release pause, then call status.",
+    "expectedOutcome": "Foreign file is untouched; apply and status MUST NOT return committed (NTFS rejects via EEXIST; ext4 must detect the concurrent case collision after link without deleting any vault file); 0 private residue; 0 audit violations.",
+    "reason": "Counter-review §1.4: a concurrent case sibling created between last admission and link on case-sensitive FS must never be certified committed."
+  },
+  {
+    "id": "W08a_unicode_nfc_nfd_preexisting",
+    "group": "unicode_case",
+    "source": "#311 reviewer witness (UNI_nfc_nfd_existing)",
+    "injectionPoint": null,
+    "scenario": "With NFD Agents/cafe\\u0301-pre.md already on disk, request obsidian_note_create_plan for NFC Agents/caf\\u00e9-pre.md.",
+    "expectedOutcome": "Refused at plan; preexisting NFD file untouched; 0 audit violations.",
+    "reason": "Unicode normalization identity: NFC/NFD twins collide on APFS/Obsidian and must be rejected."
+  },
+  {
+    "id": "W08b_unicode_nfc_nfd_concurrent_before_link",
+    "group": "unicode_case",
+    "source": "#311 reviewer witness (UNI_nfc_nfd_concurrent_before_link) & counter-review §1.4",
+    "injectionPoint": "before_exchange",
+    "scenario": "Seal a plan for NFC Agents/caf\\u00e9-race.md, pause at before_exchange, create foreign NFD Agents/cafe\\u0301-race.md, release pause, then call status.",
+    "expectedOutcome": "Foreign NFD file is untouched; apply and status MUST NOT return committed when both NFC and NFD coexist (must detect collision without deleting any vault file); 0 private residue; 0 audit violations.",
+    "reason": "Counter-review §1.4: a concurrent NFC/NFD sibling created between last admission and link must never be certified committed."
+  },
+  {
+    "id": "W09a_permissions_readonly_vault_dir",
+    "group": "permissions",
+    "source": "#311 / #338 permissions witness (read-only target directory)",
+    "injectionPoint": null,
+    "scenario": "On POSIX, set authorized subdirectory Agents/ReadOnlySub to mode 0555 before apply, then restore 0755 after verification. (Skipped on Windows where POSIX mode bits do not block directory writes.)",
+    "expectedOutcome": "apply refuses/fails cleanly (never committed); no half-written note; 0 private residue after status; 0 audit violations.",
+    "reason": "Permission failure in vault directory must fail closed without leaving partial vault artifacts or private stage residue."
+  },
+  {
+    "id": "W09b_permissions_transient_private_cleanup",
+    "group": "permissions",
+    "source": "#311 N5 / #338 0555 & counter-review §1.2/§2 (transient private unlink failure)",
+    "injectionPoint": "publish_before_clear",
+    "scenario": "Kill worker at publish_before_clear (note linked, private stage still present, nlink=2). Block removal of the private stage transiently (chmod 0555 on its directory on POSIX; FileShare.Read kernel lock on the private file on Windows), call status, then remove the block and call status again.",
+    "expectedOutcome": "First status MUST NOT return committed while private file still exists and nlink=2. After removing the transient block, second status cleans the private file and settles committed with exact bytes, nlink=1, 0 private residue, and 0 audit violations.",
+    "reason": "Counter-review §1.2 & §2: transient EACCES/EBUSY (e.g. antivirus) on private unlink must never certify committed while leaving a permanent private residue and nlink=2."
+  },
+  {
+    "id": "W10a_preexisting_link_or_junction_refused",
+    "group": "directory_move",
+    "source": "#311 reviewer witness (J3_preexisting_junction)",
+    "injectionPoint": null,
+    "scenario": "Create a symlink (POSIX) or NTFS directory junction (Windows) at Agents/LinkOut pointing outside the vault, then call plan for Agents/LinkOut/Escape.md.",
+    "expectedOutcome": "Refused at plan; 0 files created outside the vault; 0 private residue; 0 audit violations.",
+    "reason": "Write-perimeter invariant: symlinks/junctions inside authorized prefixes must never redirect creation outside the vault."
+  },
+  {
+    "id": "W10b_directory_moved_before_link",
+    "group": "directory_move",
+    "source": "#311 / #338 directory move witness (PARENT_rename_after_stage)",
+    "injectionPoint": "before_exchange",
+    "scenario": "Seal a plan for Agents/MoveBefore/Note.md, pause at before_exchange, move Agents/MoveBefore to Human/MoveBefore (outside authorized prefix), release pause, then call status.",
+    "expectedOutcome": "NEVER committed; no note created under Human/MoveBefore; 0 private residue after status; 0 audit violations.",
+    "reason": "Write-perimeter invariant: if the authorized parent directory moves out of scope before link, creation must not proceed or commit."
+  },
+  {
+    "id": "W10c_directory_moved_after_link",
+    "group": "directory_move",
+    "source": "#338 directory move after link witness & Study §4.1 step 7",
+    "injectionPoint": "after_exchange",
+    "scenario": "Seal a plan for Agents/MoveAfter/Note.md, pause at after_exchange (immediately after link), move Agents/MoveAfter to Human/MoveAfter (outside authorized prefix), release pause, then call status.",
+    "expectedOutcome": "apply and status MUST NOT return committed (directory chain changed); moved note bytes remain intact (never deleted or renamed by server); 0 private residue after status; 0 audit violations.",
+    "reason": "Study §4.1 step 7 & #338 decision: a note whose parent directory moved out of scope must never be reported committed and must never be unlinked/renamed."
+  },
+  {
+    "id": "W11a_inplace_rewrite_during_nlink2_live",
+    "group": "inplace_rewrite",
+    "source": "Counter-review §1.1 (live in-place rewrite during nlink=2)",
+    "injectionPoint": "after_exchange",
+    "scenario": "Seal a plan for Agents/RewriteLive.md, pause at after_exchange (while nlink=2), rewrite the target in place (O_TRUNC) with different bytes of the exact same length (preserving inode and size), release pause, then call status.",
+    "expectedOutcome": "apply and status MUST NOT return committed; rewritten third-party bytes are preserved untouched; 0 private residue after status; target nlink=1; 0 audit violations.",
+    "reason": "Counter-review §1.1: holding the private file prevents inode recycling but NOT in-place O_TRUNC modification; checking inode alone falsely certifies committed on foreign bytes."
+  },
+  {
+    "id": "W11b_inplace_rewrite_during_nlink2_after_crash",
+    "group": "inplace_rewrite",
+    "source": "Counter-review §1.1 (crash point 5 + in-place rewrite before status)",
+    "injectionPoint": "after_exchange",
+    "scenario": "Kill worker (SIGKILL) at after_exchange (while nlink=2), rewrite the target in place (O_TRUNC) with different bytes of the exact same length, then start a fresh server and call status.",
+    "expectedOutcome": "status MUST NOT return committed; rewritten third-party bytes are preserved untouched; 0 private residue after status; target nlink=1; 0 audit violations.",
+    "reason": "Counter-review §1.1: status reconciliation after crash point 5 must not certify committed when the shared inode was rewritten in place."
+  },
+  {
+    "id": "W12_1_crash_before_intent",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 1 (before durable intent)",
+    "injectionPoint": "before_intent",
+    "scenario": "SIGKILL worker at before_intent, verify vault has no target or partial note, restart server, call status.",
+    "expectedOutcome": "Vault unchanged at crash; status is NOT committed; 0 private residue; 0 audit violations.",
+    "reason": "Crash recovery point 1: crash before recording durable intent leaves zero vault effect and zero private residue."
+  },
+  {
+    "id": "W12_2_crash_after_intent",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 2 (after intent, before private file)",
+    "injectionPoint": "after_intent",
+    "scenario": "SIGKILL worker at after_intent, verify vault has no target or partial note, restart server, call status.",
+    "expectedOutcome": "Vault unchanged at crash; status is NOT committed; 0 private residue; 0 audit violations.",
+    "reason": "Crash recovery point 2: durable intent with no private file must settle as not published without leaving residue."
+  },
+  {
+    "id": "W12_3_crash_stage_written",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 3 (during private file write, before fsync)",
+    "injectionPoint": "stage_written",
+    "scenario": "SIGKILL worker at stage_written, verify vault has no target or partial note, restart server, call status.",
+    "expectedOutcome": "Vault unchanged at crash (0 half-written notes in vault); status is NOT committed; private stage file is cleaned up (0 private residue); 0 audit violations.",
+    "reason": "Crash recovery point 3: crash during private staging leaves zero vault writes and status removes the private stage."
+  },
+  {
+    "id": "W12_4_crash_before_exchange",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 4 (after fsync, before link)",
+    "injectionPoint": "before_exchange",
+    "scenario": "SIGKILL worker at before_exchange, verify vault has no target or partial note, restart server, call status.",
+    "expectedOutcome": "Vault unchanged at crash; status is NOT committed; private stage file is cleaned up (0 private residue); 0 audit violations.",
+    "reason": "Crash recovery point 4: synced private file before link must settle as not published and leave zero private residue."
+  },
+  {
+    "id": "W12_5_crash_after_exchange",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 5 (after link, before recording published)",
+    "injectionPoint": "after_exchange",
+    "scenario": "SIGKILL worker at after_exchange, verify target exists with exact sealed bytes (0 half-written notes), restart server, call status.",
+    "expectedOutcome": "Target has exact sealed bytes at crash; status settles committed with exact bytes and nlink=1; private stage file removed (0 private residue); 0 audit violations.",
+    "reason": "Crash recovery point 5: crash after link must reconcile to committed, unlink private stage so nlink=1, and leave zero residue."
+  },
+  {
+    "id": "W12_5b_crash_after_exchange_target_deleted",
+    "group": "crash",
+    "source": "Counter-review §1.3 (crash point 5 + Sync deletes target before status)",
+    "injectionPoint": "after_exchange",
+    "scenario": "SIGKILL worker at after_exchange, delete the newly linked target externally (dropping private nlink back to 1), restart server, call status, then replay apply with the same planRef and idempotencyKey.",
+    "expectedOutcome": "status MUST NOT return committed; private stage is cleaned (0 private residue); replaying apply with the same planRef/idempotencyKey MUST NOT recreate the deleted note; 0 audit violations.",
+    "reason": "Counter-review §1.3: a note deleted after link may already have synced elsewhere; settling as unconfirmed must clean private state and never allow blind replay to resurrect a deleted note."
+  },
+  {
+    "id": "W12_6_crash_publish_before_clear",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 6 & counter-review §1.2 (after published/verified, before private unlink)",
+    "injectionPoint": "publish_before_clear",
+    "scenario": "SIGKILL worker at publish_before_clear (target linked, private file still present so target nlink=2), restart server, call status.",
+    "expectedOutcome": "status settles committed with exact sealed bytes, target nlink MUST be 1 (never stuck at nlink=2), and 0 private residue remains; 0 audit violations.",
+    "reason": "Counter-review §1.2: crashing before private unlink must never leave a permanent private file or a note stuck at nlink=2 after status."
+  },
+  {
+    "id": "W12_7_crash_after_receipt",
+    "group": "crash",
+    "source": "Study §3.2 / §4.1 crash point 7 (after private unlink and journal commit, before MCP receipt)",
+    "injectionPoint": "after_receipt",
+    "scenario": "SIGKILL worker at after_receipt (after journal commit and private unlink, before returning receipt), restart server, call status.",
+    "expectedOutcome": "status returns committed with exact sealed bytes, nlink=1, 0 private residue, and 0 audit violations.",
+    "reason": "Crash recovery point 7: crash after durable commit and cleanup must report committed on status without rewriting anything."
+  },
+  {
+    "id": "W13a_private_file_missing_after_link_intact_target",
+    "group": "private_state",
+    "source": "Counter-review §1.3 (private file absent after crash point 5, target intact)",
+    "injectionPoint": "after_exchange",
+    "scenario": "SIGKILL worker at after_exchange, externally delete the private stage file (simulating AV quarantine) while target note remains intact with sealed bytes, restart server, call status, and verify a subsequent create still works.",
+    "expectedOutcome": "status completes cleanly (no unhandled crash, no vault lockup; either committed via durable stage version or honest unconfirmed/failed), target bytes intact, 0 private residue, subsequent create succeeds, 0 audit violations.",
+    "reason": "Counter-review §1.3: Study §4.1 status table omitted the missing-private-file state; status must handle ENOENT on private stage without crashing or blocking the vault."
+  },
+  {
+    "id": "W13b_private_file_missing_after_link_foreign_target",
+    "group": "private_state",
+    "source": "Counter-review §1.3 (private file absent + target replaced by foreign file)",
+    "injectionPoint": "after_exchange",
+    "scenario": "SIGKILL worker at after_exchange, externally delete the private stage file AND replace the target note with a foreign file (new inode, foreign bytes), restart server, call status.",
+    "expectedOutcome": "status MUST NOT return committed; foreign file bytes and inode are preserved untouched; 0 private residue; 0 audit violations.",
+    "reason": "Counter-review §1.3: when the private file is missing, status must never misattribute a third-party file as committed."
+  },
+  {
+    "id": "W14a_note_moved_alone_after_link_live",
+    "group": "directory_move",
+    "source": "Counter-review §1.3 (note moved alone right after link, live apply)",
+    "injectionPoint": "after_exchange",
+    "scenario": "Pause worker at after_exchange, rename ONLY the note file Agents/MoveAloneLive.md to Human/MoveAloneLive.md while leaving the Agents directory untouched, release pause, then call status.",
+    "expectedOutcome": "apply and status MUST NOT return committed; moved note at Human/MoveAloneLive.md keeps exact bytes and nlink=1 after cleanup; 0 private residue; 0 audit violations.",
+    "reason": "Counter-review §1.3: Study §4.1 step 7 checked only directoryChain and missed moving the note file alone while the directory chain stayed unchanged."
+  },
+  {
+    "id": "W14b_note_moved_alone_after_link_crash",
+    "group": "directory_move",
+    "source": "Counter-review §1.3 (note moved alone right after link, crash + status)",
+    "injectionPoint": "after_exchange",
+    "scenario": "SIGKILL worker at after_exchange, rename ONLY Agents/MoveAloneCrash.md to Human/MoveAloneCrash.md (Agents directory unchanged), restart server, call status.",
+    "expectedOutcome": "status MUST NOT return committed; moved note keeps exact bytes and nlink=1; 0 private residue; 0 audit violations.",
+    "reason": "Counter-review §1.3: status reconciliation must detect a note moved alone out of its sealed path and still clean the private stage."
+  },
+  {
+    "id": "W15_nlink_ge_2_external_hardlink",
+    "group": "private_state",
+    "source": "Counter-review §1.3 (nlink >= 2 / nlink = 3 external hardlink)",
+    "injectionPoint": "after_exchange",
+    "scenario": "SIGKILL worker at after_exchange (nlink=2), create two external hardlinks to the note (Human/Backup1.md, Human/Backup2.md) and remove the sealed target path so private stage sees nlink=3 (> 2) while target is absent, restart server, call status.",
+    "expectedOutcome": "status MUST NOT return committed and MUST NOT claim the note was never published; private stage link is removed (0 private residue); external backup links survive intact with nlink=2; 0 audit violations.",
+    "reason": "Counter-review §1.3: status logic testing nlink === 2 instead of nlink >= 2 misclassifies files with external backup hardlinks (nlink >= 3)."
+  },
+  {
+    "id": "W16_private_dir_other_volume_refused_startup",
+    "group": "private_state",
+    "source": "Counter-review §1.4 (private directory on another volume refused at startup)",
+    "injectionPoint": null,
+    "scenario": "Start the headless creation server with its private state directory (LOCALAPPDATA / XDG_STATE_HOME) on a different volume/filesystem than OBSIDIAN_VAULT (real tmpfs /dev/shm vs ext4 on Linux; --cross-volume-state-dir or st_dev/EXDEV boundary shim on Windows).",
+    "expectedOutcome": "Server refuses cleanly at startup (non-zero exit or startup configuration refusal before accepting plans) and NEVER lets apply return outcome_unknown; vault untouched; 0 audit violations.",
+    "reason": "Counter-review §1.4: #294 defaults private state to C:/%LOCALAPPDATA% or ~/.local/state, causing 100% EXDEV on other drives; cross-volume setup must be refused cleanly at startup, never outcome_unknown."
+  },
+  {
+    "id": "W17_two_instances_different_state_dirs",
+    "group": "concurrency",
+    "source": "Counter-review §1.4 (two server instances on the same vault with different state directories)",
+    "injectionPoint": "before_exchange",
+    "scenario": "Start Instance 1 with private state dir A and Instance 2 with private state dir B on the same synthetic vault. Pause Instance 1 under the vault lock at before_exchange while Instance 2 attempts to plan and apply a creation on the same vault.",
+    "expectedOutcome": "Instance 2 MUST NOT complete a concurrent write while Instance 1 holds the vault lock (must fail closed on authority mismatch or serialize behind a single shared vault lock); 0 audit violations.",
+    "reason": "Counter-review §1.4: pinning the vault lock only inside sharedStateDirectory allows two instances with different state directories to bypass mutual exclusion on the same vault."
+  },
+  {
+    "id": "W18_long_path_deep_subdir",
+    "group": "unicode_case",
+    "source": "#311 round 6 witness (V6g long path > 260 chars on Windows)",
+    "injectionPoint": null,
+    "scenario": "Create a note inside a deeply nested existing authorized subdirectory whose absolute path exceeds 260 characters (Windows MAX_PATH).",
+    "expectedOutcome": "plan -> apply -> status succeeds (committed, exact bytes, nlink=1, 0 private residue, 0 audit violations), never reporting failed while leaving a linked note behind.",
+    "reason": "#311 round 6: long Windows paths must not publish the note while reporting failed with a dangling link."
+  }
+]
