@@ -366,7 +366,7 @@ export const processObsidianListNotes = async (
           );
         }
         usedCache = true;
-        fileTree = buildFileTreeFromCache(
+        fileTree = await buildFileTreeFromCache(
           effectiveDirPath,
           params,
           vaultCacheService,
@@ -401,7 +401,7 @@ export const processObsidianListNotes = async (
           { ...buildTreeContext, fallbackMode: "shared-cache" },
         );
         usedCache = true;
-        fileTree = buildFileTreeFromCache(
+        fileTree = await buildFileTreeFromCache(
           effectiveDirPath,
           params,
           vaultCacheService,
@@ -504,11 +504,11 @@ export const processObsidianListNotes = async (
   }
 };
 
-function buildFileTreeFromCache(
+async function buildFileTreeFromCache(
   dirPath: string,
   params: ObsidianListNotesInput,
   vaultCacheService: VaultCacheService,
-): FileTreeNode[] {
+): Promise<FileTreeNode[]> {
   const effectiveDirPath = dirPath === "" ? "/" : normalizeVaultPathIdentity(dirPath);
   const normalizedPrefix =
     effectiveDirPath === "/"
@@ -543,6 +543,23 @@ function buildFileTreeFromCache(
     parent.push(created);
     return created;
   };
+
+  for (const diskPath of await vaultCacheService.listFilesystemDirectories(effectiveDirPath, params.recursionDepth)) {
+    const identity = normalizeVaultPathIdentity(diskPath);
+    const relative = path.posix.relative(normalizedPrefix, "/" + identity);
+    if (!relative || relative.startsWith("../")) continue;
+    const parts = relative.split("/");
+    const diskParts = diskPath.split("/");
+    const identityParts = identity.split("/");
+    let current = root;
+    for (const [index, name] of parts.entries()) {
+      const node = getOrCreateDirectory(current, name);
+      const length = diskParts.length - parts.length + index + 1;
+      const spelling = diskParts.slice(0, length).join("/");
+      if (spelling !== identityParts.slice(0, length).join("/")) node.diskPath = spelling;
+      current = node.children;
+    }
+  }
 
   for (const entry of entries) {
     const relative =

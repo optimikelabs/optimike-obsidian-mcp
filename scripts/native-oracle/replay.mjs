@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
 import { defaultCorpus, loadCorpus } from "./fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { listDirectoriesProbe } from "./list-directories-probe.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(script), "../..");
@@ -133,7 +134,7 @@ function projectLinks(result) {
   };
 }
 
-async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
+async function collect(dist, work, adapterFile, selectorDist, { bases, files, listDirectory }) {
   const diskNotes = Object.keys(files).filter(markdown);
   const entry = (path) => pathToFileURL(join(dist, path)).href;
   const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
@@ -252,8 +253,20 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
     }
     const basePropertiesUnavailable = queries.length > 0 &&
       queries.every(({ query }) => query.reason === "base_query_requires_obsidian");
+    let listing;
+    if (listDirectory) {
+      const { processObsidianListNotes } = await import(entry("mcp-server/tools/obsidianListNotesTool/logic.js"));
+      const result = await processObsidianListNotes({
+        dirPath: listDirectory, recursionDepth: 0, fileExtensionFilter: [".md"], responseMode: "compact",
+      }, context, undefined, cache);
+      listing = {
+        directoryPath: result.directoryPath,
+        entries: (result.entries ?? []).map(({ path, type }) => ({ path, type })),
+        totalEntries: result.totalEntries,
+      };
+    }
     await writeFile(join(work, "headless.json"), JSON.stringify({
-      inventory, notes, queries,
+      inventory, notes, queries, listing,
       ...(basePropertiesUnavailable ? { basePropertiesUnavailable } : queries.length ? { baseProperties } : {}),
       hasLinks, hasSelector: !!select,
       hasBounded: !!bounded, hasFrontmatterTool: !!getFrontmatter,
@@ -263,7 +276,7 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
   }
 }
 
-export function validateCapture(capture, { corpusId, corpusDigest, bases, files } = defaultCorpus) {
+export function validateCapture(capture, { corpusId, corpusDigest, bases, files, directories, listDirectory } = defaultCorpus) {
   assert.equal(capture.status, "captured");
   assert.equal(capture.schemaVersion, 2);
   assert.equal(capture.corpus, corpusId);
@@ -275,6 +288,18 @@ export function validateCapture(capture, { corpusId, corpusDigest, bases, files 
   // Accept their observed display spellings while retaining the raw disk names.
   const knownPaths = new Set(Object.keys(files).flatMap(pathSpellings));
   assert.ok(capture.files.every((path) => knownPaths.has(path)), "Capture has a path outside the synthetic corpus");
+  if (listDirectory) {
+    const listing = capture.listing;
+    assert.equal(listing?.directoryPath, listDirectory);
+    assert.equal(listing.totalEntries, listing.entries.length);
+    const knownFolders = new Set([...directories, ...[...knownPaths].map(path => dirname(path))]
+      .map(path => path + "/"));
+    for (const row of listing.entries) {
+      const source = row.type === "file" ? knownPaths : knownFolders;
+      assert.ok((row.type === "file" || row.type === "directory") &&
+        row.path.startsWith(listDirectory + "/") && source.has(row.path));
+    }
+  }
   assert.deepEqual(sorted(Object.keys(capture.notes)), sorted(capture.files.filter(markdown)));
   for (const note of Object.values(capture.notes)) {
     assert.match(note.contentSha256, /^[0-9a-f]{64}$/u);
@@ -310,6 +335,7 @@ export function compare(native, headless) {
     unavailable.push({ surface: "base-frontmatter", reason: "base_query_requires_obsidian" });
   }
   inspect("markdown-inventory", "vault", "high", sorted(native.files.filter(markdown)), headless.inventory);
+  if (native.listing) inspect("directory-listing", native.listing.directoryPath, "medium", native.listing, headless.listing);
   for (const [path, note] of Object.entries(native.notes)) {
     const current = headless.notes[path];
     if (!current) continue; // Already reported in the inventory.
@@ -408,6 +434,7 @@ async function replay() {
     dist: { type: "string", default: join(repo, "dist") },
     input: { type: "string" },
     "path-spaces-probe": { type: "boolean" },
+    "list-directories-probe": { type: "boolean" },
     selector: { type: "string" },
     "selector-dist": { type: "string" },
     scratch: { type: "string", default: tmpdir() },
@@ -423,6 +450,7 @@ async function replay() {
   else process.stdout.write(text);
   console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
   if (values.profile) await verifyReplayProfile(report, values.profile);
+  if (values["list-directories-probe"]) verifyExceptions(report, []);
   if (values["allow-exceptions"]) {
     verifyExceptions(report, JSON.parse(await readFile(values["allow-exceptions"], "utf8")));
   }
@@ -434,14 +462,18 @@ async function replay() {
 
 export async function runReplay(values) {
   if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
-  if (values["path-spaces-probe"] && values.input) throw new Error("Choose one corpus");
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
+  if ([values["path-spaces-probe"], values["list-directories-probe"], values.input].filter(Boolean).length > 1) {
+    throw new Error("Choose one corpus");
+  }
+  const corpus = values["list-directories-probe"] ? listDirectoriesProbe
+    : values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native, corpus);
   await mkdir(resolve(values.scratch), { recursive: true });
   const work = await mkdtemp(join(resolve(values.scratch), "native-oracle-replay-"));
   try {
     const vault = join(work, "vault");
+    for (const directory of corpus.directories ?? []) await mkdir(join(vault, directory), { recursive: true });
     for (const [path, content] of Object.entries(corpus.files)) {
       const target = join(vault, path);
       await mkdir(dirname(target), { recursive: true });

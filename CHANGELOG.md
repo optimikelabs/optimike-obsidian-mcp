@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Include empty and attachment-only folders in headless note listings. Folder
+  counts now match Desktop for the same listing depth and Markdown filter.
+
 - Headless `obsidian_note_links` now reports full YAML property paths in `frontmatterKey`,
   such as `related.0` and `obj.inner`. Governed moves update links inside Obsidian
   `%%` comments and inline HTML such as `<span>`. Wikilinks embedded in YAML prose

@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { Plugin, BasesView, apiVersion, getAllTags } = require("obsidian");
+const { Plugin, BasesView, TFile, TFolder, apiVersion, getAllTags } = require("obsidian");
 
 const viewType = "native-oracle-rows";
 const viewQuietMs = 250;
@@ -108,8 +108,10 @@ module.exports = class NativeOracle extends Plugin {
       }];
     }));
     const rename = specification.rename && await this.renameProbe(specification.rename);
+    const listing = specification.listDirectory && this.listDirectory(specification.listDirectory);
     await this.write({
       ...(rename && { rename }),
+      ...(listing && { listing }),
       schemaVersion: 2,
       status: "captured",
       obsidianVersion: apiVersion,
@@ -119,6 +121,18 @@ module.exports = class NativeOracle extends Plugin {
       notes,
       bases,
     });
+  }
+
+  listDirectory(path) {
+    const directory = this.app.vault.getFolderByPath(path);
+    if (!directory) throw new Error("Synthetic listing folder missing");
+    const entries = directory.children.flatMap(file => {
+      if (file instanceof TFolder) return [{ path: file.path + "/", type: "directory" }];
+      if (file instanceof TFile && file.extension === "md") return [{ path: file.path, type: "file" }];
+      return [];
+    });
+    entries.sort((a, b) => a.type.localeCompare(b.type) || a.path.localeCompare(b.path));
+    return { directoryPath: path, entries, totalEntries: entries.length };
   }
 
   async renameProbe({ from, to, dependent, dependents }) {
