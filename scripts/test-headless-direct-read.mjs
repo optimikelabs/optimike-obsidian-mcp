@@ -26,6 +26,8 @@ try {
   await writeFile(path.join(vault, ".hidden", "Hidden.md"), "Hidden fixture.");
   await writeFile(path.join(vault, "Excluded", "Excluded.md"), "Excluded fixture.");
   await writeFile(path.join(vault, "Other.canvas"), "{}");
+  const baseBytes = Buffer.from("filters:\r\n  and:\r\n    - file.hasTag(\"été\")\r\nviews:\r\n  - type: table\r\n    name: Tableau\r\n", "utf8");
+  await writeFile(path.join(vault, "Project Folder", "Tasks.base"), baseBytes);
   await writeFile(path.join(scratch, "Elsewhere.md"), "Outside fixture.");
   await symlink(scratch, path.join(vault, "Alias"), process.platform === "win32" ? "junction" : "dir");
 
@@ -140,6 +142,15 @@ try {
     assert.equal(child.failed, false);
     assert.equal(child.payload.content.content, "Nested fixture.");
     assert.equal(child.payload.content.path, "/Project\u202fFolder/Child.md");
+    // Desktop serves a Bases file as its text: never report an existing one as missing.
+    const base = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Tasks.base" });
+    assert.equal(base.failed, false, JSON.stringify(base.payload));
+    assert.equal(base.payload.content, baseBytes.toString("utf8"));
+    assert.equal(base.payload.sha256, createHash("sha256").update(baseBytes).digest("hex"));
+    assert.deepEqual(base.payload.headlessRead, responseFreshness);
+    const missingBase = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Missing.base" });
+    assert.equal(missingBase.failed, true);
+    assert.equal(missingBase.payload.error.code, "NOT_FOUND");
     const completed = new Date(Date.now() - 10_000).toISOString();
     await writeFile(heartbeat, JSON.stringify({
       version: 3,

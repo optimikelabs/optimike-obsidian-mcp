@@ -212,6 +212,8 @@ pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
 and line endings, and refuse notes over 16 MiB or with multiple hard links.
+`obsidian_read_note` also returns a `.base` file as its text, as Desktop does,
+up to 256 KiB. Other non-Markdown files are reported as not found.
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an

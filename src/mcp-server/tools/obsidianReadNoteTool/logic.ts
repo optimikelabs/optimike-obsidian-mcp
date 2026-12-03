@@ -268,7 +268,8 @@ export const processObsidianReadNote = async (
   };
 
   const readFromDisk = async (reader: HeadlessVaultReader, requestedPath: string) => {
-    const file = await reader.readNote(requestedPath);
+    // Desktop serves a Bases file as its text; the note reader only accepts Markdown.
+    const file = await (requestedPath.endsWith(".base") ? reader.readBase(requestedPath) : reader.readNote(requestedPath));
     const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
     const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
     const response = await formatLocalRead(file.path, entry, observation?.source);
