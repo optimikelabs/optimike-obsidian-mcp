@@ -101,15 +101,15 @@ export function generate(seed) {
     const send = { type: "send", id: 1 };
     const episode = { type: "preserve", device: draw(2) ? "phone" : "tablet",
       simultaneous: true, typed: true, skewMs: skew() };
+    // The annotation and the extra copies are drawn independently. Without
+    // either, both uploads carry the same bytes (a documented limit).
     if (draw(2)) episode.noAnnotation = true;
-    // Without an annotation, a repeated run gives the detector evidence to
-    // distinguish this case from two uploads with exactly the same bytes.
-    if (episode.noAnnotation || draw(2)) episode.extra = 1 + draw(2);
+    if (draw(2)) episode.extra = 1 + draw(2);
     return [plan, { type: "publish", id: 1 }, ...(draw(2) ? [send, close] : [close, send]), episode,
       ...(draw(2) ? [{ type: "receive" }] : [])];
   }
   if (episode.simultaneous) episode.skewMs = skew();
-  if (episode.extra && draw(2)) episode.noAnnotation = true;
+  if (episode.type === "preserve" && episode.typed && draw(2)) episode.noAnnotation = true;
   events.push({ type: "online" });
   return events;
 }

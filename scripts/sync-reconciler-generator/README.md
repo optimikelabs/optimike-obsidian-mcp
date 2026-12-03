@@ -88,7 +88,8 @@ with rare exact ties ordered by UID. No history read runs between these
 arrivals in the fixture. With `typed`, the person independently inserts the
 same lines and Sync retains the person's copies. `extra` repeats that insertion,
 `noAnnotation` leaves out the person's separate line, and `late` instead uploads
-the edit after the reception window. Other variations move the first line to
+the edit after the reception window. The annotation and `extra` are drawn
+independently, so some uploads carry exactly the server's bytes. Other variations move the first line to
 the end (`move`), retain the last `keep` versions on a purge, or start with a
 line the person already wrote (`seedLine`). A quarter of seeds target the
 collision directly. The rest combine it with the other faults. A move that
