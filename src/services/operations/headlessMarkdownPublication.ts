@@ -698,6 +698,9 @@ export async function resolvePublication(
   control.prepared();
   const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
   let current = await inspect(target, image.relativePath);
+  // The directory can be unchanged while Sync moves the note itself.
+  if (chain && ownStage && current?.identity !== ownStage && privateLinkPending(stage, ownStage))
+    return directoryAlert(journal, row, context.root, image.relativePath, ownStage);
   const after = image.after;
   /** The rule a file under the stage or quarantine name must keep to be removed. */
   const ours = (found: Observed): ((observed: Observed) => boolean) | undefined => {
