@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod/v3";
+import { SemanticGenerationError } from "./semanticGenerationError.js";
 import { semanticVaultBinding } from "./semanticVaultBinding.js";
 import { readSmartEnvV3, smartBlockVectorFile, smartModelFingerprint } from "./smartEnvV3.js";
 
@@ -46,6 +47,13 @@ export type ExternalSemanticGeneration = {
   manifest: z.infer<typeof manifestSchema>;
 };
 
+export function fitsSemanticGenerationBudget({ manifest, metadataBytes }: ExternalSemanticGeneration): boolean {
+  const { model, vectors } = manifest;
+  const rows = vectors.notes.count + vectors.sections.count;
+  return rows <= 60_000 && model.dimensions <= 4096 &&
+    rows * model.dimensions * 4 <= 160 * 1024 * 1024 && metadataBytes <= 48n * 1024n * 1024n;
+}
+
 export type SemanticGenerationObservation = Pick<ExternalSemanticGeneration,
   "id" | "directory" | "cacheKey" | "manifest" | "manifestDigest" | "manifestVersion">;
 
@@ -54,23 +62,26 @@ const admissionPolicy = z.object({
   minCoveragePercent: z.coerce.number().positive().max(100),
 });
 
-async function validateAdmission(manifest: ExternalSemanticGeneration["manifest"]): Promise<void> {
+export function validateGenerationAdmission(manifest: ExternalSemanticGeneration["manifest"]): void {
   const policy = admissionPolicy.safeParse({
     maxAgeSeconds: process.env.SMART_ENV_GENERATION_MAX_AGE_SECONDS ?? 86400,
     minCoveragePercent: process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? 90,
   });
   if (!policy.success) throw new Error("Invalid semantic generation age or coverage policy");
   const ageSeconds = (Date.now() - Date.parse(manifest.builtAt)) / 1000;
-  if (ageSeconds < 0 || ageSeconds > policy.data.maxAgeSeconds)
-    throw new Error("Semantic generation build time is in the future or exceeds the maximum age");
+  if (ageSeconds < 0) throw new Error("Semantic generation build time is in the future");
+  if (ageSeconds > policy.data.maxAgeSeconds)
+    throw new SemanticGenerationError("semantic_generation_too_old", "Semantic generation exceeds the maximum age");
 
   const { indexedNotes, indexedSections, candidateNotes } = manifest.coverage;
   if (indexedNotes !== manifest.vectors.notes.count || indexedSections !== manifest.vectors.sections.count ||
       indexedNotes > candidateNotes)
     throw new Error("Semantic generation coverage does not match its vector counts");
   if (indexedNotes / candidateNotes < policy.data.minCoveragePercent / 100)
-    throw new Error("Semantic generation coverage is below the configured minimum");
+    throw new SemanticGenerationError("semantic_coverage_insufficient", "Semantic generation coverage is below the configured minimum");
+}
 
+async function validateVaultBinding(manifest: ExternalSemanticGeneration["manifest"]): Promise<void> {
   const vault = process.env.OBSIDIAN_VAULT;
   if (!vault || !path.isAbsolute(vault))
     throw new Error("An absolute OBSIDIAN_VAULT is required to validate the semantic generation");
@@ -84,9 +95,7 @@ function canonicalProvider(provider: string): string {
   return provider === "xenova" ? "transformers" : provider;
 }
 
-export async function resolveExternalSemanticGeneration(
-  previous?: SemanticGenerationObservation,
-): Promise<ExternalSemanticGeneration | undefined> {
+export async function captureSemanticGenerationPointer() {
   const pointerPath = process.env.SMART_ENV_GENERATION_POINTER;
   if (pointerPath === undefined) return undefined;
   if (!path.isAbsolute(pointerPath)) throw new Error("Expected an absolute semantic generation pointer path");
@@ -103,13 +112,20 @@ export async function resolveExternalSemanticGeneration(
   if (!generationIdPattern.test(id) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu.test(id))
     throw new Error("Invalid semantic generation ID");
   const directory = path.join(pointerDir, "generations", id);
+  return { id, directory, device: pointerStat.dev };
+}
+
+export async function observeSemanticGeneration(
+  { id, directory, device }: NonNullable<Awaited<ReturnType<typeof captureSemanticGenerationPointer>>>,
+  previous?: SemanticGenerationObservation,
+): Promise<ExternalSemanticGeneration> {
   if (path.relative(directory, await fs.realpath(directory)) !== "")
     throw new Error("Semantic generation directory must not redirect");
 
   const requiredFile = async (relative: string) => {
     const file = path.join(directory, relative);
     const stat = await fs.lstat(file, { bigint: true });
-    if (!stat.isFile() || stat.dev !== pointerStat.dev ||
+    if (!stat.isFile() || stat.dev !== device ||
         path.relative(file, await fs.realpath(file)) !== "")
       throw new Error("Semantic generation files must be regular files on the pointer volume");
     return stat;
@@ -127,7 +143,8 @@ export async function resolveExternalSemanticGeneration(
     manifest = manifestSchema.parse(JSON.parse(manifestText));
     manifestDigest = createHash("sha256").update(manifestText).digest("hex");
   }
-  await validateAdmission(manifest);
+  validateGenerationAdmission(manifest);
+  await validateVaultBinding(manifest);
   const { model, fingerprint, vectors } = manifest;
   if (manifest.generation !== id ||
       fingerprint !== smartModelFingerprint(model) ||
@@ -173,11 +190,23 @@ export async function resolveExternalSemanticGeneration(
   return { id, directory, cacheKey, sourceFiles, metadataBytes, manifestDigest, manifestVersion, manifest };
 }
 
-export async function readExternalSemanticGeneration(generation: ExternalSemanticGeneration) {
-  const { directory, manifest: { model, fingerprint, vectors } } = generation;
+export async function resolveExternalSemanticGeneration(
+  previous?: SemanticGenerationObservation,
+): Promise<ExternalSemanticGeneration | undefined> {
+  const pointer = await captureSemanticGenerationPointer();
+  return pointer && observeSemanticGeneration(pointer, previous);
+}
+
+export async function readPinnedManifest(generation: ExternalSemanticGeneration): Promise<unknown> {
+  const { directory } = generation;
   const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
   if (createHash("sha256").update(manifestText).digest("hex") !== generation.manifestDigest)
     throw new Error("Semantic generation manifest changed");
+  return JSON.parse(manifestText);
+}
+
+export async function readExternalSemanticGeneration(generation: ExternalSemanticGeneration) {
+  const { directory, manifest: { model, fingerprint, vectors } } = generation;
   const metadataSchema = z.object({
     sources: z.record(z.object({
       sha256: vectorFile.shape.sha256,
@@ -186,7 +215,7 @@ export async function readExternalSemanticGeneration(generation: ExternalSemanti
     })).optional(),
     artifacts: z.record(z.object({ sha256: vectorFile.shape.sha256 })).optional(),
   });
-  const { sources, artifacts } = metadataSchema.parse(JSON.parse(manifestText));
+  const { sources, artifacts } = metadataSchema.parse(await readPinnedManifest(generation));
   const sourceProofs = sources ? new Map(Object.entries(sources)) : undefined;
   const checkChecksum = async (file: string, expected: string, kind: "vector" | "source" = "vector") => {
     const hash = createHash("sha256");

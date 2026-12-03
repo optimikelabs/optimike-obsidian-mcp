@@ -8,7 +8,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { MessageChannel, Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
+import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
 import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { bitnetClient } from "./semantic-index/bitnet.mjs";
@@ -1342,4 +1344,190 @@ test("bootstrap stops when the bridge serves the sample from its cache", async t
   assert.equal(JSON.parse(result.stdout).verification.status, "incomplete");
   assert.equal(f.requests.length, 1);
   await assert.rejects(f.current(), { code: "ENOENT" });
+});
+
+async function acquisitionFixture(t, { notes = 1, sections = true } = {}) {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  for (let i = 0; i < notes; i++) await f.put(`N${i}.md`, note("Synthetic source #fixture."));
+  const { generation: id } = await f.run(...(sections ? [] : ["--min-block-chars", "1000"]));
+  const manifest = await f.manifest(id);
+  const pointer = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_GENERATION_POINTER = pointer;
+  process.env.SMART_ENV_QUERY_FINGERPRINT = manifest.fingerprint;
+  const activate = next => activateGeneration(pointer, next);
+  return { ...f, id, manifest, pointer, activate,
+    save: m => writeFile(path.join(f.generation(id), "generation.json"), JSON.stringify(m)) };
+}
+
+function searchWorker(t, pauseLoads = []) {
+  const worker = new Worker(new URL("./fixtures/semantic-generation-acquisition-worker.mjs", import.meta.url),
+    { workerData: { pauseLoads }, execArgv: [] });
+  t.after(() => worker.terminate());
+  function begin(options = {}) {
+    const { port1, port2 } = new MessageChannel();
+    const first = once(port1, "message").then(([message]) => message);
+    worker.postMessage({ ...options, port: port2 }, [port2]);
+    async function finish() {
+      try {
+        let reply = await first;
+        if (reply.pinned) {
+          const next = once(port1, "message");
+          port1.postMessage("release");
+          [reply] = await next;
+        }
+        if (reply.error) throw Object.assign(new Error(reply.error.message), reply.error);
+        return reply.result;
+      } finally {
+        port1.close();
+      }
+    }
+    return { first, finish };
+  }
+  return { begin, acquire: options => begin(options).finish(),
+    loading: () => once(worker, "message").then(([message]) => message) };
+}
+
+const invalidPublication = { reasonCode: "semantic_publication_invalid", retryable: false };
+
+test("acquisition refuses a produced manifest without its encoding and source proofs", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  for (const [label, change] of [
+    ["unsupported version", m => { m.version++; }],
+    ["encoding lock", m => { m.lockHash = "0".repeat(64); }],
+    ["absent proofs", m => { delete m.sources; }],
+    ["absent artifacts", m => { delete m.artifacts; }],
+    ["wrong stats", m => { m.stats.sections++; }],
+    ["wrong disposition counts", m => { m.stats.encoded++; }],
+    ["registry seal", m => { m.artifacts["smart_env.json"].sha256 = "0".repeat(64); }],
+    ["wrong proof row", m => { m.sources["N0.md"].note.row++; }],
+    ["wrong block range", m => { Object.values(m.sources["N0.md"].blocks)[0].lines[1]++; }],
+    ["unknown provenance", m => { m.sources["N0.md"].note.provenance = "unknown"; }],
+    ["missing input seal", m => { delete m.sources["N0.md"].note.inputSha256; }],
+    ["missing section proof", m => { m.sources["N0.md"].blocks = {}; }],
+    ["vector seal disagrees", m => { m.vectors.sections.sha256 = "0".repeat(64); }],
+    ["artifact length", m => { m.artifacts["smart_env.json"].size++; }],
+    ["unresealed model identity", m => { m.identity.revision += " changed"; }],
+    ["indexed notes exceed candidates", m => { m.coverage.indexedNotes = ++m.vectors.notes.count; }],
+    ["source digest contradicts inventory", m => { m.sources["N0.md"].sha256 = "0".repeat(64); }],
+    ["unreported candidate", m => { m.inventoryStamps["Other.md"] = "synthetic"; }],
+    ["foreign vault", m => { m.vaultBinding = "0".repeat(64); }],
+    ["wrong coverage counts", m => { m.coverage.indexedSections++; }],
+  ]) await t.test(label, async () => {
+    const m = structuredClone(f.manifest);
+    change(m);
+    await f.save(m);
+    await assert.rejects(reader.acquire(), invalidPublication);
+  });
+});
+
+test("every sealed file participates in warm acquisition, including the section vector file", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  const valid = await reader.acquire({ checkImmutable: true });
+  assert.deepEqual(valid.tags, ["fixture"]);
+  assert.ok(valid.blocks > 0);
+  for (const file of Object.keys(f.manifest.artifacts)) {
+    const disk = path.join(f.generation(f.id), file);
+    const original = await readFile(disk);
+    const corrupt = Buffer.from(original);
+    corrupt[0] ^= 1;
+    await writeFile(disk, corrupt);
+    await assert.rejects(reader.acquire(), invalidPublication, file);
+    await writeFile(disk, original);
+  }
+  const blockFile = path.join(f.generation(f.id), "smart_blocks", f.manifest.fingerprint);
+  await unlink(blockFile);
+  await assert.rejects(reader.acquire(), invalidPublication);
+  await mkdir(blockFile);
+  await assert.rejects(reader.acquire(), invalidPublication);
+  await writeFile(f.pointer, f.id);
+  await assert.rejects(reader.acquire(), invalidPublication);
+});
+
+test("acquisition admits zero declared sections and rechecks age and note coverage on warm hits", async t => {
+  const f = await acquisitionFixture(t, { notes: 9, sections: false });
+  // One short candidate has no vector; use the real producer's denominator.
+  await f.put("Short.md", "");
+  const { generation: id } = await f.run("--min-block-chars", "1000");
+  const file = path.join(f.generation(id), "generation.json");
+  const manifest = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(manifest.coverage, { indexedNotes: 9, candidateNotes: 10, indexedSections: 0 });
+  const reader = searchWorker(t);
+  const builtAt = Date.parse(manifest.builtAt);
+  const limit = builtAt + 86_400_000;
+  const first = await reader.acquire({ now: limit });
+  assert.equal(first.blocks, 0);
+  assert.equal((await reader.acquire({ now: limit })).loads, 1);
+  await assert.rejects(reader.acquire({ now: limit + 1 }), { reasonCode: "semantic_generation_too_old" });
+  await assert.rejects(reader.acquire({ now: builtAt - 1 }), invalidPublication);
+  await reader.acquire({ now: builtAt });
+  await assert.rejects(reader.acquire({ minCoverage: 90.0001 }), { reasonCode: "semantic_coverage_insufficient" });
+  for (let i = 9; i < 89; i++) await f.put(`N${i}.md`, note("Synthetic source."));
+  for (let i = 1; i < 10; i++) await f.put(`Short${i}.md`, "");
+  const below = await f.run("--min-block-chars", "1000");
+  const next = JSON.parse(await readFile(path.join(f.generation(below.generation), "generation.json"), "utf8"));
+  assert.equal(next.coverage.indexedNotes, 89);
+  assert.equal(next.coverage.candidateNotes, 99);
+  await assert.rejects(reader.acquire({ minCoverage: 90, now: Date.parse(next.builtAt) }),
+    { reasonCode: "semantic_coverage_insufficient" });
+});
+
+test("atomic rotation coalesces cold B, preserves leased A and refuses a third active generation", { timeout: 30_000 }, async t => {
+  const f = await acquisitionFixture(t);
+  await f.put("Second.md", note("Another synthetic note."));
+  const { generation: b } = await f.run();
+  await f.put("Third.md", note("Third synthetic note."));
+  const { generation: c } = await f.run();
+  await f.activate(f.id);
+  const reader = searchWorker(t, [f.id, b]);
+  const gateA = reader.loading();
+  const a = reader.begin({ hold: true });
+  const pausedA = await gateA;
+  assert.equal(pausedA.id, f.id);
+  await f.activate(b);
+  const gateB = reader.loading();
+  const one = reader.begin();
+  const pausedB = await gateB;
+  const requested = reader.loading();
+  const two = reader.begin({ announce: true });
+  assert.equal((await requested).requested, true);
+  assert.equal(pausedB.id, b);
+  pausedB.port.postMessage("release");
+  const [first, second] = await Promise.all([one.finish(), two.finish()]);
+  assert.equal(first.key, second.key);
+  assert.equal(second.notes, 2);
+  assert.equal(second.loads, 1);
+  pausedA.port.postMessage("release");
+  assert.equal((await a.first).pinned, f.id);
+  const warm = reader.begin({ hold: true });
+  assert.equal((await warm.first).pinned, b);
+  await f.activate(c);
+  await assert.rejects(reader.acquire(), { reasonCode: "semantic_generation_busy", retryable: true });
+  assert.equal((await a.finish()).notes, 1);
+  assert.equal((await reader.acquire()).notes, 3);
+  const pinnedB = await warm.finish();
+  assert.equal(pinnedB.key, second.key);
+  assert.equal(pinnedB.loads, 1);
+});
+
+test("purged cold A fails before delivery and an unreadable B never serves warm A", async t => {
+  const f = await acquisitionFixture(t);
+  await f.put("Second.md", note("Another synthetic note."));
+  const { generation: b } = await f.run();
+  await f.activate(f.id);
+  const warm = searchWorker(t);
+  assert.equal((await warm.acquire()).id, f.id);
+  const cold = searchWorker(t, [f.id]);
+  const gate = cold.loading();
+  const pending = cold.begin();
+  const paused = await gate;
+  await f.activate(b);
+  await rm(f.generation(f.id), { recursive: true });
+  paused.port.postMessage("release");
+  await assert.rejects(pending.finish(), { reasonCode: "semantic_generation_disappeared", retryable: true });
+  const file = path.join(f.generation(b), "generation.json");
+  await writeFile(file, "{");
+  await assert.rejects(warm.acquire(), invalidPublication);
 });
