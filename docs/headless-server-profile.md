@@ -359,8 +359,7 @@ as `failed` with reason `matching_bytes_unattributed`: another writer such as
 Sync brought them, or the MCP published and another writer then rewrote the
 same bytes. Treat it as possibly published. Status removes the worker's own
 stage file, even partial, recognized by its recorded identity. The worker
-writes no byte before recording that identity, so without it status removes
-only an empty private stage. Replacement and patch plans are unavailable in publication
+keeps a private stage when its identity was not recorded, even if it is empty. Replacement and patch plans are unavailable in publication
 sessions. The retained replacement implementation requires a future change in policy. Before removing a file, the
 worker moves it to the stage's quarantine name (`.optimike-<uuid>.quarantine`,
 the same UUID as the stage) with one native rename that never replaces an

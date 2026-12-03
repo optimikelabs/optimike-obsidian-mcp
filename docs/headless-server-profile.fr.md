@@ -392,8 +392,7 @@ dans un autre fichier se termine en `failed` avec le motif
 apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
 octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
 temporaire du processus, même partiel, reconnu à son identité inscrite. Le
-processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
-statut ne retire qu'un fichier temporaire privé vide. Les plans de remplacement et de patch sont
+processus conserve le fichier temporaire privé si son identité manque, même s’il est vide. Les plans de remplacement et de patch sont
 indisponibles en session de publication. Leur réouverture exige une décision du mainteneur. Avant de supprimer un fichier, le processus le déplace sous le nom de
 quarantaine du fichier temporaire (`.optimike-<uuid>.quarantine`, avec le même
 UUID) par un seul renommage natif qui ne remplace jamais un nom existant :

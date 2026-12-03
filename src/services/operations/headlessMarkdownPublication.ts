@@ -682,11 +682,6 @@ export async function resolvePublication(
         // Our stage, never left under the note's name: remove it, even partial.
         : observed => observed.nlink === 1n && prefixOf(observed.bytes, after);
     }
-    if (chain && found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {
-      // The worker writes no byte before recording the stage identity, so an
-      // unrecorded stage of ours is empty.
-      return observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
-    }
     if (found.nlink === 1n && publication.kind === "replace" && usableIdentity(publication.baseIdentity)
       && found.identity === publication.baseIdentity && found.digest === publication.beforeSha256) {
       // The original note displaced by our exchange: base identity and CAS-verified bytes.
@@ -700,7 +695,7 @@ export async function resolvePublication(
   const quarantine = quarantineName(stage);
   let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
   let witness = await inspect(stage, image.relativePath);
-  if (parked && witness && parked.identity === witness.identity) {
+  if (parked && witness && parked.identity === witness.identity && ours(parked)) {
     // A move into quarantine stopped between its link and its unlink: the stage
     // name still holds the file, so the extra name loses nothing.
     if (await removeIfSame(quarantine, parked.identity) === "kept") {

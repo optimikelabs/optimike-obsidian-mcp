@@ -1101,9 +1101,14 @@ try {
             }
             assert.deepEqual(intents(relative).map(row => row.state), expected.intent ? [expected.intent] : [], `${kind} ${point}`);
             if (expected.intent === "unconfirmed") {
-              assert.equal(receiptBody.refusal?.reasonCode, "publication_unconfirmed", `${kind} ${point}: ${JSON.stringify(receiptBody)}`);
+              assert.equal(receiptBody.refusal?.reasonCode, point === "stage_opened" ? "displaced_external_change" : "publication_unconfirmed", `${kind} ${point}: ${JSON.stringify(receiptBody)}`);
             }
-            assert.deepEqual(await stages(), [], `${kind} ${point}: staging left`);
+            if (point === "stage_opened") {
+              const leftovers = await stages();
+              assert.equal(leftovers.length, 1);
+              assert.equal((await bytes(leftovers[0])).length, 0);
+              await rm(path.join(vault, leftovers[0]));
+            } else assert.deepEqual(await stages(), [], `${kind} ${point}: staging left`);
           } finally { await resumed.close(); }
         }
         record(`crash ${kind} ${point}`, true, `${trials} trials`);
@@ -1183,14 +1188,14 @@ try {
       await writeFile(target + ".foreign", content);
       await rename(target + ".foreign", target);
     };
-    // N6: bytes written into the empty, unrecorded stage between the check and the removal.
-    await keptUnderStage("N6 bytes into the empty stage", "create", "stage_opened", "recovery_before_clear",
+    // N6: bytes written into the empty, recorded stage between the check and the removal.
+    await keptUnderStage("N6 bytes into the empty stage", "create", "stage_created", "recovery_before_clear",
       ({ stageName }) => writeFile(path.join(vault, stageName), late, { flag: "a" }), late, absent);
     // N6b: a foreign file renamed onto the empty stage's name.
-    await keptUnderStage("N6b foreign file renamed onto the empty stage", "create", "stage_opened", "recovery_before_clear",
+    await keptUnderStage("N6b foreign file renamed onto the empty stage", "create", "stage_created", "recovery_before_clear",
       ({ stageName }) => renameOnto(stageName, foreign), foreign, absent);
     // N6c: a foreign empty file renamed onto the empty stage: same content, another file.
-    await keptUnderStage("N6c foreign empty file renamed onto the empty stage", "create", "stage_opened", "recovery_before_clear",
+    await keptUnderStage("N6c foreign empty file renamed onto the empty stage", "create", "stage_created", "recovery_before_clear",
       ({ stageName }) => renameOnto(stageName, ""), "", absent);
     // N8: a foreign file renamed onto the MCP's own stage.
     await keptUnderStage("N8 foreign file renamed onto our stage", "create", "stage_created", "recovery_before_clear",
@@ -1680,7 +1685,7 @@ try {
 
   if (section("attribution")) {
     /** A foreign file is placed under the stage name (new inode) during the stop. */
-    const foreignStage = async (kind, point, label, content, removed) => {
+    const foreignStage = async (kind, point, label, content) => {
       let stageName, placed;
       const { relative, body } = await stopAndResume(kind, point, label, async (relative, row) => {
         stageName = stageNameOf(relative);
@@ -1693,25 +1698,20 @@ try {
       });
       assert.equal(body.outcome, "failed", label + " " + JSON.stringify(body));
       assert.equal(await digestOf(relative), kind === "create" ? null : sha(original), label + ": note intact");
-      if (removed) {
-        assert.equal(body.refusal?.reasonCode, "publication_unconfirmed", label + " " + JSON.stringify(body));
-        assert.equal(await bytes(stageName), undefined, label + ": empty unrecorded stage removed");
-      } else {
-        assert.equal(body.refusal?.reasonCode, "displaced_external_change", label + " " + JSON.stringify(body));
-        const kept = await bytes(stageName);
-        assert.ok(kept && placed.equals(kept), label + ": foreign file kept byte for byte");
-        await rm(path.join(vault, stageName));
-      }
-      record("attribution " + label + " " + kind, true, removed ? "removed (empty, no identity)" : "kept");
+      assert.equal(body.refusal?.reasonCode, "displaced_external_change", label + " " + JSON.stringify(body));
+      const kept = await bytes(stageName);
+      assert.ok(kept && placed.equals(kept), label + ": foreign file kept byte for byte");
+      await rm(path.join(vault, stageName));
+      record("attribution " + label + " " + kind, true, "kept");
     };
     for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
       const head = count => row => Buffer.from(row.nextContent).subarray(0, count);
-      await foreignStage(kind, "stage_opened", "C1 one-byte prefix", head(1), false);
-      await foreignStage(kind, "stage_opened", "C2 empty", "", true);
-      await foreignStage(kind, "stage_opened", "C2b ten-byte prefix", head(10), false);
-      await foreignStage(kind, "after_intent", "C3 prefix before any stage", head(3), false);
-      await foreignStage(kind, "stage_created", "empty with recorded identity", "", false);
-      if (kind === "replace") await foreignStage(kind, "after_stage", "C6 base copy", original, false);
+      await foreignStage(kind, "stage_opened", "C1 one-byte prefix", head(1));
+      await foreignStage(kind, "stage_opened", "C2 empty", "");
+      await foreignStage(kind, "stage_opened", "C2b ten-byte prefix", head(10));
+      await foreignStage(kind, "after_intent", "C3 prefix before any stage", head(3));
+      await foreignStage(kind, "stage_created", "empty with recorded identity", "");
+      if (kind === "replace") await foreignStage(kind, "after_stage", "C6 base copy", original);
       // Another writer, such as Sync, brings the sealed bytes: never attributed to the MCP.
       {
         const { relative, row, body } = await stopAndResume(kind, "after_intent", "Independent", (relative, row) => replaceFile(relative, row.nextContent));
