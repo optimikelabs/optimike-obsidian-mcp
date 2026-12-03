@@ -14,7 +14,8 @@ import { withinPublicationDirectories, PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESS
 import { findSiblingPathCollisions, PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import {
-  ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRenameNoReplace, nativeWriterLease,
+  ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRemovalWatch, nativeRenameNoReplace,
+  nativeWriterLease,
 } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity, filesystemVersion } from "./filesystemVaultIdentity.js";
@@ -419,7 +420,51 @@ function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
     && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
 }
 
-type Removal = "removed" | "absent" | "kept";
+/** `raced`: a file renamed onto the removed name between the last check and
+ * the unlink may have been removed in place of ours (Linux, seen by the folder
+ * watch). Such a removal is never reported as committed. */
+type Removal = "removed" | "absent" | "kept" | "raced";
+
+/** Reason of a cleanup interrupted by an error (access, I/O, a reader that does
+ * not share deletion), not by another writer. */
+export const HEADLESS_TRANSIENT_FILESYSTEM_ERROR = "headless_transient_filesystem_error";
+/** Reason of a removal that may have removed a file another process renamed
+ * onto the removed name in the last step. */
+export const REMOVAL_RACED_EXTERNAL_CHANGE = "removal_raced_external_change";
+
+/** An error, not a change: the file is still ours, under its name or in
+ * quarantine. Thrown so the publication stays unsettled; a later recovery
+ * judges the same names again. */
+function transientError(cause?: unknown) {
+  if (cause instanceof McpError && cause.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) return cause;
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  const error = new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+    "A filesystem error interrupted the cleanup. No other writer is involved; send recover again later.",
+    { reasonCode: HEADLESS_TRANSIENT_FILESYSTEM_ERROR, retryable: true, ...(typeof code === "string" ? { errorCode: code } : {}) });
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
+/**
+ * The one classification of an error met while moving a file into quarantine
+ * or removing it, shared by every removal path. Only a change seen on the
+ * names settles the file as not ours (`kept`): another file holds the
+ * quarantine name (`EEXIST`), a name changed during the checked fallback move
+ * (`ECHANGED`), or the file left its name (`ENOENT`) while something now holds
+ * the quarantine name. `ENOENT` with nothing in quarantine is `absent`, and
+ * `ERACED` is `raced`. Any other error (access refused, read-only folder or
+ * filesystem, busy, no space, I/O, a writer waiting on the lease, a watch that
+ * cannot be armed) is thrown as `headless_transient_filesystem_error`: the file
+ * is still ours, the publication stays unsettled (`outcome_unknown`), and a
+ * later recovery judges the same names again.
+ */
+async function classifyRemovalError(error: unknown, quarantine: string): Promise<Removal> {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ERACED") return "raced";
+  if (code === "EEXIST" || code === "ECHANGED") return "kept";
+  if (code === "ENOENT") return await lstat(quarantine).catch(() => undefined) ? "kept" : "absent";
+  throw transientError(error);
+}
 
 /** The quarantine name of a stage: derived from it, so a recovery finds it. */
 export function quarantineName(stage: string) {
@@ -439,6 +484,14 @@ function foreignOnly(error: unknown): undefined {
 function queueRenameOnto(file: string) {
   const spare = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_RENAME_ONTO_REMOVED : undefined;
   if (spare) queueMicrotask(() => { try { renameSync(spare, file); } catch { /* Gone or refused. */ } });
+}
+
+/** Test seam, inert unless NODE_ENV=test: rename a foreign file onto the
+ * removed name inside the last step, between the last check and the removal,
+ * as a racing process could. */
+function renameInWindow(file: string) {
+  const spare = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW : undefined;
+  if (spare) { try { renameSync(spare, file); } catch { /* Gone, or the name is held. */ } }
 }
 
 function busy() {
@@ -461,10 +514,13 @@ function busy() {
  *   step sees the broken lease and keeps the file. The kernel grants the lease
  *   only to the file owner or to a process with `CAP_LEASE`. No call removes a
  *   name only if it still designates a given file, so the last identity check
- *   and the unlink run back to back, synchronously: a rename onto the name
- *   between those two calls (tens of microseconds) is the window left.
+ *   and the unlink run back to back, synchronously, under an inotify watch of
+ *   the folder armed before the check: a rename onto the name between those
+ *   two calls cannot be prevented, but the watch sees it, and the removal is
+ *   then `raced`, never `removed`.
  * - Without the native runtime, or where leases are refused: the same
- *   synchronous check and unlink, without writer detection.
+ *   synchronous check and unlink, without writer detection (and, without the
+ *   native runtime or off Linux, without race detection).
  */
 async function removeIfSame(file: string, identity: string, check?: () => Promise<boolean>): Promise<Removal> {
   const pin = nativeRemovalPin();
@@ -479,6 +535,7 @@ async function removeIfSame(file: string, identity: string, check?: () => Promis
       if (check && !await check()) return "kept";
       await pauseAt("remove_before_unlink");
       queueRenameOnto(file);
+      renameInWindow(file);
       held.remove();
       return "removed";
     } finally { held.close(); }
@@ -491,12 +548,14 @@ async function removeIfSame(file: string, identity: string, check?: () => Promis
     if (code === "ELOOP" || code === "ENXIO") return "kept";
     throw error;
   }
-  let lease;
+  let lease, watched;
   try {
     lease = nativeWriterLease()?.(fd);
     if (filesystemIdentity(fstatSync(fd, { bigint: true })) !== identity) return "kept";
     if (check && !await check()) return "kept";
     await pauseAt("remove_before_unlink");
+    // Armed before the last check: any change to the name from here is queued.
+    watched = nativeRemovalWatch()?.(path.dirname(file));
     // Back to back, no await in between: the window left on this path.
     let entry;
     try { entry = lstatSync(file, { bigint: true }); } catch (error) {
@@ -506,9 +565,13 @@ async function removeIfSame(file: string, identity: string, check?: () => Promis
     queueRenameOnto(file);
     if (filesystemIdentity(entry) !== identity) return "kept";
     if (lease?.writerWaiting()) throw busy();
+    renameInWindow(file);
     unlinkSync(file);
+    // A rename onto the name in the window: the unlink may have removed that file.
+    if (watched && !watched.removedOnly(path.basename(file))) return "raced";
     return "removed";
   } finally {
+    watched?.close();
     lease?.release();
     closeSync(fd);
   }
@@ -546,6 +609,8 @@ async function moveNoReplace(from: string, to: string) {
   const source = await lstat(from, { bigint: true }).catch(() => undefined);
   let removal: Removal | Error = "kept";
   if (source && filesystemIdentity(source) === moving) removal = await removeIfSame(from, moving).catch((error: Error) => error);
+  // Our file is safe under the new name; another file may have been removed in place of the old one.
+  if (removal === "raced") throw Object.assign(new Error("A file renamed onto the source name may have been removed."), { code: "ERACED" });
   if (removal !== "removed") {
     // Another file took the old name, the file is held, or an error: undo our own link only.
     await removeIfSame(to, moving).catch(() => undefined);
@@ -561,23 +626,25 @@ async function moveNoReplace(from: string, to: string) {
  * removal goes through `removeIfSame`. A file that no longer matches is never
  * removed: it goes back to its name when that name is free, or stays under the
  * quarantine name, where a recovery judges it again. A file that cannot be
- * moved is kept. A file held by a writer, or an error, is thrown with the file
- * left in quarantine, where a later recovery judges it.
+ * moved because another file holds the quarantine name is kept. Every error
+ * goes through `classifyRemovalError`: a file held by a writer, or any error
+ * that is not a change seen on the names, is thrown as a transient error with
+ * the file left under its name or in quarantine, where a later recovery judges
+ * it. A removal that may have hit a file renamed onto the quarantine name is
+ * `raced`.
  */
 async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
   point: string, parentUnchanged?: () => boolean): Promise<Removal> {
   await pauseAt(point);
   if (parentUnchanged && !parentUnchanged()) return "kept";
   const quarantine = quarantineName(stage);
-  try { await moveNoReplace(stage, quarantine); } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" && !await lstat(quarantine).catch(() => undefined) ? "absent" : "kept";
-  }
+  try { await moveNoReplace(stage, quarantine); } catch (error) { return classifyRemovalError(error, quarantine); }
   await pauseAt(point + "_quarantined");
   const removal = await removeIfSame(quarantine, checked, async () => {
     const observed = await inspect(quarantine, relative, parentUnchanged).catch(foreignOnly);
     return Boolean(observed && observed.identity === checked && expected(observed));
-  });
-  if (removal === "removed") return "removed";
+  }).catch((error: unknown) => classifyRemovalError(error, quarantine));
+  if (removal === "removed" || removal === "raced") return removal;
   // Never overwrite: back to its name only if that name is still free.
   try { await moveNoReplace(quarantine, stage); } catch { /* The stage name is taken: it stays in quarantine. */ }
   return "kept";
@@ -755,14 +822,16 @@ export async function publishMarkdown(
     else await link(stage, admitted.target);
   } catch (error) {
     // Nothing was published: remove our stage only if it is still ours.
+    // An error here leaves our own stage behind; nothing was published.
     const staged = await inspect(stage, command.relativePath).catch(() => undefined);
+    let cleared: Removal = "absent";
     if (staged && stagedIdentity && staged.identity === stagedIdentity) {
-      await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n
+      cleared = await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n
         && observed.identity === stagedIdentity && prefixOf(observed.bytes, command.bytes),
-      "publish_before_clear").catch(() => "kept");
+      "publish_before_clear").catch(() => "kept" as const);
     }
     const code = (error as NodeJS.ErrnoException)?.code;
-    const reason = code === "EXDEV" ? "publication_requires_same_volume" : code === "EEXIST" ? "headless_create_target_exists"
+    const reason = cleared === "raced" ? REMOVAL_RACED_EXTERNAL_CHANGE : code === "EXDEV" ? "publication_requires_same_volume" : code === "EEXIST" ? "headless_create_target_exists"
       : error instanceof McpError && typeof error.details?.reasonCode === "string" ? error.details.reasonCode as string
       : "publication_not_started";
     const unavailable = error instanceof McpError && error.details?.reasonCode === ATOMIC_EXCHANGE_UNAVAILABLE;
@@ -800,12 +869,10 @@ export async function publishMarkdown(
     if (second?.identity === ownStage) {
       // Still a link of the note, or our own file alone once the note name was replaced.
       removal = await removeVerified(stage, command.relativePath, ownStage,
-        observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, command.bytes)), "publish_before_clear").catch(error => {
-          if (privateLinkPending(stage, ownStage)) return "kept" as const;
-          throw error;
-        });
+        observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, command.bytes)), "publish_before_clear");
     }
   }
+  if (removal === "raced") return settle(journal, applying, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);
   if (removal === "kept") return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");
   // One fstat of the note, compared with the recorded stage version: the note
   // is never read, so a directory moved out of scope meanwhile leaks no byte.
@@ -842,18 +909,19 @@ async function rollbackExchange(
   target: string, stage: string, stagedIdentity: string, exchange: (target: string, stage: string) => void,
 ) {
   const after = digest(command.bytes);
+  let raced = false;
   const current = await inspect(target, command.relativePath).catch(() => undefined);
   if (current?.identity === stagedIdentity && current.digest === after && current.nlink === 1n) {
     assertVaultBinding(context.root, context.binding);
     try { exchange(target, stage); } catch { /* Classify the observed names below. */ }
     const witness = await inspect(stage, command.relativePath).catch(() => undefined);
     if (witness?.identity === stagedIdentity && witness.digest === after) {
-      await removeVerified(stage, command.relativePath, stagedIdentity, observed => observed.nlink === 1n && observed.digest === after,
-        "publish_before_clear").catch(() => "kept");
+      raced = await removeVerified(stage, command.relativePath, stagedIdentity, observed => observed.nlink === 1n && observed.digest === after,
+        "publish_before_clear").catch(() => "kept" as const) === "raced";
     }
     await syncDirectory(path.dirname(target));
   }
-  return settle(journal, row, "conflict", "unconfirmed", "headless_exchange_rolled_back");
+  return settle(journal, row, "conflict", "unconfirmed", raced ? REMOVAL_RACED_EXTERNAL_CHANGE : "headless_exchange_rolled_back");
 }
 
 /** Settle an interrupted publication from the observed names only. The note is
@@ -928,7 +996,9 @@ export async function resolvePublication(
   if (parked && witness && parked.identity === witness.identity && ours(parked)) {
     // A move into quarantine stopped between its link and its unlink: the stage
     // name still holds the file, so the extra name loses nothing.
-    if (await removeIfSame(quarantine, parked.identity) === "kept") {
+    const linked = await removeIfSame(quarantine, parked.identity).catch((error: unknown) => classifyRemovalError(error, quarantine));
+    if (linked === "raced") return settle(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);
+    if (linked === "kept") {
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
     }
     parked = undefined;
@@ -940,10 +1010,12 @@ export async function resolvePublication(
     const expected = ours(parked);
     await pauseAt("recovery_quarantine_check");
     const parkedIdentity = parked.identity;
+    // An error leaves the file in quarantine and the publication unsettled.
     const removal = expected ? await removeIfSame(quarantine, parkedIdentity, async () => {
       const recheck = await inspect(quarantine, image.relativePath, stageParentUnchanged).catch(foreignOnly);
       return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));
-    }) : "kept";
+    }).catch((error: unknown) => classifyRemovalError(error, quarantine)) : "kept";
+    if (removal === "raced") return settle(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);
     if (removal === "kept") {
       if (!witness) await moveNoReplace(quarantine, stage).catch(() => {});
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
@@ -955,7 +1027,9 @@ export async function resolvePublication(
     const expected = ours(witness);
     // Anything else under the stage name came from another writer, and so does
     // a file that changed between the check and the removal: keep it.
-    if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear", stageParentUnchanged) === "kept") {
+    const removal = expected ? await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear", stageParentUnchanged) : "kept";
+    if (removal === "raced") return settle(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);
+    if (removal === "kept") {
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
     }
     await syncDirectory(directory);

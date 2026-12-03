@@ -2,7 +2,7 @@ import { PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
 import {
   AT_SEALED_PATH, CLEANUP_PENDING, DISPLACEMENT_SEARCH_INCOMPLETE, DISPLACEMENT_UNRESOLVED,
-  isPublicationDisplacement, OUTSIDE_PUBLICATION_SCOPE, OUTSIDE_SCOPE_CLEANUP_PENDING, SYNC_RUNNING_RETRY,
+  HEADLESS_TRANSIENT_FILESYSTEM_ERROR, isPublicationDisplacement, OUTSIDE_PUBLICATION_SCOPE, OUTSIDE_SCOPE_CLEANUP_PENDING, SYNC_RUNNING_RETRY,
 } from "./headlessMarkdownPublication.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
@@ -34,6 +34,8 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       outcome.proof));
   }
+  if (plan.status === "outcome_unknown" && outcome.status === "outcome_unknown"
+    && outcome.reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) return { ...plan, failure: outcome.reason };
   const observedVaultPath = "observedVaultPath" in outcome ? outcome.observedVaultPath : undefined;
   // A settled plan has discarded its content. A move can change the
   // diagnostic, but the operation remains terminal and unconfirmed.
@@ -92,6 +94,14 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
       reasonCode: SYNC_RUNNING_RETRY,
       message: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment, without a new plan or validation.",
       mutationMayHaveApplied: false,
+      retryable: true,
+    };
+  }
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) {
+    return {
+      reasonCode: HEADLESS_TRANSIENT_FILESYSTEM_ERROR,
+      message: "A filesystem error (access, or a reader that does not share deletion) interrupted the cleanup. No other writer is involved. The operation stays open: send recover, or status, again once the error is gone.",
+      mutationMayHaveApplied: true,
       retryable: true,
     };
   }

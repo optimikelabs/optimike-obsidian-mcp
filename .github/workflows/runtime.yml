@@ -10,6 +10,10 @@ on:
   # sees no base and runs everything.
   merge_group:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # LICENSE and NOTICE are read by no test. A change limited to them still
   # reports the required `runtime` checks (the job runs and its steps are

@@ -181,7 +181,7 @@ const cases = [
   ["commit-version-ignored", "fix", publication, "filesystemVersion(published) !== stagedVersion", "filesystemIdentity(published) !== stagedIdentity", "same-size-rewrite"],
   ["status-reads-note", "fix", observation, "        const version = await file.stat({ bigint: true });\n",
     "        await file.read(Buffer.alloc(64), 0, 64, 0);\n        const version = await file.stat({ bigint: true });\n", "status-read-race"],
-  ["stage-clock-ignored", "fix", publication, "        if (passed)\n            return version;", "        return version;", "stage-clock", { posix: true }],
+  ["stage-clock-ignored", "fix", publication, "        if (passed)\n            return version;", "        return version;", "stage-clock"],
   ["own-stage-left-in-vault", "fix", publication, ": observed => observed.nlink === 1n && prefixOf(observed.bytes, after);",
     ": undefined;", "crashes"],
   ["unrecorded-nonempty-stage-removed", "review-2", publication,
@@ -267,6 +267,10 @@ const cases = [
     "quarantine", { posix: true }],
   ["readonly-attribute-dropped", "review-7", exchange, "const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2 | 0x10,", "const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2,",
     "quarantine", { windows: true }],
+  ["race-watch-ignored", "review-8", publication,
+    "        if (watched && !watched.removedOnly(path.basename(file)))\n            return \"raced\";\n", "", "quarantine", { posix: true }],
+  ["move-errors-settle-as-kept", "review-8", publication, "    throw transientError(error);\n}", "    return \"kept\";\n}",
+    "quarantine", { posix: true }],
   ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 

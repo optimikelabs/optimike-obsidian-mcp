@@ -5,7 +5,7 @@ import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js"
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
-import { removalWriterDetection } from "../../../services/operations/filesystemAtomicExchange.js";
+import { removalRaceDetection, removalWriterDetection } from "../../../services/operations/filesystemAtomicExchange.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
@@ -151,7 +151,9 @@ export async function registerRuntimeTools(
                     publicationAvailable: configuredHeadlessMarkdownPublications().length > 0,
                     ...(configuredHeadlessMarkdownPublications().length ? { publicationFamilies: configuredHeadlessMarkdownPublications(),
                       // Whether removals can see a process that holds a file open for writing.
-                      removalWriterDetection: removalWriterDetection(config.obsidianVaultPath ?? "") } : {}) },
+                      removalWriterDetection: removalWriterDetection(config.obsidianVaultPath ?? ""),
+                      // Whether removals can see a file renamed onto the removed name in the last step.
+                      removalRaceDetection: removalRaceDetection() } : {}) },
                 }),
                 capabilityManifest,
               },
