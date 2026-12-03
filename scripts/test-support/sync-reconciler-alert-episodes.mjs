@@ -1105,6 +1105,58 @@ test("A real loss is noted at detection; a late line is not noted before the del
   assert.equal(await firstDeliveryMinute(f, 0, 60, delayNote), 30, "the delay incident after 30 minutes, not before");
 });
 
+/**
+ * B1 family: the server's write holds a line (or block) further down; another writer then inserts a copy of it higher
+ * up in the server's copy, Sync still late. The server's lines are all there, in their order: they stay late, never a
+ * real loss. Moving the server's own occurrence up, with no copy left in its place, still loses its place (D1).
+ */
+async function insertedCopyAbove(t, name, { synced, written, copy, cited }) {
+  const f = fixture(t, name);
+  const note = "Liste.md";
+  f.sync(note, synced);
+  f.governed(note, written, synced);
+  f.writeLocal(note, written);
+  f.findings.set(note, [delayedFinding(note, "server_write_never_published", { operationId: "op-b1", missingLines: cited })]);
+  await f.check(note);
+  f.advance(2);
+  f.writeLocal(note, copy);
+  await f.check(note);
+  for (let minute = 2; minute < 29; minute++) { f.advance(1); await f.service.deliverAlerts(); }
+  return { f, rows: mcpRows(f).filter(r => r.path === note) };
+}
+
+test("B1: a copy of a late line inserted above it leaves the line late, never a real loss", async t => {
+  const synced = ["Alpha.", "Beta.", "Gamma."];
+  const written = [...synced, "- [ ] Review checklist"];
+  const { f, rows } = await insertedCopyAbove(t, "b1-copy-above", {
+    synced, written, copy: ["- [ ] Review checklist", ...written], cited: ["- [ ] Review checklist"] });
+  assert.ok(rows.length > 0 && rows.every(r => r.groupedIn && !r.realLoss && !r.localLoss && !r.disappearance),
+    `the line stays in the Sync delay: ${JSON.stringify(rows)}`);
+  assert.equal([...f.notes.values()].filter(individualNote).length, 0, "no individual note at minute 4 nor before the delay");
+  // Control: the server's occurrence moved up, none left in its place: its place is lost, a real loss noted at once (D1).
+  const moved = await insertedCopyAbove(t, "b1-moved-above", {
+    synced, written, copy: ["- [ ] Review checklist", ...synced], cited: ["- [ ] Review checklist"] });
+  const lost = moved.rows.find(r => r.disappearance);
+  assert.deepEqual([lost?.realLoss, lost?.localLoss, lost?.groupedIn], [true, true, undefined], JSON.stringify(moved.rows));
+  assert.equal([...moved.f.notes.values()].filter(individualNote).length, 1);
+});
+
+test("B1: a separator and a repeated subtitle copied above the server's block stay late", async t => {
+  const synced = ["## Suivi", "Alpha.", "---", "Beta."];
+  const block = ["---", "## Suivi", "- [ ] Relancer"];
+  const written = [...synced, ...block];
+  const { f, rows } = await insertedCopyAbove(t, "b1-separator-subtitle", {
+    synced, written, copy: ["---", "## Suivi", ...written], cited: block });
+  assert.ok(rows.length > 0 && rows.every(r => r.groupedIn && !r.realLoss && !r.localLoss && !r.disappearance),
+    `the block stays in the Sync delay: ${JSON.stringify(rows)}`);
+  assert.equal([...f.notes.values()].filter(individualNote).length, 0);
+  // Control: the block's subtitle swapped with its separator in the copy is a lost order, noted at once (D1).
+  const swapped = await insertedCopyAbove(t, "b1-separator-swapped", {
+    synced, written, copy: [...synced, "## Suivi", "---", "- [ ] Relancer"], cited: block });
+  const lost = swapped.rows.find(r => r.disappearance);
+  assert.deepEqual([lost?.realLoss, lost?.localLoss], [true, true], JSON.stringify(swapped.rows));
+});
+
 /** The alert restricted to some of its lines, as the delay incident records its late part. */
 function restricted(finding, lines) {
   return { ...finding, missingLines: finding.missingLines.filter(l => lines.includes(l)), revivedLines: finding.revivedLines.filter(l => lines.includes(l)) };

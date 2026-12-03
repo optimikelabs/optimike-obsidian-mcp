@@ -151,33 +151,79 @@ function occurrenceKeys(lines: readonly string[]): string[] {
   });
 }
 
-/** Length of the longest strictly increasing run of `seq` ending at each position (patience sorting). */
-function increasingEnding(seq: readonly number[]): number[] {
-  const tails: number[] = [];
-  return seq.map(x => {
-    let lo = 0, hi = tails.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (tails[mid] < x) lo = mid + 1; else hi = mid; }
-    tails[lo] = x;
-    return lo + 1;
-  });
+/**
+ * For each position of `a`, whether every longest common subsequence of `a` and `b` matches it (to any equal line of
+ * `b`): the common length drops without it. Forward lengths row by row, backward rows recomputed per block from
+ * checkpoints, so memory stays near (2 sqrt(n) + 2) rows of `b` whatever the sizes.
+ */
+function matchedInEveryLcs(a: readonly string[], b: readonly string[]): boolean[] {
+  const n = a.length, m = b.length, width = m + 1;
+  const backRow = (next: Int32Array, i: number, out: Int32Array) => {
+    out[m] = 0;
+    for (let j = m - 1; j >= 0; j--) out[j] = a[i] === b[j] ? next[j + 1] + 1 : Math.max(next[j], out[j + 1]);
+  };
+  const block = Math.max(1, Math.ceil(Math.sqrt(n)));
+  // checkpoints[c] is the backward row at i = c * block (and the last at i = n).
+  const checkpoints = new Map<number, Int32Array>();
+  let row = new Int32Array(width);
+  checkpoints.set(n, row);
+  for (let i = n - 1; i >= 0; i--) {
+    const out = new Int32Array(width);
+    backRow(row, i, out);
+    row = out;
+    if (i % block === 0) checkpoints.set(i, row);
+  }
+  const total = row[0];
+  const essential = new Array<boolean>(n).fill(false);
+  let forward = new Int32Array(width);
+  for (let start = 0; start < n; start += block) {
+    const stop = Math.min(n, start + block);
+    // Backward rows start + 1 .. stop, from the checkpoint at stop.
+    const rows = new Array<Int32Array>(stop - start);
+    let cur = checkpoints.get(stop)!;
+    rows[stop - start - 1] = cur;
+    for (let i = stop - 1; i > start; i--) {
+      const out = new Int32Array(width);
+      backRow(cur, i, out);
+      cur = out;
+      rows[i - start - 1] = cur;
+    }
+    for (let i = start; i < stop; i++) {
+      const after = rows[i - start];
+      let without = 0;
+      for (let j = 0; j <= m; j++) if (forward[j] + after[j] > without) without = forward[j] + after[j];
+      essential[i] = without < total;
+      const next = new Int32Array(width);
+      for (let j = 1; j <= m; j++) next[j] = a[i] === b[j - 1] ? forward[j - 1] + 1 : Math.max(forward[j], next[j - 1]);
+      forward = next;
+    }
+  }
+  return essential;
 }
 
 /**
  * The occurrences of `reference` that `copy` holds certainly in their place: present in the copy, and in every longest
- * common subsequence of the two (k-th occurrences matched, blank lines aside). Lines added or removed elsewhere leave
- * the others in place; a changed order takes at least one of the lines it moves out of every such subsequence.
+ * common subsequence of the two (blank lines aside), an occurrence of the reference matched to any equal line of the
+ * copy. Lines added or removed elsewhere leave the others in place, even a copy of a line added before it; a changed
+ * order takes at least one of the lines it moves out of every such subsequence. Read line by line (`heldInPlace`: all
+ * the occurrences of a line): the common prefix and suffix, and the lines only one side has, do not change that
+ * reading, so the table covers only what remains.
  */
 export function occurrencesInPlace(reference: readonly string[], copy: readonly string[]): Set<string> {
-  const at = new Map(occurrenceKeys(copy).map((key, i) => [key, i]));
-  const common = occurrenceKeys(reference).filter(key => at.has(key));
-  const seq = common.map(key => at.get(key)!);
-  const ending = increasingEnding(seq);
-  const starting = increasingEnding(seq.map(x => -x).reverse()).reverse();
-  const longest = Math.max(0, ...ending);
-  const onSome = seq.map((_, i) => ending[i] + starting[i] - 1 === longest);
-  const perRank = new Map<number, number>();
-  seq.forEach((_, i) => { if (onSome[i]) perRank.set(ending[i], (perRank.get(ending[i]) ?? 0) + 1); });
-  return new Set(common.filter((_, i) => onSome[i] && perRank.get(ending[i]) === 1));
+  const keys = occurrenceKeys(reference);
+  const inCopy = new Set(copy);
+  const ref = reference.filter(line => line.trim());
+  const refAt = ref.map((_, i) => i).filter(i => inCopy.has(ref[i]));
+  const inRef = new Set(ref);
+  const b = copy.filter(line => line.trim() && inRef.has(line));
+  const a = refAt.map(i => ref[i]);
+  let lo = 0, hi = a.length, end = b.length;
+  while (lo < hi && lo < end && a[lo] === b[lo]) lo++;
+  while (hi > lo && end > lo && a[hi - 1] === b[end - 1]) { hi--; end--; }
+  const middle = matchedInEveryLcs(a.slice(lo, hi), b.slice(lo, end));
+  const placed = new Set<string>();
+  refAt.forEach((at, i) => { if (i < lo || i >= hi || middle[i - lo]) placed.add(keys[at]); });
+  return placed;
 }
 
 /** Whether `copy` holds every occurrence `reference` has of `line`, each in its place (and the line is in `reference`). */

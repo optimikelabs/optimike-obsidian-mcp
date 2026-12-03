@@ -6,7 +6,7 @@
 //   across a restart (the documented rule, replayed from the fixture's own clocks);
 // - rule 1, line by line: a cited line is late only when the alert can come from a late upload, the server's copy holds
 //   every occurrence the last governed result has, each in every longest common subsequence of the two (an occurrence
-//   is in every one when the common length drops without it), no Sync version the last check judged held it there
+//   matched to any equal line; it is in every one when the common length drops without it), no Sync version the last check judged held it there
 //   (with no check in this process: only if the model had it late), and no open disappearance of the model holds it.
 //   An alert row whose lines are all late is a Sync delay member; any other row citing lines is a disappearance, a real
 //   loss when the copy lost one of its lines in its place or Sync lost it (a judged version held it there, the newest
@@ -34,9 +34,12 @@ const keyed = lines => {
   const seen = new Map();
   return lines.filter(l => l.trim()).map(l => { seen.set(l, (seen.get(l) ?? 0) + 1); return `${l}#${seen.get(l)}`; });
 };
-/** The occurrences of `reference` that every longest common subsequence with `copy` keeps (forward and backward tables). */
+/**
+ * The occurrences of `reference` that every longest common subsequence with `copy` keeps (forward and backward tables):
+ * lines are compared, so an occurrence may match any equal line of the copy (a copy of it added elsewhere moves nothing).
+ */
 function kept(reference, copy) {
-  const a = keyed(reference), b = keyed(copy), n = a.length, m = b.length;
+  const keys = keyed(reference), a = reference.filter(l => l.trim()), b = copy.filter(l => l.trim()), n = a.length, m = b.length;
   const F = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
   const B = Array.from({ length: n + 2 }, () => new Array(m + 2).fill(0));
   for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) F[i][j] = a[i - 1] === b[j - 1] ? F[i - 1][j - 1] + 1 : Math.max(F[i - 1][j], F[i][j - 1]);
@@ -45,7 +48,7 @@ function kept(reference, copy) {
   for (let i = 0; i < n; i++) {
     let without = 0;
     for (let j = 0; j <= m; j++) without = Math.max(without, F[i][j] + B[i + 1][j]);
-    if (without < total) out.add(a[i]);
+    if (without < total) out.add(keys[i]);
   }
   return out;
 }
