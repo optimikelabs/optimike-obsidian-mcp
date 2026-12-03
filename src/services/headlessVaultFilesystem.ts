@@ -17,6 +17,7 @@ import {
 export const MAX_NOTE_BYTES = 16 * 1024 * 1024;
 const MAX_BASE_BYTES = 256 * 1024;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
+type VaultFileKind = "note" | "base" | "baseFile";
 type CtimeObservation = {
   milliseconds: number;
   source: "filesystem-reported-birthtime" | "filesystem-change-time";
@@ -123,16 +124,16 @@ async function checkedStat(root: string, entry: string): Promise<BigIntStats> {
   return stat;
 }
 
-function requireSafeNote(stat: BigIntStats, maxBytes: number): void {
+function requireSafeNote(stat: BigIntStats, kind: VaultFileKind): void {
   if (!stat.isFile()) throw missing();
   if (stat.nlink > 1n) {
     throw new McpError(BaseErrorCode.FORBIDDEN, "The note has multiple hard links.", {
       reasonCode: "headless_note_hard_link",
     });
   }
-  if (stat.size > maxBytes) {
+  if (stat.size > (kind === "note" ? MAX_NOTE_BYTES : MAX_BASE_BYTES)) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The note exceeds the direct read size limit.", {
-      reasonCode: "headless_note_too_large",
+      reasonCode: kind === "baseFile" ? "headless_base_file_too_large" : "headless_note_too_large",
     });
   }
 }
@@ -140,6 +141,29 @@ function requireSafeNote(stat: BigIntStats, maxBytes: number): void {
 function noteBuffer(stat: BigIntStats): Buffer {
   // One extra byte detects growth without loading an unbounded file.
   return Buffer.allocUnsafe(Number(stat.size) + 1);
+}
+
+export function observeFileCtimes(
+  { birthtimeNs, ctimeNs }: Pick<BigIntStats, "birthtimeNs" | "ctimeNs">,
+  platform = process.platform,
+): Pick<FileSnapshot, "ctimeObservation" | "directCtimeObservation"> {
+  const observe = (useBirthtime: boolean): CtimeObservation => {
+    const ns = useBirthtime ? birthtimeNs : ctimeNs;
+    // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
+    const ms = Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000;
+    return {
+      milliseconds: Math.round(ms),
+      source: useBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
+    };
+  };
+  const reported = birthtimeNs > 0n;
+  // On Linux, a negative birthtime can be valid. Direct Windows reads also
+  // preserve their existing treatment of a reported epoch birthtime.
+  const directReported = reported || platform === "win32" || (platform === "linux" && birthtimeNs !== 0n);
+  return {
+    ctimeObservation: observe(reported),
+    directCtimeObservation: observe(directReported),
+  };
 }
 
 function noteSnapshot(
@@ -156,25 +180,11 @@ function noteSnapshot(
       reasonCode: "headless_note_unsupported_encoding",
     });
   }
-  const observe = (useBirthtime: boolean): CtimeObservation => {
-    const ns = useBirthtime ? after.birthtimeNs : after.ctimeNs;
-    // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
-    const ms = Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000;
-    return {
-      milliseconds: Math.round(ms),
-      source: useBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
-    };
-  };
-  // A zero birthtime means the filesystem keeps none. Windows always reports a
-  // creation time, the epoch included: only direct reads trust that epoch, the
-  // other routes keep their earlier answer.
-  const reported = after.birthtimeNs > 0n;
   return {
     path: "/" + diskPath,
     content,
     ctime: Math.round(Number(after.ctimeNs) / 1e6),
-    ctimeObservation: observe(reported),
-    directCtimeObservation: observe(reported || process.platform === "win32"),
+    ...observeFileCtimes(after),
     mtime: Math.round(Number(after.mtimeNs) / 1e6),
     size: Number(after.size),
   };
@@ -255,7 +265,7 @@ export class HeadlessVaultReader {
   // "base" keeps the exact spelling the Bases selector reads from its inventory.
   // "baseFile" is a note read of a Bases file: like a note, any letter case of
   // the extension and a unique case-insensitive match are accepted.
-  private async target(requested: string, directory: boolean, kind: "note" | "base" | "baseFile" = "note") {
+  private async target(requested: string, directory: boolean, kind: VaultFileKind = "note") {
     const relative = relativeVaultPath(requested);
     // Lower-case comparison, not a Unicode case-insensitive pattern: that one
     // also folds the long s (U+017F) onto "s" and would accept other extensions.
@@ -299,10 +309,10 @@ export class HeadlessVaultReader {
     return retryChangedEntry(() => this.readSnapshot(requested, "baseFile"));
   }
 
-  private async readSnapshot(requested: string, kind: "note" | "base" | "baseFile" = "note"): Promise<FileSnapshot> {
+  private async readSnapshot(requested: string, kind: VaultFileKind = "note"): Promise<FileSnapshot> {
     const { root, entry, diskPath } = await this.target(requested, false, kind);
     const version = await checkedStat(root, entry);
-    return this.readObservation({ root, entry, diskPath, version }, true, kind === "note" ? MAX_NOTE_BYTES : MAX_BASE_BYTES);
+    return this.readObservation({ root, entry, diskPath, version }, true, kind);
   }
 
   // The bulk caller checks path membership for the whole inventory again after
@@ -314,9 +324,9 @@ export class HeadlessVaultReader {
   private async readObservation(
     { root, entry, diskPath, version }: VaultFileObservation,
     pathAlreadyChecked: boolean,
-    maxBytes = MAX_NOTE_BYTES,
+    kind: VaultFileKind = "note",
   ): Promise<FileSnapshot> {
-    requireSafeNote(version, maxBytes);
+    requireSafeNote(version, kind);
     const handle = await open(entry, READ_FLAGS);
     try {
       const [opened, canonical] = await Promise.all([
