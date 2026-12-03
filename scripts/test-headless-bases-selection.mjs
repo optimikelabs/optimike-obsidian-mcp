@@ -463,10 +463,17 @@ test("native exclusions and supported selection options match the captured rows"
   assert.equal((await service.queryBase("B/column-width-view-sort.base", {})).total, 2);
   await writeFile(path.join(root, "C", "column-width-view-sort", "b.md"), "---\nscore: 2\n---\n");
   assert.equal((await service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] })).total, 2);
+  const sortedCapture = capture.probes.find(probe => probe.path === "B/ign-sorted.base");
+  const cached = cachedBase(t, root, Object.keys(capture.files), sortedCapture.path);
+  const scan = { filter: { score: { gte: 1 } }, sort: [{ prop: "note.score", dir: "asc" }], limit: 1 };
+  const result = await cached(scan);
+  assert.deepEqual([result.total, result.rows.map(row => row.file.path.slice(1))],
+    [sortedCapture.expected.total, sortedCapture.expected.rows.map(row => row.file.path)]);
   for (const settings of ['{', '{"userIgnoreFilters":"a.md"}', '{"userIgnoreFilters":["/(a+)+/"]}']) {
     await writeFile(path.join(root, ".obsidian", "app.json"), settings);
     await assert.rejects(service.queryBase("B/ign-only.base", {}),
       error => requiresDesktop(error) && error.details.feature === "obsidian_excluded_files");
+    await assert.rejects(cached(scan), requiresCacheFallback);
   }
 });
 
@@ -580,7 +587,7 @@ const pilotBase = 'filters: \'file.ext == "md"\'\nproperties:\n  note.score: {}\
 const pilotNote = (score, rank = 0) => `---\ntype: pilot\nscore: ${score}\nrank: ${rank}\n---\n`;
 const requiresCacheFallback = { details: { reasonCode: "base_query_requires_obsidian" } };
 
-function cachedPilot(t, root, files) {
+function cachedBase(t, root, files, baseId = "Pilot.base") {
   const previous = config.obsidianVaultPath;
   config.obsidianVaultPath = root;
   t.after(() => { config.obsidianVaultPath = previous; });
@@ -590,24 +597,48 @@ function cachedPilot(t, root, files) {
     getEntriesByPrefix: () => files.map(file => ({ path: "/" + file })),
     getEntry: async file => ({ content: await readFile(path.join(root, file.slice(1)), "utf8") }),
   });
-  return request => cache.queryBase("Pilot.base", request, {});
+  return request => cache.queryBase(baseId, request, {});
 }
 
-for (const [dir, expected] of [["desc", ["/B.md", 9]], ["asc", ["/A.md", 1]]]) {
-  test("cache property sort resolves note.score before taking the first " + dir + " row", async t => {
+for (const [dir, expected, behavior] of [
+  ["desc", ["/B.md", 9], "Unicode in frontmatter"],
+  ["asc", ["/A.md", 1], "native default listing order"],
+]) {
+  test("cache property sort resolves note.score before taking the first " + dir + " row, with " + behavior, async t => {
     const root = await vault(t, { "Pilot.base": pilotBase, "A.md": pilotNote(1), "B.md": pilotNote(9) });
-    const query = cachedPilot(t, root, ["A.md", "B.md"]);
+    const files = ["A.md", "B.md"];
+    const query = cachedBase(t, root, files);
     const result = await query({ filter: { type: "pilot" }, sort: [{ prop: "note.score", dir }], limit: 1 });
     assert.equal(result.total, 2);
     assert.deepEqual(result.rows.map(row => [row.file.path, row.props.score]), [expected]);
     const qualifiedFilter = await query({ filter: { "note.score": expected[1] } });
     assert.deepEqual(qualifiedFilter.rows.map(row => row.file.path), [expected[0]]);
+    if (dir === "desc") {
+      const request = { filter: { type: "pilot" }, sort: [{ prop: "score", dir }], limit: 1 };
+      const note = pilotNote(1).replace("type: pilot", "type: pilot\ntitle: Été");
+      await writeFile(path.join(root, "A.md"), note);
+      assert.deepEqual((await query(request)).rows.map(row => row.file.path), ["/B.md"]);
+      await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\nmeta:\n  rank: 7"));
+      assert.deepEqual((await query(request)).rows.map(row => row.file.path), ["/B.md"]);
+      assert.deepEqual((await query({ filter: { "note.title": "Été" } })).rows.map(row => row.file.path), ["/A.md"]);
+      await assert.rejects(query({ filter: { "note.SCORE": 1 } }), requiresCacheFallback);
+      await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\ncafé: 7\nteam name: 7\nmeta:\n  rank: 7"));
+      for (const reference of ["note.team name", "note.café", "note.meta.rank"]) {
+        await assert.rejects(query({ filter: { [reference]: 7 } }), requiresCacheFallback);
+      }
+    } else {
+      await rename(path.join(root, "A.md"), path.join(root, "Row10.md"));
+      await rename(path.join(root, "B.md"), path.join(root, "Row2.md"));
+      files.splice(0, files.length, "Row10.md", "Row2.md");
+      const listing = await query({ evaluate: false, limit: 1 });
+      assert.deepEqual([listing.total, listing.rows[0].file.path], [2, "/Row2.md"]);
+    }
   });
 }
 
 test("cache property scans refuse unresolvable request references and mixed types", async t => {
   const root = await vault(t, { "Pilot.base": pilotBase, "A.md": pilotNote(1), "B.md": pilotNote('"9"') });
-  const query = cachedPilot(t, root, ["A.md", "B.md"]);
+  const query = cachedBase(t, root, ["A.md", "B.md"]);
   for (const prop of ["note.score", "note.unknown", "file.name", "formula.score"]) {
     await assert.rejects(query({ filter: { type: "pilot" }, sort: [{ prop, dir: "desc" }], limit: 1 }), requiresCacheFallback);
     // Validation covers every branch even when an earlier predicate already matches.
@@ -617,10 +648,10 @@ test("cache property scans refuse unresolvable request references and mixed type
 
 test("cache property pages agree with the strict selector or refuse (240 cases, seed 341)", async t => {
   const names = ["Row1.md", "Row2.md", "Row10.md", "A.md", "B.md", "C.md"];
-  const root = await vault(t, { "Pilot.base": pilotBase });
+  const root = await vault(t, { "Pilot.base": pilotBase, ".obsidian/app.json": "{}" });
   const strict = new HeadlessBaseSelectionService(root);
   const files = [];
-  const cache = cachedPilot(t, root, files);
+  const cache = cachedBase(t, root, files);
   let state = 341;
   const randomInt = max => {
     state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -642,7 +673,11 @@ test("cache property pages agree with the strict selector or refuse (240 cases, 
     const props = ["note.score", "score", "note.rank", "note.unknown"];
     const sort = [{ prop: props[randomInt(props.length)], dir: randomInt(2) ? "asc" : "desc" }];
     if (randomInt(2)) sort.push({ prop: "note.rank", dir: randomInt(2) ? "asc" : "desc" });
-    const request = { filter: { type: "pilot" }, sort, limit: 1 + randomInt(size), page: 1 + randomInt(3) };
+    const family = randomInt(5);
+    const pagination = { limit: 1 + randomInt(size), page: 1 + randomInt(3) };
+    const request = family === 0 ? { ...pagination, evaluate: false } : { ...pagination, filter: { type: "pilot" }, sort };
+    const settings = { userIgnoreFilters: family === 1 ? [files[randomInt(files.length)]] : [] };
+    await writeFile(path.join(root, ".obsidian", "app.json"), JSON.stringify(settings));
     const label = `seed 341, case ${iteration}: ${JSON.stringify(request)}`;
     let actual;
     try {
