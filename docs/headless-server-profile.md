@@ -361,8 +361,7 @@ same bytes. Treat it as possibly published. Status removes the worker's own
 stage file, even partial, recognized by its recorded identity. The worker
 keeps a private stage when its identity was not recorded, even if it is empty. Replacement and patch plans are unavailable in publication
 sessions. The retained replacement implementation requires a future change in policy. Before removing a file, the
-worker moves it to the stage's quarantine name (`.optimike-<uuid>.quarantine`,
-the same UUID as the stage) with one native rename that never replaces an
+worker moves it to the private staging file’s sibling quarantine name with one native rename that never replaces an
 existing name: `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
 on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, with
 namespaced paths so that paths longer than 259 characters work. It then checks

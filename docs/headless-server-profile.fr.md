@@ -394,8 +394,7 @@ octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
 temporaire du processus, même partiel, reconnu à son identité inscrite. Le
 processus conserve le fichier temporaire privé si son identité manque, même s’il est vide. Les plans de remplacement et de patch sont
 indisponibles en session de publication. Leur réouverture exige une décision du mainteneur. Avant de supprimer un fichier, le processus le déplace sous le nom de
-quarantaine du fichier temporaire (`.optimike-<uuid>.quarantine`, avec le même
-UUID) par un seul renommage natif qui ne remplace jamais un nom existant :
+quarantaine situé à côté du fichier temporaire privé par un seul renommage natif qui ne remplace jamais un nom existant :
 `renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,
 `MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows, avec des chemins
 préfixés pour que les chemins de plus de 259 caractères fonctionnent. Il le
