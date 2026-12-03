@@ -77,7 +77,8 @@ for (const job of jobs) {
   const started = Date.now();
   const child = spawn(process.execPath, args, {
     stdio: ["ignore", logfile.fd, logfile.fd],
-    env: { ...process.env, MCP_PROTOCOL_MODE: "legacy", ...job.env },
+    // Each script runs on its own here: a suite split in parts (test-sync-reconciler-cases*) runs only its own part.
+    env: { ...process.env, MCP_PROTOCOL_MODE: "legacy", OPTIMIKE_TEST_SCRIPT_PER_PROCESS: "1", ...job.env },
   });
   let timeout = false;
   const timer = setTimeout(() => {
