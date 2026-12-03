@@ -1,6 +1,6 @@
 {
   "name": "save-journal-mobile-probe",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "build": "esbuild main.cjs --bundle --platform=browser --target=safari15 --format=cjs --external:obsidian --outfile=main.js --metafile=meta.json",

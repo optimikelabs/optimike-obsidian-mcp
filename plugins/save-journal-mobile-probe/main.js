@@ -68,9 +68,118 @@ var require_journal = __commonJS({
   }
 });
 
+// intercept.cjs
+var require_intercept = __commonJS({
+  "intercept.cjs"(exports2, module2) {
+    "use strict";
+    var { FILE_LIMIT: FILE_LIMIT2, hash: hash2 } = require_journal();
+    function install2(plugin, record) {
+      const vault = plugin.app.vault;
+      const undo = [];
+      let active = true;
+      let queued = 0;
+      let tail = Promise.resolve();
+      function stop() {
+        active = false;
+        for (const restore of undo.reverse()) restore();
+      }
+      function patch(target, layer, method) {
+        const original = target[method];
+        if (typeof original !== "function") throw new Error("M\xE9thode absente \xB7 " + layer + "." + method);
+        const descriptor = Object.getOwnPropertyDescriptor(target, method);
+        async function wrapped(file, value, ...options) {
+          const path = layer === "vault" ? file.path : file;
+          if (!active || !/\.md$/i.test(path)) return original.call(this, file, value, ...options);
+          if (queued >= 8) {
+            const error = new Error("FileInterceptionPleine");
+            plugin.failed(error);
+            throw error;
+          }
+          queued++;
+          const observedAt = (/* @__PURE__ */ new Date()).toISOString();
+          const order = ++plugin.sequence;
+          const start = performance.now();
+          try {
+            if (typeof value !== "function" && (value.byteLength ?? value.length) > FILE_LIMIT2)
+              throw new Error("FichierTropGrand");
+            let argument = method === "writeBinary" ? value.slice(0) : value;
+            const prepare = tail.then(async () => {
+              let text = argument;
+              if (method === "process") {
+                const previous = await target.read(file);
+                if (previous.length > FILE_LIMIT2) throw new Error("FichierTropGrand");
+                text = value(previous);
+                if (typeof text !== "string") throw new Error("CallbackNonTextuel");
+                argument = (current) => {
+                  if (current !== previous) throw new Error("ConflitProcess");
+                  return text;
+                };
+              }
+              if (typeof text === "string" && text.length > FILE_LIMIT2) throw new Error("FichierTropGrand");
+              let bytes = method === "writeBinary" ? argument : new TextEncoder().encode(text).buffer;
+              if (bytes.byteLength > FILE_LIMIT2) throw new Error("FichierTropGrand");
+              const row = {
+                path,
+                order,
+                observedAt,
+                event: layer + "." + method,
+                mode: "interception",
+                kind: "intent"
+              };
+              if (method === "append") {
+                const info = await target.stat(path);
+                if ((info?.size ?? 0) + bytes.byteLength > FILE_LIMIT2) throw new Error("FichierTropGrand");
+                const prefix = info ? new Uint8Array(await target.readBinary(path)) : new Uint8Array();
+                if (prefix.length + bytes.byteLength > FILE_LIMIT2) throw new Error("FichierTropGrand");
+                const combined = new Uint8Array(prefix.length + bytes.byteLength);
+                combined.set(prefix);
+                combined.set(new Uint8Array(bytes), prefix.length);
+                row.kind = "append-candidate";
+                row.prefixBytes = prefix.length;
+                row.suffixSha256 = await hash2(bytes);
+                bytes = combined.buffer;
+              }
+              await record(row, bytes);
+              if (layer === "vault" && path !== file.path) throw new Error("CheminModifi\xE9");
+              plugin.maxGateMs = Math.max(plugin.maxGateMs, performance.now() - start);
+              return { result: original.call(this, file, argument, ...options) };
+            });
+            tail = prepare.then(() => {
+            }, () => {
+            });
+            const { result } = await prepare;
+            return await result;
+          } catch (error) {
+            plugin.failed(error);
+            throw error;
+          } finally {
+            queued--;
+          }
+        }
+        target[method] = wrapped;
+        undo.push(() => {
+          if (target[method] !== wrapped) return;
+          if (descriptor) Object.defineProperty(target, method, descriptor);
+          else delete target[method];
+        });
+      }
+      try {
+        for (const method of ["write", "writeBinary", "append", "process"]) patch(vault.adapter, "adapter", method);
+        for (const method of ["modify", "process"]) patch(vault, "vault", method);
+        return { stop, drain: () => tail };
+      } catch (error) {
+        stop();
+        throw error;
+      }
+    }
+    module2.exports = { install: install2 };
+  }
+});
+
 // main.cjs
 var { Notice, Modal, Platform, Plugin, TFile } = require("obsidian");
 var { openJournal, hash, append, verifiedRows, FILE_LIMIT, BYTE_LIMIT, ROW_LIMIT } = require_journal();
+var { install } = require_intercept();
 function randomId() {
   const words = crypto.getRandomValues(new Uint32Array(4));
   return Array.from(words, (n) => n.toString(16).padStart(8, "0")).join("");
@@ -102,6 +211,7 @@ module.exports = class MobileProbe extends Plugin {
     this.tail = Promise.resolve();
     this.pending = 0;
     this.sequence = 0;
+    this.maxGateMs = 0;
     this.failures = 0;
     this.latestFailure = null;
     this.maxCommitMs = null;
@@ -124,6 +234,28 @@ module.exports = class MobileProbe extends Plugin {
         this.editorChanges++;
       }));
     });
+    this.addCommand({ id: "toggle", name: "Basculer \xE9v\xE9nement seul / interception", callback: () => {
+      try {
+        if (this.hooks) {
+          this.hooks.stop();
+          this.hooks = null;
+        } else {
+          this.hooks = install(this, async (row, bytes) => {
+            this.durability = await append(await this.db, {
+              ...row,
+              session: this.session,
+              size: bytes.byteLength,
+              sha256: await hash(bytes),
+              step: marker(bytes),
+              bytes
+            });
+          });
+        }
+        new Notice(this.hooks ? "Interception active" : "\xC9v\xE9nement seul");
+      } catch (error) {
+        this.failed(error);
+      }
+    } });
     this.addCommand({ id: "export", name: "Exporter le rapport", callback: async () => {
       try {
         this.showReport(await this.report());
@@ -141,6 +273,7 @@ module.exports = class MobileProbe extends Plugin {
     if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") return;
     const order = ++this.sequence;
     const path = file.path;
+    const mode = this.hooks ? "interception" : "event";
     const observedAt = (/* @__PURE__ */ new Date()).toISOString();
     const start = performance.now();
     if (file.stat.size > FILE_LIMIT || this.pending >= 8) {
@@ -164,6 +297,8 @@ module.exports = class MobileProbe extends Plugin {
       const sha256 = await hash(bytes);
       const step = marker(bytes);
       this.durability = await append(await this.db, {
+        kind: "observation",
+        mode,
         session: this.session,
         order,
         event,
@@ -181,12 +316,15 @@ module.exports = class MobileProbe extends Plugin {
     });
   }
   async report() {
+    await this.hooks?.drain();
     await this.tail;
     const rows = await verifiedRows(await this.db);
     const storage = globalThis.navigator?.storage;
     const estimate = await optional(() => storage?.estimate());
     return {
-      format: 1,
+      format: 2,
+      mode: this.hooks ? "interception" : "event",
+      maxGateMs: this.maxGateMs,
       session: this.session,
       os: Platform.isIosApp ? "iOS" : Platform.isAndroidApp ? "Android" : "autre",
       rows,
@@ -225,6 +363,7 @@ module.exports = class MobileProbe extends Plugin {
   }
   onunload() {
     this.closed = true;
+    this.hooks?.stop();
     if (this.db) this.tail.then(() => this.db).then((db) => db.close()).catch(() => {
     });
   }

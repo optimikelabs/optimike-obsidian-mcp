@@ -1,7 +1,7 @@
 {
   "id": "save-journal-mobile-probe",
   "name": "Sonde du journal mobile",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.8.7",
   "description": "Teste les copies locales des sauvegardes Markdown dans le coffre de test.",
   "author": "Optimike Labs",

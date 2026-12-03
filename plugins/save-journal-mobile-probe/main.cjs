@@ -1,6 +1,8 @@
 const { Notice, Modal, Platform, Plugin, TFile } = require("obsidian");
 const { openJournal, hash, append, verifiedRows, FILE_LIMIT, BYTE_LIMIT, ROW_LIMIT } = require("./journal.cjs");
 
+const { install } = require("./intercept.cjs");
+
 function randomId() {
   const words = crypto.getRandomValues(new Uint32Array(4));
   return Array.from(words, n => n.toString(16).padStart(8, "0")).join("");
@@ -32,6 +34,7 @@ module.exports = class MobileProbe extends Plugin {
     this.tail = Promise.resolve();
     this.pending = 0;
     this.sequence = 0;
+    this.maxGateMs = 0;
     this.failures = 0;
     this.latestFailure = null;
     this.maxCommitMs = null;
@@ -52,6 +55,21 @@ module.exports = class MobileProbe extends Plugin {
       }
       this.registerEvent(this.app.workspace.on("editor-change", () => { this.editorChanges++; }));
     });
+    this.addCommand({ id: "toggle", name: "Basculer événement seul / interception", callback: () => {
+      try {
+        if (this.hooks) {
+          this.hooks.stop();
+          this.hooks = null;
+        } else {
+          this.hooks = install(this, async (row, bytes) => {
+            this.durability = await append(await this.db, {
+              ...row, session: this.session, size: bytes.byteLength, sha256: await hash(bytes), step: marker(bytes), bytes
+            });
+          });
+        }
+        new Notice(this.hooks ? "Interception active" : "Événement seul");
+      } catch (error) { this.failed(error); }
+    } });
     this.addCommand({ id: "export", name: "Exporter le rapport", callback: async () => {
       try { this.showReport(await this.report()); }
       catch (error) { new Notice("Export impossible · " + code(error), 0); }
@@ -68,6 +86,7 @@ module.exports = class MobileProbe extends Plugin {
     if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") return;
     const order = ++this.sequence;
     const path = file.path;
+    const mode = this.hooks ? "interception" : "event";
     const observedAt = new Date().toISOString();
     const start = performance.now();
     if (file.stat.size > FILE_LIMIT || this.pending >= 8) {
@@ -93,7 +112,7 @@ module.exports = class MobileProbe extends Plugin {
       const sha256 = await hash(bytes);
       const step = marker(bytes);
       this.durability = await append(await this.db, {
-        session: this.session, order, event, path, observedAt, size: bytes.byteLength, sha256, step, bytes
+        kind: "observation", mode, session: this.session, order, event, path, observedAt, size: bytes.byteLength, sha256, step, bytes
       });
       this.maxCommitMs = Math.max(this.maxCommitMs ?? 0, Math.round(performance.now() - start));
       if (step && !this.closed) new Notice(step + " enregistré dans le journal.", 1800);
@@ -101,12 +120,13 @@ module.exports = class MobileProbe extends Plugin {
   }
 
   async report() {
+    await this.hooks?.drain();
     await this.tail;
     const rows = await verifiedRows(await this.db);
     const storage = globalThis.navigator?.storage;
     const estimate = await optional(() => storage?.estimate());
     return {
-      format: 1, session: this.session, os: Platform.isIosApp ? "iOS" : Platform.isAndroidApp ? "Android" : "autre",
+      format: 2, mode: this.hooks ? "interception" : "event", maxGateMs: this.maxGateMs, session: this.session, os: Platform.isIosApp ? "iOS" : Platform.isAndroidApp ? "Android" : "autre",
       rows, verified: rows.filter(row => row.valid).length,
       storedPayloadBytes: rows.reduce((sum, row) => sum + row.size, 0),
       sessionErrors: this.failures, lastSessionError: this.latestFailure, sessionEditorChanges: this.editorChanges,
@@ -132,6 +152,7 @@ module.exports = class MobileProbe extends Plugin {
 
   onunload() {
     this.closed = true;
+    this.hooks?.stop();
     if (this.db) this.tail.then(() => this.db).then(db => db.close()).catch(() => {});
   }
 };

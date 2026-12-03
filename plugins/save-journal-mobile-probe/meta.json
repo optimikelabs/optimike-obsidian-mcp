@@ -5,8 +5,19 @@
       "imports": [],
       "format": "cjs"
     },
+    "intercept.cjs": {
+      "bytes": 4295,
+      "imports": [
+        {
+          "path": "journal.cjs",
+          "kind": "require-call",
+          "original": "./journal.cjs"
+        }
+      ],
+      "format": "cjs"
+    },
     "main.cjs": {
-      "bytes": 5457,
+      "bytes": 6374,
       "imports": [
         {
           "path": "obsidian",
@@ -17,6 +28,11 @@
           "path": "journal.cjs",
           "kind": "require-call",
           "original": "./journal.cjs"
+        },
+        {
+          "path": "intercept.cjs",
+          "kind": "require-call",
+          "original": "./intercept.cjs"
         }
       ],
       "format": "cjs"
@@ -37,11 +53,14 @@
         "journal.cjs": {
           "bytesInOutput": 2565
         },
+        "intercept.cjs": {
+          "bytesInOutput": 4730
+        },
         "main.cjs": {
-          "bytesInOutput": 5558
+          "bytesInOutput": 6585
         }
       },
-      "bytes": 8428
+      "bytes": 14203
     }
   }
 }
