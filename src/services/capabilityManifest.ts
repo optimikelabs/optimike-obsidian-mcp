@@ -1525,6 +1525,8 @@ async function queryProviderHealth(
 
 export async function collectCapabilityManifest(options: {
   headlessMarkdownPlanFamilies?: readonly string[];
+  headlessMarkdownPublicationFamilies?: readonly string[];
+  publicationSession?: boolean;
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
@@ -1554,6 +1556,8 @@ export async function collectCapabilityManifest(options: {
     operonFilesystemReads: options.filesystemOperonRead !== undefined,
     availableStaticRequirements: staticRequirements,
     planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
+    publishingFamilies: options.headlessMarkdownPublicationFamilies,
+    publicationSession: options.publicationSession,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,
@@ -1689,7 +1693,8 @@ export async function collectCapabilityManifest(options: {
   const visibleToolNames = modeToolNames.filter(
     (name) => !unavailableGovernedNames.has(name) ||
       (options.headlessMarkdownPlanFamilies?.some(family => family === getToolSurfaceEntry(name)?.family) &&
-        /_(?:plan|status)$/u.test(name)),
+        (/_(?:plan|status)$/u.test(name) || (/_apply$/u.test(name) &&
+          options.headlessMarkdownPublicationFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true))),
   );
   const admission = httpAdmissionController.getSnapshot();
   return projectCapabilityManifest({

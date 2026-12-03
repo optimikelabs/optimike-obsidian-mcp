@@ -8,7 +8,18 @@ import { fileURLToPath } from "url";
 import { z } from "zod/v3";
 import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
+import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
+
+/** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
+function splitPathPrefixes(raw = "") {
+  return raw.split(/[\r\n,]+/u).filter(value => value.trim());
+}
+
+function headlessPublicationPrefixes(raw = "") {
+  return splitPathPrefixes(raw).map(value => value.trimStart().replace(/\\/gu, "/")
+    .replace(/^\.\//u, "").replace(/\/+$/u, "").normalize("NFC"));
+}
 
 const restrictedShadow = process.env.MCP_SHADOW_INTERNAL_WORKER === "1" &&
   process.permission && !process.permission.has("fs.write");
@@ -130,6 +141,11 @@ const EnvSchema = z
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: z.string().optional(),
+    OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: z.string().optional(),
+    OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: z.string().optional().transform(headlessPublicationPrefixes),
+    OBSIDIAN_HEADLESS_CREATE_PROTECTION: z.preprocess(value => value === "" ? undefined : value, z.enum(CREATE_PROTECTIONS).optional()),
+    OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: z.string().optional()
+      .refine(value => value === undefined || value === "" || path.isAbsolute(value), "Use an absolute staging directory."),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -289,7 +305,7 @@ const EnvSchema = z
       .string()
       .optional()
       .superRefine((raw, ctx) => {
-        for (const value of (raw ?? "").split(/[\r\n,]+/u)) {
+        for (const value of splitPathPrefixes(raw)) {
           const prefix = value
             .trim()
             .replace(/\\/gu, "/")
@@ -346,6 +362,13 @@ const EnvSchema = z
     OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: z.string().optional(),
   })
   .superRefine((env, ctx) => {
+    if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" &&
+        env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(value => value.trim()) &&
+        !env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.every(prefix => prefix.split("/").every(part =>
+          part && !part.startsWith(".") && !/[. ]$/u.test(part) && !/[:<>"|?*\x00-\x1f]/u.test(part)))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES"],
+        message: "Publication prefixes must name visible vault-relative directories." });
+    }
     if (env.OBSIDIAN_RUNTIME_MODE === "live" && !env.OBSIDIAN_API_KEY) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -463,6 +486,9 @@ if (!parsedEnv.success) {
   // Zod issue messages may contain caller-provided values (for example a
   // rejected path prefix). Keep the bootstrap output value-free.
   console.error("❌ Invalid environment configuration.");
+  if (parsedEnv.error.issues.some(issue => issue.path[0] === "OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES")) {
+    console.error("headless_publish_prefix_invalid: configure visible vault-relative agent directories.");
+  }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
   );
@@ -579,6 +605,10 @@ export const config = {
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
+  headlessMarkdownApplyAllowedPathPrefixes: env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES,
+  headlessMarkdownApplyFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES ?? "").split(",").map(value => value.trim()),
+  headlessCreateProtection: env.OBSIDIAN_HEADLESS_CREATE_PROTECTION,
+  headlessCreateStagingDirectory: env.OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY || undefined,
   headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
     .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
       part && !part.startsWith(".") && !/[\\:\x00-\x1f]/u.test(part))))].sort(),
@@ -698,10 +728,7 @@ export const config = {
   operonHeadlessReads: env.OBSIDIAN_HEADLESS_OPERON_READS === "true",
   operonTimeZone: env.OPERON_TIMEZONE || undefined,
   operonMutationsEnabled: env.OPERON_MUTATIONS_ENABLED,
-  operonMutationAllowedPathPrefixes: (
-    env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES ?? ""
-  )
-    .split(/[\r\n,]+/u)
+  operonMutationAllowedPathPrefixes: splitPathPrefixes(env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES)
     .map((prefix) =>
       prefix
         .trim()

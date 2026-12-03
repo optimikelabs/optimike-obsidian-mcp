@@ -54,6 +54,29 @@ function recoverySidecars(requested: string): string[] {
   });
 }
 
+/** One creation without Obsidian. `intent`: the staging name is durable;
+ * `staged`: the private file is written, synced, and its identity and
+ * version are durable; `linking`: the link may run; `link_refused`: the link
+ * failed and the private file had no other name; `linked`: the link
+ * succeeded; `verified`: the verdict is durable and only private cleanup
+ * remains; `settled`: final, the verdict never changes. */
+export type NoteCreationState = "intent" | "staged" | "linking" | "link_refused" | "linked" | "verified" | "settled";
+export type NoteCreation = {
+  id: string; path: string; afterSha256: string; stageName: string; state: NoteCreationState;
+  stageIdentity: string | null; stageVersion: string | null; chain: string | null;
+  verdict: string | null; reason: string | null; createdAt: string; updatedAt: string;
+};
+
+function creationRow(row: Record<string, unknown>): NoteCreation {
+  const text = (value: unknown) => value === null || value === undefined ? null : String(value);
+  return {
+    id: String(row.id), path: String(row.path), afterSha256: String(row.after_sha256), stageName: String(row.stage_name),
+    state: row.state as NoteCreationState, stageIdentity: text(row.stage_identity), stageVersion: text(row.stage_version),
+    chain: text(row.chain), verdict: text(row.verdict), reason: text(row.reason),
+    createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+  };
+}
+
 export type HeadlessPhase = "planned" | "applying" | "committed" | "conflict" | "rejected" | "abandoned";
 export type HeadlessRow = {
   id: string; key: string; phase: HeadlessPhase; payload: HeadlessProof; reason?: string; createdAt: string; updatedAt: string;
@@ -251,6 +274,12 @@ export class HeadlessOperationJournal {
           id INTEGER PRIMARY KEY CHECK(id=1), last_discarded_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_headless_file_phase ON headless_file_operations(binding, phase);
+        CREATE TABLE IF NOT EXISTS headless_note_creations (
+          id TEXT PRIMARY KEY, path TEXT NOT NULL, after_sha256 TEXT NOT NULL, stage_name TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('intent', 'staged', 'linking', 'link_refused', 'linked', 'verified', 'settled')),
+          stage_identity TEXT, stage_version TEXT, chain TEXT, verdict TEXT, reason TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
         `);
@@ -290,6 +319,8 @@ class HeadlessJournalTransaction {
       WHERE phase IN ('committed', 'conflict', 'rejected', 'abandoned') AND updated_at < ?
         AND NOT EXISTS (SELECT 1 FROM headless_file_reservations WHERE operation_id = operations.id)
     `).run(new Date(now - RETENTION_MS).toISOString());
+    this.db.prepare("DELETE FROM headless_note_creations WHERE state = 'settled' AND updated_at < ?")
+      .run(new Date(now - RETENTION_MS).toISOString());
     for (const table of ["headless_file_reasons", "headless_file_postflight", "headless_file_publications", "headless_file_operations"]) {
       this.db.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM expired_operation_ids)`);
     }
@@ -355,6 +386,42 @@ class HeadlessJournalTransaction {
     this.db.prepare("INSERT INTO recovery.before_write VALUES (?, ?, ?, ?, ?, ?)")
       .run(row.id, image.relativePath, image.stageName, image.before, image.after, image.mode);
     return reserved;
+  }
+
+  creation(id: string): NoteCreation | undefined {
+    const row = this.db.prepare("SELECT * FROM headless_note_creations WHERE id = ?").get(id);
+    return row ? creationRow(row) : undefined;
+  }
+
+  /** Creations not yet settled, oldest first. */
+  unsettledCreations(limit: number): NoteCreation[] {
+    return this.db.prepare("SELECT * FROM headless_note_creations WHERE state <> 'settled' ORDER BY created_at, id LIMIT ?")
+      .all(limit).map(creationRow);
+  }
+
+  insertCreation(creation: Pick<NoteCreation, "id" | "path" | "afterSha256" | "stageName" | "state" | "chain" | "verdict" | "reason">): void {
+    if (!DIGEST.test(creation.id) || !DIGEST.test(creation.afterSha256) || !/^create-[0-9a-f-]{36}\.tmp$/u.test(creation.stageName)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless note creation.");
+    }
+    const now = new Date().toISOString();
+    this.db.prepare(`INSERT INTO headless_note_creations (id, path, after_sha256, stage_name, state, chain, verdict, reason, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(creation.id, creation.path, creation.afterSha256, creation.stageName, creation.state,
+      creation.chain, creation.verdict, creation.reason, now, now);
+  }
+
+  /** Compare-and-set on the state: a creation only moves forward. */
+  advanceCreation(id: string, from: NoteCreationState, to: NoteCreationState,
+    fields: Partial<Pick<NoteCreation, "stageIdentity" | "stageVersion" | "verdict" | "reason">> = {}): NoteCreation {
+    const current = this.creation(id);
+    if (!current || current.state !== from) throw new McpError(BaseErrorCode.CONFLICT, "The headless note creation changed.");
+    if (fields.reason !== undefined && fields.reason !== null && !/^[a-z][a-z0-9_]{0,95}$/u.test(fields.reason)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless note creation reason code.");
+    }
+    const next = { ...current, ...fields, state: to, updatedAt: new Date().toISOString() };
+    this.db.prepare(`UPDATE headless_note_creations SET state = ?, stage_identity = ?, stage_version = ?, verdict = ?, reason = ?,
+      updated_at = ? WHERE id = ? AND state = ?`).run(to, next.stageIdentity, next.stageVersion, next.verdict, next.reason,
+      next.updatedAt, id, from);
+    return next;
   }
 
   pending(): string | undefined {

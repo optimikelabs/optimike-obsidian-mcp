@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { ProtocolError, type McpServer } from "@modelcontextprotocol/server";
 import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
+import { configuredHeadlessMarkdownPublications } from "../services/operations/headlessMarkdownPlanPolicy.js";
+import { allowedInPublicationSession, getToolSurfaceEntry } from "./toolSurfaceRegistry.js";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { withActiveToolName } from "../utils/internal/activeTool.js";
 import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
@@ -39,6 +42,15 @@ function opaqueSdkFailure() {
   };
 }
 
+export function publicationToolRefusal(name: string) {
+  if (allowedInPublicationSession(getToolSurfaceEntry(name), configuredHeadlessMarkdownPublications())) return undefined;
+  const error = new McpError(BaseErrorCode.FORBIDDEN, "Only new Markdown notes may be published headlessly.",
+    { reasonCode: "headless_publication_create_only" });
+  return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(
+    publicMcpToolErrorPayload(error, { operation: "headlessPublicationAdmission", toolName: "headlessPublicationAdmission", params: {}, requestId: activeHttpRequestId() }),
+  ) }] };
+}
+
 /**
  * Install before any tools. Uses only public SDK registration APIs; no access
  * to createToolError, _registeredTools or _toolHandlersInitialized. The SDK's
@@ -46,7 +58,7 @@ function opaqueSdkFailure() {
  * An application callback's deliberately returned error is distinguished by
  * request-local provenance, retaining governed recovery metadata unchanged.
  */
-export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
+export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer, publicationSession = false): void {
   if (sdkBoundaries.has(server)) return;
   if (
     typeof server.server?.assertCanSetRequestHandler !== "function" ||
@@ -70,6 +82,10 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
       async (...callbackArgs: any[]) =>
         toolInvocation.run({ applicationError: false }, async () => {
           try {
+            if (publicationSession) {
+              const refusal = publicationToolRefusal(callbackArgs[0]?.params?.name);
+              if (refusal) return refusal;
+            }
             const result = await callback(...callbackArgs);
             if (
               result?.isError === true &&

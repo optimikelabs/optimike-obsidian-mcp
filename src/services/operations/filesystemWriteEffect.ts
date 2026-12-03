@@ -205,7 +205,8 @@ async function resolvePending(
 
 /** Fixed commands only. Effects cannot call a subprocess, a plugin or an external handler. */
 export async function executeFilesystemWrite(
-  context: FilesystemWriteWorkerContext, command: FilesystemWriteCommand, control: Control,
+  context: FilesystemWriteWorkerContext,
+  command: Exclude<FilesystemWriteCommand, { kind: "create-note" | "reconcile-note-create" }>, control: Control,
 ): Promise<FilesystemWriteResult> {
   if ((command.kind !== "replace" && command.kind !== "recover" && command.kind !== "startup-recover") || !validDigest.test(command.operationId)) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");

@@ -1,0 +1,647 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Creation of new notes without Obsidian, on synthetic vaults only.
+//   node scripts/test-headless-note-create.mjs [--only=a,b] [--scratch=<parent directory>] [--linux-mount]
+// The suite starts the real server over MCP stdio. Every server process and
+// write worker runs under a system-call audit: no vault path may be removed,
+// renamed, truncated, created or opened for writing, except the one link from
+// the private staging file to the new note.
+const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
+const only = argument("only")?.split(",");
+const wanted = name => !only || only.includes(name);
+const linuxMount = process.argv.includes("--linux-mount");
+
+const scratch = await realpath(await mkdtemp(path.join(argument("scratch") ?? process.env.OPTIMIKE_TEST_SCRATCH ?? os.tmpdir(), "note-create-")));
+const state = path.join(scratch, "state");
+process.env.LOCALAPPDATA = state;
+process.env.XDG_STATE_HOME = state;
+process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT = path.join(scratch, "lock-root");
+const { Client } = await import("@modelcontextprotocol/client");
+const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
+const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
+const { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
+
+const vault = path.join(scratch, "vault");
+const staging = path.join(scratch, "staging");
+const receipt = path.join(scratch, "receipt.json");
+const auditLog = path.join(scratch, "audit.jsonl");
+const faults = path.join(scratch, "faults");
+const repository = fileURLToPath(new URL("..", import.meta.url));
+const entry = path.join(repository, "dist", "index.js");
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const windows = process.platform === "win32";
+let sequence = 0;
+const key = label => `create-${label}-${process.pid}-${++sequence}`;
+const auditRoots = [vault];
+const outcomes = [];
+
+const env = () => ({
+  OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_VAULT: vault,
+  OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_API_KEY: "", OBSIDIAN_BASE_URL: "http://127.0.0.1:9",
+  OBSIDIAN_SYNC_HEARTBEAT_FILE: receipt, OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "180",
+  OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-create",
+  OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Allowed",
+  OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed",
+  OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "note-create",
+  OBSIDIAN_HEADLESS_CREATE_PROTECTION: "unprotected-lab",
+  OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: staging,
+  OPTIMIKE_VAULT_TIMEZONE: "UTC", TZ: "UTC", NODE_ENV: "test",
+  MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000",
+  MCP_WRITE_MODE: "guarded", MCP_VAULT_INSTRUCTIONS: "off", MCP_TOOL_PROFILE: "full",
+  MCP_TRANSPORT_TYPE: "stdio", MCP_LOG_LEVEL: "error", SEMANTIC_SEARCH_PREWARM: "false",
+  LOCALAPPDATA: state, XDG_STATE_HOME: state, OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(scratch, "lock-root"), TMP: scratch, TEMP: scratch, TMPDIR: scratch,
+  AUDIT_LOG: auditLog, AUDIT_ROOTS: JSON.stringify(auditRoots), AUDIT_STAGING: staging, FAULT_DIR: faults,
+  NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(path.join(scratch, "fault.mjs")).href,
+    "--import=" + pathToFileURL(path.join(scratch, "audit.mjs")).href].filter(Boolean).join(" "),
+});
+
+// Loaded first: test faults inside the worker. Its writes stand for another
+// process, so it uses the functions captured before the audit wraps them.
+const FAULT = String.raw`
+import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { spawnSync } from "node:child_process";
+const read = fs.readFileSync, remove = fs.unlinkSync;
+// Another process, without this preload or the audit, takes the name.
+const write = (to, text) => spawnSync(process.execPath, ["-e", "require('fs').writeFileSync(process.argv[1], process.argv[2], { flag: 'wx' })", to, text],
+  { env: { ...process.env, NODE_OPTIONS: "" } });
+const dir = process.env.FAULT_DIR;
+const take = name => { try { const value = read(path.join(dir, name), "utf8"); remove(path.join(dir, name)); return value; } catch { return undefined; } };
+const peek = name => { try { return read(path.join(dir, name), "utf8"); } catch { return undefined; } };
+if (dir) {
+  const link = fs.promises.link;
+  fs.promises.link = async (from, to) => {
+    const competitor = take("eexist");
+    if (competitor !== undefined) write(String(to), competitor);
+    return link(from, to);
+  };
+  const unlink = fs.promises.unlink;
+  fs.promises.unlink = async filename => {
+    const code = peek("unlink-error");
+    if (code && path.resolve(String(filename)).startsWith(path.resolve(process.env.AUDIT_STAGING) + path.sep)) {
+      throw Object.assign(new Error(code + ": injected"), { code });
+    }
+    return unlink(filename);
+  };
+  syncBuiltinESMExports();
+}
+`;
+
+// Loaded second: records every mutating call that names a vault path.
+const AUDIT = String.raw`
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { syncBuiltinESMExports } from "node:module";
+const append = fs.appendFileSync;
+const win = process.platform === "win32";
+const roots = JSON.parse(process.env.AUDIT_ROOTS || "[]");
+const fold = value => win ? value.toLowerCase() : value;
+const resolved = value => {
+  if (value instanceof URL) value = fileURLToPath(value);
+  else if (Buffer.isBuffer(value)) value = value.toString();
+  return typeof value === "string" ? fold(path.resolve(value)) : undefined;
+};
+const inVault = value => {
+  const name = resolved(value);
+  return name !== undefined && roots.some(root => { const r = fold(path.resolve(root)); return name === r || name.startsWith(r + path.sep); });
+};
+const record = (op, args) => append(process.env.AUDIT_LOG, JSON.stringify({ pid: process.pid,
+  worker: Boolean(process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")), op,
+  args: args.map(value => value instanceof URL ? fileURLToPath(value) : typeof value === "string" || Buffer.isBuffer(value) ? String(value) : typeof value) }) + "\n");
+const c = fs.constants;
+const writes = flags => flags === undefined || flags === null ? false
+  : typeof flags === "number" ? (flags & (c.O_WRONLY | c.O_RDWR | c.O_CREAT | c.O_TRUNC | c.O_APPEND)) !== 0
+  : /[wax+]/u.test(String(flags));
+// Positions of the path arguments each operation changes.
+const changes = {
+  unlink: [0], rmdir: [0], rm: [0], truncate: [0], mkdir: [0], mkdtemp: [0], utimes: [0], lutimes: [0],
+  chmod: [0], lchmod: [0], chown: [0], lchown: [0], writeFile: [0], appendFile: [0],
+  rename: [0, 1], copyFile: [1], cp: [1], symlink: [1], link: [0, 1],
+};
+const touched = (op, args) => {
+  if (op === "open") return inVault(args[0]) && writes(args[1]);
+  if (op === "createWriteStream") return inVault(args[0]);
+  return changes[op].some(index => inVault(args[index]));
+};
+const wrap = (owner, name, op) => {
+  const original = owner?.[name];
+  if (typeof original !== "function") return;
+  owner[name] = function (...args) {
+    if (touched(op, args)) record(op, args);
+    return original.apply(this, args);
+  };
+};
+if (process.env.AUDIT_LOG) {
+  for (const op of [...Object.keys(changes), "open"]) {
+    wrap(fs, op, op); wrap(fs, op + "Sync", op); wrap(fs.promises, op, op);
+  }
+  wrap(fs, "createWriteStream", "createWriteStream");
+  syncBuiltinESMExports();
+}
+`;
+
+async function server(overrides = {}) {
+  let diagnostics = "";
+  const transport = new StdioClientTransport({ command: process.execPath, args: [entry], cwd: scratch,
+    env: { ...process.env, ...env(), ...overrides }, stderr: "pipe" });
+  transport.stderr?.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-16384); });
+  const client = new Client({ name: "synthetic-note-create", version: "1" });
+  await client.connect(transport);
+  return { client, diagnostics: () => diagnostics, close: async () => { await client.close().catch(() => {}); } };
+}
+
+/** A server that must refuse to start: its exit status and output. */
+function startup(overrides) {
+  const probe = spawnSync(process.execPath, [entry], { cwd: scratch, input: "", encoding: "utf8", timeout: 60_000,
+    env: { ...process.env, ...env(), ...overrides } });
+  return { status: probe.status, output: probe.stdout + probe.stderr };
+}
+
+async function call(instance, name, args) {
+  const result = await instance.client.callTool({ name, arguments: args });
+  const text = result.content?.[0]?.text ?? "";
+  let body;
+  try { body = JSON.parse(text); } catch { body = text; }
+  return { error: Boolean(result.isError), body };
+}
+
+const names = async instance => new Set((await instance.client.listTools()).tools.map(item => item.name));
+const plan = (instance, relative, idempotencyKey, content = "New note.\n") =>
+  call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey, content });
+const apply = (instance, planned, idempotencyKey) => call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey });
+const status = (instance, planned) => call(instance, "obsidian_note_create_status", { planRef: planned.planRef });
+const reasonOf = result => result.body?.refusal?.reasonCode ?? result.body?.error?.details?.reasonCode;
+
+async function freshReceipt(overrides = {}) {
+  const now = Date.now();
+  const iso = epoch => new Date(epoch).toISOString();
+  await writeFile(receipt, JSON.stringify({ version: 3, vaultBinding: await syncVaultBinding(vault), clientBinding: "a".repeat(64),
+    heartbeatAt: iso(now - 1_000), state: "ok",
+    lastSuccessfulPull: { startedAt: iso(now - 3_000), completedAt: iso(now - 2_000) }, ...overrides }));
+}
+
+async function inventory(relative = "") {
+  const filename = path.join(vault, relative);
+  const entry = await lstat(filename, { bigint: true });
+  if (entry.isDirectory()) {
+    const entries = [[relative + "/", "directory", String(entry.ino)]];
+    for (const name of (await readdir(filename)).sort()) entries.push(...await inventory(relative ? relative + "/" + name : name));
+    return entries;
+  }
+  return [[relative, entry.isFile() ? sha(await readFile(filename)) : "special", String(entry.ino), String(entry.nlink), String(entry.mtimeNs)]];
+}
+
+async function residue() {
+  const found = [];
+  const walk = async directory => {
+    for (const item of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      if (item.isDirectory()) await walk(path.join(directory, item.name));
+      else found.push(path.relative(staging, path.join(directory, item.name)));
+    }
+  };
+  await walk(staging);
+  return found;
+}
+
+let authority;
+function creations() {
+  authority ??= createFilesystemWriteAuthority(vault, defaultFilesystemAuthorityStateDirectory());
+  const db = new DatabaseSync(authority.journal, { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  try { return db.prepare("SELECT id, path, state, verdict, reason FROM headless_note_creations ORDER BY created_at").all(); }
+  finally { db.close(); }
+}
+
+async function bytes(relative) {
+  try { return await readFile(path.join(vault, relative)); } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function check(name, run) {
+  try { await run(); outcomes.push({ name, ok: true }); console.log("PASS " + name); }
+  catch (error) {
+    outcomes.push({ name, ok: false, detail: error.stack ?? String(error) });
+    console.log("FAIL " + name + "\n" + (error.stack ?? error));
+    process.exitCode = 1;
+  }
+}
+
+const committedCreation = async (instance, relative, content) => {
+  const id = key("ok");
+  const planned = (await plan(instance, relative, id, content)).body;
+  assert.ok(planned.planRef && planned.applyAllowed, JSON.stringify(planned));
+  const applied = (await apply(instance, planned, id)).body;
+  return { planned, applied, id };
+};
+
+/**
+ * Plan with a healthy server, then apply with a server whose worker stops at
+ * `point`. With `whole`, the server stops with it, as on a power loss; the
+ * journal lease then expires before the next server starts.
+ */
+async function interrupted(point, relative, whole = true, content = "Interrupted note.\n") {
+  await freshReceipt();
+  const planner = await server();
+  const id = key(point);
+  let planned;
+  try { planned = (await plan(planner, relative, id, content)).body; } finally { await planner.close(); }
+  assert.ok(planned.planRef, JSON.stringify(planned));
+  const crashing = await server({ OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: point, OPTIMIKE_TEST_HEADLESS_CREATE_CRASH_SERVER: whole ? "1" : "" });
+  let first;
+  try { first = await apply(crashing, planned, id).then(result => result.body, error => ({ crashed: String(error) })); }
+  finally { await crashing.close(); }
+  await delay(1_200);
+  return { planned, id, first };
+}
+
+async function settleWithFreshServer(planned) {
+  const instance = await server();
+  try {
+    const first = (await status(instance, planned)).body;
+    const second = (await status(instance, planned)).body;
+    return { first, second };
+  } finally { await instance.close(); }
+}
+
+const TABLE = {
+  before_intent: { outcome: "rejected", reason: "publication_not_started", note: false },
+  after_intent: { outcome: "rejected", reason: "publication_not_started", note: false },
+  stage_partial: { outcome: "rejected", reason: "publication_not_started", note: false },
+  before_link: { outcome: "rejected", reason: "publication_not_started", note: false },
+  linking_recorded: { outcome: "failed", reason: "publication_unconfirmed", note: false },
+  after_link: { outcome: "committed", note: true },
+  after_verdict: { outcome: "committed", note: true },
+  after_cleanup: { outcome: "committed", note: true },
+};
+
+try {
+  await mkdir(faults, { recursive: true });
+  await mkdir(staging, { recursive: true });
+  await writeFile(path.join(scratch, "fault.mjs"), FAULT);
+  await writeFile(path.join(scratch, "audit.mjs"), AUDIT);
+  await writeFile(auditLog, "");
+  await mkdir(path.join(vault, ".obsidian/plugins/frontmatter-date-manager"), { recursive: true });
+  for (const dir of ["Allowed/Sub", "Allowed-old", "Outside", "Backup"]) await mkdir(path.join(vault, dir), { recursive: true });
+  await writeFile(path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json"), JSON.stringify({
+    enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at", headerUpdated: "updated_at",
+    dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "", hashTrackingMode: "both" }));
+  await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
+  await writeFile(path.join(vault, "Allowed/Existing.md"), "Existing.\n");
+  await freshReceipt();
+
+  if (wanted("audit-control")) await check("the audit sees promise, callback and synchronous calls on vault paths", async () => {
+    const canary = path.join(vault, "Outside/Canary.md");
+    await writeFile(canary, "canary\n");
+    const before = readFileSync(auditLog, "utf8");
+    const probe = spawnSync(process.execPath, ["--input-type=module", "-e", [
+      "import { rename, open } from 'node:fs/promises'; import { openSync, closeSync, unlinkSync, linkSync } from 'node:fs';",
+      "const [a, b, c] = process.argv.slice(1);",
+      "await rename(a, b); closeSync(openSync(b, 'r+')); (await open(b, 'r')).close(); linkSync(b, c); unlinkSync(c);",
+    ].join(" "), canary, canary + ".moved", canary + ".link"],
+    { cwd: scratch, env: { ...process.env, ...env(), AUDIT_ROOTS: JSON.stringify(auditRoots) }, encoding: "utf8" });
+    assert.equal(probe.status, 0, probe.stderr);
+    const seen = readFileSync(auditLog, "utf8").slice(before.length).trim().split("\n").map(line => JSON.parse(line).op);
+    assert.deepEqual(seen, ["rename", "open", "link", "unlink"], "a read-only open is not recorded; every change is");
+    await unlink(canary + ".moved");
+    await writeFile(auditLog, "");
+  });
+
+  if (wanted("startup")) await check("startup refuses a creation configuration that cannot work", async () => {
+    const cases = [
+      [{ OBSIDIAN_HEADLESS_CREATE_PROTECTION: "" }, "headless_create_protection_unset"],
+      [{ OBSIDIAN_HEADLESS_CREATE_PROTECTION: "windows-handle" }, "headless_create_protection_unavailable"],
+      [{ OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: path.join(vault, "Outside", "staging") }, "headless_create_staging_invalid"],
+    ];
+    if (process.platform !== "linux") cases.push([{ OBSIDIAN_HEADLESS_CREATE_PROTECTION: "linux-mount" }, "headless_create_protection_unavailable"]);
+    else cases.push([{ OBSIDIAN_HEADLESS_CREATE_PROTECTION: "linux-mount" }, "headless_create_protection_missing"]);
+    // A fresh directory under the one given, removed afterwards.
+    const other = argument("other-volume") && path.join(argument("other-volume"), path.basename(scratch));
+    if (other) cases.push([{ OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: other }, "headless_create_staging_other_volume"]);
+    const before = await inventory();
+    try {
+      for (const [overrides, reason] of cases) {
+        const probe = startup(overrides);
+        assert.notEqual(probe.status, 0, JSON.stringify(overrides) + " must not start");
+        assert.match(probe.output, new RegExp(reason, "u"), JSON.stringify(overrides) + "\n" + probe.output.slice(-2000));
+      }
+    } finally { if (other) await rm(other, { recursive: true, force: true }); }
+    assert.deepEqual(await inventory(), before);
+    if (!other) console.log("SKIP staging on another volume: pass --other-volume=<directory on another volume or mount>");
+  });
+
+  if (wanted("surface")) await check("a publication session exposes note creation and no other writer", async () => {
+    const instance = await server({ OPERON_MUTATIONS_ENABLED: "true" });
+    try {
+      const exposed = await names(instance);
+      assert.ok(exposed.has("obsidian_note_create_apply") && exposed.has("obsidian_note_create_status"));
+      const writers = ["obsidian_note_replace_apply", "obsidian_text_patch_apply", "obsidian_frontmatter_patch_apply",
+        "obsidian_note_move_apply", "obsidian_note_delete_apply", "bases_create_apply", "bases_rows_patch_apply",
+        "obsidian_canvas_create_apply", "asset_import_apply", "external_move_apply", "operon_create_task", "operon_update_task",
+        "obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_admin_filesystem",
+        "obsidian_delete_note", "obsidian_move_note", "bases_upsert_rows", "obsidian_note_create_recover"];
+      for (const name of writers) {
+        assert.ok(!exposed.has(name), name + " is exposed");
+        const result = await call(instance, name, {});
+        assert.ok(result.error, name);
+        if (name !== "obsidian_note_create_recover") assert.equal(result.body.error?.details?.reasonCode, "headless_publication_create_only", name);
+      }
+    } finally { await instance.close(); }
+    const inert = await server({ OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "" });
+    try {
+      assert.ok(!(await names(inert)).has("obsidian_note_create_apply"), "no apply without the opt-in");
+      const planned = (await plan(inert, "Allowed/Inert.md", key("inert"))).body;
+      assert.equal(planned.applyAllowed, false);
+    } finally { await inert.close(); }
+  });
+
+  const live = await server();
+  try {
+    if (wanted("functional")) await check("a sealed creation is published by one link and verified", async () => {
+      const before = await inventory();
+      const { planned, applied, id } = await committedCreation(live, "Allowed/Sub/First.md", "First note.\n");
+      assert.equal(applied.outcome, "committed", JSON.stringify(applied));
+      assert.equal(applied.postflight, "verified");
+      assert.equal(applied.effectProof?.kind, "headless-note-create");
+      const written = await bytes("Allowed/Sub/First.md");
+      assert.equal(sha(written), planned.expectedContentSha256);
+      assert.match(written.toString("utf8"), /First note\./u);
+      assert.equal((await stat(path.join(vault, "Allowed/Sub/First.md"))).nlink, 1, "the private name is gone");
+      assert.deepEqual(await residue(), []);
+      const after = await inventory();
+      assert.deepEqual(after.filter(row => !before.some(old => old[0] === row[0])).map(row => row[0]), ["Allowed/Sub/First.md"]);
+      // The same key returns the recorded outcome and changes nothing.
+      const again = (await apply(live, planned, id)).body;
+      assert.equal(again.outcome, "committed");
+      assert.deepEqual(await inventory(), after);
+      // A note removed after its creation is never created again.
+      await unlink(path.join(vault, "Allowed/Sub/First.md"));
+      assert.equal((await apply(live, planned, id)).body.outcome, "committed");
+      assert.equal((await status(live, planned)).body.outcome, "committed");
+      assert.equal(await bytes("Allowed/Sub/First.md"), undefined, "a settled key never relaunches");
+      const replanned = (await plan(live, "Allowed/Sub/First.md", id, "First note.\n")).body;
+      assert.equal(replanned.planRef, planned.planRef, "the same key names the same plan");
+    });
+
+    if (wanted("refusals")) await check("refusals leave the vault unchanged", async () => {
+      const before = await inventory();
+      assert.equal(reasonOf(await plan(live, "Allowed/Existing.md", key("exists"))), "headless_create_target_exists");
+      assert.equal(reasonOf(await plan(live, "Outside/New.md", key("outside"))), "headless_markdown_publish_path_forbidden");
+      assert.equal(reasonOf(await plan(live, "Allowed-old/New.md", key("near"))), "headless_markdown_publish_path_forbidden");
+      // Appeared between plan and apply.
+      const id = key("appeared");
+      const planned = (await plan(live, "Allowed/Appeared.md", id)).body;
+      await writeFile(path.join(vault, "Allowed/Appeared.md"), "Someone else.\n");
+      const appeared = await apply(live, planned, id);
+      assert.equal(appeared.body.outcome, "conflict", JSON.stringify(appeared.body));
+      assert.equal((await bytes("Allowed/Appeared.md")).toString(), "Someone else.\n");
+      await unlink(path.join(vault, "Allowed/Appeared.md"));
+      // Sync running: the plan stays valid and is applied once Sync is idle.
+      const later = key("sync");
+      const waiting = (await plan(live, "Allowed/Later.md", later)).body;
+      await freshReceipt({ state: "running" });
+      const refused = (await apply(live, waiting, later)).body;
+      assert.equal(refused.outcome, null, JSON.stringify(refused));
+      assert.equal(refused.refusal?.reasonCode, "headless_markdown_sync_running_retry");
+      assert.equal(refused.nextAction, "apply");
+      assert.equal(await bytes("Allowed/Later.md"), undefined);
+      await freshReceipt();
+      // A newer pull of the same vault and client keeps the seal valid; absence is checked again under the lock.
+      assert.equal((await apply(live, waiting, later)).body.outcome, "committed", "a newer pull keeps the plan valid");
+      assert.ok(await bytes("Allowed/Later.md"));
+      // An older pull than the sealed one refuses before any effect.
+      const older = key("older");
+      const sealedOlder = (await plan(live, "Allowed/Older.md", older)).body;
+      await freshReceipt({ lastSuccessfulPull: { startedAt: new Date(Date.now() - 60_000).toISOString(), completedAt: new Date(Date.now() - 59_000).toISOString() } });
+      const outdated = (await apply(live, sealedOlder, older)).body;
+      assert.notEqual(outdated.outcome, "committed", JSON.stringify(outdated));
+      assert.equal(await bytes("Allowed/Older.md"), undefined);
+      // A stale receipt refuses before any effect.
+      const stale = key("stale");
+      await freshReceipt();
+      const sealed = (await plan(live, "Allowed/Stale.md", stale)).body;
+      await freshReceipt({ heartbeatAt: new Date(Date.now() - 3_600_000).toISOString() });
+      const blocked = (await apply(live, sealed, stale)).body;
+      assert.notEqual(blocked.outcome, "committed");
+      assert.equal(await bytes("Allowed/Stale.md"), undefined);
+      await freshReceipt();
+      assert.deepEqual((await inventory()).filter(row => row[0] !== "Allowed/Later.md" && row[0] !== "Allowed/"),
+        before.filter(row => row[0] !== "Allowed/"));
+      assert.deepEqual(await residue(), []);
+    });
+
+    if (wanted("race-eexist")) await check("a name taken just before the link: conflict, private file removed", async () => {
+      const id = key("eexist");
+      const planned = (await plan(live, "Allowed/Race.md", id)).body;
+      await writeFile(path.join(faults, "eexist"), "Competitor.\n");
+      const raced = (await apply(live, planned, id)).body;
+      assert.equal(raced.outcome, "conflict", JSON.stringify(raced));
+      assert.equal(raced.refusal?.reasonCode, "headless_create_target_exists");
+      assert.equal((await bytes("Allowed/Race.md")).toString(), "Competitor.\n", "the competitor's note is untouched");
+      assert.equal((await stat(path.join(vault, "Allowed/Race.md"))).nlink, 1);
+      assert.deepEqual(await residue(), []);
+      assert.equal(existsSync(path.join(faults, "eexist")), false, "the fault ran");
+    });
+
+    if (wanted("cleanup-pending")) for (const code of ["EBUSY", "EACCES", "EPERM"]) {
+      await check(`a private file that cannot be removed (${code}) is never committed`, async () => {
+        const id = key("busy");
+        const planned = (await plan(live, `Allowed/Busy-${code}.md`, id)).body;
+        await writeFile(path.join(faults, "unlink-error"), code);
+        try {
+          const pending = (await apply(live, planned, id)).body;
+          assert.equal(pending.outcome, "outcome_unknown", JSON.stringify(pending));
+          assert.equal(pending.refusal?.reasonCode, "publication_private_cleanup_pending");
+          assert.equal(pending.nextAction, "status");
+          const still = (await status(live, planned)).body;
+          assert.equal(still.outcome, "outcome_unknown");
+          assert.equal((await stat(path.join(vault, `Allowed/Busy-${code}.md`))).nlink, 2);
+        } finally { await unlink(path.join(faults, "unlink-error")); }
+        const settled = (await status(live, planned)).body;
+        assert.equal(settled.outcome, "committed", JSON.stringify(settled));
+        assert.equal((await stat(path.join(vault, `Allowed/Busy-${code}.md`))).nlink, 1);
+        assert.deepEqual(await residue(), []);
+      });
+    }
+  } finally { await live.close(); }
+
+  if (wanted("two-instances")) await check("two instances with different state directories share one vault lock", async () => {
+    await freshReceipt();
+    const marker = path.join(scratch, "pause.marker");
+    const otherState = path.join(scratch, "state-b");
+    const otherStaging = path.join(scratch, "staging-b");
+    const first = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE: "before_exchange:" + marker });
+    const second = await server({ LOCALAPPDATA: otherState, XDG_STATE_HOME: otherState, OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: otherStaging });
+    try {
+      const one = key("one"), two = key("two");
+      const planOne = (await plan(first, "Allowed/One.md", one)).body;
+      const planTwo = (await plan(second, "Allowed/Two.md", two)).body;
+      const applyOne = apply(first, planOne, one);
+      for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the first creation reached its pause"); await delay(20); }
+      const applyTwo = apply(second, planTwo, two);
+      const early = await Promise.race([applyTwo.then(() => true), delay(2_000).then(() => false)]);
+      assert.equal(early, false, "the second instance waits for the vault lock");
+      assert.equal(await bytes("Allowed/Two.md"), undefined);
+      await unlink(marker);
+      assert.equal((await applyOne).body.outcome, "committed");
+      let last = (await applyTwo).body;
+      if (last.outcome !== "committed") last = (await apply(second, planTwo, two)).body;
+      assert.equal(last.outcome, "committed", JSON.stringify(last));
+      assert.deepEqual(await residue(), []);
+      assert.deepEqual(await readdir(path.join(otherStaging)).then(async dirs => (await Promise.all(dirs.map(dir => readdir(path.join(otherStaging, dir))))).flat()), []);
+    } finally { await rm(marker, { force: true }); await first.close(); await second.close(); }
+  });
+
+  if (wanted("crash")) for (const whole of [true, false]) for (const [point, expected] of Object.entries(TABLE)) {
+    await check(`crash at ${point} (${whole ? "server and worker" : "worker"}): ${expected.outcome}`, async () => {
+      const relative = `Allowed/Crash-${point}-${whole ? "s" : "w"}.md`;
+      const { planned, first } = await interrupted(point, relative, whole);
+      if (!whole && first.outcome && first.outcome !== "outcome_unknown") assert.equal(first.outcome, expected.outcome, JSON.stringify(first));
+      if (expected.outcome !== "committed") assert.notEqual(first.outcome, "committed");
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, expected.outcome, JSON.stringify(settled));
+      if (expected.reason) assert.equal(settled.refusal?.reasonCode, expected.reason);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal((await bytes(relative)) !== undefined, expected.note);
+      if (expected.note) assert.equal((await stat(path.join(vault, relative))).nlink, 1);
+      assert.deepEqual(await residue(), [], "no private residue");
+      const row = creations().find(item => item.path === relative || item.id === undefined);
+      if (row) assert.equal(row.state, "settled");
+    });
+  }
+
+  if (wanted("after-link")) {
+    const cases = [
+      ["in-place rewrite, same size, time restored", async target => {
+        const before = await stat(target);
+        const handle = await open(target, "r+");
+        try { const old = await handle.readFile(); await handle.write(Buffer.from(old.toString().replace("Interrupted", "Rewritten!!")), 0, undefined, 0); }
+        finally { await handle.close(); }
+        await utimes(target, before.atime, before.mtime);
+      }, "failed", "publication_modified_before_verification", { note: "kept" }],
+      ["in-place rewrite, longer", async target => { const h = await open(target, "a"); try { await h.write("more\n"); } finally { await h.close(); } },
+        "failed", "publication_modified_before_verification", { note: "kept" }],
+      ["private file vanished", async (target, stage) => { await unlink(stage); },
+        "failed", "publication_private_file_missing", { note: "kept" }],
+      ["note moved alone", async target => { await rename(target, path.join(vault, "Outside", path.basename(target))); },
+        "failed", "publication_moved_after_create", { note: "moved" }],
+      ["directory replaced", async target => {
+        const dir = path.dirname(target);
+        await rename(dir, dir + "-old");
+        await mkdir(dir);
+        for (const name of await readdir(dir + "-old")) await rename(path.join(dir + "-old", name), path.join(dir, name));
+      }, "failed", "publication_directory_moved", { note: "kept" }],
+      ["third name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },
+        "committed", undefined, { note: "kept", backup: true }],
+      ["sibling with another Unicode form", async target => {
+        await writeFile(path.join(path.dirname(target), path.basename(target).normalize("NFD")), "twin\n");
+      }, "failed", "publication_name_collision", { note: "kept", twin: true }],
+      ["note removed", async target => { await unlink(target); }, "failed", "publication_removed_or_replaced", { note: "gone" }],
+      ["note replaced", async target => { await unlink(target); await writeFile(target, "Interrupted note.\n"); },
+        "failed", "publication_removed_or_replaced", { note: "kept" }],
+    ];
+    let index = 0;
+    for (const [label, mutate, outcome, reason, expect] of cases) {
+      const folder = `Allowed/Case${++index}`;
+      await mkdir(path.join(vault, folder), { recursive: true });
+      const base = label.includes("Unicode") ? "Noté.md" : "Note.md";
+      const relative = `${folder}/${base}`;
+      await check(`after link, ${label}: ${outcome}`, async () => {
+        const { planned } = await interrupted("after_link", relative);
+        const stages = await residue();
+        assert.equal(stages.length, 1, "one private file before status");
+        const target = path.join(vault, relative);
+        assert.equal((await stat(target)).nlink, 2);
+        await mutate(target, path.join(staging, stages[0]));
+        const { first: settled, second } = await settleWithFreshServer(planned);
+        assert.equal(settled.outcome, outcome, JSON.stringify(settled));
+        if (reason) assert.equal(settled.refusal?.reasonCode, reason);
+        assert.notEqual(settled.postflight === "verified", outcome !== "committed");
+        assert.deepEqual(second, settled);
+        assert.deepEqual(await residue(), []);
+        if (expect.note === "kept") assert.ok(existsSync(target), "nothing is removed from the vault");
+        if (expect.note === "moved") assert.ok(existsSync(path.join(vault, "Outside", base)));
+        if (expect.backup) assert.equal((await stat(path.join(vault, "Backup", base))).nlink, 2);
+        if (expect.twin) assert.equal((await readdir(path.join(vault, folder))).length, 2);
+      });
+    }
+    await check("after verdict, in-place rewrite before cleanup: failed", async () => {
+      await mkdir(path.join(vault, "Allowed/Late"), { recursive: true });
+      const { planned } = await interrupted("after_verdict", "Allowed/Late/Note.md");
+      const target = path.join(vault, "Allowed/Late/Note.md");
+      await delay(20);
+      const h = await open(target, "a");
+      try { await h.write("late\n"); } finally { await h.close(); }
+      const { first: settled } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_modified_before_verification");
+      assert.deepEqual(await residue(), []);
+    });
+    await check("after verdict, note moved before cleanup: failed", async () => {
+      await mkdir(path.join(vault, "Allowed/Gone"), { recursive: true });
+      const { planned } = await interrupted("after_verdict", "Allowed/Gone/Note.md");
+      await rename(path.join(vault, "Allowed/Gone/Note.md"), path.join(vault, "Outside/Gone.md"));
+      const { first: settled } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_moved_after_create");
+      assert.equal((await stat(path.join(vault, "Outside/Gone.md"))).nlink, 1);
+    });
+  }
+
+  if (linuxMount && wanted("linux-mount")) await check("linux-mount: creation through a first-level mount point", async () => {
+    assert.equal(process.platform, "linux");
+    const source = path.join(scratch, "source", "Agents");
+    await mkdir(source, { recursive: true });
+    await mkdir(path.join(vault, "Agents"), { recursive: true });
+    const mounted = spawnSync("mount", ["--bind", source, path.join(vault, "Agents")], { encoding: "utf8" });
+    assert.equal(mounted.status, 0, "run under unshare -r -m: " + mounted.stderr);
+    auditRoots.push(path.join(scratch, "source"));
+    const settings = { OBSIDIAN_HEADLESS_CREATE_PROTECTION: "linux-mount", OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Agents,Allowed",
+      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents" };
+    const instance = await server(settings);
+    try {
+      const id = key("mount");
+      const planned = (await plan(instance, "Agents/Mounted.md", id)).body;
+      const applied = (await apply(instance, planned, id)).body;
+      assert.equal(applied.outcome, "committed", JSON.stringify(applied));
+      assert.equal((await stat(path.join(vault, "Agents/Mounted.md"))).nlink, 1);
+      assert.ok(existsSync(path.join(source, "Mounted.md")));
+      await assert.rejects(rename(path.join(vault, "Agents/Mounted.md"), path.join(vault, "Outside/Mounted.md")), { code: "EXDEV" });
+      await assert.rejects(rename(path.join(vault, "Agents"), path.join(vault, "Outside/Agents")), { code: "EBUSY" });
+    } finally { await instance.close(); }
+    const nested = startup({ ...settings, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed/Sub" });
+    assert.match(nested.output, /headless_create_protection_missing/u);
+    const unmounted = startup({ ...settings, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed" });
+    assert.match(unmounted.output, /headless_create_protection_missing/u);
+    const other = argument("other-volume");
+    if (other) assert.match(startup({ ...settings, OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: other }).output, /headless_create_staging_other_volume/u);
+  });
+
+  await check("system-call audit: the only vault mutation is link(private file, new note)", async () => {
+    const records = readFileSync(auditLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+    const fold = value => windows ? value.toLowerCase() : value;
+    const inStaging = value => [staging, path.join(scratch, "staging-b")].some(dir => fold(path.resolve(value)).startsWith(fold(path.resolve(dir)) + path.sep));
+    const links = records.filter(item => item.op === "link" && item.worker && inStaging(item.args[0]));
+    const others = records.filter(item => !links.includes(item));
+    assert.deepEqual(others, [], "forbidden calls on vault paths");
+    if (!only) assert.ok(links.length > 0, "the audit saw the links");
+    console.log(`AUDIT ${records.length} vault mutations recorded, all ${links.length} are link(staging -> new note)`);
+  });
+} finally {
+  const failed = outcomes.filter(item => !item.ok);
+  console.log(`\n${outcomes.length - failed.length}/${outcomes.length} passed on ${process.platform}${failed.length ? "; failed: " + failed.map(item => item.name).join(" | ") : ""}`);
+  if (process.env.MCP_TEST_KEEP_STATE !== "1") await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  else console.log("kept " + scratch);
+}

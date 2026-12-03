@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Laboratory mode to create new notes while Obsidian is closed: a sealed `note-create` plan is published by a single link from a private file, the server never removes, renames or rewrites a vault path, and an interrupted creation is settled by status without being run again. The server refuses to start without an explicit protection (`unprotected-lab`, or `linux-mount` on Linux) and a staging directory on the vault's volume. See the [headless server profile](docs/headless-server-profile.md#creating-new-notes-without-obsidian-laboratory).
+
 ### Fixed
 
 - Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.

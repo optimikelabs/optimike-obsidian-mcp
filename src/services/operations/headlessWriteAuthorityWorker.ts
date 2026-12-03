@@ -82,6 +82,10 @@ async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => b
       if (isCancelled()) throw overdue();
       return verdict;
     }
+    if (command.kind === "create-note" || command.kind === "reconcile-note-create") {
+      const { runNoteCreation } = await import("./headlessNoteCreate.js");
+      return await runNoteCreation(context, command, { cancelled: isCancelled });
+    }
     return await executeFilesystemWrite(context, command, {
       cancelled: isCancelled,
       prepared: () => { if (process.connected) process.send?.({ kind: "prepared" }, () => {}); },

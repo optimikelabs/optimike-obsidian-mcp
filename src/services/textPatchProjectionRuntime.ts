@@ -414,8 +414,8 @@ export class GovernedTextPatchRuntime {
   async plan(
     input: GovernedTextPatchPlanInput,
   ): Promise<TextPatchProjectionReceipt> {
-    this.noteRuntime.authorizeHeadlessPlan?.("text-patch", input.path);
-    if (input.frontmatterOperations) this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
+    await this.noteRuntime.authorizeHeadlessPlan?.("text-patch", input.path);
+    if (input.frontmatterOperations) await this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
     const path = markdownPath(input.path);
     const publicKey = normalizedPublicKey(input.idempotencyKey);
     const internalKey = internalIdempotencyKey(publicKey);
