@@ -53,7 +53,7 @@ function find(ino, name) {
 if (args["start-file"]) writeFileSync(args["start-file"], "go");
 const result = {
   role: "creator", platform: process.platform, vault, allowed: allowed.join("/"), attempts: 0,
-  refusedBeforeLink: 0, linkErrors: {}, created: 0, inPlace: 0, displaced: 0, chainChanged: 0,
+  refusedBeforeLink: 0, stageErrors: {}, linkErrors: {}, created: 0, inPlace: 0, displaced: 0, chainChanged: 0,
   displacedUndetected: 0, displacedExamples: [], elapsedMs: 0,
 };
 const started = Date.now();
@@ -61,15 +61,24 @@ for (let i = 0; i < count; i++) {
   result.attempts++;
   const name = `note-${tag}-${i}.md`;
   const stage = path.join(stageDir, `stage-${tag}-${i}.tmp`);
-  writeFileSync(stage, `synthetic note ${i}\n`);
-  const stageIno = lstatSync(stage, { bigint: true }).ino;
+  const drop = () => { try { unlinkSync(stage); } catch { /* moved with its directory */ } };
+  let stageIno;
+  try {
+    writeFileSync(stage, `synthetic note ${i}\n`);
+    stageIno = lstatSync(stage, { bigint: true }).ino;
+  } catch (error) {
+    // A stage inside the renamed tree can move away under the creator.
+    result.stageErrors[error.code] = (result.stageErrors[error.code] ?? 0) + 1;
+    drop();
+    continue;
+  }
   const before = chain();
-  if (!before) { result.refusedBeforeLink++; unlinkSync(stage); continue; }
+  if (!before) { result.refusedBeforeLink++; drop(); continue; }
   try {
     linkSync(stage, path.join(vault, ...allowed, name));
   } catch (error) {
     result.linkErrors[error.code] = (result.linkErrors[error.code] ?? 0) + 1;
-    unlinkSync(stage);
+    drop();
     continue;
   }
   result.created++;
@@ -84,7 +93,7 @@ for (let i = 0; i < count; i++) {
     if (!changed) result.displacedUndetected++;
     if (result.displacedExamples.length < 3) result.displacedExamples.push(find(stageIno, name) ?? "unlocated");
   }
-  unlinkSync(stage);
+  drop();
 }
 result.elapsedMs = Date.now() - started;
 writeFileSync(args.out, JSON.stringify(result, null, 2));

@@ -40,9 +40,9 @@ race() {
   eval "$cprefix node $scripts/creator.mjs --vault $base/vault --allowed $allowed --stage $base/$stage --count $COUNT --tag $id --out $base/control/creator.json" || true
   touch "$d/control/stop"
   wait "$rpid" || true
-  sudo cp "$d/control/creator.json" "$RESULTS/$id.creator.json"
-  sudo cp "$d/control/racer.json" "$RESULTS/$id.racer.json"
-  sudo chmod a+r "$RESULTS/$id".*.json
+  sudo cp "$d/control/creator.json" "$RESULTS/$id.creator.json" || echo "creator result missing for $id"
+  sudo cp "$d/control/racer.json" "$RESULTS/$id.racer.json" || echo "racer result missing for $id"
+  sudo chmod a+r "$RESULTS/$id".*.json || true
 }
 
 H="$HERE"   # scripts as the host sees them

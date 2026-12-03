@@ -64,7 +64,7 @@ for (const [id, platform, mechanism, witness, expected] of SCENARIOS) {
   const ok = verdict === expected;
   if (!ok) failed = true;
   const errors = racer ? Object.entries(racer.errors).map(([k, v]) => `${k}:${v}`).join(" ") || "none" : "-";
-  const linkErrors = creator ? Object.entries(creator.linkErrors).map(([k, v]) => `${k}:${v}`).join(" ") || "none" : "-";
+  const linkErrors = creator ? [...Object.entries(creator.stageErrors ?? {}).map(([k, v]) => `stage:${k}:${v}`), ...Object.entries(creator.linkErrors).map(([k, v]) => `${k}:${v}`)].join(" ") || "none" : "-";
   rows.push(`| ${id} | ${mechanism} | **${verdict}**${ok ? "" : ` (expected ${expected})`} | ${witness ?? "-"} | ${creator ? `${creator.created}/${creator.attempts}` : "-"} | ${creator?.displaced ?? "-"} | ${creator?.chainChanged ?? "-"} | ${linkErrors} | ${racer ? `${racer.renamed}/${racer.attempts}` : "-"} | ${errors} |`);
 }
 const probes = [];
