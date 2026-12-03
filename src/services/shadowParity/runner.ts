@@ -1,7 +1,8 @@
+import { checkServingTarget, qualifiedTarget, requireSameIdentity, type ReadIdentity } from "./qualification.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath, stat, writeFile } from "node:fs/promises";
-import { constants, setPriority } from "node:os";
+import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { constants, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
@@ -17,6 +18,8 @@ type Settings = {
   budgetMs: number;
   coldBudgetMs: number;
   closeBudgetMs?: number;
+  qualifiedIdentity?: ReadIdentity & { instrument?: string };
+  endAt?: number;
   intervalMs: number;
 };
 type WorkerReply = {
@@ -49,7 +52,8 @@ export class ShadowRunner {
   private readonly environment = referenceReadEnvironment();
   private readonly target = shadowTarget(process.env, this.environment);
   private readonly targetFingerprint = fingerprint(this.target);
-  private readonly campaign = new CampaignCounts(this.target);
+  private readonly campaign: CampaignCounts;
+  private readonly campaignFingerprint: string;
   private starts = 0;
   private priorCacheHistory?: boolean;
   private readonly reservations = new Map<string, number>();
@@ -58,10 +62,14 @@ export class ShadowRunner {
   private readonly queue: ShadowJob[] = [];
   resources?: WorkerReply["resources"];
 
-  constructor(private readonly settings: Settings) {}
+  constructor(private readonly settings: Settings) {
+    const target = settings.qualifiedIdentity ? { ...this.target, qualification: settings.qualifiedIdentity } : this.target;
+    this.campaign = new CampaignCounts(target);
+    this.campaignFingerprint = fingerprint(target);
+  }
 
   reserve(tool: string) {
-    if (this.stopped) return false;
+    if (this.stopped || Date.now() >= (this.settings.endAt ?? Infinity)) return false;
     const capacity = this.settings.intervalMs > 0 ? 1 : this.settings.queue;
     if (Date.now() < this.nextStart || this.outstanding >= capacity ||
         Math.random() >= this.settings.sample) {
@@ -160,7 +168,7 @@ export class ShadowRunner {
     if (this.priorCacheHistory === undefined) {
       // Only the first coordinator in this cohort can reproduce its initial
       // empty cache. This also covers a process restart and concurrent writers.
-      const marker = path.join(directory, "cache-start-" + this.targetFingerprint);
+      const marker = path.join(directory, "cache-start-" + this.campaignFingerprint);
       try {
         await writeFile(marker, "", { flag: "wx", mode: 0o600 });
         this.priorCacheHistory = false;
@@ -185,7 +193,7 @@ export class ShadowRunner {
     if (await shadowPaused(directory)) return;
     if (this.stopped) return this.recordShutdownLoss(job, directory);
     this.pendingOutcome = false;
-    const record = { ...measurement, targetFingerprint: this.targetFingerprint, ...base, paths };
+    const record = { ...measurement, targetFingerprint: this.campaignFingerprint, ...base, paths };
     const bucket = sampleBucket(record);
     if (bucket !== "otherInconclusive") {
       this.campaign.add(job.tool, "otherInconclusive", -1);
@@ -228,7 +236,7 @@ export class ShadowRunner {
     return { ...reply.measurement, replica: evidence };
   }
 
-  private async startWorker(replica: string) {
+  private async startWorker(replica: string, probe = false) {
     if (!(await stat(replica)).isDirectory()) throw new Error("Unavailable shadow replica.");
     const project = await realpath(config.projectRoot);
     if (inside(replica, project)) throw new Error("Shadow replica overlaps the application.");
@@ -239,6 +247,7 @@ export class ShadowRunner {
       "--permission", "--allow-worker", "--max-old-space-size=384",
       ...readRoots.map(value => "--allow-fs-read=" + value),
       fileURLToPath(new URL("./workerBootstrap.js", import.meta.url)),
+      ...(probe ? ["identity"] : []),
     ], {
       cwd: config.projectRoot,
       env: {
@@ -298,9 +307,31 @@ export class ShadowRunner {
       }, warm ? this.settings.budgetMs : this.settings.coldBudgetMs);
       child.on("message", receive);
       child.once("close", closed);
-      try { child.send({ id, job: { ...job, cacheHistoryLost: this.starts > 1 || this.priorCacheHistory, targetFingerprint: this.targetFingerprint } }, error => { if (error) child.kill("SIGKILL"); }); }
+      try { child.send({ id, job: { ...job, qualifiedIdentity: this.settings.qualifiedIdentity, cacheHistoryLost: this.starts > 1 || this.priorCacheHistory, targetFingerprint: this.targetFingerprint } }, error => { if (error) child.kill("SIGKILL"); }); }
       catch { child.kill("SIGKILL"); }
     });
+  }
+
+  async probeIdentity(): Promise<ReadIdentity> {
+    const directory = await mkdtemp(path.join(tmpdir(), "shadow-identity-"));
+    try {
+      const child = await this.startWorker(await realpath(directory), true);
+      child.ref();
+      child.channel?.ref();
+      return await new Promise<ReadIdentity>((resolve, reject) => {
+        const deadline = setTimeout(() => child.kill("SIGKILL"), 30_000);
+        child.once("close", () => { clearTimeout(deadline); reject(new Error("Shadow identity probe failed.")); });
+        const id = randomUUID();
+        child.once("message", (reply: ReadIdentity & { id: string }) => {
+          if (reply.id === id) { clearTimeout(deadline); resolve(reply); }
+          else child.kill("SIGKILL");
+        });
+        child.send({ id }, error => { if (error) child.kill("SIGKILL"); });
+      });
+    } finally {
+      await this.stopWorker();
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 
   private async stopWorker() {
@@ -381,11 +412,21 @@ function setting(name: string, fallback: number, low: number, high: number) {
 export async function makeShadowRunner(sample: number) {
   const { DatabaseSync } = await import("node:sqlite");
   if (typeof Reflect.get(DatabaseSync.prototype, "setAuthorizer") !== "function") return;
-  return new ShadowRunner({
-    sample,
+  const identity = await qualifiedTarget(process.env.MCP_SHADOW_QUALIFICATION);
+  const end = process.env.MCP_SHADOW_END_AT;
+  const endAt = end === undefined ? undefined : Date.parse(end);
+  if (endAt !== undefined && !(endAt > Date.now())) throw new Error("Shadow campaign deadline expired or invalid.");
+  const settings = {
+    sample, qualifiedIdentity: identity, endAt,
     queue: setting("MCP_SHADOW_QUEUE_SIZE", 4, 1, 16),
     budgetMs: setting("MCP_SHADOW_BUDGET_MS", 5000, 100, 30000),
     coldBudgetMs: setting("MCP_SHADOW_COLD_BUDGET_MS", 30000, 100, 120000),
     intervalMs: setting("MCP_SHADOW_MIN_INTERVAL_MS", 15000, 0, 3600000),
-  });
+  };
+  if (endAt !== undefined && !process.env.MCP_SHADOW_TARGET_URL) throw new Error("A timed campaign requires the serving target URL.");
+  if (process.env.MCP_SHADOW_TARGET_URL) {
+    await checkServingTarget(process.env.MCP_SHADOW_TARGET_URL, process.env.MCP_SHADOW_TARGET_TOKEN, identity);
+  }
+  requireSameIdentity(identity, await new ShadowRunner(settings).probeIdentity());
+  return new ShadowRunner(settings);
 }

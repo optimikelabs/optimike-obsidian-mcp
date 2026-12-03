@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { fingerprint } from "./fingerprint.js";
 export { fingerprint } from "./fingerprint.js";
-import { packageVersion, resolveReadSettings } from "../../config/index.js";
+import { activeReadSettings, packageVersion, resolveReadSettings } from "../../config/index.js";
 import { readRoutes } from "../../mcp-server/readRoutes.js";
 
 export function referenceReadEnvironment(): NodeJS.ProcessEnv {
@@ -17,15 +17,24 @@ export function referenceReadEnvironment(): NodeJS.ProcessEnv {
 // vault path, database path or caller-supplied exclusion patterns.
 export function shadowTarget(env = process.env, source: NodeJS.ProcessEnv = referenceReadEnvironment()) {
   const settings = resolveReadSettings({ ...source, OBSIDIAN_VAULT: "target" });
-  const { obsidianVaultExcludePatterns: exclusions, operonTimeZone, ...read } = settings;
   const initial = (value: string | undefined) => value === "empty" ? "empty" : "unverified";
   return {
-    version: packageVersion, protocol: 1, profile: source.MCP_TOOL_PROFILE ?? "standard",
-    configuration: { ...read, exclusions: { preset: "default", count: exclusions.length,
-      digest: fingerprint(exclusions) }, operonTimeZone: operonTimeZone ?? source.TZ ?? "UTC" },
-    routes: readRoutes(settings, false, settings.obsidianEnableCache, true),
+    ...readIdentity(settings, source.MCP_TOOL_PROFILE ?? "standard", source.TZ ?? "UTC", false, settings.obsidianEnableCache),
     initialState: { cache: initial(env.MCP_SHADOW_TARGET_INITIAL_CACHE), snapshot: initial(env.MCP_SHADOW_TARGET_INITIAL_SNAPSHOT) },
   };
 }
 
 export type ShadowTarget = ReturnType<typeof shadowTarget>;
+
+function readIdentity(settings: typeof activeReadSettings, profile: string, timezone: string, rest: boolean, cache: boolean) {
+  const { obsidianVaultExcludePatterns: exclusions, operonTimeZone, ...read } = settings;
+  return { version: packageVersion, protocol: 1, profile,
+    configuration: { ...read, exclusions: { count: exclusions.length, digest: fingerprint(exclusions) },
+      operonTimeZone: operonTimeZone ?? timezone },
+    routes: readRoutes(settings, rest, cache, true),
+  };
+}
+
+export function runningReadFingerprint(profile: string, rest: boolean, cache: boolean) {
+  return fingerprint(readIdentity(activeReadSettings, profile, Intl.DateTimeFormat().resolvedOptions().timeZone, rest, cache));
+}

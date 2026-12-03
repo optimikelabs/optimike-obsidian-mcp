@@ -1,3 +1,4 @@
+import { runningReadFingerprint } from "../../../services/shadowParity/target.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
@@ -144,6 +145,9 @@ export async function registerRuntimeTools(
                 }),
                 ...(governedNoteReplaceRuntime?.planningOnly && {
                   headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(), publicationAvailable: false },
+                }),
+                ...(config.obsidianRuntimeMode === "headless-guarded" && {
+                  readConfigurationFingerprint: runningReadFingerprint(profile, Boolean(obsidianService), Boolean(vaultCacheService)),
                 }),
                 capabilityManifest,
               },

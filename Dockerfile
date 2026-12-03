@@ -36,6 +36,8 @@ COPY --from=builder /usr/src/app/dist ./dist
 # Copy package.json (needed for potential runtime info, like version)
 COPY package.json .
 COPY profiles/guarded-read-target.env ./profiles/guarded-read-target.env
+COPY scripts/qualify-shadow-parity.mjs ./scripts/qualify-shadow-parity.mjs
+COPY scripts/test-support/shadow-calibration-worker.mjs ./scripts/test-support/shadow-calibration-worker.mjs
 
 # Create a non-root user and switch to it
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup

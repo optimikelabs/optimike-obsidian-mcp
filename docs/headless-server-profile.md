@@ -618,6 +618,40 @@ remain in `sampled` and count as `absentOnTarget`. An inventory with uncertain
 scope still counts as `scope`. An Operon read requiring a missing snapshot or
 the live Bridge counts as a refusal.
 
+### Qualify the instrument before starting a campaign
+
+From the installed package root, use Node 24.10 or later and a **new** private
+report path. The command creates a temporary synthetic vault. It starts the
+guarded MCP server and independently probes the sandboxed worker. It compares
+the SHA-256 digests of the resolved read configuration and the complete paginated
+`tools/list` response, including schemas. It saves the budget before executing
+any samples. One run must classify all 750 controls, 100 wrong replies (25 each
+for altered text, missing result, invented path and stable NOT_FOUND), 100
+Operon refusals and 50 actual file changes correctly. Each journal row is
+checked. A failed trial needs a new report and starts from zero.
+
+```sh
+umask 077
+run=$(mktemp -d "${TMPDIR:-/tmp}/shadow-proof.XXXXXXXX")
+node scripts/qualify-shadow-parity.mjs --report "$run/qualification.json"
+```
+
+For seven days, keep the receipt, deadline and counters in durable private
+storage outside the vault and package. Start the existing live MCP service with
+its usual transport and REST credentials and these additional environment
+variables. Set `MCP_SHADOW_QUALIFICATION` to the receipt, `MCP_SHADOW_STATE_DIR`
+to a fresh directory, `MCP_SHADOW_PARITY=true`, `MCP_SHADOW_SAMPLE_RATE=0.1`,
+`MCP_WRITE_MODE=readonly`, `OPERON_MUTATIONS_ENABLED=false`, and
+`MCP_ASSET_IMPORT_ENABLED=false`. Generate the ISO deadline once with
+`node -e 'console.log(new Date(Date.now()+7*86400000).toISOString())'` and reuse
+it as `MCP_SHADOW_END_AT` on restart. Set `MCP_SHADOW_TARGET_URL` to the serving
+guarded endpoint (including its operational profile route), with
+`MCP_SHADOW_TARGET_TOKEN` if authenticated. A timed campaign checks the endpoint
+at startup over HTTPS or loopback HTTP. It also checks the worker and the installed
+instrument against the receipt. A failure keeps sampling off. At the deadline
+new admissions stop and the live service continues. The cohort records the
+configuration, catalog and instrument digests.
+
 To model a target starting with an empty cache, declare
 `MCP_SHADOW_TARGET_INITIAL_CACHE=empty`. If it also has no Operon snapshot,
 declare `MCP_SHADOW_TARGET_INITIAL_SNAPSHOT=empty`. Without that evidence,

@@ -589,8 +589,9 @@ export function resolveReadSettings(source: NodeJS.ProcessEnv) {
 
 export const packageVersion = pkg.version;
 
+export const activeReadSettings = readSettings(env);
 export const config = {
-  ...readSettings(env),
+  ...activeReadSettings,
   pkg,
   projectRoot,
   mcpServerName: env.MCP_SERVER_NAME || pkg.name,

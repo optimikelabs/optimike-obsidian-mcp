@@ -1,4 +1,4 @@
-import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
+import { isolatedStateDirectory, isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -56,7 +56,20 @@ async function tree(root, dir = root) {
   return files;
 }
 
+const qualificationFile = path.join(isolatedStateDirectory, "qualification.json");
+let qualification;
+async function fixtureQualification() {
+  if (!native) return undefined;
+  if (process.env.SHADOW_MUTATION_FAST && process.env.SHADOW_TEST_MUTATION_RECEIPT) return process.env.SHADOW_TEST_MUTATION_RECEIPT;
+  qualification ??= promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./qualify-shadow-parity.mjs", import.meta.url)), "--report", qualificationFile,
+  ]).catch(error => assert.fail("Qualification failed before sampling: " + error.stderr));
+  await qualification;
+  return qualificationFile;
+}
+
 async function bench(t) {
+  const qualification = await fixtureQualification();
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "optimike-shadow-")));
   const cleanup = [];
   const vault = path.join(root, "vault");
@@ -155,7 +168,7 @@ async function bench(t) {
         MCP_WRITE_MODE: "readonly", MCP_TOOL_PROFILE: "full", MCP_TRANSPORT_TYPE: "stdio", MCP_PROTOCOL_MODE: "legacy",
         MCP_EXTERNAL_ROOTS_FILE: "", MCP_SKILLS_CONFIG_FILE: "", MCP_LOG_LEVEL: "error",
         SEMANTIC_SEARCH_PREWARM: "false", ENABLE_QUERY_EMBEDDING: "false",
-        MCP_SHADOW_TARGET_INITIAL_CACHE: "empty", MCP_SHADOW_TARGET_INITIAL_SNAPSHOT: "empty",
+        MCP_SHADOW_QUALIFICATION: qualification, MCP_SHADOW_TARGET_INITIAL_CACHE: "empty", MCP_SHADOW_TARGET_INITIAL_SNAPSHOT: "empty",
         MCP_SHADOW_STATE_DIR: state, MCP_SHADOW_SAMPLE_RATE: "1", MCP_SHADOW_MIN_INTERVAL_MS: "0",
         ...overrides,
       } };
@@ -367,12 +380,8 @@ test("worker follows the guarded production catalog, cache and snapshot refusals
   const report = await shadowReport(state);
   assert.equal(report.campaign.totals.absentOnTarget, 2);
   assert.equal(report.target.profile, "operational");
-  const { shadowTools } = await import("../dist/services/shadowParity/contract.js");
-  const schemaDigest = list => createHash("sha256").update(JSON.stringify(list
-    .filter(tool => shadowTools.has(tool.name)).map(({ name, inputSchema, outputSchema, description, annotations, _meta }) =>
-      ({ name, inputSchema, outputSchema, description, annotations, _meta }))
-    .sort((a, b) => a.name.localeCompare(b.name)))).digest("hex");
-  assert.equal(refusal.catalogFingerprint, schemaDigest(tools));
+  const { toolsFingerprint } = await import("../dist/services/shadowParity/qualification.js");
+  assert.equal(refusal.catalogFingerprint, toolsFingerprint(tools));
   await assert.rejects(stat(config.obsidianSharedCacheDbPath), { code: "ENOENT" });
 });
 
@@ -750,6 +759,7 @@ test("modern HTTP samples a completed body and releases a cancelled one", { skip
   t.after(replaceEnv("MCP_SHADOW_SAMPLE_RATE", "1"));
   t.after(replaceEnv("MCP_SHADOW_MIN_INTERVAL_MS", "0"));
   t.after(replaceEnv("MCP_SHADOW_QUEUE_SIZE", "1"));
+  t.after(replaceEnv("MCP_SHADOW_QUALIFICATION", await fixtureQualification()));
   const { initializeShadow, closeShadow, modernShadowCapture, modernShadowObserver } =
     await import("../dist/mcp-server/transports/shadowTransport.js");
   await initializeShadow();
@@ -1004,4 +1014,38 @@ test("different initial states have separate counters and unverified state canno
   assert.equal(groups.empty.diagnostics.tools[read.name].samples, 2);
   assert.equal(groups.empty.campaign.totals.otherInconclusiveReasons["cache-unverified"], 1);
   assert.ok(!JSON.stringify(report).includes(vault));
+});
+
+test("qualification rejects a one-setting drift before the first admission", { skip: !native }, async t => {
+  const { state } = await runnerFixture(t);
+  const proof = await fixtureQualification();
+  const { makeShadowRunner } = await import("../dist/services/shadowParity/runner.js");
+  t.after(replaceEnv("MCP_SHADOW_QUALIFICATION", ""));
+  await assert.rejects(makeShadowRunner(1), /qualification report required/iu);
+  process.env.MCP_SHADOW_QUALIFICATION = proof;
+  t.after(replaceEnv("MCP_SHADOW_TARGET_URL", ""));
+  t.after(replaceEnv("MCP_SHADOW_END_AT", new Date(Date.now() + 86400000).toISOString()));
+  await assert.rejects(makeShadowRunner(1), /requires the serving target URL/u);
+  delete process.env.MCP_SHADOW_END_AT;
+  const childProcess = createRequire(import.meta.url)("node:child_process");
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, "spawn", (command, args, options) => {
+    assert.equal(args.at(-1), "identity");
+    return spawn(command, args, { ...options, env: { ...options.env, OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN: "11" } });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await assert.rejects(makeShadowRunner(1), /configurationFingerprint mismatch/u);
+  assert.deepEqual(await readdir(state), []);
+});
+
+test("deployed HTTP target must match the calibrated configuration and catalog", { skip: !native }, async t => {
+  const { target } = JSON.parse(await readFile(await fixtureQualification(), "utf8"));
+  const { checkServingTarget } = await import("../dist/services/shadowParity/qualification.js");
+  const server = await httpRuntime({ OBSIDIAN_RUNTIME_MODE: "headless-guarded", MCP_TOOL_PROFILE: "operational", TZ: "UTC" });
+  t.after(() => server.close());
+  const endpoint = server.base + "/mcp/operational";
+  const bearer = await token();
+  await checkServingTarget(endpoint, bearer, target);
+  await assert.rejects(checkServingTarget(endpoint, bearer, { ...target, catalogFingerprint: "0".repeat(64) }), /catalogFingerprint mismatch/u);
 });

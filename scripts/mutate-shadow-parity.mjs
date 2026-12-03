@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
+import path from "node:path";
+import { instrumentFingerprint } from "../dist/services/shadowParity/qualification.js";
 import { readFileSync, writeFileSync } from "node:fs";
 
 // Exercise a local build. Each mutation is rebuilt from the original emitted
@@ -29,14 +32,17 @@ const singleMutations = [
   ["stable target errors escape attribution", compare, 'const revision = await attributeDifference(job, live, live, root);', 'const revision = { comparable: false, reason: "headless-error" };', "stable target errors"],
   ["corrupt campaign ignored", journal, 'const data = JSON.parse(await readFile(file, "utf8"));',
     'let data; try { data = JSON.parse(await readFile(file, "utf8")); } catch { continue; }', "truncated campaign"],
-  ["handpicked frontmatter replaces production registration", "dist/services/shadowParity/replayTarget.js",
-    "registerVaultReads(server, undefined, cache)",
-    '(await import("../../mcp-server/tools/obsidianGetFrontmatterTool/registration.js")).registerObsidianGetFrontmatterTool(server)',
+  ["handpicked frontmatter replaces production registration", "dist/mcp-server/server.js",
+    "await registerVaultReads(server, obsidianService, vaultCacheService)",
+    'replayReads ? await (await import("./tools/obsidianGetFrontmatterTool/registration.js")).registerObsidianGetFrontmatterTool(server) : await registerVaultReads(server, obsidianService, vaultCacheService)',
     "worker follows the guarded"],
+  ["startup ignores a single changed read setting", runner,
+    "requireSameIdentity(identity, await new ShadowRunner(settings).probeIdentity());",
+    "await new ShadowRunner(settings).probeIdentity();", "qualification rejects a one-setting"],
   ["different initial states pooled", journal, 'const key = tagged ? data.fingerprint : "legacy";',
     'const key = tagged ? "pooled" : "legacy";', "different initial states"],
   ["shared registration loses cache services", "dist/services/shadowParity/replayTarget.js",
-    "registerVaultReads(server, undefined, cache)", "registerVaultReads(server, undefined, undefined)", "worker follows the guarded"],
+    "createMcpServerInstance(undefined, cache,", "createMcpServerInstance(undefined, undefined,", "worker follows the guarded"],
   ["unverified cache treated as empty", worker, 'target.initialState.cache !== "empty"', "false", "different initial states"],
   ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],
   ["shutdown deadline ignored", runner, "this.settings.closeBudgetMs ?? 1500", "60_000", "bounds a stalled"],
@@ -109,6 +115,13 @@ cases.push(["worker reuses the live cache database", "worker follows the guarded
   [worker, 'config.obsidianSharedCacheDbPath !== ":memory:" || ', ""],
   [guard, 'location !== ":memory:" || ', ""],
 ]]);
+// Calibrate pristine code once. Each mutation gets this synthetic receipt
+// rebound to the mutated build so the startup build check cannot kill an
+// unrelated mutant before its own behavioral witness runs.
+const receiptFile = path.join(isolatedStateDirectory, "mutation-qualification.json");
+const baseline = spawnSync(process.execPath, ["scripts/qualify-shadow-parity.mjs", "--report", receiptFile], { encoding: "utf8" });
+assert.equal(baseline.status, 0, baseline.stderr);
+const proof = JSON.parse(readFileSync(receiptFile, "utf8"));
 let caught = 0;
 for (const [description, target, patches] of cases) {
   const originals = new Map();
@@ -119,8 +132,9 @@ for (const [description, target, patches] of cases) {
       assert.equal(current.split(from).length, 2, "Cannot target " + description);
       writeFileSync(file, current.replace(from, to), "utf8");
     }
+    writeFileSync(receiptFile, JSON.stringify({ ...proof, instrument: await instrumentFingerprint() }));
     const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", target, "scripts/test-shadow-parity.mjs"],
-      { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1" } });
+      { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1", SHADOW_TEST_MUTATION_RECEIPT: receiptFile } });
     if (result.error) throw result.error;
     if (result.status !== 1 || !result.stdout.includes("ERR_ASSERTION")) {
       process.stdout.write(result.stdout);

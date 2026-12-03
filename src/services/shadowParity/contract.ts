@@ -11,6 +11,7 @@ export type ShadowJob = {
   deliveredAt?: number;
   sameVault?: boolean;
   cacheHistoryLost?: boolean;
+  qualifiedIdentity?: import("./qualification.js").ReadIdentity;
   targetFingerprint?: string;
 };
 

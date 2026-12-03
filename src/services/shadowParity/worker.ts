@@ -1,3 +1,4 @@
+import { requireSameIdentity } from "./qualification.js";
 import { createReplayTarget } from "./replayTarget.js";
 import { fingerprint, shadowTarget } from "./target.js";
 import { config } from "../../config/index.js";
@@ -25,6 +26,10 @@ async function measure(job: ShadowJob): Promise<Measurement> {
   const live = parseToolResult(job.live);
   try {
     const targetRuntime = await (replay ??= createReplayTarget());
+    if (job.qualifiedIdentity) {
+      try { requireSameIdentity(job.qualifiedIdentity, targetRuntime); }
+      catch { return inconclusive("target-mismatch"); }
+    }
     const { client, catalog, cache } = targetRuntime;
     catalogFingerprint = targetRuntime.catalogFingerprint;
     if (!catalog.some(tool => tool.name === job.tool)) return inconclusive("absentOnTarget");
@@ -54,6 +59,13 @@ async function measure(job: ShadowJob): Promise<Measurement> {
 
 let active = false;
 process.on("message", async (message: { id: string; job: ShadowJob }) => {
+  if (process.argv[2] === "identity") {
+    try {
+      const { configurationFingerprint, catalogFingerprint } = await (replay ??= createReplayTarget());
+      process.send?.({ id: message.id, configurationFingerprint, catalogFingerprint });
+    } catch { process.exit(1); }
+    return;
+  }
   if (active || !message?.job || !shadowTools.has(message.job.tool)) return;
   active = true;
   try {

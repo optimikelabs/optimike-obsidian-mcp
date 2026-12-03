@@ -1827,13 +1827,14 @@ function registerHeadlessGuardedWriteTools(
  * @throws {Error} If any resource or tool registration fails.
  * @private
  */
-async function createMcpServerInstance(
+export async function createMcpServerInstance(
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService: VaultCacheService | undefined,
   governedNoteReplaceRuntime: GovernedNoteReplaceRuntime | undefined,
   governedBaseFormulaRuntime: GovernedBaseFormulaRuntime | undefined,
   governedCanvasRuntime: GovernedCanvasRuntime | undefined,
   servingContext?: McpRequestContext,
+  replayReads?: ReadonlySet<string>,
 ): Promise<McpServer> {
   const context = requestContextService.createRequestContext({
     operation: "createMcpServerInstance",
@@ -1881,6 +1882,15 @@ async function createMcpServerInstance(
       ...(instructions ? { instructions } : {}),
     },
   );
+  // The internal replay catalog has the production descriptors. Only the
+  // sampled read handlers are callable, including through the in-memory MCP.
+  if (replayReads) {
+    const register = server.registerTool.bind(server) as (name: string, descriptor: unknown, handler: unknown) => unknown;
+    server.registerTool = ((name: string, descriptor: unknown, handler: unknown) =>
+      register(name, descriptor, replayReads.has(name) ? handler : () => {
+        throw new Error("Outside the shadow read surface.");
+      })) as typeof server.registerTool;
+  }
   installLegacyToolCatalog(server.server);
   installToolSearchHints(server);
   installMcpSdkToolErrorPrivacyBoundary(server);

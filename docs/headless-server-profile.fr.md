@@ -669,6 +669,43 @@ cache. Les arguments sont transmis tels quels. Le profil cible ne publie ni
 est incertain reste classée `scope`. Une lecture Operon qui exige un snapshot
 absent ou le Bridge est un refus.
 
+### Qualifier l’instrument avant la campagne
+
+Depuis le dossier du paquet installé, utiliser Node 24.10 ou ultérieur et un
+nouveau fichier de rapport privé. La commande crée un coffre synthétique
+temporaire. Elle démarre le serveur MCP guarded et interroge séparément le
+worker isolé. Elle compare les empreintes SHA-256 de la configuration de lecture
+effective et de toutes les pages de `tools/list`, schémas compris. Le budget
+est écrit avant le premier échantillon. Un essai complet doit classer
+correctement 750 témoins, 100 réponses fausses (25 contenus altérés, 25 résultats
+manquants, 25 chemins inventés et 25 NOT_FOUND sur note stable), 100 refus Operon
+et 50 modifications réelles de fichier. Chaque ligne du journal est vérifiée.
+Après un échec, le nouvel essai repart de zéro dans un nouveau rapport.
+
+```sh
+umask 077
+run=$(mktemp -d "${TMPDIR:-/tmp}/shadow-proof.XXXXXXXX")
+node scripts/qualify-shadow-parity.mjs --report "$run/qualification.json"
+```
+
+Pour sept jours, conserver la preuve, l’échéance et les compteurs dans un
+dossier privé durable hors du coffre et du paquet. Démarrer le service MCP live
+habituel avec son transport, ses identifiants REST et les variables suivantes.
+Affecter la preuve à `MCP_SHADOW_QUALIFICATION`, un nouveau dossier à
+`MCP_SHADOW_STATE_DIR`, puis définir `MCP_SHADOW_PARITY=true`,
+`MCP_SHADOW_SAMPLE_RATE=0.1`, `MCP_WRITE_MODE=readonly`,
+`OPERON_MUTATIONS_ENABLED=false` et `MCP_ASSET_IMPORT_ENABLED=false`.
+Calculer une seule fois l’échéance ISO avec
+`node -e 'console.log(new Date(Date.now()+7*86400000).toISOString())'` et la
+réutiliser comme `MCP_SHADOW_END_AT` après redémarrage. Renseigner
+`MCP_SHADOW_TARGET_URL` avec l’URL MCP de la cible guarded en service, route
+operational comprise, et `MCP_SHADOW_TARGET_TOKEN` si elle exige un jeton.
+Une campagne avec échéance contrôle cette cible au démarrage en HTTPS ou en
+HTTP local. Elle contrôle aussi le worker et le code installé avec la preuve.
+Un échec laisse la mesure désactivée. À l’échéance, le serveur live continue de
+servir et cesse d’admettre des échantillons. Le rapport de campagne conserve les
+empreintes de configuration, du catalogue et de l’instrument.
+
 Pour simuler une cible qui démarre avec un cache vide, déclarer
 `MCP_SHADOW_TARGET_INITIAL_CACHE=empty`. Si le snapshot Operon est également
 absent, déclarer `MCP_SHADOW_TARGET_INITIAL_SNAPSHOT=empty`. Sans attestation,
