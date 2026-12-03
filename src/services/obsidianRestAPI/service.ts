@@ -720,7 +720,7 @@ export class ObsidianRestApiService {
     stream.once("data", close); // The proof is one header. A body invalidates it.
     const socket = stream.socket;
     const dial = leasePeers.get(socket);
-    const peerAddress = socket?.remoteAddress ?? dial?.address;
+    const peerAddress = socket?.remoteAddress || dial?.address;
     const peerPort = socket?.remotePort ?? dial?.port;
     if (response.status < 200 || response.status >= 300 || !socket?.localAddress ||
         !peerPort || socket.localAddress !== peerAddress ||

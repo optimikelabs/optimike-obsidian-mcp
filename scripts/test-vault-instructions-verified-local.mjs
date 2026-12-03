@@ -26,14 +26,6 @@ let busy = false;
 let probes = 0;
 let attestation;
 let clientSocket;
-let serverEndpoints;
-let clientEndpoints;
-function endpoints(socket) {
-  return {
-    localAddress: socket.localAddress, localPort: socket.localPort, remoteAddress: socket.remoteAddress,
-    remotePort: socket.remotePort, connecting: socket.connecting, destroyed: socket.destroyed,
-  };
-}
 let servedRoot = vault;
 let bridgeState = "open";
 let challenges = 0;
@@ -44,11 +36,11 @@ const captureSocket = ({ request }) => {
   if (!request.hasHeader("x-optimike-instructions-challenge")) return;
   attempts++;
   requests.emit("attempt");
-  request.once("response", response => { clientEndpoints = endpoints(response.socket); });
   request.once("socket", socket => {
     clientSocket = socket;
     if (attempts === 1) {
-      // The Windows runner returned no remotePort on its connected client socket.
+      // Windows returned an empty peer address and no port on the connected socket.
+      Object.defineProperty(socket, "remoteAddress", { value: "" });
       Object.defineProperty(socket, "remotePort", { value: undefined });
     }
   });
@@ -70,7 +62,6 @@ const server = http.createServer(async (req, res) => {
       process.getgroups?.().sort((a, b) => a - b), root, req.socket.remotePort, req.socket.localPort,
       String(stat.dev), String(stat.ino), String(stat.birthtimeNs),
     ])).digest("hex");
-    serverEndpoints = endpoints(req.socket);
     attestation = res;
     res.writeHead(200, { "X-Optimike-Instructions-Proof": proof }).flushHeaders();
     return;
@@ -118,7 +109,6 @@ try {
   const service = new ObsidianRestApiService();
   local = defaultVaultInstructionsRuntime(service, { async updateCacheForFile(p) { refreshed = p; } });
   await local.source.prepare();
-  if (local.source.kind !== "filesystem") await diagnoseFixtureProof(service);
   assert.equal(local.source.kind, "filesystem", "the fixture and backend must agree on the initial lease");
 
   const beforeRestart = challenges;
@@ -287,21 +277,6 @@ try {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
   await fs.rm(temp, { recursive: true, force: true });
-}
-
-async function diagnoseFixtureProof(service) {
-  const { inspectInstructionsRoot, instructionsRootProof } = await import("../dist/services/vaultInstructionsRoot.js");
-  const root = await inspectInstructionsRoot(vault);
-  const challenge = "7cdd14a5-43eb-43a7-b89d-04b23710ea19";
-  let lease;
-  try {
-    lease = await service.attestInstructionsRoot(challenge, AbortSignal.timeout(5000));
-    assert.ok(lease.connected(), "fixture lease is still open");
-    assert.equal(lease.proof, instructionsRootProof(challenge, root.path, root.stat, lease.clientPort, lease.serverPort));
-  } finally {
-    console.error("Synthetic proof endpoints", { clientEndpoints, serverEndpoints, inodeAvailable: Boolean(root.stat.ino) });
-    lease?.close();
-  }
 }
 
 async function dropLease() {
