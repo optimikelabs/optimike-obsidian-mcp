@@ -274,10 +274,11 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           episodeAt = real;
           if (!offline) availableAt = real;
           stagedUpload = undefined;
-          unseen = !!(simultaneous && before);
+          // `seen`: the person had already received that upload when editing, within the window, and edits elsewhere.
+          unseen = !!(simultaneous && before) && !e.seen;
           typedSame = !!(simultaneous && e.typed && before?.text != null && simultaneous.text != null &&
             simultaneous.text.startsWith(before.text) && simultaneous.text.length > before.text.length);
-          const previous = simultaneous && before ? (typedSame ? simultaneous.text : before.text) : versions.at(-1).text;
+          const previous = simultaneous && before ? (typedSame || e.seen ? simultaneous.text : before.text) : versions.at(-1).text;
           lastTypedLines = typedSame ? simultaneous.text.slice(before.text.length).split("\n").filter(Boolean) : [];
           // What the episode itself can remove: the Sync head the device edits, or the server's disk.
           beforeTexts = [previous, disk];
@@ -292,7 +293,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
               lines.push(lines.shift());
               remote = lines.join("\n") + "\n";
             }
-            if (!e.noAnnotation) remote += "Human annotation.\n";
+            if (e.seen) remote = "Human heading.\n" + remote;
+            else if (!e.noAnnotation) remote += "Human annotation.\n";
           }
           if (action === "overwrite") remote = "Independent human draft.\n";
           if (action === "edit") {

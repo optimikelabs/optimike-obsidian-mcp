@@ -819,6 +819,76 @@ const detect = (versions, ledger, extra = {}) => {
   }
 }
 
+// An unconfirmed write is judged against the upload a person may have received (N1, N2 of the review of be7e197a). A later
+// confirmed write's upload carried its line, the person received it and edited elsewhere within the window (A), or that
+// upload held a second copy of the line (B); or a later confirmed write removed the line on purpose (N2). Nothing is
+// lost: no `reception_not_proven`, as when the first write is confirmed. Witnesses: the person typed the line without
+// receiving the carrier (D1 through a carrier), or kept the line after a neighbour change in the window: cited.
+{
+  const T = 40_000_000;
+  const B = "Title: Weekly plan\n\nSection A\nProject inventory.\n";
+  const R = "Reserve the training room.";
+  const S = "Review the delivery schedule.";
+  const w1 = B + R + "\n";
+  const retitled = text => text.replace("Weekly plan", "Weekly plan (v2)");
+  const plain = "Project inventory.\n";
+  const kept = plain + R + "\n";
+  const annotated = kept + "Human note.\n";
+  const scenarios = {
+    A: { history: [[HUMAN, T, B], [SERVER, T + 10_000, w1 + S + "\n"], [HUMAN, T + 15_000, retitled(w1 + S + "\n")]],
+      writes: [["op1", B, w1, T], ["op2", w1, w1 + S + "\n", T + 5_000]], cited: 0 },
+    B: { history: [[HUMAN, T, B], [SERVER, T + 10_000, w1 + R + "\n"], [HUMAN, T + 15_000, retitled(w1 + R + "\n")]],
+      writes: [["op1", B, w1, T], ["op2", w1, w1 + R + "\n", T + 5_000]], cited: 0 },
+    N2: { history: [[HUMAN, T, plain], [SERVER, T + 1_000, kept], [HUMAN, T + 4_000, annotated], [SERVER, T + 64_000, plain + "Human note.\n"]],
+      writes: [["op1", plain, kept, T], ["op2", annotated, plain + "Human note.\n", T + 63_000]], cited: 0 },
+    // The person typed the line without receiving the carrier, within the window: Sync may have merged both copies.
+    carrierTyped: { history: [[HUMAN, T, B], [SERVER, T + 10_000, w1 + S + "\n"], [HUMAN, T + 15_000, retitled(w1)]],
+      writes: [["op1", B, w1, T], ["op2", w1, w1 + S + "\n", T + 5_000]], cited: 1 },
+    // The same note without the governed removal: the person's version in the window changed the line's neighbour.
+    neighbour: { history: [[HUMAN, T, plain], [SERVER, T + 1_000, kept], [HUMAN, T + 4_000, annotated]], writes: [["op1", plain, kept, T]], cited: 1 },
+  };
+  const citedBy = findings => findings.filter(f => f.kind === "server_content_missing" && f.operationId === "op1" &&
+    f.reason === "reception_not_proven" && (f.severity ?? "alert") === "alert").flatMap(f => f.missingLines).filter(l => l === R).length;
+  for (const [id, sc] of Object.entries(scenarios)) {
+    for (const unconfirmed of [true, false]) {
+      const ledger = sc.writes.map(([op, before, after, at], i) => ({ ...write(op, before, after, at), ...(i === 0 && unconfirmed ? { unconfirmed } : {}) }));
+      const { detection } = detect(sc.history.map(([device, ts, text]) => version(device, ts, text)), ledger);
+      assert.equal(citedBy(detection.findings), sc.cited, `${id} (${unconfirmed ? "unconfirmed" : "confirmed"}): ${JSON.stringify(detection.findings)}`);
+    }
+  }
+  // A: an unrelated edit anywhere in the window after the carrier stays quiet.
+  for (const skewMs of [0, 1, 5_000, 12_000]) {
+    const h = [version(HUMAN, T, B), version(SERVER, T + 10_000, w1 + S + "\n"), version(HUMAN, T + 10_000 + skewMs, retitled(w1 + S + "\n"))];
+    const { detection } = detect(h, [{ ...write("op1", B, w1, T), unconfirmed: true }, write("op2", w1, w1 + S + "\n", T + 5_000)]);
+    assert.equal(citedBy(detection.findings), 0, `A, ${skewMs} ms`);
+  }
+
+  // End to end through the reconciler: neither A, B nor N2 opens or notifies an alert; the witnesses notify one.
+  for (const [id, sc] of Object.entries(scenarios)) {
+    const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-carrier-")));
+    try {
+      const vault = path.join(root, "vault");
+      mkdirSync(vault);
+      const history = sc.history.map(([device, ts, text]) => version(device, ts, text));
+      writeFileSync(path.join(vault, "note.md"), history.at(-1).text);
+      let now = history.at(-1).ts + 60_000;
+      const ledger = new SyncReconcilerLedger(path.join(root, "state", "reconciler.sqlite"));
+      const reconciler = new SyncReconciler({ vaultRoot: vault, ledger, serverDevices: [SERVER], now: () => now,
+        history: { list: async () => ({ versions: history, complete: true }), state: () => ({ state: "ready" }), close() {} } });
+      sc.writes.forEach(([op, before, after, at], i) => reconciler.recordWrite({ ...write(op, before, after, at), ...(i === 0 ? { unconfirmed: true } : {}) }));
+      for (let pass = 0; pass < 3; pass++) { await reconciler.checkAll(); now += 60_000; }
+      assert.equal(ledger.known("op1").unconfirmed, true, id);
+      const notices = ledger.notifiedProposals();
+      const open = reconciler.proposals().filter(p => p.state === "open");
+      const notified = open.filter(p => notices.has(p.id)).map(p => citedBy(p.findings)).reduce((a, b) => a + b, 0);
+      assert.equal(notified, sc.cited, `${id} end to end: ${JSON.stringify(open.flatMap(p => p.findings))}`);
+      ledger.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
 // Migration: a ledger written by e30dea2 (its `bytes_ambiguous` column and its young-intent table) opens cleanly; the
 // dead table is removed; every write keeps its state (a write that build confirmed on equal bytes stays confirmed: the
 // ledger never recorded how a write was confirmed, as OPERATIONS.md says).

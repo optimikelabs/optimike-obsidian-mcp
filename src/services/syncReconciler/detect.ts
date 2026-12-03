@@ -1591,6 +1591,9 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
  * have typed the very line an unconfirmed write inserted. We look for changed neighbours or a repeated run within
  * the reception window, as for a confirmed write. If Sync shows no server upload, only the changed-neighbours
  * evidence applies to the newest version after the write. A finding leaves publication unconfirmed.
+ * As in mergedInsertions, a person's version is judged against the server upload it may have received: the write's own,
+ * else a later one that carried its lines, with the place as that upload holds it. A place a later confirmed governed
+ * write emptied is released, as the server-content watch releases it: that removal was the server's decision.
  */
 function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Finding[] {
   const servers = input.serverDevices;
@@ -1599,15 +1602,42 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
   const content = (line: string, index: number, lines: readonly string[]) => Boolean(line.trim()) &&
     !inFrontmatter(lines, index) && !frontmatterDelimiter(lines, index);
   const count = (text: string, p: Place) => placeCount(text, p) ?? 0;
+  const ordered = judgedWrites(input, true);
+  // Whether a later confirmed governed write removed occurrences at the place (followed from text to text).
+  const released = (w: LedgerWrite, start: Anchored, fallback: Place) => {
+    let cur = w.afterText!, a = start;
+    for (const x of ordered.slice(ordered.indexOf(w) + 1)) {
+      if (x.unconfirmed) continue;
+      const seenAt = mapAnchored(cur, x.beforeText!, a, fallback);
+      if (!seenAt) return false;
+      const atPlace = anchoredCount(x.beforeText!, seenAt);
+      const next = mapAnchored(x.beforeText!, x.afterText!, seenAt, fallback);
+      if (atPlace > 0 && (next ? anchoredCount(x.afterText!, next) < atPlace
+        : totalCount(x.afterText!, a.line) <= totalCount(x.beforeText!, a.line) - atPlace)) return true;
+      if (!next) return false;
+      cur = x.afterText!;
+      a = next;
+    }
+    return false;
+  };
   const out: Finding[] = [];
-  for (const w of judgedWrites(input, true)) {
+  for (const w of ordered) {
     if (!w.unconfirmed || w.beforeText === null || w.afterText === null) continue;
-    const places = (insertedPlaces(w.beforeText, w.afterText, content) ?? []).filter(ip => ip.inserted > 0).map(ip => ip.place);
-    if (!places.length) continue;
+    const inserted = (insertedPlaces(w.beforeText, w.afterText, content) ?? []).filter(ip => ip.inserted > 0)
+      .filter(ip => !released(w, ip.anchors, ip.place));
+    if (!inserted.length) continue;
     // The write's upload, else the first server upload holding its places (a later write carried its lines).
     const published = versions.find(v => servers.has(v.device) && v.text === w.afterText && v.ts >= w.committedAtMs - input.deltaMs) ??
       versions.find(v => servers.has(v.device) && v.ts >= w.committedAtMs - input.deltaMs &&
-        places.every(p => count(v.text!, p) >= count(w.afterText!, p)));
+        inserted.every(ip => count(v.text!, ip.place) >= count(w.afterText!, ip.place)));
+    // The person may have received that upload, not the write's own bytes: compare with what it held.
+    const pubText = published?.text ?? w.afterText;
+    const places = inserted.map(ip => {
+      const mine = count(w.afterText!, ip.place) - count(w.beforeText!, ip.place);
+      if (pubText === w.afterText) return { p: ip.place, mine };
+      const at = mapAnchored(w.afterText!, pubText, ip.anchors, ip.place);
+      return { p: at && anchoredCount(pubText, at) > 0 ? placeOfAnchored(pubText, at) : ip.place, mine };
+    });
     const candidates = published
       ? people.filter(v => v.uid > published.uid && v.ts <= published.ts + input.deltaMs &&
         !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid))
@@ -1617,17 +1647,16 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
       const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
         versions.filter(x => x.uid < pubUid && !servers.has(x.device)).at(-1))?.text ?? w.beforeText;
       const missingLines: string[] = [];
-      const concurrent = places.some(p => count(w.afterText!, p) > count(w.beforeText!, p) && placeIntact(w.afterText!, p) && !placeIntact(v.text!, p));
-      for (const p of places) {
-        const mine = count(w.afterText, p) - count(w.beforeText, p);
-        if (mine <= 0 || !placeIntact(w.afterText, p)) continue;
+      const concurrent = places.some(({ p, mine }) => mine > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p));
+      for (const { p, mine } of places) {
+        if (mine <= 0 || !placeIntact(pubText, p)) continue;
         const previous = count(ownText, p);
         const current = count(v.text!, p);
         const theirs = current - previous;
-        const repeated = current > count(w.afterText, p);
+        const repeated = current > count(pubText, p);
         if (!concurrent && !(repeated && published)) continue;
         if (theirs <= 0 || (repeated && (previous > 0 || placeCount(v.text!, p, { consecutive: true }) !== current))) continue;
-        const lost = Math.min(mine, theirs, count(w.afterText, p) + theirs - count(head.text!, p));
+        const lost = Math.min(mine, theirs, count(pubText, p) + theirs - count(head.text!, p));
         for (let n = 0; n < lost; n++) missingLines.push(p.line);
       }
       if (missingLines.length) {

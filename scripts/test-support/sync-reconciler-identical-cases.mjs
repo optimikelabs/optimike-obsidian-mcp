@@ -1,7 +1,7 @@
 // Two identical insertions merged by Sync (a person typed the server's very line at the same place, Sync kept one copy)
 // are cited in these cases (generator invariant I8): a write left unconfirmed, the person's previous version older than
-// the history read, a purged history, a chain of writes. carried-304: a person who received the line through a later
-// server upload is not alerted (I7). The documented limits are replayed too, so each stays a known limit.
+// the history read, a purged history, a chain of writes. carried-304 and carried-window-*: a person who received the line
+// through a later server upload is not alerted (I7), even when they edit elsewhere within the reception window. The documented limits are replayed too, so each stays a known limit.
 // Replayed through the generator's oracle in a child process; prints {id, violations}.
 import assert from "node:assert/strict";
 
@@ -23,7 +23,17 @@ const movedAnchor = identicalInsertion(1, { move: true, skewMs: 1 })
 // A purge takes the server's upload: without its time, a repeated run alone is a documented limit.
 const purgedRun = identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true });
 purgedRun.splice(5, 0, { type: "purge" });
+// CW: the write's own upload is not in the history; a later write's upload carried its lines, and the person received it
+// and edited elsewhere within the window. Nothing is lost, so no alert (I7), whether the first write is confirmed or not.
+const carriedWindow = (close, copies, skewMs) => [
+  { type: "plan", id: 1, copies }, { type: "publish", id: 1 }, { type: close, id: 1 },
+  { type: "plan", id: 2, copies: 1 }, { type: "publish", id: 2 }, { type: "confirm", id: 2 }, { type: "send", id: 2 },
+  { type: "preserve", device: "tablet", simultaneous: true, seen: true, skewMs },
+];
 cases.push(
+  ["carried-window-unconfirmed", carriedWindow("failAfter", 1, 5_000)],
+  ["carried-window-unconfirmed-run", carriedWindow("failAfter", 2, 12_000)],
+  ["carried-window-confirmed", carriedWindow("confirm", 1, 5_000)],
   ["three-insertions", identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true })],
   ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
   ["unconfirmed-repeated-run", unconfirmed],
@@ -43,6 +53,7 @@ for (const [id, events] of cases) {
       assert.equal(ledger.writesFor(note).find(w => w.operationId === "1")?.unconfirmed, true, id);
     }
   } });
+  if (id.startsWith("carried-window")) assert.ok(checked.I7 > 0, id);
   if (["three-insertions", "six-insertions", "unconfirmed-repeated-run"].includes(id)) {
     assert.equal(checked.I8, 1, id);
     assert.equal(receptionCitations, events[0].copies, id);

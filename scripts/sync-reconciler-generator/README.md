@@ -95,7 +95,10 @@ same lines and Sync retains the person's copies. `extra` repeats that insertion,
 the edit after the reception window. The annotation and `extra` are drawn
 independently, so some uploads carry exactly the server's bytes. Other variations move the first line to
 the end (`move`), retain the last `keep` versions on a purge, or start with a
-line the person already wrote (`seedLine`). A quarter of seeds target the
+line the person already wrote (`seedLine`). With `seen` (family `CW`), the
+person had already received the server's upload, a later write's upload that
+carried an earlier write's lines, and only adds a line at the top of the note
+within the window: I7 then forbids any alert on those lines. A quarter of seeds target the
 collision directly. The rest combine it with the other faults. A move that
 takes the stale base's only line from before the inserted run to after it can
 remove the evidence that the insertions share a place. A miss there is recorded

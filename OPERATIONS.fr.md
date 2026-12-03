@@ -833,7 +833,10 @@ après coup. Il n'applique jamais de réparation.
     précède l'historique lu, le contrôle la remplace par les octets que le
     serveur a synchronisés en dernier. Si Sync ne montre plus l'envoi de
     l'écriture, le contrôle utilise un envoi serveur ultérieur qui porte ses
-    lignes. Sans un tel envoi, les lignes voisines doivent avoir changé dans
+    lignes. La version de la personne est alors comparée à cet envoi, à
+    l'endroit où il porte la ligne : une modification ailleurs après l'avoir
+    reçu ne prouve rien. Une place vidée par une écriture gouvernée confirmée
+    ultérieure n'est plus contrôlée, que l'écriture soit confirmée ou non. Sans un tel envoi, les lignes voisines doivent avoir changé dans
     la version la plus récente de la personne après l'écriture. Dans une
     chaîne d'écritures, un changement de voisines à un endroit met en doute
     chaque ligne de la chaîne que la personne a dans cette version et

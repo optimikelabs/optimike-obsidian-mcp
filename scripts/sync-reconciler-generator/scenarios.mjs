@@ -111,6 +111,17 @@ export function generate(seed) {
   if (episode.simultaneous) episode.skewMs = skew();
   if (episode.type === "preserve" && episode.typed && draw(2)) episode.noAnnotation = true;
   events.push({ type: "online" });
+  // Drawn last so the earlier draws stay stable: a write whose own upload is not in the history, its lines carried by a
+  // later write's upload, which the person receives and edits elsewhere within the window (family CW).
+  if (draw(16) === 0) {
+    const close = id => ({ type: draw(3) ? "failAfter" : "confirm", id });
+    const first = [{ type: "plan", id: 1, copies: 1 + draw(2) }, { type: "publish", id: 1 }, close(1)];
+    const second = [{ type: "plan", id: 2, copies: 1 + draw(2) }, { type: "publish", id: 2 }];
+    const closeSecond = close(2), send = { type: "send", id: 2 };
+    return [...first, ...second, ...(draw(2) ? [send, closeSecond] : [closeSecond, send]),
+      { type: "preserve", device: draw(2) ? "phone" : "tablet", simultaneous: true, seen: true, skewMs: skew() },
+      ...(draw(2) ? [{ type: "receive" }] : [])];
+  }
   return events;
 }
 
@@ -167,6 +178,7 @@ export function valid(events) {
         if (e.extra !== undefined && (e.type !== "preserve" || !e.typed || ![1, 2].includes(e.extra))) return false;
         if (e.late !== undefined && (e.late !== true || !e.typed)) return false;
         if (e.move !== undefined && (e.move !== true || e.type !== "preserve")) return false;
+        if (e.seen !== undefined && (e.seen !== true || e.type !== "preserve" || !e.simultaneous || e.typed)) return false;
         remote = true;
         break;
       case "receive":
@@ -232,7 +244,8 @@ export async function reduce(events, reproduces) {
       if (e.keep > 1) simpler.push({ ...e, keep: 1 });
       if (e.skewMs > 1) simpler.push({ ...e, skewMs: 1 });
       if (e.typed) { const { typed: _t, noAnnotation: _n, ...untyped } = e; simpler.push(untyped); }
-      if (e.simultaneous && !e.typed) { const { simultaneous: _s, skewMs: _skew, ...apart } = e; simpler.push(apart); }
+      if (e.seen) { const { seen: _, ...unseen } = e; simpler.push(unseen); }
+      if (e.simultaneous && !e.typed) { const { simultaneous: _s, skewMs: _skew, seen: _seen, ...apart } = e; simpler.push(apart); }
       for (const s of simpler) {
         const candidate = current.map((x, j) => j === i ? s : x);
         if (await attempt(candidate)) { current = candidate; changed = true; break; }
