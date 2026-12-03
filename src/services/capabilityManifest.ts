@@ -69,6 +69,7 @@ export type CapabilityReasonCode =
   | "tool_allowlist_hidden"
   | "runtime_mode_unavailable"
   | "runtime_not_initialized"
+  | "local_rest_not_used_headless"
   | "local_rest_not_configured"
   | "local_rest_unreachable"
   | "probe_slow"
@@ -482,6 +483,9 @@ function entry(
 function localRestCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.registrationMode.startsWith("headless-")) {
+    return entry(input, "local-rest", false, false, "local_rest_not_used_headless", "none");
+  }
   if (input.localRest.state === "timed_out") {
     return entry(input, "local-rest", false, false,
       "probe_slow", "retry_capability_probe");
@@ -507,9 +511,7 @@ function localRestCapability(
       "verify_local_rest_credentials",
     );
   }
-  const configured =
-    input.registrationMode !== "hybrid-degraded" &&
-    !input.registrationMode.startsWith("headless-");
+  const configured = input.registrationMode !== "hybrid-degraded";
   return entry(
     input,
     "local-rest",
@@ -1560,15 +1562,16 @@ export async function collectCapabilityManifest(options: {
     "semanticCache",
     "enabled",
   );
-  const localRestProbe =
-    options.probes?.localRest ??
-    (options.obsidianService
-      ? () =>
-          options.obsidianService!.probeStatus(
-            context,
-            CAPABILITY_PROBE_TIMEOUT_MS,
-          )
-      : undefined);
+  const localRestProbe = options.registrationMode.startsWith("headless-")
+    ? undefined
+    : options.probes?.localRest ??
+      (options.obsidianService
+        ? () =>
+            options.obsidianService!.probeStatus(
+              context,
+              CAPABILITY_PROBE_TIMEOUT_MS,
+            )
+        : undefined);
   const atomicWriteProbe =
     options.probes?.atomicWrite ??
     (options.obsidianService

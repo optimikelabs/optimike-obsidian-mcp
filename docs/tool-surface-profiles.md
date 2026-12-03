@@ -146,6 +146,24 @@ registered, selected by the current profile, and named in the list. With
 `full`, every registered tool is a candidate. Excluded tools are hidden from
 `tools/list` and direct `tools/call` requests for them are refused.
 
+On the headless server, a call using a stale catalogue can return:
+
+| `reasonCode` | What the client should do |
+| --- | --- |
+| `tool_not_exposed` | Refresh `tools/list` and choose an available tool. |
+| `tool_requires_obsidian` | Open Obsidian Desktop, connect to the live runtime and refresh `tools/list`. |
+| `tool_unknown` | Refresh `tools/list` and check the tool name. |
+
+These refusals have `retryable: false`. On the legacy protocol the fields
+are in `error.details` of the tool error, with code `SERVICE_UNAVAILABLE`
+for known tools and `NOT_FOUND` for unknown tools. Live legacy sessions also
+return `NOT_FOUND` for an unknown tool. The modern headless protocol returns
+JSON-RPC `-32602` with the fields in `error.data`.
+
+In headless modes, `obsidian_runtime_status` reports
+`local_rest_not_used_headless` for Local REST in the capability manifest. The
+runtime does not probe Local REST or ask the client to configure it.
+
 Set the variable in the server process to restrict direct stdio and all HTTP
 profile routes. When connecting to an already-running backend, the stdio proxy
 uses the profile selection from the full registered inventory, then applies its

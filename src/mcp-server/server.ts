@@ -161,10 +161,7 @@ export function reportOpaqueServerFailure(
 }
 
 // Public API error boundaries are version-independent and request-scoped.
-import {
-  installMcpSdkToolErrorPrivacyBoundary,
-  installMcpToolPublicErrorBoundary,
-} from "./toolErrorBoundary.js";
+import { installMcpToolPublicErrorBoundary } from "./toolErrorBoundary.js";
 export {
   installMcpSdkToolErrorPrivacyBoundary,
   installMcpToolPublicErrorBoundary,
@@ -1891,8 +1888,9 @@ async function createMcpServerInstance(
   );
   installLegacyToolCatalog(server.server);
   installToolSearchHints(server);
-  installMcpSdkToolErrorPrivacyBoundary(server);
-  installMcpToolPublicErrorBoundary(server);
+  installMcpToolPublicErrorBoundary(server, {
+    headless: config.obsidianRuntimeMode.startsWith("headless-"),
+  });
   installVaultInstructionsGate(server, vaultInstructions);
 
   try {

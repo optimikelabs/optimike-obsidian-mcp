@@ -138,6 +138,26 @@ dans la liste. Avec `full`, tous les outils enregistrés sont candidats. Les
 outils exclus disparaissent de `tools/list` et leurs appels directs via
 `tools/call` sont refusés.
 
+Sur le serveur en mode sans Obsidian, un appel fondé sur un catalogue périmé
+peut renvoyer les codes suivants.
+
+| `reasonCode` | Action du client |
+| --- | --- |
+| `tool_not_exposed` | Actualiser `tools/list` et choisir un outil disponible. |
+| `tool_requires_obsidian` | Ouvrir Obsidian Desktop, se connecter au runtime live et actualiser `tools/list`. |
+| `tool_unknown` | Actualiser `tools/list` et vérifier le nom de l’outil. |
+
+Ces refus portent `retryable: false`. Avec le protocole historique, les champs
+figurent dans `error.details` de l’erreur d’outil, avec le code
+`SERVICE_UNAVAILABLE` pour un outil connu et `NOT_FOUND` pour un outil
+inconnu. En mode live, le protocole historique renvoie aussi `NOT_FOUND`
+pour un outil inconnu. En mode sans Obsidian, le protocole moderne renvoie
+le code JSON-RPC `-32602` et place les champs dans `error.data`.
+
+En mode sans Obsidian, `obsidian_runtime_status` indique
+`local_rest_not_used_headless` pour Local REST dans le manifeste des
+capacités. Le serveur ne sonde pas Local REST et ne demande aucune configuration.
+
 Définissez la variable dans le processus serveur pour restreindre le stdio
 direct et toutes les routes de profil HTTP. Lorsqu’il se connecte à un backend
 déjà démarré, le proxy stdio s’appuie sur le profil calculé à partir de

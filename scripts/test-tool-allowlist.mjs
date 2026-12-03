@@ -128,6 +128,83 @@ test("an allowlist containing only unknown names exposes no tools", async () => 
 
 const runtimeStatus = { name: "obsidian_runtime_status", arguments: {} };
 
+const unknownTool = "unknown_private_tool_marker";
+const absentToolCases = [
+  [listRequest.name, "SERVICE_UNAVAILABLE", "tool_not_exposed", /refresh the tool list/iu],
+  ["obsidian_get_frontmatter", "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /open Obsidian/iu],
+  [unknownTool, "NOT_FOUND", "tool_unknown", /unknown tool/iu],
+];
+
+function assertToolRefusal(result, code, reasonCode, message) {
+  assert.equal(result.isError, true);
+  const { error } = JSON.parse(result.content[0].text);
+  assert.equal(error.code, code);
+  assert.equal(error.details.reasonCode, reasonCode);
+  assert.equal(error.details.retryable, false);
+  assert.match(error.message, message);
+  for (const privateValue of [...allowedNames, unknownTool, "MCP_TOOL_ALLOWLIST"]) {
+    assert.ok(!JSON.stringify(result).includes(privateValue));
+  }
+}
+
+for (const [name, code, reasonCode, message] of absentToolCases) {
+  test(`headless stdio refuses ${name} with ${reasonCode}`, async () => {
+    await withClient("full", allowedNames.join(","), async (client) => {
+      assert.deepEqual(await listNames(client), allowedNames);
+      assertToolRefusal(await client.callTool({ name, arguments: {} }), code, reasonCode, message);
+    });
+  });
+}
+
+test("headless modern stdio returns typed invalid-params errors for absent tools", async () => {
+  await withClient("full", allowedNames.join(","), async (client) => {
+    for (const [name, , reasonCode, message] of absentToolCases) {
+      await assert.rejects(() => client.callTool({ name, arguments: {} }), (error) => {
+        assert.equal(error.code, -32602);
+        assert.equal(error.data?.reasonCode, reasonCode);
+        assert.equal(error.data?.retryable, false);
+        assert.match(error.message, message);
+        return true;
+      });
+    }
+  }, { env: { MCP_PROTOCOL_MODE: "dual" }, modern: true });
+});
+
+test("full live stdio refuses unknown tools and still lists Desktop tools", async () => {
+  await withMockRest(async (env) => {
+    await withClient("full", undefined, async (client) => {
+      assert.ok((await listNames(client)).includes("obsidian_get_frontmatter"));
+      assertToolRefusal(await client.callTool({ name: unknownTool, arguments: {} }),
+        "NOT_FOUND", "tool_unknown", /unknown tool/iu);
+    }, { env });
+    await withClient("full", undefined, async (client) => {
+      await assert.rejects(() => client.callTool({ name: unknownTool, arguments: {} }), {
+        code: -32602,
+        message: /The requested tool is unknown or unavailable\./u,
+      });
+    }, { env: { ...env, MCP_PROTOCOL_MODE: "dual" }, modern: true });
+  });
+});
+
+test("headless status reports Local REST as unused without probing it", async () => {
+  await withMockRest(async (live, requestCount) => {
+    const env = { ...live, OBSIDIAN_RUNTIME_MODE: "headless-readonly" };
+    await withClient("full", allowedNames.join(","), async (client) => {
+      const result = await client.callTool(runtimeStatus);
+      assert.equal(result.isError, false);
+      const { capabilityManifest } = JSON.parse(result.content[0].text);
+      const localRest = capabilityManifest.capabilities.find(({ id }) => id === "local-rest");
+      assert.equal(localRest.available, false);
+      assert.equal(localRest.reasonCode, "local_rest_not_used_headless");
+      assert.equal(localRest.nextAction, "none");
+      for (const privateValue of [live.OBSIDIAN_API_KEY, live.OBSIDIAN_BASE_URL, "OBSIDIAN_API_KEY", "OBSIDIAN_BASE_URL"]) {
+        assert.ok(!JSON.stringify(result).includes(privateValue));
+      }
+      assert.equal(requestCount(), 0);
+    }, { env });
+  });
+});
+
 async function assertVisibleManifestTools(client) {
   const exposed = await listNames(client);
   const result = await client.callTool(runtimeStatus);
@@ -324,7 +401,9 @@ async function assertInstructionsRefusal(client) {
 }
 
 async function withMockRest(run) {
+  let requests = 0;
   const rest = createServer((request, response) => {
+    requests++;
     if (request.url === "/") {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({
@@ -343,7 +422,7 @@ async function withMockRest(run) {
       OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "synthetic-only",
       OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
       OBSIDIAN_STARTUP_BLOCKING: "true", OBSIDIAN_ENABLE_CACHE: "false", MCP_WRITE_MODE: "full",
-    });
+    }, () => requests);
   } finally {
     await new Promise((resolve) => rest.close(resolve));
   }
