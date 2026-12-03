@@ -9,7 +9,6 @@ import {
   compileBaseQueryFilter,
 } from "../../../services/baseQueryFilter.js";
 import type { HeadlessBaseSelectionService } from "../../../services/headlessBaseSelectionService.js";
-import { LocalBasesService } from "../../../services/localBasesService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import {
   BaseQueryRequest,
@@ -82,7 +81,6 @@ export async function processBasesQuery(
   params: BasesQueryInput,
   parentContext: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
-  localBasesService?: LocalBasesService,
   headlessBaseSelection?: HeadlessBaseSelectionService,
 ): Promise<BaseQueryResponse> {
   const payload: BaseQueryRequest = {
@@ -104,8 +102,9 @@ export async function processBasesQuery(
     },
   });
 
+  // Diagnose invalid client input before any Base or view refusal.
+  const filter = compileBaseQueryFilter(params.filter, true);
   if (obsidianService) {
-    const filter = compileBaseQueryFilter(params.filter, true);
     logger.debug("Querying base via REST bridge", context);
     const { filterVersion, ...result } = await obsidianService.queryBase(params.base_id, payload, context);
     if (filter.usesPropertyTable && filterVersion !== BASE_QUERY_FILTER_VERSION) {
@@ -115,10 +114,13 @@ export async function processBasesQuery(
     }
     return result;
   }
-  if (headlessBaseSelection) return headlessBaseSelection.queryBase(params.base_id, payload);
-  if (localBasesService) {
-    logger.debug("Querying base via local fallback", context);
-    return localBasesService.queryBase(params.base_id, payload, context);
+  // Without Obsidian, only the disk selector answers. The shared cache never
+  // serves Base rows, so a page is the selector's exact page or a refusal.
+  if (headlessBaseSelection) {
+    logger.debug("Querying base via filesystem selection", context);
+    return headlessBaseSelection.queryBase(params.base_id, payload);
   }
-  throw new Error("Base query requires either Obsidian REST or local Bases fallback.");
+  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Base selection requires Obsidian.", {
+    reasonCode: "base_query_requires_obsidian",
+  });
 }

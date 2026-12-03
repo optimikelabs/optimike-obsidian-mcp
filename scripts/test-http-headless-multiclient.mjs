@@ -224,6 +224,7 @@ async function createPilotVault(sandbox) {
       "---",
       "type: pilot",
       "status: active",
+      "score: 9",
       "---",
       "",
       "# Headless multi-client pilot",
@@ -720,7 +721,7 @@ try {
   const baseQuery = await callTool(clientB, backend.baseUrl, "bases_query", {
     base_id: "Pilot.base",
     filter: { type: "pilot" },
-    sort: [{ prop: "file.name", dir: "asc" }],
+    sort: [{ prop: "note.score", dir: "asc" }],
     limit: 10,
     page: 1,
   });

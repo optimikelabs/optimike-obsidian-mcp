@@ -51,7 +51,7 @@ async function registerTool(server: McpServer, tool: string) {
     case "bases_query": {
       const { HeadlessBaseSelectionService } = await import("../headlessBaseSelectionService.js");
       return (await import("../../mcp-server/tools/basesQueryTool/index.js"))
-        .registerBasesQueryTool(server, undefined, undefined, new HeadlessBaseSelectionService(config.obsidianVaultPath!));
+        .registerBasesQueryTool(server, undefined, new HeadlessBaseSelectionService(config.obsidianVaultPath!));
     }
     default:
       return (await import("../../mcp-server/tools/operonTools/index.js")).registerOperonTools(server, cache, true);

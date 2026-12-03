@@ -8,18 +8,24 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
-## Sélection Bases sur disque en option
+## Sélection Bases sur disque
 
-Définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` avec
-`OBSIDIAN_RUNTIME_MODE=headless-readonly`, un coffre configuré et le cache
-partagé activé pour que `bases_query` sélectionne directement sur disque.
-Le fichier Base et son inventaire sont relus dans le coffre. La sélection suit
-le gestionnaire natif `base:query` utilisé par le Bridge Bases en mode live.
-Seuls les fichiers Markdown, y compris les extensions `.MD` en majuscules,
-peuvent figurer dans les résultats. L’interface Bases peut aussi afficher des
-pièces jointes. Donner le chemin relatif exact du
-fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
-première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
+Sans Obsidian, `bases_query` relit la Base et son inventaire directement dans
+le coffre configuré en modes `headless-readonly`, `headless-guarded` et
+`headless-filesystem`. La sélection suit le gestionnaire natif `base:query`
+utilisé par le Bridge Bases en mode live. Seuls les fichiers Markdown, y compris
+les extensions `.MD` en majuscules, peuvent figurer dans les résultats.
+L’interface Bases peut aussi afficher des pièces jointes. Donner le chemin
+relatif exact du fichier `.base` et, si nécessaire, le nom exact de la vue.
+Sans nom, la première vue est utilisée. La liste et le schéma suivent leur
+parcours habituel.
+
+Le cache partagé ne sert jamais de lignes de Base. Une réponse porte la page,
+le total et les valeurs exacts du sélecteur, ou un refus. Une requête que le
+sélecteur ne peut pas prouver renvoie `base_query_requires_obsidian`. En
+`headless-readonly`, définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` pour
+recevoir à la place le refus propre au sélecteur,
+`base_row_selection_requires_desktop`.
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
 d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
@@ -33,6 +39,13 @@ requête peuvent utiliser les tables de propriétés JSON du Bridge sur les cham
 de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
 impliquant des dates ou des liens exigent Desktop.
 
+Dans les filtres enregistrés, les séparateurs reconnus sont l’espace ASCII,
+la tabulation et les sauts de ligne LF et CR. Les autres séparateurs Unicode,
+caractères de format et caractères de contrôle hors des chaînes exigent
+Desktop. Chaque opérateur reçoit les chaînes avec leur graphie littérale.
+Les mots `true`, `false` et `null` sont réservés et ne peuvent pas servir de
+noms de propriété nus, même après `note.`.
+
 La limite de vue accepte un entier positif ou nul représentable exactement en
 JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
 premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la
@@ -42,7 +55,9 @@ naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
 défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
 propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
 de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
-même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
+même manière dans les langues fournies avec Obsidian 1.15.1. Des lignes à
+égalité dont le chemin contient au moins quatre chiffres consécutifs sous leur
+dossier commun exigent aussi Desktop. Si l’ICU de
 Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
 `base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
 page explicite, le service prend la limite de vue bornée entre 1 et 500,
