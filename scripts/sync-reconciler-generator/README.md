@@ -103,6 +103,8 @@ For a non-tied arrival with one write and intact history, the summary counts
 scenarios and qualifying `reception_not_proven` findings by publication state
 and by evidence (an annotation or a repeated run alone). This measures the
 two observable paths without coupling the generator to detector line numbers.
+Purged histories, carrier uploads and chains are left out of this count:
+there the bytes no longer force one path.
 The 4,096-scenario CI budget requires inputs for all four combinations and a
 finding for each path supported by this branch. The current detector supports
 the annotated, confirmed path. #335 adds the remaining finding requirements.
