@@ -477,10 +477,16 @@ is recorded, if it is empty. Anything else stays next to the note, under the
 stage name or the quarantine name, and is recorded as a witness with its
 bytes digest, also when another writer linked it elsewhere. Recover and revert remove files only through the
 quarantine described above, and a file they keep is never reported as
-`committed`. For an unconfirmed publication, recover writes nothing.
+`committed`. An error while it removes one of its own files (a read-only
+folder, or a reader that does not share deletion) is not another writer: the
+file stays where it is, the operation stays `outcome_unknown` with
+`headless_transient_filesystem_error`, and the next recover or status judges
+the same names again. For an unconfirmed publication, recover writes nothing.
 It confirms the publication only if the note is again the very file the
 worker staged, with exactly the sealed bytes. A Sync reconciler can confirm it
-with only the exact written SHA-256. An intent proven not published is never
+with only the exact written SHA-256, and only when the journal recorded that
+the worker reached its exchange or link: the same bytes brought by another
+writer before that point confirm nothing. An intent proven not published is never
 confirmed.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` exposes the

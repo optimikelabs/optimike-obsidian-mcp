@@ -87,6 +87,23 @@ const cases = [
     "return publicationFamilies().length > 0;", recovery, "inert"],
   ["dispatch-tracked-without-opt-in", planner, "...(headlessMarkdownRecoveryEnabled() ? { recovery: true } : {}),", "recovery: true,", recovery, "inert"],
   ["revert-image-without-opt-in", planner, "...(config.headlessMarkdownRevert && source &&", "...(source &&", recovery, "inert", true],
+  // Third review: the three survivors of the second review, and the transient-error rule.
+  ["resume-over-parked", publication, "    if (await inspect(quarantineName(stage), image.relativePath).catch(() => undefined))\n        return resolvePublication(context, journal, row, control);\n",
+    "", recovery, "review3", true],
+  ["revert-source-path-unchecked", revert, "source.path !== input.path", "false", recovery, "review3"],
+  ["revert-replay-identity-unchecked", revert, "if (replay.idempotencyIdentity !== identity)", "if (false)", recovery, "review3"],
+  ["parked-error-settles", publication, "}).catch((error) => { throw transientError(error); }) : \"kept\";", "}).catch(() => \"kept\") : \"kept\";", recovery, "review3"],
+  ["move-error-blames-writer", publication, "if (back?.identity === checked && expected(back))", "if (false)", recovery, "review3"],
+  ["transient-reason-dropped", planner, "reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? reason : \"publication_unverified\"",
+    "reason: \"publication_unverified\"", recovery, "review3"],
+  ["transient-refusal-hidden", applyModule, "if (plan.headlessMarkdown && plan.status === \"outcome_unknown\" && plan.failure === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) {",
+    "if (false) {", recovery, "review3"],
+  // Mutant calibration: C1, C5 and the attribution of a digest-only confirmation.
+  ["confirm-unknown-operation", journal, "if (!current || current.afterSha256 !== observedSha256 ||",
+    "if (!current) return !!this.db.prepare(\"SELECT 1 FROM headless_markdown_publications WHERE after_sha256 = ?\").get(observedSha256);\n        if (!current || current.afterSha256 !== observedSha256 ||", recovery, "confirmation"],
+  ["intent-page-includes-cursor", journal, "WHERE rank > ? ORDER BY rank", "WHERE rank >= ? ORDER BY rank", recovery, "confirmation"],
+  ["confirm-without-dispatch", journal, "if (!attributed && current.state !== \"published\" && this.dispatchState(id) !== \"sent\")",
+    "if (false)", recovery, "confirmation"],
 ];
 const only = process.argv.slice(2);
 const results = [];
