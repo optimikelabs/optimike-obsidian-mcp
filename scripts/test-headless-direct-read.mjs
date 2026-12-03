@@ -345,6 +345,8 @@ try {
     "/vault/Defaults/tmp/": ["Scratch.md"],
     "/vault/Defaults/Screenshots 2026/": ["Shot.png"],
     "/vault/Caf\u00e9/": ["Menu.md"],
+    // Local REST sorts by code unit; localeCompare ranks these two names equal.
+    "/vault/Order/": ["A \u200c.md", "A \u200d.md"],
     // A link below the requested depth: Desktop lists "Sub" for its own file.
     "/vault/Nest/": ["Sub/"],
     "/vault/Nest/Sub/": ["File.pdf", "Link/"],
@@ -520,6 +522,10 @@ try {
   await writeFile(path.join(vault, "Control", "Dir\u007f", "File.md"), "Synthetic note");
   await writeFile(path.join(vault, "Control", "Plain.md"), "Synthetic note");
   await writeFile(path.join(vault, "Control", "Next\u0085.md"), "Synthetic note");
+  // NTFS enumerates U+0020 before U+00A0: the disk order is the reverse of Local REST's.
+  await mkdir(path.join(vault, "Order"));
+  await writeFile(path.join(vault, "Order", "A ‍.md"), "Synthetic note");
+  await writeFile(path.join(vault, "Order", "A ‌.md"), "Synthetic note");
 
   // The stub supplies the Local REST 5.3.1 response shape, with cache values
   // written independently of the MCP parser and a file-derived directory inventory.
@@ -715,6 +721,10 @@ try {
           for (const dirPath of ["Space", "Space/"]) await compareListing({ dirPath, recursionDepth: 0 });
           await compareListing({ dirPath: "Space", recursionDepth: 1, nameRegexFilter: "^Match", fileExtensionFilter: [".pdf"] });
           await compareListing({ dirPath: "Caf\u00e9", recursionDepth: 0 });
+          // Pages follow Local REST's order when localeCompare ranks two names equal.
+          for (const cursor of [undefined, "1"]) {
+            await compareListing({ dirPath: "Order", recursionDepth: 0, limit: 1, ...(cursor && { cursor }) });
+          }
           // The live route lists "Space" and then, from the raw request, "Space /Child".
           const raw = { dirPath: "Space ", recursionDepth: 1, nameRegexFilter: "^Match", fileExtensionFilter: [".pdf"] };
           assert.equal((await call(desktop, "obsidian_list_notes", raw)).payload.totalEntries, 0);

@@ -404,7 +404,9 @@ async function buildDirectFileTree(
       if (shown === "unknown") throw listingRequiresObsidian();
       if (shown === "file") entries.push(name);
     }
-    return entries;
+    // Local REST sorts its keys by UTF-16 code unit; the tree sort below keeps
+    // that order for names localeCompare ranks equal.
+    return entries.sort();
   }, false);
 }
 
