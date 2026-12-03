@@ -29,7 +29,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+          cache: npm
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:base-rows
       - run: npm run test:profiles
       - run: node scripts/test-tool-catalog.mjs
