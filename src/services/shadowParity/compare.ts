@@ -189,7 +189,8 @@ Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionI
   const unknown = (revisionIssue: RevisionIssue) => ({ comparable: false, reason: "unknown-revision", revisionIssue } as const);
   if (!job.sameVault) return unknown("replica");
   if (typeof job.deliveredAt !== "number" || !Number.isFinite(job.deliveredAt)) return unknown("delivery-time");
-  const files = new Set([...referencedFiles(job.tool, job.args, live), ...referencedFiles(job.tool, job.args, disk)]);
+  const liveFiles = new Set(referencedFiles(job.tool, job.args, live));
+  const files = new Set([...liveFiles, ...referencedFiles(job.tool, job.args, disk)]);
   const temporal = { comparable: false, reason: "temporal" } as const;
   let issue: RevisionIssue | undefined;
   const directories = new Set<string>();
@@ -209,9 +210,12 @@ Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionI
       if (current !== root && !directories.has(current)) continue;
       const info = await lstat(path.join(current, parts.at(-1)!));
       if (!info.isFile() || info.nlink !== 1) { issue ??= "unsafe-path"; continue; }
-      if (info.mtimeMs > job.deliveredAt) return temporal;
+      if (liveFiles.has(file) && info.mtimeMs > job.deliveredAt) return temporal;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return temporal;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        if (liveFiles.has(file)) return temporal;
+        continue; // Only the replay claims this nonexistent file.
+      }
       issue ??= "stat-error";
     }
   }

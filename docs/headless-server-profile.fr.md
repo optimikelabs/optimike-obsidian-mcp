@@ -735,8 +735,8 @@ peuvent masquer un défaut dans `temporal`. Le taux secondaire
 Chaque taux vaut null si son dénominateur est nul.
 
 Pour un écart, le worker vérifie sur le montage live les fichiers référencés par
-l’une ou l’autre réponse. Un fichier absent ou modifié après la livraison donne
-`temporal`. Si tous sont ordinaires et ont un mtime antérieur ou égal à la livraison,
+l’une ou l’autre réponse. Un fichier cité par le live, absent ou modifié après livraison, donne
+`temporal`. Un chemin inexistant cité seulement au rejeu compte dans `engine`. Si tous sont ordinaires et ont un mtime antérieur ou égal à la livraison,
 l’écart compte dans `engine`, y compris si les octets diffèrent à mtime identique.
 Le mtime est un indice opérationnel : un changement qui préserve la date peut
 échapper à cette vérification. `unknownRevisionReasons` ventile les cas sans

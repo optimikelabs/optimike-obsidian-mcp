@@ -795,6 +795,17 @@ test("revision attribution checks the union of files including unchanged rows", 
   assert.equal((await check(search.name, {}, { results: [{path:"../unsafe"}] }, { results: [] })).revisionIssue, "unsafe-path");
 });
 
+test("two hundred search results including one hundred invented paths count as engine", async t => {
+  const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
+  const { vault, job } = await runnerFixture(t);
+  const files = Array.from({ length: 200 }, (_, i) => ({ path: i + ".md" }));
+  const live = files.slice(0, 100);
+  await Promise.all(live.map(row => writeFile(path.join(vault, row.path), "fixture")));
+  const revision = await attributeDifference({ ...job, tool: search.name, sameVault: true, deliveredAt: Date.now() + 1000 },
+    { results: live }, { results: files }, vault);
+  assert.deepEqual(revision, { sameRevision: true });
+});
+
 test("clean close preserves queued, missed and undelivered calls", async t => {
   const { ShadowRunner, state, job } = await runnerFixture(t);
   const runner = new ShadowRunner({ sample: 1, queue: 2, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
