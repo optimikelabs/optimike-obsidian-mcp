@@ -205,6 +205,8 @@ async function accounted(label) {
   for (const leftover of await stages()) {
     const match = retained.find(item => leftover.endsWith("/" + item.name));
     assert.ok(match, `${label}: unaccounted vault entry ${leftover}`);
+    // An entry unreadable when the bounded settlement recorded it has no digest.
+    if (match.sha256 === "" && match.reason === "headless_transient_filesystem_limit") continue;
     assert.equal(sha(await bytes(leftover)), match.sha256, `${label}: witness bytes differ from the journal`);
   }
 }
@@ -1366,6 +1368,199 @@ try {
       } finally { await unblock(); await resumed.close(); }
       record("review3 N5c resume blocked by a transient error", true, "named, left open, resumed after");
     }
+  }
+
+  if (section("review4")) {
+    // Fourth review. D1: a digest confirms a publication only once its effect
+    // is journaled, never on its dispatch alone. D2: an error met while reading
+    // during a recovery is named, and the open operation is bounded.
+    const stagePath = relative => path.posix.join(path.posix.dirname(relative), stageName(relative));
+    const holders = [];
+    // Unreadable for the worker: no access on POSIX, a handle sharing nothing on Windows.
+    const unreadable = async relative => {
+      const file = path.join(vault, relative);
+      if (process.platform !== "win32") {
+        await chmod(file, 0);
+        holders.push({ file });
+        return;
+      }
+      const ready = path.join(scratch, `deny-${++sequence}`);
+      const script = `$f=[IO.File]::Open('${file}','Open','Read','None'); Set-Content -LiteralPath '${ready}.ready' x; `
+        + `while(-not (Test-Path -LiteralPath '${ready}.stop')){Start-Sleep -Milliseconds 50}; $f.Close()`;
+      const child = spawn("powershell.exe", ["-NoProfile", "-Command", script], { stdio: "ignore" });
+      holders.push({ child, ready });
+      await waitFor(ready + ".ready", 30_000);
+    };
+    const readable = async () => {
+      while (holders.length) {
+        const holder = holders.pop();
+        if (holder.file) { await chmod(holder.file, 0o644).catch(() => {}); continue; }
+        const exited = new Promise(resolve => holder.child.exitCode !== null ? resolve() : holder.child.once("exit", resolve));
+        await writeFile(holder.ready + ".stop", "x");
+        await exited;
+      }
+    };
+    const named = body => body.outcome === "outcome_unknown" && JSON.stringify(body).includes("headless_transient_filesystem_error");
+    const limited = body => JSON.stringify(body).includes("headless_transient_filesystem_limit");
+    // Root reads a file without any permission: the POSIX block needs another user.
+    const blockable = process.platform === "win32" || process.getuid?.() !== 0;
+    const wrong = { committed: 0, cases: 0 };
+    // --cases=d1a,d1b,d2a,d2b,d3 runs only those cases.
+    const want = name => !argument("cases") || argument("cases").split(",").includes(name);
+    const raceDetection = (await import(pathToFileURL(path.join(repository, "dist/services/operations/filesystemAtomicExchange.js")).href))
+      .removalRaceDetection();
+    const notCommitted = (body, label) => {
+      wrong.cases++;
+      if (body.outcome === "committed") wrong.committed++;
+      assert.notEqual(body.outcome, "committed", `${label}: ${JSON.stringify(body)}`);
+    };
+    for (let trial = 1; trial <= trials; trial++) {
+      // D1a: the producer stops right after recording its dispatch, before its
+      // link. Another writer then brings the sealed bytes in its own file.
+      // Status leaves it unconfirmed; the digest hook confirms nothing.
+      if (want("d1a")) {
+        const prep = await server();
+        let relative, planned, k;
+        try {
+          await freshReceipt();
+          relative = `Allowed/D1a-${++sequence}.md`;
+          k = key("d1a");
+          planned = await plan(prep, "create", relative, k);
+        } finally { await prep.close(); }
+        const stopper = await pausing("after_dispatch");
+        const pending = apply(stopper, "create", planned, k).catch(() => undefined);
+        const worker = Number(await Promise.race([waitFor(stopper.marker),
+          pending.then(async result => { await delay(2_000); throw new Error("D1a: apply ended first " + JSON.stringify(result?.body)); })]));
+        kill(stopper.pid);
+        kill(worker);
+        await Promise.all([gone(stopper.pid), gone(worker), pending]);
+        started.delete(stopper.pid);
+        assert.equal(await bytes(relative), undefined, "D1a: the link never ran");
+        const exact = Buffer.from(sealed(planned).nextContent, "utf8");
+        await writeFile(path.join(vault, relative + ".copy"), exact);
+        await rename(path.join(vault, relative + ".copy"), path.join(vault, relative));
+        const settled = await server();
+        try { notCommitted(await observed(settled, "create", planned), "D1a status"); }
+        finally { await settled.close(); }
+        const [intent] = intents(relative);
+        assert.equal(intent.state, "unconfirmed", `D1a: ${JSON.stringify(intent)}`);
+        authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+        const confirmed = confirmHeadlessPublication(authority, intent.operationId, sha(exact));
+        wrong.cases++;
+        if (confirmed) wrong.committed++;
+        assert.equal(confirmed, false, "D1a: a dispatch alone never lets a digest confirm the publication");
+        assert.equal(intents(relative)[0].state, "unconfirmed");
+        await accounted("D1a");
+      }
+      // D1b: the exchange ran, then was undone because another writer had
+      // replaced the note. The same bytes arriving later confirm nothing.
+      if (replaceable && want("d1b")) {
+        const instance = await pausing("after_dispatch");
+        let relative, planned, k;
+        try {
+          await freshReceipt();
+          relative = await newNote("D1b");
+          k = key("d1b");
+          planned = await plan(instance, "replace", relative, k);
+          const result = await paused(instance, "replace", planned, k, async () => {
+            await writeFile(path.join(vault, relative + ".other"), "Replaced by another writer.\n");
+            await rename(path.join(vault, relative + ".other"), path.join(vault, relative));
+          });
+          notCommitted(result.body, "D1b apply");
+        } finally { await instance.close(); }
+        assert.equal((await bytes(relative)).toString(), "Replaced by another writer.\n", "D1b: the exchange was undone");
+        const [intent] = intents(relative);
+        assert.equal(intent.state, "unconfirmed", `D1b: ${JSON.stringify(intent)}`);
+        const exact = Buffer.from(sealed(planned).nextContent, "utf8");
+        await writeFile(path.join(vault, relative + ".copy"), exact);
+        await rename(path.join(vault, relative + ".copy"), path.join(vault, relative));
+        authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+        const confirmed = confirmHeadlessPublication(authority, intent.operationId, sha(exact));
+        wrong.cases++;
+        if (confirmed) wrong.committed++;
+        assert.equal(confirmed, false, "D1b: an undone exchange never lets a digest confirm the publication");
+      }
+      // D3: in a recovery, a foreign file renamed onto the quarantine name in
+      // the last step of the removal (a test seam renames it there). Windows
+      // holds the name and refuses the rename; on Linux the folder watch sees
+      // it, and quarantineRemove reports `raced`: never committed.
+      if (raceDetection.available && want("d3")) {
+        const { relative, planned, idempotencyKey } = await interrupted("revert", "D3", "after_exchange");
+        const content = `Foreign file renamed during recovery ${trial}.\n`;
+        const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+        await writeFile(spare, content);
+        const resumed = await server({ OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+        let body;
+        try { body = (await recover(resumed, "revert", planned, idempotencyKey)).body; } finally { await resumed.close(); }
+        if (process.platform === "win32") {
+          assert.equal(body.outcome, "committed", `D3 Windows: ${JSON.stringify(body)}`);
+          assert.equal((await readFile(spare, "utf8")), content, "D3: the rename onto a held name is refused");
+        } else {
+          notCommitted(body, "D3 recover");
+          assert.ok(JSON.stringify(body).includes("removal_raced_external_change"), `D3: ${JSON.stringify(body)}`);
+        }
+        assert.equal(await bytes(relative), undefined, "D3: the note stays removed");
+        await rm(spare, { force: true });
+      }
+      if (!blockable) continue;
+      // D2a: the revert of a creation stops right after moving the note under
+      // its stage name; that file cannot be read. Each recover names the error
+      // and keeps the operation open, up to the bound (window shortened to 0
+      // here); then the operation settles, never committed, the unreadable file
+      // recorded, and the vault takes other writes again.
+      if (want("d2a")) {
+        const { relative, planned, idempotencyKey } = await interrupted("revert", "D2a", "after_exchange");
+        const stage = stagePath(relative);
+        const moved = await bytes(stage);
+        assert.ok(moved, "D2a: the moved note is under its stage name");
+        await unreadable(stage);
+        const resumed = await server({ OPTIMIKE_TEST_HEADLESS_TRANSIENT_WINDOW_MS: "0" });
+        try {
+          for (let attempt = 1; attempt < 5; attempt++) {
+            const body = (await recover(resumed, "revert", planned, idempotencyKey)).body;
+            notCommitted(body, `D2a recover ${attempt}`);
+            assert.ok(named(body), `D2a recover ${attempt} is named: ${JSON.stringify(body)}`);
+            assert.ok(!JSON.stringify(body).includes("displaced_external_change"), "D2a: no other writer is blamed");
+          }
+          const last = (await recover(resumed, "revert", planned, idempotencyKey)).body;
+          notCommitted(last, "D2a bound");
+          assert.ok(limited(last), `D2a: the fifth failure settles the operation: ${JSON.stringify(last)}`);
+          const after = (await recover(resumed, "revert", planned, idempotencyKey)).body;
+          notCommitted(after, "D2a after the bound");
+          await readable();
+          assert.ok((await bytes(stage))?.equals(moved), "D2a: the moved note is kept on disk");
+          const witness = witnesses().find(item => item.name === path.posix.basename(stage));
+          assert.ok(witness && witness.state === "retained" && witness.reason === "headless_transient_filesystem_limit"
+            && witness.sha256 === "", `D2a: the unreadable file is recorded: ${JSON.stringify(witness)}`);
+          // The reservation is released: another publication runs.
+          await published(resumed, "create", "D2a-next");
+        } finally { await readable(); await resumed.close(); }
+      }
+      // D2b: with the real bound (15 minutes), six failures in a row still leave
+      // the operation open; it is committed once the file can be read again.
+      if (want("d2b")) {
+        const { relative, planned, idempotencyKey } = await interrupted("revert", "D2b", "after_exchange");
+        const stage = stagePath(relative);
+        await unreadable(stage);
+        const resumed = await server();
+        try {
+          for (let attempt = 1; attempt <= 6; attempt++) {
+            const body = (await recover(resumed, "revert", planned, idempotencyKey)).body;
+            notCommitted(body, `D2b recover ${attempt}`);
+            assert.ok(named(body), `D2b recover ${attempt} is named: ${JSON.stringify(body)}`);
+          }
+          await readable();
+          const second = (await recover(resumed, "revert", planned, idempotencyKey)).body;
+          assert.equal(second.outcome, "committed", `D2b after: ${JSON.stringify(second)}`);
+          assert.equal(await bytes(relative), undefined, "D2b: the note stays removed");
+          await accounted("D2b");
+        } finally { await readable(); await resumed.close(); }
+      }
+    }
+    console.log(`Wrongly committed or confirmed (review4): ${wrong.committed}/${wrong.cases} over ${trials} trial(s).`);
+    record("review4 D1 digest confirms only a journaled effect", true, `${trials} trial(s)${replaceable ? ", undone exchange included" : ""}`);
+    record("review4 D3 raced removal in recovery never committed", true, raceDetection.available ? `${trials} trial(s)` : "skipped: no race detection");
+    record("review4 D2 read errors named and bounded", true, blockable ? `${trials} trial(s)` : "skipped: running as root");
   }
 
   if (section("parked")) {

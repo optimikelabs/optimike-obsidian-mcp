@@ -552,14 +552,25 @@ suppression d'un de leurs propres fichiers (dossier en lecture seule, ou
 lecteur qui ne partage pas la suppression) n'accuse aucun tiers : le fichier
 reste en place, l'opération reste `outcome_unknown` avec
 `headless_transient_filesystem_error`, et la reprise ou le statut suivant
-juge de nouveau les mêmes noms. Pour une publication non
-confirmée, la
+juge de nouveau les mêmes noms. Une erreur pendant que la reprise ou le
+statut lit ces noms (accès refusé, lecteur qui ne partage rien) reçoit le même
+motif, jamais une erreur système brute. Cet état est borné : tant que
+l'opération reste ouverte, aucune autre écriture headless ne passe dans le
+coffre. Après au moins 5 échecs de ce type et au moins 15 minutes depuis le
+premier, l'échec suivant la règle en `conflict` avec
+`headless_transient_filesystem_limit` (`unconfirmed`, ou `not_published` si
+son envoi n'a jamais été inscrit), jamais `committed`. Chaque fichier encore
+sous son nom de temporaire ou de quarantaine reste sur le disque et est
+inscrit comme témoin, avec une empreinte vide s'il ne peut pas être lu. Pour
+une publication non confirmée, la
 reprise n'écrit rien. Elle la confirme seulement si la note est de nouveau le
 fichier même préparé par le processus, avec exactement les octets scellés. Un
 réconciliateur Sync peut la confirmer avec le seul SHA-256 exact écrit, et
-seulement si le journal a inscrit que le processus a atteint son échange ou
-son lien : les mêmes octets apportés par un tiers avant ce point ne
-confirment rien. Une
+seulement si le journal a inscrit que l'échange ou le lien du processus a
+abouti. Cette marque est écrite après l'appel, jamais avant, et retirée avant
+qu'un échange soit défait. L'envoi, inscrit juste avant l'appel, ne suffit
+pas : après un arrêt à ce point la note est intacte, et les mêmes octets
+apportés par un tiers ne confirment rien. Une
 intention prouvée non publiée n'est jamais confirmée.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` expose la famille

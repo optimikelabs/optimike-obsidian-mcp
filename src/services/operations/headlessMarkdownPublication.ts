@@ -19,7 +19,7 @@ import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import { blockedFile, digest, observe } from "./filesystemWriteObservation.js";
 import {
-  MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationIntent,
+  HEADLESS_TRANSIENT_FILESYSTEM_LIMIT, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationIntent,
   type HeadlessPublicationState, type HeadlessRow,
 } from "./headlessOperationJournal.js";
 import {
@@ -671,6 +671,11 @@ async function effect(
     if (code === "EEXIST") throw refused("headless_create_target_exists", "The create target already exists.");
     return result;
   }
+  // The call returned: the sealed file took the note's name in this run. Only
+  // this mark, never the dispatch alone, lets a digest confirm the publication.
+  if (tracked) {
+    try { journal.transaction(tx => tx.markEffected(applying.id)); } catch { /* Unrecorded: a digest alone confirms nothing. */ }
+  }
   await pauseAt("after_exchange");
 
   // From here the note may hold the publication. No path below may conclude
@@ -722,6 +727,7 @@ async function verifyRemoval(
   const tracked = command.recovery === true;
   if (!moved || moved.identity !== command.expectedIdentity || moved.digest !== command.expectedBefore || moved.nlink !== 1n) {
     assertVaultBinding(context.root, context.binding);
+    if (tracked) journal.transaction(tx => tx.clearEffected(row.id));
     try { if (moved) move(stage, target); } catch { /* Classify the observed names below. */ }
     await syncDirectory(path.dirname(target));
     const left = await inspect(stage, command.relativePath).catch(() => undefined);
@@ -754,6 +760,8 @@ async function rollbackExchange(
   const current = await inspect(target, command.relativePath).catch(() => undefined);
   if (current?.identity === stagedIdentity && current.digest === after && current.nlink === 1n) {
     assertVaultBinding(context.root, context.binding);
+    // Durable before the undo: the note is about to lose the sealed file.
+    if (command.recovery === true) journal.transaction(tx => tx.clearEffected(row.id));
     try { exchange(target, stage); } catch { /* Classify the observed names below. */ }
   }
   const witness = await inspect(stage, command.relativePath).catch(() => undefined);
@@ -956,6 +964,68 @@ export async function resolvePublication(
   return untouchedSettle(publication.kind === "create" ? !current : current?.digest === publication.beforeSha256);
 }
 
+/**
+ * Bound of a reserved publication whose recovery keeps failing on filesystem
+ * errors (`headless_transient_filesystem_error`): while it is open, no other
+ * headless write runs in the vault. Once both bounds are reached, at least
+ * `failures` failed recoveries or status reconciliations and `windowMs` since
+ * the first one, the next failure settles it as a `conflict` with
+ * `headless_transient_filesystem_limit`: `unconfirmed`, or `not_published`
+ * when its dispatch was never recorded. Never `committed`. Every entry left
+ * under its stage or quarantine name is recorded as a witness, with an empty
+ * digest when it cannot be read.
+ */
+export const HEADLESS_TRANSIENT_RECOVERY_BOUND = { failures: 5, windowMs: 15 * 60_000 } as const;
+
+function transientBound() {
+  const window = process.env.NODE_ENV === "test" ? Number(process.env.OPTIMIKE_TEST_HEADLESS_TRANSIENT_WINDOW_MS) : NaN;
+  return Number.isSafeInteger(window) && window >= 0 ? { ...HEADLESS_TRANSIENT_RECOVERY_BOUND, windowMs: window } : HEADLESS_TRANSIENT_RECOVERY_BOUND;
+}
+
+/** The transient error an error met during recovery stands for, if any: a
+ * system error (access refused, busy, I/O) is one, a refusal is not. */
+function asTransient(error: unknown): McpError | undefined {
+  if (error instanceof McpError) return error.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? error : undefined;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^E[A-Z0-9]+$/u.test(code) ? transientError(error) : undefined;
+}
+
+/** Run a recovery of a reserved publication: a filesystem error is thrown
+ * named, and counted against the bound above. */
+async function boundedRecovery(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, run: () => Promise<FilesystemWriteResult>,
+): Promise<FilesystemWriteResult> {
+  try { return await run(); } catch (error) {
+    const transient = asTransient(error);
+    if (!transient) throw error;
+    const open = journal.transaction(tx => tx.read(row.id)?.phase === "applying" && tx.pending() === row.id);
+    if (!open) throw transient;
+    const { failures, firstAt } = journal.transaction(tx => tx.recordTransientFailure(row.id), true);
+    const bound = transientBound();
+    if (failures < bound.failures || Date.now() - firstAt < bound.windowMs) throw transient;
+    return settleTransientLimit(context, journal, row);
+  }
+}
+
+async function settleTransientLimit(context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow) {
+  const tracked = journal.transaction(tx => tx.dispatchState(row.id));
+  const located = await journaled(context, journal, row).catch(() => undefined);
+  const records: Journaled[] = [];
+  if (tracked !== undefined && typeof located === "object") {
+    for (const name of [located.stage, quarantineName(located.stage)]) {
+      const entry = await lstat(name, { bigint: true }).catch(() => undefined);
+      if (!entry) continue;
+      const seen = await inspect(name, located.image.relativePath).then(found => witnessed(name, found)).catch(() => undefined);
+      const sha256 = seen && /^[0-9a-f]{64}$/u.test(seen.digest) ? seen.digest : "";
+      records.push(tx => tx.retainWitness(row.id, {
+        name: path.basename(name), sha256, identity: filesystemIdentity(entry), reason: HEADLESS_TRANSIENT_FILESYSTEM_LIMIT,
+      }));
+    }
+  }
+  return settle(journal, row, "conflict", tracked === "unsent" ? "not_published" : "unconfirmed", HEADLESS_TRANSIENT_FILESYSTEM_LIMIT,
+    tx => records.forEach(record => record(tx)));
+}
+
 /** Status reconciliation of one publication, without any new write. */
 export async function reconcilePublication(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, operationId: string,
@@ -975,7 +1045,7 @@ export async function reconcilePublication(
   if (row.phase === "applying" && pending === row.id) {
     // With recovery, status observes only: settling and cleaning up are left to recover.
     if (hold) return { operationId, phase: "idle" };
-    return resolvePublication(context, journal, row, control);
+    return boundedRecovery(context, journal, row, () => resolvePublication(context, journal, row, control));
   }
   return { operationId, phase: row.phase === "applying" ? "idle" : row.phase as FilesystemWriteResult["phase"],
     ...(row.reason ? { reason: row.reason } : {}),
@@ -1005,8 +1075,9 @@ export async function recoverPublication(
     return { operationId: row.id, phase: "rejected", reason: refusal };
   }
   if (row.phase === "applying" && pending === row.id) {
-    if (dispatch !== "unsent" || !command.resume) return resolvePublication(context, journal, row, control, refusal);
-    return resumePublication(context, journal, row, { ...command.resume, operationId: row.id }, control);
+    return boundedRecovery(context, journal, row, () => dispatch !== "unsent" || !command.resume
+      ? resolvePublication(context, journal, row, control, refusal)
+      : resumePublication(context, journal, row, { ...command.resume, operationId: row.id }, control));
   }
   if (publication?.state === "unconfirmed" && publication.kind !== "remove" && publication.stageIdentity !== null) {
     // Only the exact sealed bytes, in the very file this worker staged, confirm it.

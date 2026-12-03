@@ -8,6 +8,10 @@ import { headlessRelocationHistoryTriggers, headlessWriteHistorySchema } from ".
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const DIGEST = /^[a-f0-9]{64}$/u;
+/** Reason of a publication settled once its cleanup kept failing on filesystem
+ * errors: the bound of `headless_transient_filesystem_error`. A witness with
+ * this reason may carry an empty digest: its entry could not be read. */
+export const HEADLESS_TRANSIENT_FILESYSTEM_LIMIT = "headless_transient_filesystem_limit";
 export const MAX_RECOVERY_NOTE_BYTES = 2 * 1024 * 1024;
 export type BeforeWrite = { id: string; relativePath: string; stageName: string; before: Uint8Array; after: Uint8Array; mode: number };
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
@@ -300,7 +304,11 @@ export class HeadlessOperationJournal {
           base_identity TEXT
         );
         CREATE TABLE IF NOT EXISTS headless_publication_dispatch (
-          operation_id TEXT PRIMARY KEY, dispatched INTEGER NOT NULL CHECK(dispatched IN (0, 1)), updated_at TEXT NOT NULL
+          operation_id TEXT PRIMARY KEY, dispatched INTEGER NOT NULL CHECK(dispatched IN (0, 1)), updated_at TEXT NOT NULL,
+          effected INTEGER NOT NULL DEFAULT 0 CHECK(effected IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS headless_publication_transient_failures (
+          operation_id TEXT PRIMARY KEY, failures INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS headless_publication_witnesses (
           operation_id TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, identity TEXT NOT NULL, reason TEXT NOT NULL,
@@ -317,6 +325,10 @@ export class HeadlessOperationJournal {
         for (const [name, definition] of [["stage_identity", "TEXT"], ["sync_receipt_fingerprint", "TEXT"],
           ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"], ["base_identity", "TEXT"]] as const) {
           if (!columns.has(name)) db.exec(`ALTER TABLE headless_markdown_publications ADD COLUMN ${name} ${definition}`);
+        }
+        // A dispatch table from an earlier build has no effect mark: none is proven.
+        if (!(db.prepare("PRAGMA table_info(headless_publication_dispatch)").all() as { name: string }[]).some(column => column.name === "effected")) {
+          db.exec("ALTER TABLE headless_publication_dispatch ADD COLUMN effected INTEGER NOT NULL DEFAULT 0 CHECK(effected IN (0, 1))");
         }
         if (withRecovery) db.exec(`
           CREATE TABLE IF NOT EXISTS recovery.before_write (
@@ -423,7 +435,7 @@ class HeadlessJournalTransaction {
     if (publication) this.recordPublicationIntent(row.id, publication);
     // A tracked intent proves later that its exchange or link was never called.
     if (publication && trackDispatch) {
-      this.db.prepare("INSERT INTO headless_publication_dispatch VALUES (?, 0, ?)").run(row.id, new Date().toISOString());
+      this.db.prepare("INSERT INTO headless_publication_dispatch (operation_id, dispatched, updated_at) VALUES (?, 0, ?)").run(row.id, new Date().toISOString());
     }
     return reserved;
   }
@@ -434,6 +446,34 @@ class HeadlessJournalTransaction {
       .run(new Date().toISOString(), id);
   }
 
+  /** Durable right after the exchange or link returned: the sealed file took
+   * the note's name in this run. Recorded after the call, never before it, so a
+   * stop between the dispatch and the call leaves it unset. */
+  markEffected(id: string): void {
+    this.db.prepare("UPDATE headless_publication_dispatch SET effected = 1, updated_at = ? WHERE operation_id = ? AND dispatched = 1")
+      .run(new Date().toISOString(), id);
+  }
+
+  /** Durable before an exchange is undone: the note is about to lose the sealed file. */
+  clearEffected(id: string): void {
+    this.db.prepare("UPDATE headless_publication_dispatch SET effected = 0, updated_at = ? WHERE operation_id = ?")
+      .run(new Date().toISOString(), id);
+  }
+
+  effected(id: string): boolean {
+    return this.db.prepare("SELECT effected FROM headless_publication_dispatch WHERE operation_id = ?").get(id)?.effected === 1;
+  }
+
+  /** One more cleanup of this reserved publication stopped by a filesystem
+   * error. Returns the count and the time of the first one. */
+  recordTransientFailure(id: string): { failures: number; firstAt: number } {
+    const now = new Date().toISOString();
+    this.db.prepare(`INSERT INTO headless_publication_transient_failures VALUES (?, 1, ?, ?)
+      ON CONFLICT(operation_id) DO UPDATE SET failures = failures + 1, last_at = excluded.last_at`).run(id, now, now);
+    const row = this.db.prepare("SELECT failures, first_at FROM headless_publication_transient_failures WHERE operation_id = ?").get(id)!;
+    return { failures: Number(row.failures), firstAt: Date.parse(String(row.first_at)) };
+  }
+
   dispatchState(id: string): "unsent" | "sent" | undefined {
     const row = this.db.prepare("SELECT dispatched FROM headless_publication_dispatch WHERE operation_id = ?").get(id);
     return row === undefined ? undefined : row.dispatched === 1 ? "sent" : "unsent";
@@ -441,7 +481,9 @@ class HeadlessJournalTransaction {
 
   retainWitness(id: string, witness: Pick<HeadlessPublicationWitness, "name" | "sha256" | "identity" | "reason">): void {
     // A kept file stays under the stage name or under its derived quarantine name.
-    if (!/^\.optimike-[0-9a-f-]{36}\.(?:tmp|quarantine)$/u.test(witness.name) || !DIGEST.test(witness.sha256)
+    // An empty digest only for an entry the bounded settlement could not read.
+    if (!/^\.optimike-[0-9a-f-]{36}\.(?:tmp|quarantine)$/u.test(witness.name)
+      || !(DIGEST.test(witness.sha256) || (witness.sha256 === "" && witness.reason === HEADLESS_TRANSIENT_FILESYSTEM_LIMIT))
       || !/^[a-z][a-z0-9_]{0,95}$/u.test(witness.reason) || typeof witness.identity !== "string" || witness.identity.length > 256) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless publication witness.");
     }
@@ -479,11 +521,14 @@ class HeadlessJournalTransaction {
    * confirmed. A digest alone cannot tell the producer's file from another
    * writer's copy of the same bytes: without `attributed` (the caller saw the
    * very file the worker staged), it confirms only a publication whose
-   * dispatch, recorded just before the exchange or link, is journaled. */
+   * effect is journaled: the mark recorded right after the exchange or link
+   * returned, and withdrawn before an exchange is undone. The dispatch mark,
+   * recorded before the call, is not enough: a stop right after it leaves the
+   * note untouched, and another writer may then bring the same bytes. */
   confirmPublication(id: string, observedSha256: string | null, attributed = false): boolean {
     const current = this.publication(id);
     if (!current || current.afterSha256 !== observedSha256 || !["unconfirmed", "published"].includes(current.state)) return false;
-    if (!attributed && current.state !== "published" && this.dispatchState(id) !== "sent") return false;
+    if (!attributed && current.state !== "published" && !this.effected(id)) return false;
     if (current.state !== "published") {
       this.db.prepare("UPDATE headless_markdown_publications SET state = 'published', reason = 'late_confirmation', updated_at = ? WHERE operation_id = ?")
         .run(new Date().toISOString(), id);
@@ -643,9 +688,9 @@ export function readHeadlessPublicationWitnesses(
 
 /**
  * Hook for the Sync reconciler: a version whose fingerprint is exactly the
- * written one proves the publication, once the journal shows that the worker
- * reached its exchange or link (its dispatch is recorded, with
- * OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY=true). Only that exact digest confirms an
+ * written one proves the publication, once the journal shows that the worker's
+ * exchange or link returned (its effect is recorded, with
+ * OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY=true) and was not undone. Only that exact digest confirms an
  * intent; anything else, including the same bytes brought by another writer
  * before any dispatch, leaves it unchanged. Returns whether it is confirmed.
  */

@@ -500,12 +500,24 @@ quarantine described above, and a file they keep is never reported as
 folder, or a reader that does not share deletion) is not another writer: the
 file stays where it is, the operation stays `outcome_unknown` with
 `headless_transient_filesystem_error`, and the next recover or status judges
-the same names again. For an unconfirmed publication, recover writes nothing.
+the same names again. An error while recover or status reads those names
+(access refused, a reader that shares nothing) gets the same reason, never a
+bare system error. This state is bounded: while the operation is open, no
+other headless write runs in the vault. Once it has failed this way at least
+5 times and for at least 15 minutes since the first failure, the next
+failure settles it as a `conflict` with `headless_transient_filesystem_limit`
+(`unconfirmed`, or `not_published` when its dispatch was never recorded),
+never `committed`. Every file still under its stage or quarantine name stays
+on disk and is recorded as a witness, with an empty digest when it cannot be
+read. For an unconfirmed publication, recover writes nothing.
 It confirms the publication only if the note is again the very file the
 worker staged, with exactly the sealed bytes. A Sync reconciler can confirm it
 with only the exact written SHA-256, and only when the journal recorded that
-the worker reached its exchange or link: the same bytes brought by another
-writer before that point confirm nothing. An intent proven not published is never
+the worker's exchange or link returned. That mark is written after the call,
+never before it, and withdrawn before an exchange is undone. The dispatch,
+recorded just before the call, is not enough: after a stop at that point the
+note is untouched, and the same bytes brought by another writer confirm
+nothing. An intent proven not published is never
 confirmed.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` exposes the

@@ -24,10 +24,10 @@ const cases = [
   ["status-abandons-resumable", planner, "abandonUnstarted: abandonUnstarted && !hold,\n                ...(hold ? { hold } : {}),",
     "abandonUnstarted: abandonUnstarted,", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["dispatch-not-recorded", publication, "journal.transaction(tx => tx.markDispatched(applying.id));", "void 0;", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
-  ["resume-after-dispatch", publication, "if (dispatch !== \"unsent\" || !command.resume)", "if (!command.resume)", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
+  ["resume-after-dispatch", publication, "dispatch !== \"unsent\" || !command.resume", "!command.resume", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["not-published-without-proof", publication, "if (tracked === \"unsent\") {", "if (tracked !== undefined) {", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["confirmation-any-digest", journal, "current.afterSha256 !== observedSha256 || ", "", recovery, "confirmation"],
-  ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed)", "tx.confirmPublication(row.id, publication.afterSha256)", recovery, "confirmation", true],
+  ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed, true)", "tx.confirmPublication(row.id, publication.afterSha256, true)", recovery, "confirmation", true],
   ["revert-overwrites-external", planner, "if (basis.sha256 !== published) {", "if (false) {", recovery, "external"],
   ["removal-unverified", publication,
     "if (!moved || moved.identity !== command.expectedIdentity || moved.digest !== command.expectedBefore || moved.nlink !== 1n) {",
@@ -67,8 +67,8 @@ const cases = [
   ["quarantine-witness-refused", journal, "\.(?:tmp|quarantine)$/u.test(witness.name)", "\.tmp$/u.test(witness.name)", recovery, "review2"],
   ["parked-same-identity-any", publication,
     ["if (parked && witness && parked.identity === witness.identity) {",
-      "async () => (await inspect(stage, image.relativePath).catch(() => undefined))?.identity === linked);"],
-    ["if (parked && witness) {", "async () => true);"], recovery, "review2"],
+      "async () => (await inspect(stage, image.relativePath).catch(() => undefined))?.identity === linked)"],
+    ["if (parked && witness) {", "async () => true)"], recovery, "review2"],
   ["parked-recheck-skipped", publication, "return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));",
     "return Boolean(recheck);", recovery, "review2"],
   ["removal-ours-without-identity", publication,
@@ -92,8 +92,9 @@ const cases = [
     "", recovery, "review3", true],
   ["revert-source-path-unchecked", revert, "source.path !== input.path", "false", recovery, "review3"],
   ["revert-replay-identity-unchecked", revert, "if (replay.idempotencyIdentity !== identity)", "if (false)", recovery, "review3"],
-  ["parked-error-settles", publication, "}).catch((error) => { throw transientError(error); }) : \"kept\";", "}).catch(() => \"kept\") : \"kept\";", recovery, "review3"],
-  ["move-error-blames-writer", publication, "if (back?.identity === checked && expected(back))", "if (false)", recovery, "review3"],
+  ["parked-error-settles", publication, "}).catch((error) => classifyRemovalError(error, quarantine)) : \"kept\";", "}).catch(() => \"kept\") : \"kept\";", recovery, "review3"],
+  // Since the #311 merge, the one classification of removal errors.
+  ["move-error-blames-writer", publication, "    throw transientError(error);\n}", "    return \"kept\";\n}", recovery, "review3"],
   ["transient-reason-dropped", planner, "reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? reason : \"publication_unverified\"",
     "reason: \"publication_unverified\"", recovery, "review3"],
   ["transient-refusal-hidden", applyModule, "if (plan.headlessMarkdown && plan.status === \"outcome_unknown\" && plan.failure === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) {",
@@ -102,8 +103,24 @@ const cases = [
   ["confirm-unknown-operation", journal, "if (!current || current.afterSha256 !== observedSha256 ||",
     "if (!current) return !!this.db.prepare(\"SELECT 1 FROM headless_markdown_publications WHERE after_sha256 = ?\").get(observedSha256);\n        if (!current || current.afterSha256 !== observedSha256 ||", recovery, "confirmation"],
   ["intent-page-includes-cursor", journal, "WHERE rank > ? ORDER BY rank", "WHERE rank >= ? ORDER BY rank", recovery, "confirmation"],
-  ["confirm-without-dispatch", journal, "if (!attributed && current.state !== \"published\" && this.dispatchState(id) !== \"sent\")",
+  ["confirm-without-dispatch", journal, "if (!attributed && current.state !== \"published\" && !this.effected(id))",
     "if (false)", recovery, "confirmation"],
+  // Fourth review. D1: only the effect mark, recorded after the exchange or
+  // link returned and withdrawn before an undo, lets a digest confirm.
+  ["confirm-on-dispatch-only", journal, "if (!attributed && current.state !== \"published\" && !this.effected(id))",
+    "if (!attributed && current.state !== \"published\" && this.dispatchState(id) !== \"sent\")", recovery, "review4"],
+  ["effect-not-recorded", publication, "journal.transaction(tx => tx.markEffected(applying.id));", "void 0;", recovery, "confirmation"],
+  ["effect-mark-kept-on-rollback", publication, "if (command.recovery === true)\n            journal.transaction(tx => tx.clearEffected(row.id));", "", recovery,
+    "review4", true],
+  // D2: a read error during recovery is named, and the open operation bounded.
+  ["transient-read-unnamed", publication, "return typeof code === \"string\" && /^E[A-Z0-9]+$/u.test(code) ? transientError(error) : undefined;",
+    "return undefined;", recovery, "review4"],
+  ["transient-unbounded", publication, "if (failures < bound.failures || Date.now() - firstAt < bound.windowMs)", "if (true)", recovery, "review4"],
+  ["transient-bound-ignores-window", publication, "if (failures < bound.failures || Date.now() - firstAt < bound.windowMs)",
+    "if (failures < bound.failures)", recovery, "review4"],
+  // Merge of #311: a raced removal in quarantineRemove is never reported removed.
+  ["raced-quarantine-reported-removed", publication, "if (state === \"removed\" || state === \"absent\")", "if (state !== \"kept\")", recovery,
+    "review4", true],
 ];
 const only = process.argv.slice(2);
 const results = [];
