@@ -8,6 +8,7 @@ import { requestContextService } from "../../utils/index.js";
 import type { VaultCacheService } from "../obsidianRestAPI/vaultCache/index.js";
 import { VaultFileService } from "../vaultFileService.js";
 import { DEFAULT_VAULT_EXCLUDE_PATTERNS } from "../vaultExclusions.js";
+import { canonicalTimeZone, vaultTimeZone } from "../vaultTimeZone.js";
 import {
   OPERON_CONTRACT_VERSION, OPERON_PUBLIC_INPUT_MESSAGES, OPERON_SNAPSHOT_SCHEMA_VERSION,
   OperonCapabilitiesSchema, OperonQuerySchema, OperonResolveTaskSchema, OperonTaskFinderSchema, OperonRelationshipsSchema,
@@ -44,18 +45,12 @@ const configurationDifferences = [
   { field: "views.filters", status: "disk", reason: "Filters are reconstructed from synchronized settings. Operon 4.6 publishes policies.filters while Bridge 0.9.9 reads a top-level filters property." },
 ] as const;
 
-function validTimeZone(value: unknown): string | undefined {
-  if (typeof value !== "string" || !value.trim()) return undefined;
-  try { return new Intl.DateTimeFormat("en", { timeZone: value.trim() }).resolvedOptions().timeZone; }
-  catch { return undefined; }
-}
-
-function resolveTimeZone(pluginZone?: unknown) {
-  const zone = validTimeZone(config.operonTimeZone) ?? validTimeZone(pluginZone);
+function resolveTimeZone(pluginZone?: unknown, useOverride = true) {
+  const zone = (useOverride ? vaultTimeZone() : undefined) ?? canonicalTimeZone(pluginZone);
   // ICU may report Etc/Unknown when TZ is empty or invalid. It rejects that
   // identifier when passed back to a formatter as an explicit time zone.
   const serverZone = zone ? undefined :
-    validTimeZone(process.env.TZ) ?? validTimeZone(new Intl.DateTimeFormat().resolvedOptions().timeZone);
+    canonicalTimeZone(process.env.TZ) ?? canonicalTimeZone(new Intl.DateTimeFormat().resolvedOptions().timeZone);
   return {
     timeZone: zone ?? serverZone ?? "UTC",
     timeZoneSource: zone ? "configured" as const : "server" as const,
@@ -98,7 +93,7 @@ export class FilesystemOperonService {
   private sequence = 0;
   private readonly sessionId = randomUUID();
   private pending: ReturnType<FilesystemOperonService["read"]> | undefined;
-  private clock = resolveTimeZone();
+  private clock = resolveTimeZone(undefined, false);
 
   constructor(private readonly cache?: VaultCacheService) {}
 

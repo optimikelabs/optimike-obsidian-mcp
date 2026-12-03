@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { foldedPath } from "./headlessVaultFiles.js";
+import { headlessRelocationHistoryTriggers, headlessWriteHistorySchema } from "./headlessWriteHistory.js";
 
 export type HeadlessPhase = "planned" | "applying" | "committed" | "conflict" | "rejected" | "abandoned";
 export type HeadlessRow<T> = {
@@ -42,6 +43,8 @@ export class HeadlessOperationJournal<T> {
           id TEXT PRIMARY KEY, verified INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_headless_file_phase ON headless_file_operations(binding, phase);
+        ${headlessWriteHistorySchema}
+        ${headlessRelocationHistoryTriggers}
         BEGIN IMMEDIATE;
       `);
       try {

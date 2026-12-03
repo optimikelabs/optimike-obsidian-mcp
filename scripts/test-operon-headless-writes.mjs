@@ -1,3 +1,4 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -120,6 +121,8 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
   const transport = new StdioClientTransport({
     command: process.execPath, args: ["--import", pathToFileURL(startup).href, entry], cwd: root,
     env: { ...isolatedStateEnv(), OBSIDIAN_VAULT: vault, OBSIDIAN_RUNTIME_MODE: mode,
+      OBSIDIAN_SYNC_HEARTBEAT_FILE: await syntheticSyncHeartbeat(vault, path.join(state, `heartbeat-${clients.length}.json`),
+        options.instant ?? instant),
       OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(state, "cache.sqlite"),
       MCP_HEADLESS_GOVERNED_JOURNAL_PATH: path.join(state, "governed.sqlite"),
       OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_BASE_URL: "http://127.0.0.1:9", OBSIDIAN_API_KEY: "",

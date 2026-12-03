@@ -1,3 +1,4 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -106,6 +107,7 @@ async function integration(isolatedStateEnv) {
     ...isolatedStateEnv(),
     OBSIDIAN_RUNTIME_MODE: "headless-guarded",
     OBSIDIAN_VAULT: vault,
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: path.join(root, "heartbeat.json"),
     OBSIDIAN_CACHE_SOURCE: "filesystem",
     OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
     MCP_HEADLESS_GOVERNED_JOURNAL_PATH: path.join(root, "state.sqlite"),
@@ -119,6 +121,7 @@ async function integration(isolatedStateEnv) {
   };
   const clients = new Set();
   async function start(overrides = {}) {
+    await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
     const transport = new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"], env: { ...env, ...overrides } });
     const client = new Client({ name: "synthetic-base-rows-test", version: "1" });
     clients.add(client);

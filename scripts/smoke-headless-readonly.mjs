@@ -243,12 +243,12 @@ async function main() {
   const vaultBinding = await syncVaultBinding(vaultRoot);
   const evidenceDir = await mkdtemp(path.join(os.tmpdir(), "optimike-sync-evidence-"));
   const receipt = path.join(evidenceDir, "heartbeat.json");
-  const testSyncGuard = modeArg === "headless-filesystem";
+  const testSyncGuard = modeArg === "headless-filesystem" || modeArg === "headless-guarded";
   const writeReceipt = async (state, minutesAgo = 0, heartbeatMinutesAgo = 0) => {
     const now = Date.now();
     const pullAt = new Date(now - minutesAgo * 60_000).toISOString();
     await writeFile(receipt, JSON.stringify({
-      version: 2, vaultBinding, state, heartbeatAt: new Date(now - heartbeatMinutesAgo * 60_000).toISOString(),
+      version: 3, vaultBinding, clientBinding: "a".repeat(64), state, heartbeatAt: new Date(now - heartbeatMinutesAgo * 60_000).toISOString(),
       lastSuccessfulPull: { startedAt: pullAt, completedAt: pullAt },
     }));
   };

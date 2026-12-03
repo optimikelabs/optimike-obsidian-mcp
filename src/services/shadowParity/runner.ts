@@ -99,6 +99,7 @@ export class ShadowRunner {
         OBSIDIAN_VAULT_EXCLUDE_PATTERNS: this.settings.env?.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
         OBSIDIAN_SYNC_HEARTBEAT_FILE: this.settings.env?.OBSIDIAN_SYNC_HEARTBEAT_FILE,
         OBSIDIAN_CACHE_CONCURRENCY: this.settings.env?.OBSIDIAN_CACHE_CONCURRENCY,
+        OPTIMIKE_VAULT_TIMEZONE: this.settings.env?.OPTIMIKE_VAULT_TIMEZONE,
         OPERON_TIMEZONE: this.settings.env?.OPERON_TIMEZONE,
         MCP_SHADOW_INTERNAL_WORKER: "1",
         MCP_SHADOW_INTERNAL_FIXTURE: this.syntheticFixture ? "1" : undefined,
@@ -278,6 +279,7 @@ export function configuredShadowRunner() {
       OBSIDIAN_VAULT_EXCLUDE_PATTERNS: process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
       OBSIDIAN_SYNC_HEARTBEAT_FILE: config.upstreamSyncHeartbeatFile,
       OBSIDIAN_CACHE_CONCURRENCY: "1",
+      OPTIMIKE_VAULT_TIMEZONE: process.env.OPTIMIKE_VAULT_TIMEZONE,
       OPERON_TIMEZONE: config.operonTimeZone,
     },
   });

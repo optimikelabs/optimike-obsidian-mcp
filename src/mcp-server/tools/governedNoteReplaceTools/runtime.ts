@@ -62,7 +62,8 @@ import {
   type TextPatchProposalIdentity,
 } from "../../../services/operations/obsidianNoteReplaceJournal.js";
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
-import { defaultFilesystemJournal, FilesystemNoteBackend, filesystemJournalPath, vaultIdentity } from "../../../services/operations/filesystemNoteBackend.js";
+import { FilesystemNoteBackend, vaultIdentity } from "../../../services/operations/filesystemNoteBackend.js";
+import { headlessWriteJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { FilesystemRevert } from "../../../services/operations/filesystemRevert.js";
 import { HeadlessBaseRowsPatch } from "../../../services/headlessBaseRowsPatch.js";
 import { headlessWitnessesAbsent } from "../../../services/operations/headlessJournalWitnesses.js";
@@ -1378,7 +1379,7 @@ export function createGovernedNoteReplaceRuntime(
     config.obsidianRuntimeMode === "headless-filesystem") && config.obsidianVaultPath;
   if (!obsidianService && !headless) return undefined;
   const journalPath = headless
-    ? config.headlessGovernedJournalPath ? filesystemJournalPath(headless, config.headlessGovernedJournalPath) : defaultFilesystemJournal(headless)
+    ? headlessWriteJournalPath(headless)
     : config.obsidianNoteReplaceJournalPath;
 
   const journal = new ObsidianNoteReplaceJournal(

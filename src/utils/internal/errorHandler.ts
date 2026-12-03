@@ -513,6 +513,9 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
 
   "semantic_index_unavailable",
   "upstream_sync_write_blocked",
+  "vault_timezone_conflict",
+  "headless_vault_journal_mismatch",
+  "headless_transaction_conflict",
   "semantic_embedder_configuration_invalid",
   "semantic_query_embedding_failed",
   "semantic_query_vector_invalid",
@@ -851,6 +854,10 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "The shared note cache needs a successful refresh. Retry obsidian_note_links after it completes.";
   if (reasonCode === "upstream_sync_write_blocked")
     return "Headless write blocked. Verify a recent successful upstream Sync pull, then retry.";
+  if (reasonCode === "vault_timezone_conflict")
+    return "Configure one valid vault time zone. OPTIMIKE_VAULT_TIMEZONE and OPERON_TIMEZONE must agree when both are set.";
+  if (reasonCode === "headless_vault_journal_mismatch")
+    return "The vault already uses another headless write journal.";
   if (reasonCode === "headless_date_policy_unavailable")
     return "Headless governed writes require supported Frontmatter Date Manager settings and OPTIMIKE_VAULT_TIMEZONE matching the process.";
   if (reasonCode === "headless_atomic_exchange_unavailable")

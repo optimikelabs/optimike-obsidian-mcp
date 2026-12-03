@@ -1,3 +1,4 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -88,32 +89,54 @@ test("one-shot Sync wrapper preserves the last receipt when the next CLI pass fa
   const run = (output = heartbeat) => promisify(execFile)(process.execPath, [
     "scripts/obsidian-sync-heartbeat.mjs", "--ob-cli", cli, "--vault", vault, "--heartbeat", output,
   ], { env: { ...process.env, EXPECTED_VAULT: resolvedVault }, timeout: 10_000 });
-  await fs.writeFile(cli, `const args = process.argv.slice(2);
-    process.exitCode = JSON.stringify(args) === JSON.stringify(["sync", "--path", process.env.EXPECTED_VAULT]) ? 0 : 2;`);
+  const cliStatus = `const [command, ...args] = process.argv.slice(2);
+    if (command === "sync-status" && JSON.stringify(args) === JSON.stringify(["--path", process.env.EXPECTED_VAULT, "--json"])) {
+      console.log(JSON.stringify({ vaultPath: process.env.EXPECTED_VAULT, vaultId: "1".repeat(32),
+        syncMode: "bidirectional", configDir: ".obsidian" }));
+    } else if (command !== "sync" || JSON.stringify(args) !== JSON.stringify(["--path", process.env.EXPECTED_VAULT])) {
+      process.exit(2);
+    }
+`;
+  await fs.writeFile(cli, cliStatus);
   await assert.rejects(run(path.join(vault, "heartbeat.json")), /heartbeat must be outside the vault/u);
   await run();
   const first = JSON.parse(await fs.readFile(heartbeat, "utf8"));
   assert.equal(first.state, "ok");
   assert.equal(first.vaultBinding, await syncVaultBinding(vault));
   assert.ok(first.lastSuccessfulPull.startedAt <= first.lastSuccessfulPull.completedAt);
-  await fs.writeFile(cli, "process.exitCode = 1;");
+  await fs.writeFile(cli, cliStatus + 'if (command === "sync") process.exitCode = 1;');
+  assert.equal(first.version, 3);
+  assert.match(first.clientBinding, /^[a-f0-9]{64}$/u);
   await assert.rejects(run(), /did not complete successfully/u);
   const next = JSON.parse(await fs.readFile(heartbeat, "utf8"));
   assert.equal(next.state, "error");
   assert.deepEqual(next.lastSuccessfulPull, first.lastSuccessfulPull);
   assert.deepEqual(await fs.readdir(vault), []);
+  const otherVault = path.join(sandbox, "wrong-node");
+  await fs.mkdir(otherVault);
+  await fs.writeFile(cli, cliStatus.replace("vaultPath: process.env.EXPECTED_VAULT", "vaultPath: " + JSON.stringify(otherVault)));
+  await assert.rejects(run(), /does not bind to the served vault/u);
+  const wrong = JSON.parse(await fs.readFile(heartbeat, "utf8"));
+  assert.equal(wrong.state, "error");
+  assert.equal(wrong.clientBinding, null);
+  assert.equal(wrong.lastSuccessfulPull, null);
 });
 
-test("a missing receipt blocks move and delete only when the guard is enabled", async t => {
-  const vault = await fs.mkdtemp(path.join(os.tmpdir(), "optimike-sync-guard-"));
-  t.after(() => fs.rm(vault, { recursive: true, force: true }));
+test("move and delete require a client-bound Sync receipt even without a configured threshold", async t => {
+  const sandbox = await fs.mkdtemp(path.join(os.tmpdir(), "optimike-sync-guard-"));
+  const vault = path.join(sandbox, "vault");
+  const receipt = path.join(sandbox, "heartbeat.json");
+  t.after(() => fs.rm(sandbox, { recursive: true, force: true }));
+  await fs.mkdir(vault);
   const settings = {
     obsidianRuntimeMode: config.obsidianRuntimeMode, obsidianVaultPath: config.obsidianVaultPath,
     upstreamSyncHeartbeatFile: config.upstreamSyncHeartbeatFile, upstreamSyncWriteMaxAgeSeconds: config.upstreamSyncWriteMaxAgeSeconds,
+    mcpWriteMode: config.mcpWriteMode,
   };
   Object.assign(config, {
     obsidianRuntimeMode: "headless-filesystem", obsidianVaultPath: vault,
-    upstreamSyncHeartbeatFile: path.join(vault, "missing.json"), upstreamSyncWriteMaxAgeSeconds: 300,
+    upstreamSyncHeartbeatFile: receipt, upstreamSyncWriteMaxAgeSeconds: 300,
+    mcpWriteMode: "full",
   });
   try {
     const target = path.join(vault, "Before.md");
@@ -126,12 +149,26 @@ test("a missing receipt blocks move and delete only when the guard is enabled", 
     await assert.rejects(files.deleteFile("Before.md", context, { expectedHash }), absent);
     assert.deepEqual(await fs.readdir(vault), ["Before.md"]);
     config.upstreamSyncWriteMaxAgeSeconds = undefined;
+    await assert.rejects(files.moveFile("Before.md", "After.md", context, { expectedHash }), absent);
+    await syntheticSyncHeartbeat(vault, receipt);
+    const old = JSON.parse(await fs.readFile(receipt, "utf8"));
+    await fs.writeFile(receipt, JSON.stringify({ ...old, version: 2 }));
+    await assert.rejects(files.moveFile("Before.md", "After.md", context, { expectedHash }), absent);
+    await syntheticSyncHeartbeat(vault, receipt);
     await files.moveFile("Before.md", "After.md", context, { expectedHash });
     await files.deleteFile("After.md", context, { expectedHash });
     assert.deepEqual(await fs.readdir(vault), []);
   } finally {
     Object.assign(config, settings);
   }
+});
+
+test("vault dates and Operon share one canonical timezone", async () => {
+  const { vaultTimeZone } = await import("../dist/services/vaultTimeZone.js");
+  assert.equal(vaultTimeZone("UTC", "Etc/UTC"), "UTC");
+  assert.equal(vaultTimeZone("", "Europe/Paris"), "Europe/Paris");
+  assert.throws(() => vaultTimeZone("UTC", "America/New_York"),
+    error => error.details?.reasonCode === "vault_timezone_conflict");
 });
 const rest = {
   getFileContent: async (file) => {

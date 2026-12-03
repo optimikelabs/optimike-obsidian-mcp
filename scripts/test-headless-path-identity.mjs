@@ -1,3 +1,4 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
@@ -70,6 +71,7 @@ const transportOptions = {
     MCP_WRITE_MODE: "full", OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_ENABLE_CACHE: "true",
     MCP_VAULT_INSTRUCTIONS: "off", TZ: "UTC", OPTIMIKE_VAULT_TIMEZONE: "UTC",
     MCP_HEADLESS_GOVERNED_JOURNAL_PATH: journalPath, MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: path.join(root, "heartbeat.json"),
     OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
     OBSIDIAN_BASE_URL: "http://127.0.0.1:1", SEMANTIC_SEARCH_PREWARM: "false", MCP_LOG_LEVEL: "error", LOGS_DIR: logs },
   stderr: "ignore",
@@ -89,6 +91,7 @@ try {
   // An empty NFC folder still makes the decomposed ancestor ambiguous to a writer.
   await mkdir(path.join(vault, "A\u00e9-empty"), { recursive: true });
   await mkdir(path.join(vault, "Ae\u0301-empty"), { recursive: true });
+  await syntheticSyncHeartbeat(vault, transportOptions.env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
   await client.connect(transport);
   async function readCollision(filePath, expectedPath, diskPaths, format = "json") {
     const { error } = await call("obsidian_read_note", { filePath, format }, true);

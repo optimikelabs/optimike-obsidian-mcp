@@ -3,6 +3,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 
 export type WriteOperation =
+  | "headless_vault_transaction"
   | "asset_import_plan"
   | "asset_import_apply"
   | "obsidian_delete_note"

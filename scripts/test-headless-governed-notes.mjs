@@ -1,10 +1,11 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
-import fsp, { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import fsp, { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -315,6 +316,9 @@ async function checkAtomicExchange() {
   process.env.MCP_WRITE_MODE = "full";
   process.env.MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE = "false";
   await fixtures(vault);
+  const { config } = await import("../dist/config/index.js");
+  const previousSync = config.upstreamSyncHeartbeatFile;
+  config.upstreamSyncHeartbeatFile = await syntheticSyncHeartbeat(vault, path.join(root, "heartbeat.json"));
   const { FilesystemNoteBackend } = await import("../dist/services/operations/filesystemNoteBackend.js");
   const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
   const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
@@ -505,7 +509,8 @@ async function checkAtomicExchange() {
       await writeFile(filename, initial);
       const source = await plain.plan({ path: raced, idempotencyKey: key, nextContent: published });
       const worker = fork(new URL(import.meta.url), [mode, vault, state, source.planRef, key],
-        { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+        { env: { ...process.env, OBSIDIAN_SYNC_HEARTBEAT_FILE: config.upstreamSyncHeartbeatFile },
+          stdio: ["ignore", "ignore", "inherit", "ipc"] });
       assert.deepEqual(await once(worker, "exit"), [code, null], key);
       if (downtimeEdit) await writeFile(filename, fourth);
       await backend.restoreInterruptedReplacements();
@@ -532,7 +537,8 @@ async function checkAtomicExchange() {
 
     const crashed = await plain.plan({ path: raced, idempotencyKey: "crash-exchange", nextContent: published });
     const worker = fork(new URL(import.meta.url), ["crash-after-exchange", vault, state, crashed.planRef, "crash-exchange"],
-      { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+      { env: { ...process.env, OBSIDIAN_SYNC_HEARTBEAT_FILE: config.upstreamSyncHeartbeatFile },
+        stdio: ["ignore", "ignore", "inherit", "ipc"] });
     assert.deepEqual(await once(worker, "exit"), [91, null]);
     assert.equal(await readFile(filename, "utf8"), published, "Native crash leaves the path present before journal confirmation");
     assert.equal((await readdir(path.dirname(filename))).some(name => name.startsWith(".mcp-write-")), true);
@@ -541,6 +547,7 @@ async function checkAtomicExchange() {
     assert.equal((await plain.status(crashed.planRef)).outcome, "committed");
     assert.equal((await readdir(path.dirname(filename))).some(name => name.startsWith(".mcp-write-")), false);
   } finally {
+    config.upstreamSyncHeartbeatFile = previousSync;
     watcher?.close();
     if (reader?.connected) {
       const exit = once(reader, "exit"); reader.send("done"); await exit;
@@ -567,6 +574,7 @@ async function integration() {
     OBSIDIAN_CACHE_SOURCE: "filesystem",
     OBSIDIAN_ENABLE_CACHE: "true",
     OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(privateDirectory, "cache.sqlite"),
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: path.join(privateDirectory, "heartbeat.json"),
     MCP_TRANSPORT_TYPE: "stdio",
     MCP_WRITE_MODE: "full",
     MCP_VAULT_INSTRUCTIONS: "enforce",
@@ -580,6 +588,7 @@ async function integration() {
     MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
   };
   async function start(mode, allowTransientAbsence = true) {
+    await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
     const transport = new StdioClientTransport({
       command: process.execPath, args: ["dist/index.js"], env: { ...env, OBSIDIAN_RUNTIME_MODE: mode,
         MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: String(allowTransientAbsence),
@@ -627,15 +636,19 @@ async function integration() {
     assert.equal(await read(`Archive/${unrelated}`), "");
     const first = await start("headless-filesystem");
     const second = await start("headless-filesystem");
-    const journals = (await readdir(privateDirectory)).filter(name => /^[a-f0-9]{64}\.sqlite$/u.test(name));
+    const journalDirectory = path.join(isolatedStateDirectory, "optimike-obsidian-mcp", "headless-governed");
+    const journals = (await readdir(journalDirectory)).filter(name => /^[a-f0-9]{64}\.sqlite$/u.test(name));
     assert.equal(journals.length, 1, "Both headless modes share one default journal on this vault");
-    const state = path.join(privateDirectory, journals[0]);
-    const inject = async (mode, planRef, key, exit = 0) => {
-      const worker = fork(new URL(import.meta.url), [mode, vault, state, planRef, key],
+    const state = path.join(journalDirectory, journals[0]);
+    const inject = async (mode, planRef, key, exit = 0, journalPath = state) => {
+      const worker = fork(new URL(import.meta.url), [mode, vault, journalPath, planRef, key],
         { env: { ...env, OBSIDIAN_RUNTIME_MODE: "headless-filesystem" }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
       assert.deepEqual(await once(worker, "exit"), [exit, null], mode);
     };
-    await inject("probe-failure-cleanup", "unused", "unused");
+    // A second process may reach the same journal through an alias, as on macOS with /var.
+    const journalAlias = path.join(root, "journal-alias");
+    await symlink(journalDirectory, journalAlias, process.platform === "win32" ? "junction" : "dir");
+    await inject("probe-failure-cleanup", "unused", "unused", 0, path.join(journalAlias, journals[0]));
     for (const client of [guarded, first]) {
       const tools = (await client.listTools()).tools.map(tool => tool.name);
       for (const hidden of ["obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_update_note", "obsidian_manage_tags", "obsidian_batch_frontmatter", "bases_upsert_rows"]) {
@@ -661,9 +674,8 @@ async function integration() {
     assert.ok(!write.preferredTools.includes("obsidian_note_replace_plan"));
 
     const waiting = await call(first, "text_patch_plan", patch(lockTimeout, "lock-busy"));
-    const shard = sha256(lockTimeout.toLowerCase()).slice(0, 2) + ".sqlite";
-    const lockFile = path.join(isolatedStateDirectory, "optimike-obsidian-mcp", "headless-governed",
-      `${path.basename(journals[0], ".sqlite")}.locks`, shard);
+    const lockFile = path.join(path.dirname(realpathSync.native(vault)),
+      ".optimike-lock-" + path.basename(journals[0], ".sqlite"), "vault.sqlite");
     const holder = fork(new URL(import.meta.url), ["hold-vault-lock", lockFile],
       { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
     const exited = once(holder, "exit");
@@ -684,6 +696,16 @@ async function integration() {
     }
     const retry = await call(first, "text_patch_plan", patch(lockTimeout, "lock-retry"));
     expectVerified(await call(first, "text_patch_apply", { planRef: retry.planRef, idempotencyKey: "lock-retry" }));
+
+    const requiresSync = await call(first, "text_patch_plan", patch(raced, "sync-gated"));
+    await rm(env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
+    const blockedBySync = await call(first, "text_patch_apply", { planRef: requiresSync.planRef, idempotencyKey: "sync-gated" }, true);
+    assert.equal(blockedBySync.error.details.reasonCode, "upstream_sync_write_blocked");
+    const syncStatus = await call(second, "text_patch_status", { planRef: requiresSync.planRef });
+    assert.equal(syncStatus.outcome, "failed");
+    assert.equal(syncStatus.postflight.reason, "upstream_sync_write_blocked");
+    assert.equal(await read(raced), initial);
+    await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
 
     // Both plans read the same BOM+CRLF snapshot, then two independent
     // server processes race to publish exactly the same bytes.

@@ -232,7 +232,7 @@ export class FilesystemOperonMutations {
       if (task?.source === "file" && source.content.startsWith("\uFEFF")) {
         throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Operon file tasks require frontmatter without a BOM.", { reasonCode: "malformed-frontmatter" });
       }
-      const timestamp = formatOperonLocalTime(this.now(), process.env.OPTIMIKE_VAULT_TIMEZONE?.trim() || view.provenance.timeZone);
+      const timestamp = formatOperonLocalTime(this.now(), view.provenance.timeZone);
       const edit = compile(view, source.content, timestamp, path, task);
       const previewOnly = params.dryRun || edit.noChange === true;
       if (!previewOnly) await this.requireAtomicExchange();

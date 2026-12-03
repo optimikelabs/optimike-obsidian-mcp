@@ -1,17 +1,21 @@
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
+import path from "node:path";
 import { z } from "zod/v3";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { syncVaultBinding } from "./syncVaultBinding.js";
+import { vaultTimeZone } from "./vaultTimeZone.js";
+import { UPSTREAM_SYNC_WRITE_BLOCKED } from "./operations/contract.js";
 
 const timestamp = z.string().datetime({ precision: 3 }).refine(
   value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
 );
 const receiptSchema = z.object({
-  version: z.literal(2),
+  version: z.union([z.literal(2), z.literal(3)]),
   vaultBinding: z.string().regex(/^[a-f0-9]{64}$/u),
+  clientBinding: z.string().regex(/^[a-f0-9]{64}$/u).nullable().optional(),
   heartbeatAt: timestamp,
   state: z.enum(["ok", "running", "error"]),
   lastSuccessfulPull: z.object({ startedAt: timestamp, completedAt: timestamp }).nullable(),
@@ -59,6 +63,7 @@ export async function observeUpstreamSync(
   thresholds: { currentSeconds: number; stallSeconds: number },
   vaultBinding: string | undefined,
   now = Date.now,
+  requireClientBinding = false,
 ): Promise<UpstreamSyncEvidence> {
   const unknown: UpstreamSyncEvidence = {
     ...unknownUpstreamSync,
@@ -66,7 +71,8 @@ export async function observeUpstreamSync(
   };
   const raw = await source?.read().catch(() => undefined);
   const parsed = receiptSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.vaultBinding !== vaultBinding) return unknown;
+  if (!parsed.success || parsed.data.vaultBinding !== vaultBinding ||
+      (requireClientBinding && (parsed.data.version !== 3 || !parsed.data.clientBinding))) return unknown;
   const { heartbeatAt, state, lastSuccessfulPull } = parsed.data;
   const observedAt = now();
   const heartbeat = Date.parse(heartbeatAt);
@@ -78,7 +84,7 @@ export async function observeUpstreamSync(
   const age = started === null ? null : Math.ceil((observedAt - started) / 1000);
   let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";
   if (observedAt - heartbeat > thresholds.stallSeconds * 1000) upstreamSync = "stalled";
-  else if (state === "error") upstreamSync = "error";
+  else if (state === "error" || requireClientBinding && state !== "ok") upstreamSync = "error";
   else if (age !== null) upstreamSync = age > thresholds.currentSeconds ? "lagging" : "current";
   return {
     upstreamSync,
@@ -88,16 +94,27 @@ export async function observeUpstreamSync(
   };
 }
 
-export async function readUpstreamSync(): Promise<UpstreamSyncEvidence> {
+export async function readUpstreamSync(requireClientBinding = false, vaultRoot = config.obsidianVaultPath): Promise<UpstreamSyncEvidence> {
   const file = config.upstreamSyncHeartbeatFile;
   if (!file) return unknownUpstreamSync;
-  const binding = config.obsidianVaultPath
-    ? await syncVaultBinding(config.obsidianVaultPath).catch(() => undefined)
+  const binding = vaultRoot
+    ? await syncVaultBinding(vaultRoot).catch(() => undefined)
     : undefined;
+  if (requireClientBinding) {
+    if (!binding || !vaultRoot) return unknownUpstreamSync;
+    const evidencePath = await realpath(file).catch(() => undefined);
+    if (!evidencePath) return unknownUpstreamSync;
+    const canonicalVault = await realpath(vaultRoot).catch(() => undefined);
+    if (!canonicalVault) return unknownUpstreamSync;
+    const relative = path.relative(canonicalVault, evidencePath);
+    if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) return unknownUpstreamSync;
+  }
   return observeUpstreamSync(
     heartbeatFileSource(file),
     { currentSeconds: config.upstreamSyncCurrentSeconds, stallSeconds: config.upstreamSyncStallSeconds },
     binding,
+    Date.now,
+    requireClientBinding,
   );
 }
 
@@ -109,14 +126,15 @@ export function isSyncConflictPath(relative: string): boolean {
     / \(Conflicted copy [^/]+ \d{12}\)\.md$/u.test(relative);
 }
 
-export async function assertHeadlessSyncWriteAllowed(context: RequestContext): Promise<void> {
-  const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
-  if (maximumAge === undefined || !config.obsidianRuntimeMode.startsWith("headless-")) return;
-  const evidence = await readUpstreamSync();
+export async function assertHeadlessSyncWriteAllowed(context: RequestContext, vaultRoot = config.obsidianVaultPath): Promise<void> {
+  if (!config.obsidianRuntimeMode.startsWith("headless-")) return;
+  vaultTimeZone();
+  const maximumAge = config.upstreamSyncWriteMaxAgeSeconds ?? config.upstreamSyncCurrentSeconds;
+  const evidence = await readUpstreamSync(true, vaultRoot);
   if (["unknown", "stalled", "error"].includes(evidence.upstreamSync) ||
       evidence.lagSecondsUpperBound === null || evidence.lagSecondsUpperBound > maximumAge) {
     throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless write blocked by upstream Sync freshness.", {
-      ...context, reasonCode: "upstream_sync_write_blocked", upstreamSync: evidence.upstreamSync,
+      ...context, reasonCode: UPSTREAM_SYNC_WRITE_BLOCKED, upstreamSync: evidence.upstreamSync, retryable: true,
       syncWriteRefusal: evidence.upstreamSync === "unknown" ? "evidence_unavailable"
         : evidence.upstreamSync === "stalled" || evidence.upstreamSync === "error"
           ? evidence.upstreamSync : "pull_too_old",

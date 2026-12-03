@@ -8,7 +8,7 @@ import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_CO
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
-import { HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
+import { HEADLESS_VAULT_LOCK_BUSY, UPSTREAM_SYNC_WRITE_BLOCKED, isHeadlessVaultLockBusy, isSyncWriteRefusal, operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -173,7 +173,7 @@ export class NoteCreateOperationAdapter {
           row.filesystem && result.reason === "headless_create_target_exists" ? result.reason : "create_not_acknowledged", attempt);
       }
     } catch (error) {
-      if (row.filesystem && isHeadlessVaultLockBusy(error)) throw error;
+      if (row.filesystem && (isHeadlessVaultLockBusy(error) || isSyncWriteRefusal(error))) throw error;
       if (row.filesystem && isVaultPathCollision(error)) {
         const current = this.require(ref);
         try {
@@ -256,7 +256,8 @@ export class NoteCreateOperationAdapter {
       beforeProof: { kind: "observed-path-absence", digest: row.beforeSha256 },
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       ...(row.filesystem && postflight === "verified" ? { postflightSource: "filesystem-reread" } : {}),
-      ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true } : {}),
+      ...(row.failure === HEADLESS_VAULT_LOCK_BUSY || row.failure === UPSTREAM_SYNC_WRITE_BLOCKED
+        ? { reasonCode: row.failure, retryable: true } : {}),
       ...(row.failure === PATH_NORMALIZATION_COLLISION || row.failure === "headless_create_target_exists"
         ? { reasonCode: row.failure } : {}),
       automaticDateFields: row.projection?.proof.filesystemDateFields ??

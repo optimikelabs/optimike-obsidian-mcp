@@ -1,3 +1,4 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 import { isolatedStateEnv, isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { readHeadlessNoteLinks } from "./test-support/headless-note-links.mjs";
@@ -60,13 +61,16 @@ const start = async (entry, fault = false, overrides = {}) => {
     };
     syncBuiltinESMExports();
   `;
+  const heartbeat = await syntheticSyncHeartbeat(root, path.join(isolatedStateDirectory, "sync.json"));
   const args = fault ? ["--import", "data:text/javascript," + encodeURIComponent(injected), entry] : [entry];
   await client.connect(new StdioClientTransport({
     command: process.execPath, args, env: {
       ...process.env, ...isolatedStateEnv(), OBSIDIAN_VAULT: root, OBSIDIAN_ENABLE_CACHE: "true",
       OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
       OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(isolatedStateDirectory, "cache.sqlite"),
-      MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: path.join(isolatedStateDirectory, "operations.sqlite"),
+      MCP_HEADLESS_GOVERNED_JOURNAL_PATH: path.join(isolatedStateDirectory, "operations.sqlite"),
+      OBSIDIAN_SYNC_HEARTBEAT_FILE: heartbeat,
+      MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
       MCP_TRANSPORT_TYPE: "stdio", MCP_TOOL_PROFILE: "operational", MCP_WRITE_MODE: "full",
       MCP_VAULT_INSTRUCTIONS: "off", MCP_VAULT_INSTRUCTIONS_MIN: "off",
       SEMANTIC_SEARCH_PREWARM: "false", OBSIDIAN_API_KEY: "", MCP_LOG_LEVEL: "error", ...overrides,
@@ -541,6 +545,23 @@ try {
     const noRelink = await movePlan("Bounded target.md", "New/Bounded moved.md", "bounded-without-link-updates");
     assert.equal((await lifecycle("move", "apply", noRelink, "bounded-without-link-updates")).outcome, "committed");
     assert.equal(await read("Reader/Large backlink source.md"), oversized);
+    await settings({});
+
+    await start("dist/index.js", false, { MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "false" });
+    await settings({ alwaysUpdateLinks: false });
+    await put("Native transaction.md", "source and destination have one sealed transaction");
+    const nativeMove = await movePlan("Native transaction.md", "New/Native transaction.md", "native-transaction");
+    const nativeResult = await lifecycle("move", "apply", nativeMove, "native-transaction");
+    assert.equal(nativeResult.outcome, "committed");
+    assert.equal(nativeResult.transaction.state, "committed");
+    assert.deepEqual(nativeResult.transaction.files.map(file => file.state), ["published", "published"]);
+    await missing("Native transaction.md");
+    const undo = await call("obsidian_note_move_recover", {
+      planRef: nativeMove.planRef, idempotencyKey: "native-transaction", action: "rollback",
+    });
+    assert.equal(undo.rollback.state, "committed");
+    assert.equal(await read("Native transaction.md"), "source and destination have one sealed transaction");
+    await missing("New/Native transaction.md");
     await settings({});
 
     await start("dist/index.js", false, { MCP_WRITE_MODE: "guarded" });

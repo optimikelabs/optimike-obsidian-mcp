@@ -17,7 +17,9 @@ import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED } from "../operon/refusalCod
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   HEADLESS_VAULT_LOCK_BUSY,
+  UPSTREAM_SYNC_WRITE_BLOCKED,
   isHeadlessVaultLockBusy,
+  isSyncWriteRefusal,
   operationDigest,
   type OperationAdapter,
   type OperationOutcome,
@@ -647,7 +649,8 @@ function receipt(
       ...(plan.filesystem && plan.failure === PATH_NORMALIZATION_COLLISION ? { reason: plan.failure } : {}),
       ...(plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION && plan.failure === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED ? { reason: plan.failure } : {}),
       ...(displacedFilesystemEdit(plan) ? { reason: "headless_displaced_edit" as const } : {}),
-      ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
+      ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY || plan.failure === UPSTREAM_SYNC_WRITE_BLOCKED
+        ? { reason: plan.failure, retryable: true as const } : {}),
       ...(settlementCheckAt !== undefined
         ? {
             reason: "modified_time_settlement" as const,
@@ -1228,7 +1231,7 @@ export class ObsidianNoteReplaceOperationAdapter
         executionAttemptId,
       );
     } catch (error) {
-      if (this.options.filesystem && isHeadlessVaultLockBusy(error)) throw error;
+      if (this.options.filesystem && (isHeadlessVaultLockBusy(error) || isSyncWriteRefusal(error))) throw error;
       if (this.options.filesystem && isVaultPathCollision(error)) {
         const current = this.journal.get(plan.operationId) ?? plan;
         return this.transitionOrReload(current, ["applying"],

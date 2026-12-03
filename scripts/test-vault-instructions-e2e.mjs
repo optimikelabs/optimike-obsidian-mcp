@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 
 // End to end through the real server process (dist/index.js, stdio,
 // headless-filesystem) on temporary vaults: server instructions, a refused
@@ -47,6 +48,7 @@ async function start(root, mode) {
       ...isolatedStateEnv(),
       OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
       OBSIDIAN_VAULT: root,
+      OBSIDIAN_SYNC_HEARTBEAT_FILE: await syntheticSyncHeartbeat(root, path.join(root, "..", `${path.basename(root)}-sync.json`)),
       OBSIDIAN_CACHE_SOURCE: "filesystem",
       OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "..", `${path.basename(root)}-cache.sqlite`),
       OBSIDIAN_ENABLE_CACHE: "true",

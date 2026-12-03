@@ -1,3 +1,4 @@
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 // Synthetic regression matrix from the independent review of governed path identity.
 // Run on filesystems that preserve distinct NFC/NFD names, including NTFS and ext4.
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
@@ -16,7 +17,7 @@ import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidian
 const root = await mkdtemp(path.join(tmpdir(), "optimike-write-identities-"));
 const vault = path.join(root, "vault");
 const journalPath = path.join(root, "writes.sqlite");
-const relocationJournalPath = path.join(root, "relocations.sqlite");
+const relocationJournalPath = journalPath;
 const collision = "path_normalization_collision";
 const client = new Client({ name: "governed-write-path-identity-matrix", version: "1" });
 const transport = new StdioClientTransport({
@@ -25,6 +26,7 @@ const transport = new StdioClientTransport({
   env: {
     ...isolatedStateEnv(),
     OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_VAULT: vault,
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: path.join(root, "heartbeat.json"),
     OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
     MCP_HEADLESS_GOVERNED_JOURNAL_PATH: journalPath, MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: relocationJournalPath,
     OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_BASE_URL: "http://127.0.0.1:1",
@@ -179,6 +181,7 @@ try {
     headerCreated: "created_at", headerUpdated: "updated_at", enableAutoUpdate: true, enableCreateTime: true,
     dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "",
   }));
+  await syntheticSyncHeartbeat(vault, path.join(root, "heartbeat.json"));
   await client.connect(transport);
   for (const pair of aliases) {
     for (const op of operations) {

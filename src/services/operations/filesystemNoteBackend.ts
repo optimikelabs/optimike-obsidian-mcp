@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { lstatSync, mkdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, type BigIntStats } from "node:fs";
 import { link, lstat, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual, TextDecoder } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
@@ -11,13 +9,20 @@ import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { logger, requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
+import { assertHeadlessSyncWriteAllowed } from "../upstreamSyncEvidence.js";
+import {
+  FILESYSTEM_AUTHORITY, filesystemIdentity as identity, filesystemJournalPath, filesystemLockDirectory,
+  vaultIdentity, VaultWriteLock,
+} from "./headlessWriteAuthority.js";
+export { FILESYSTEM_AUTHORITY, defaultFilesystemJournal, filesystemJournalPath, filesystemLockDirectory, vaultIdentity }
+  from "./headlessWriteAuthority.js";
 import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
 import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from "../noteCreateContract.js";
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import { compileFrontmatterPatch, type FrontmatterJsonValue } from "../frontmatterPatchCompiler.js";
-import { HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
+import { UPSTREAM_SYNC_WRITE_BLOCKED, isHeadlessVaultLockBusy, isSyncWriteRefusal, operationDigest } from "./contract.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
@@ -26,15 +31,11 @@ import { FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type
   type PendingPublication } from "./obsidianNoteReplaceJournal.js";
 import { filesystemOperationId } from "./headlessJournalWitnesses.js";
 
-export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const occupied = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "EEXIST";
 const isExchangeUnavailable = (error: unknown) => error instanceof McpError && error.details?.reasonCode === ATOMIC_EXCHANGE_UNAVAILABLE;
 export const exchangeProbeName = new RegExp(`^\\.mcp-exchange-${filesystemOperationId}-[ab]\\.tmp$`, "u");
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
-// NTFS may preserve a replaced entry's creation time (file name tunneling).
-const identity = (s: BigIntStats) => process.platform === "win32" ?
-  `${s.dev}:${s.ino}` : `${s.dev}:${s.ino}:${s.birthtimeNs}`;
 const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, fields: [] };
 const frontmatter = (content: string): Record<string, unknown> =>
   (load(frontmatterEnvelope(content)?.yaml ?? "") ?? {}) as Record<string, unknown>;
@@ -64,17 +65,6 @@ function conflict(message: string) {
   return new McpError(BaseErrorCode.CONFLICT, message);
 }
 
-function within(root: string, target: string) {
-  const relative = path.relative(root, target);
-  return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
-}
-
-export function vaultIdentity(root: string) {
-  return operationDigest({ backend: FILESYSTEM_AUTHORITY,
-    root: process.platform === "win32" ? root.toLowerCase() : root,
-    identity: identity(statSync(root, { bigint: true })) });
-}
-
 export function filesystemPathLock(relative: string) {
   return normalizeVaultPathIdentity(relative).toLowerCase();
 }
@@ -83,102 +73,15 @@ export function filesystemProbeLock(root: string, directory: string) {
   return "\0exchange-probe:" + filesystemPathLock(path.relative(root, directory));
 }
 
-export function filesystemLockDirectory(root: string, bindingFingerprint: string) {
-  return filesystemJournalPath(root, path.join(config.headlessGovernedStateDirectory, bindingFingerprint + ".locks"));
-}
-
-export function defaultFilesystemJournal(vaultRoot: string) {
-  const root = realpathSync.native(vaultRoot);
-  const name = vaultIdentity(root) + ".sqlite";
-  const fallback = path.join(config.headlessGovernedStateDirectory, name);
-  return filesystemJournalPath(root, path.join(path.dirname(config.obsidianSharedCacheDbPath), name), fallback);
-}
-
-/** Resolve existing ancestors before creating state so a configured junction
- * or symlink cannot place the journal (including before images) in the vault. */
-export function filesystemJournalPath(vaultRoot: string, candidate: string, fallback?: string): string {
-  const root = realpathSync.native(vaultRoot);
-  const resolve = (target: string): string => {
-    // Use the same Windows spelling as our later containment and lock checks.
-    try { return realpathSync.native(target); } catch (error) {
-      // A dangling symlink is also a configured redirection.
-      if (!absent(error) || path.dirname(target) === target) throw error;
-      try { lstatSync(target); } catch (missing) {
-        if (absent(missing)) return path.join(resolve(path.dirname(target)), path.basename(target));
-        throw missing;
-      }
-      throw new Error("A headless journal path contains an unresolved link.");
-    }
-  };
-  const resolved = resolve(path.resolve(candidate));
-  if (!within(root, resolved)) return resolved;
-  if (fallback) return filesystemJournalPath(vaultRoot, fallback);
-  throw new Error("The headless governed journal must be outside the vault.");
-}
-
-/** Advisory locks for cooperating local processes. Kernel SQLite locks are
- * released on process death, without deleting a lock file or expiring a live
- * owner. Shards bound the on-disk footprint; collisions only serialize writes. */
+/** Adapt the existing witness maintenance interface to the single vault lock. */
 export class PathLocks {
-  private readonly held = new AsyncLocalStorage<ReadonlySet<string>>();
+  private readonly lock: VaultWriteLock;
 
-  constructor(private readonly directory: string) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-  }
+  constructor(directory: string, journal?: string) { this.lock = new VaultWriteLock(directory, journal); }
 
-  private shard(key: string) {
-    return hash(key).slice(0, 2);
-  }
-
-  private lockPath(shard: string) {
-    return path.join(this.directory, shard + ".sqlite");
-  }
-
-  async runBatch<T>(keys: string[], write: () => Promise<T>): Promise<T> {
-    const shards = [...new Set(keys.map(key => this.shard(key)))].sort();
-    const held = new Set(shards);
-    const acquire = (index: number): Promise<T> => index === shards.length
-      ? this.held.run(held, async () => {
-          try { return await write(); } finally { held.clear(); }
-        })
-      : this.acquire(shards[index]!, () => acquire(index + 1), 15_000);
-    return acquire(0);
-  }
-
-  async tryRun<T>(key: string, write: () => Promise<T>): Promise<T> {
-    if (path.relative(this.directory, realpathSync.native(this.directory))) throw new Error("The headless lock directory changed.");
-    try {
-      const entry = lstatSync(this.lockPath(this.shard(key)));
-      if (!entry.isFile() || entry.nlink !== 1) throw new Error("The headless lock is not an ordinary file.");
-    } catch (error) { if (!absent(error)) throw error; }
-    return this.run(key, write, 0);
-  }
-
-  async run<T>(key: string, write: () => Promise<T>, waitMs = 15_000): Promise<T> {
-    const shard = this.shard(key);
-    if (this.held.getStore()?.has(shard)) return write();
-    return this.acquire(shard, write, waitMs);
-  }
-
-  private async acquire<T>(shard: string, write: () => Promise<T>, waitMs: number): Promise<T> {
-    const db = new DatabaseSync(this.lockPath(shard));
-    try {
-      const deadline = Date.now() + waitMs;
-      for (;;) {
-        try { db.exec("BEGIN IMMEDIATE"); break; } catch (error) {
-          if (((error as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw error;
-          if (Date.now() >= deadline) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
-            "The headless vault lock is busy. No write was started. Retry with a new plan after the lock is released.",
-            { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true });
-          await delay(25);
-        }
-      }
-      return await write();
-    } finally {
-      // No SQL data changes are required to acquire or release the lock.
-      db.close();
-    }
-  }
+  runBatch<T>(_keys: string[], work: () => Promise<T>) { return this.lock.run(work); }
+  tryRun<T>(_key: string, work: () => Promise<T>) { return this.lock.run(work, 0); }
+  run<T>(_key: string, work: () => Promise<T>, waitMs?: number) { return this.lock.run(work, waitMs); }
 }
 
 /** Reason of a publication refused because its intent could not be journaled durably. */
@@ -203,7 +106,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     this.root = realpathSync.native(vaultRoot);
     this.bindingFingerprint = vaultIdentity(this.root);
     this.writer = new VaultFileService(this.root);
-    this.locks = new PathLocks(filesystemLockDirectory(this.root, this.bindingFingerprint));
+    this.locks = new PathLocks(filesystemLockDirectory(this.root, this.bindingFingerprint), journalPath);
     this.removedDirectory = filesystemJournalPath(this.root, journalPath + ".removed");
   }
 
@@ -379,6 +282,10 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return this.locks.runBatch(paths.map(relative => this.pathLock(relative)), work);
   }
 
+  requireFreshSync() {
+    return assertHeadlessSyncWriteAllowed(this.context, this.root);
+  }
+
   async readBase(relative: string) {
     nativeVaultFilePath(relative, ".base");
     const location = await this.physical(relative, false, true);
@@ -410,10 +317,15 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   }
 
   private async withWriteLock<T>(plan: ObsidianNoteReplacePlan, write: () => Promise<T>): Promise<T> {
-    try { return await this.locks.run(this.pathLock(plan.path), write); }
+    try {
+      return await this.locks.run(this.pathLock(plan.path), async () => {
+        await assertHeadlessSyncWriteAllowed(this.context, this.root);
+        return write();
+      });
+    }
     catch (error) {
-      if (isHeadlessVaultLockBusy(error)) {
-        try { this.journal.settleFilesystemLockBusy(plan); }
+      if (isHeadlessVaultLockBusy(error) || isSyncWriteRefusal(error)) {
+        try { this.journal.settleFilesystemAdmissionFailure(plan, isSyncWriteRefusal(error) ? UPSTREAM_SYNC_WRITE_BLOCKED : undefined); }
         catch (race) { if (!(race instanceof ObsidianNoteReplaceConcurrencyError)) throw race; }
       }
       throw error;
@@ -443,7 +355,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       const plan = this.journal.get(operationId);
       if (!plan || plan.bindingFingerprint !== this.bindingFingerprint) continue;
       // A currently unavailable path can be reconciled when status is next called.
-      await this.locks.run(this.pathLock(plan.path), async () => {
+      await this.locks.tryRun(this.pathLock(plan.path), async () => {
         if (await this.verifyPublication(plan) && this.journal.get(operationId)?.status !== "committed") {
           this.journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"]);
         }
@@ -612,6 +524,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (displaced) {
       if (proof.localStageMode === "exchange") return recordDivergence();
       if (!observed) {
+        await assertHeadlessSyncWriteAllowed(this.context, this.root);
         await this.stageTarget(plan);
         try { await link(displacedPath, target); } catch (error) { if (!occupied(error)) throw error; }
         observed = await this.observe(target);
@@ -638,6 +551,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     let current = await this.observe(target);
     const exchange = this.getExchange();
     if (backup && original(backup) && backup.stat.nlink === 1n && ownStage(current) && exchange) {
+      await assertHeadlessSyncWriteAllowed(this.context, this.root);
       if (backup.sha256 !== saved.sha256) {
         saved = { ...evidence(backup), identity: saved.identity };
         this.journal.recordFilesystemExchangeRollback(plan.operationId, saved);

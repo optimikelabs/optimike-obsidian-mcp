@@ -3,6 +3,7 @@ import { JSON_SCHEMA, load } from "js-yaml";
 import picomatch from "picomatch/posix.js";
 import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { canonicalTimeZone, vaultTimeZone } from "../vaultTimeZone.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../frontmatterPatchCompiler.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
@@ -53,11 +54,10 @@ export async function readFilesystemDatePolicy(readConfig: (path: string, option
         plugins.some(id => id === "update-time" || id === "update-time-on-edit")) unavailable();
     const raw = await json(".obsidian/plugins/frontmatter-date-manager/data.json");
     const fdm = settings.parse(raw);
-    const processTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const vaultTimezone = process.env.OPTIMIKE_VAULT_TIMEZONE?.trim();
-    const canonical = (timeZone: string) => Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone;
-    if (!vaultTimezone || canonical(vaultTimezone) !== processTimezone ||
-        (fdm.timezone && canonical(fdm.timezone) !== processTimezone)) unavailable();
+    const processTimezone = canonicalTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const vaultTimezone = vaultTimeZone();
+    if (!vaultTimezone || vaultTimezone !== processTimezone ||
+        (fdm.timezone && canonicalTimeZone(fdm.timezone) !== processTimezone)) unavailable();
     const keys = [fdm.headerCreated, fdm.headerUpdated, ...(fdm.enableLastViewed ? [fdm.headerLastViewed ?? "viewed"] : [])];
     if (new Set(keys.map(normalizeDateKey)).size !== keys.length) unavailable();
     const templateFolders: string[] = [];
@@ -92,7 +92,10 @@ export async function readFilesystemDatePolicy(readConfig: (path: string, option
         return !excluded;
       },
     };
-  } catch { return unavailable(); }
+  } catch (error) {
+    if (error instanceof McpError && error.details?.reasonCode === "vault_timezone_conflict") throw error;
+    return unavailable();
+  }
 }
 
 export type FilesystemDatePolicy = Awaited<ReturnType<typeof readFilesystemDatePolicy>>;
