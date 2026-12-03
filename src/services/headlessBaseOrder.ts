@@ -6,6 +6,9 @@ export type OrderedRow = BaseQueryRow & { sortValues: number[]; viewValues: unkn
 
 export const nativeFileSort = new Set(["file.name", "file.path"]);
 const ascii = /^[A-Za-z0-9._ /-]+$/u;
+// Utility order cases cover one and two digits; the captured Bridge listing
+// also covers three (the 507-row pagination fixture).
+const unqualifiedDigitRun = /[0-9]{4}/u;
 const options: Intl.CollatorOptions = { usage: "sort", sensitivity: "base", numeric: true };
 const referenceLocale = "en-US";
 // Obsidian 1.15.1's bundled Electron locale packs, including the reference locale.
@@ -28,6 +31,17 @@ function localeComparators(): CompareString[] {
       { reasonCode: "base_order_locale_unavailable" });
   }
   return otherComparators = desktopLocales.map(locale => new Intl.Collator(locale, options).compare);
+}
+
+// A folder prefix shared by every tied row cannot decide their order. The cut
+// ends at a slash, so no digit run or contraction spans it.
+function decidingSuffixes(group: OrderedRow[]): string[] {
+  const paths = group.map(row => row.file.path);
+  let shared = paths[0]!.slice(0, paths[0]!.lastIndexOf("/") + 1);
+  for (const file of paths) {
+    while (!file.startsWith(shared)) shared = shared.slice(0, shared.lastIndexOf("/", shared.length - 2) + 1);
+  }
+  return paths.map(file => file.slice(shared.length));
 }
 
 function viewComparison(sort: StoredSort[], compare: CompareString, left: OrderedRow, right: OrderedRow): number {
@@ -67,6 +81,9 @@ export function establishNativeTieOrder(
     if (end > start + 1) {
       const group = rows.slice(start, end);
       if (group.some(row => !ascii.test(row.file.path))) return requiresDesktop("native_order_locale");
+      if (decidingSuffixes(group).some(suffix => unqualifiedDigitRun.test(suffix))) {
+        return requiresDesktop("native_order_numeric_width");
+      }
       const locales = localeComparators();
       const comparePath = locales[0]!;
       group.sort((a, b) => comparePath(a.file.path, b.file.path));

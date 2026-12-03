@@ -143,6 +143,9 @@ async function createTempVault() {
       "    sort:",
       "      - property: file.name",
       "        direction: ASC",
+      "  - type: table",
+      "    name: Root",
+      "    filters: 'file.path == \"Root.md\"'",
       "",
     ].join("\n"),
     "utf8",
@@ -736,15 +739,16 @@ async function main() {
           name: "bases_query",
           arguments: {
             base_id: "Smoke.base",
-            filter: { and: [{ type: { eq: "root" } }, 'file.name == "Root"'] },
-            sort: [{ prop: "file.name", dir: "asc" }],
+            view: "Root",
+            evaluate: false,
+            filter: { type: { eq: "root" } },
             limit: 10,
             page: 1,
           },
         }),
         "bases query",
       );
-      assertTextIncludes(query, "local-fallback", "bases query");
+      assertTextIncludes(query, "filesystem-selection", "bases query");
       assertTextIncludes(query, "Root.md", "bases query");
       assertTextIncludes(query, '"total": 1', "bases query");
 

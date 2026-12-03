@@ -91,8 +91,8 @@ test("the public target-only tool description does not advertise rows", async ()
   const { registerBasesQueryTool } = await import("../dist/mcp-server/tools/basesQueryTool/registration.js");
   let description;
   const server = { registerTool(_name, config) { description = config.description; } };
-  await registerBasesQueryTool(server, undefined, undefined, {targetCompiler:true});
+  await registerBasesQueryTool(server, undefined, {targetCompiler:true});
   assert.match(description,/does not serve rows/u);
-  await registerBasesQueryTool(server, undefined, undefined, {targetCompiler:false});
+  await registerBasesQueryTool(server, undefined, {targetCompiler:false});
   assert.match(description,/Read Markdown rows/u);
 });

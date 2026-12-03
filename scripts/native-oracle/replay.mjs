@@ -223,14 +223,23 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
     }
 
     const baseService = new LocalBasesService(cache);
+    // Older builds answered bases_query from the shared cache with each row's
+    // raw frontmatter. The disk selector projects only the view's properties.
+    const cachedRows = typeof baseService.queryBase === "function";
+    let queryBase = (path, request) => baseService.queryBase(path, request, context);
+    if (!cachedRows) {
+      const { HeadlessBaseSelectionService } = await import(entry("services/headlessBaseSelectionService.js"));
+      const disk = new HeadlessBaseSelectionService(process.env.OBSIDIAN_VAULT, false, true);
+      queryBase = (path, request) => disk.queryBase(path, request);
+    }
     const queries = [];
     const baseProperties = {};
     for (const { path, view } of bases) {
       let query;
       try {
-        const result = await baseService.queryBase(path, { view, limit: 500 }, context);
+        const result = await queryBase(path, { view, limit: 500 });
         query = { status: "selected", paths: sorted(result.rows.map((row) => relative(row.file.path))) };
-        for (const row of result.rows) {
+        for (const row of cachedRows ? result.rows : []) {
           baseProperties[relative(row.file.path)] = Object.fromEntries(
             Object.entries(row.props).filter(([key]) => !key.startsWith("file.")),
           );
@@ -256,8 +265,8 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       }
       queries.push({ query, selection });
     }
-    const basePropertiesUnavailable = queries.length > 0 &&
-      queries.every(({ query }) => query.reason === "base_query_requires_obsidian");
+    const basePropertiesUnavailable = queries.length > 0 && (!cachedRows ? "base-rows-project-view-properties" :
+      queries.every(({ query }) => query.reason === "base_query_requires_obsidian") && "base_query_requires_obsidian");
     await writeFile(join(work, "headless.json"), JSON.stringify({
       inventory, notes, queries,
       ...(basePropertiesUnavailable ? { basePropertiesUnavailable } : queries.length ? { baseProperties } : {}),
@@ -313,7 +322,9 @@ export function compare(native, headless) {
   if (!headless.hasSelector) unavailable.push({ surface: "base-row-selector", reason: "row-selector-absent" });
 
   if (headless.basePropertiesUnavailable) {
-    unavailable.push({ surface: "base-frontmatter", reason: "base_query_requires_obsidian" });
+    const reason = typeof headless.basePropertiesUnavailable === "string"
+      ? headless.basePropertiesUnavailable : "base_query_requires_obsidian";
+    unavailable.push({ surface: "base-frontmatter", reason });
   }
   inspect("markdown-inventory", "vault", "high", sorted(native.files.filter(markdown)), headless.inventory);
   for (const [path, note] of Object.entries(native.notes)) {

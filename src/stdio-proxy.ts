@@ -35,6 +35,7 @@ import {
 import {
   Server,
   SdkHttpError,
+  type CallToolResult,
   isInputRequiredResult,
 } from "@modelcontextprotocol/server";
 import {
@@ -67,7 +68,22 @@ import {
   selectAvailableToolProfileNames,
   type ToolProfileId,
 } from "./mcp-server/toolProfiles.js";
-import { resolveToolProfile } from "./mcp-server/toolProfileRuntime.js";
+import {
+  resolveToolAllowlist,
+  resolveToolProfile,
+  TOOL_ALLOWLIST_ACTIVE_META,
+  TOOL_ALLOWLIST_PROFILES_META,
+} from "./mcp-server/toolProfileRuntime.js";
+import {
+  restrictCapabilityManifest,
+  type CapabilityManifest,
+} from "./services/capabilityManifest.js";
+import { projectToolDescriptions } from "./mcp-server/toolExposureGuidance.js";
+import {
+  projectVaultInstructionsResult,
+  projectVaultInstructionsText,
+  vaultInstructionsToolRole,
+} from "./mcp-server/vaultInstructionsGate.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
@@ -191,6 +207,8 @@ class BackendOperationError extends Error {
 
 class BackendGenerationChangedError extends Error {}
 
+class BackendToolNotExposedError extends Error {}
+
 class BackendReplayNotAuthorizedError extends Error {}
 
 const packageInfo = JSON.parse(
@@ -206,7 +224,7 @@ const projectRoot = path.dirname(
 const host = process.env.MCP_HTTP_HOST || "127.0.0.1";
 const port = Number(process.env.MCP_HTTP_PORT || "3010");
 // The proxy applies its own per-client profile. Its shared backend therefore
-// uses the explicit unfiltered endpoint even though /mcp defaults to standard.
+// uses the explicit full-profile endpoint because /mcp defaults to standard.
 const backendUrl = new URL(`http://${host}:${port}/mcp/full`);
 const healthUrl = new URL(`http://${host}:${port}/healthz`);
 const backendBearerToken = process.env.MCP_BACKEND_BEARER_TOKEN?.trim();
@@ -218,14 +236,13 @@ const clientVaultInstructionsMode = process.env.MCP_VAULT_INSTRUCTIONS?.trim() |
 // not share their instruction reads on a session-less (modern) backend.
 const proxyReaderContext = randomUUID().replace(/-/gu, "");
 const toolProfile: ToolProfileId = resolveToolProfile();
+const toolAllowlist = resolveToolAllowlist();
 const FAIL_CLOSED_EXTERNAL_MOVE_MUTATION_TOOLS = new Set([
   "external_move_apply",
   "external_move_rollback",
 ] as const);
-// These two names are implemented by this proxy (not forwarded to the backend)
-// and are registered in every server mode. Decide their profile visibility from
-// the static profile contract before any backend metadata request: an unavailable
-// backend must not turn a known fail-closed endpoint into an indeterminate one.
+// A profile that excludes these local endpoints can refuse them without a
+// backend request. Including them still requires actual catalogue visibility.
 const staticallyVisibleLocalExternalMoveMutationTools = new Set(
   compileToolProfileNames({
     profile: toolProfile,
@@ -241,12 +258,6 @@ function isLocalFailClosedExternalMoveMutationTool(
   );
 }
 
-function localFailClosedExternalMoveMutationIsVisible(
-  toolName: "external_move_apply" | "external_move_rollback",
-): boolean {
-  return staticallyVisibleLocalExternalMoveMutationTools.has(toolName);
-}
-
 let proxyServer: Server | undefined;
 let stdioServingHandle: StdioServerHandle | undefined;
 
@@ -255,6 +266,7 @@ let backendGeneration = 0;
 let initialConnectionPromise: Promise<BackendConnection> | undefined;
 let reconnectPromise: Promise<BackendConnection> | undefined;
 let allowedToolNames: Set<string> | undefined;
+let backendEnforcesToolAllowlist = false;
 let readOnlyToolNames: Set<string> | undefined;
 let toolMetadataGeneration: number | undefined;
 const retiredConnections = new Set<BackendConnection>();
@@ -1024,6 +1036,7 @@ async function reconnectBackend(
     }
     backend = replacement;
     allowedToolNames = undefined;
+    backendEnforcesToolAllowlist = false;
     readOnlyToolNames = undefined;
     toolMetadataGeneration = undefined;
     retireBackend(failedConnection);
@@ -1083,6 +1096,7 @@ async function toolReplayProof(
       "Backend changed generation while resolving tool replay metadata; refusing automatic replay.",
     );
   }
+  if (!allowedToolNames?.has(toolName)) throw new BackendToolNotExposedError();
   return {
     generation: toolMetadataGeneration,
     readOnly: readOnlyToolNames?.has(toolName) ?? false,
@@ -1140,6 +1154,7 @@ async function withBackendRetry<T>(
     options.onSuccess?.(result);
     return result.value;
   } catch (error) {
+    if (error instanceof BackendToolNotExposedError) throw error;
     const failedGeneration =
       error instanceof BackendOperationError ? error.generation : undefined;
     const originalError =
@@ -1180,6 +1195,7 @@ async function withBackendRetry<T>(
       options.onSuccess?.(retried);
       return retried.value;
     } catch (retryError) {
+      if (retryError instanceof BackendToolNotExposedError) throw retryError;
       if (retryError instanceof BackendReplayNotAuthorizedError) {
         throw backendReplayNotAuthorizedError();
       }
@@ -1247,16 +1263,28 @@ async function filteredBackendTools(
     }
     return filteredBackendTools(params, staleRefreshesRemaining - 1);
   }
-  const selected = new Set(
-    selectAvailableToolProfileNames({
-      profile: toolProfile,
-      availableNames: result.tools.map((tool) => tool.name),
-      operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
-      planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
-      publishingFamilies: configuredHeadlessMarkdownPublications(),
-    }),
-  );
+  const { _meta, ...catalogue } = result;
+  const { [TOOL_ALLOWLIST_PROFILES_META]: memberships, ...publicMeta } = _meta ?? {};
+  const nameSelectedUpstream = memberships && typeof memberships === "object" &&
+    Object.hasOwn(memberships, toolProfile)
+      ? (memberships as Record<string, unknown>)[toolProfile]
+      : undefined;
+  const availableNames = result.tools.map(({ name }) => name);
+  const selectedByProfile = memberships === undefined
+    ? selectAvailableToolProfileNames({
+        profile: toolProfile,
+        availableNames,
+        operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
+        planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
+        publishingFamilies: configuredHeadlessMarkdownPublications(),
+      })
+    : availableNames.filter((name) =>
+        Array.isArray(nameSelectedUpstream) && nameSelectedUpstream.includes(name),
+      );
+
+  const selected = new Set(selectedByProfile.filter((name) => !toolAllowlist || toolAllowlist.has(name)));
   allowedToolNames = selected;
+  backendEnforcesToolAllowlist = memberships !== undefined;
   readOnlyToolNames = new Set(
     result.tools
       .filter((tool) => tool.annotations?.readOnlyHint === true)
@@ -1264,16 +1292,57 @@ async function filteredBackendTools(
   );
   toolMetadataGeneration = resultGeneration;
   return {
-    ...result,
-    tools: result.tools.filter((tool) => selected.has(tool.name)),
+    ...catalogue,
+    ...(toolAllowlist || backendEnforcesToolAllowlist
+      ? { _meta: { ...publicMeta, [TOOL_ALLOWLIST_ACTIVE_META]: true } }
+      : _meta ? { _meta: publicMeta } : {}),
+    tools: result.tools.filter((tool) => selected.has(tool.name)).map((tool) =>
+      toolAllowlist || backendEnforcesToolAllowlist ? projectToolDescriptions(tool, selected) : tool,
+    ),
   };
 }
 
 async function toolIsExposed(toolName: string): Promise<boolean> {
-  if (!allowedToolNames || toolMetadataGeneration !== backend?.generation) {
-    await filteredBackendTools();
+  const priorGeneration = toolMetadataGeneration;
+  try {
+    const { tools } = await filteredBackendTools();
+    return tools.some(({ name }) => name === toolName);
+  } catch (error) {
+    // When the backend is offline, a previously advertised local move
+    // mutation can still return its purely local, fail-closed refusal.
+    if (!isLocalFailClosedExternalMoveMutationTool(toolName) ||
+        priorGeneration === undefined || priorGeneration !== backend?.generation) throw error;
+    return allowedToolNames?.has(toolName) ?? false;
   }
-  return allowedToolNames?.has(toolName) ?? false;
+}
+
+async function currentRestrictedProxyTools(): Promise<ReadonlySet<string> | undefined> {
+  await filteredBackendTools();
+  return toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
+}
+
+function restrictRuntimeStatusResult(result: CallToolResult, exposed: ReadonlySet<string>): CallToolResult {
+  if (result.isError) return result;
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      if (block.type !== "text") return block;
+      let status: { capabilityManifest?: CapabilityManifest } | null;
+      try {
+        status = JSON.parse(block.text);
+      } catch {
+        return block;
+      }
+      if (!status?.capabilityManifest) return block;
+      return {
+        ...block,
+        text: JSON.stringify({
+          ...status,
+          capabilityManifest: restrictCapabilityManifest(status.capabilityManifest, exposed),
+        }, null, 2),
+      };
+    }),
+  };
 }
 
 async function shutdown(signal: string) {
@@ -1299,6 +1368,14 @@ async function start() {
     : undefined;
 
   await ensureBackendConnected();
+  // Cache local endpoint visibility while the backend is reachable so their
+  // fail-closed response remains available if it goes offline before a call.
+  if ([...FAIL_CLOSED_EXTERNAL_MOVE_MUTATION_TOOLS].some((name) =>
+    staticallyVisibleLocalExternalMoveMutationTools.has(name) &&
+    (!toolAllowlist || toolAllowlist.has(name)),
+  )) {
+    await filteredBackendTools().catch(() => undefined);
+  }
   // Scan, plan and status remain diagnostic. Their binding and private SQLite
   // snapshot handling is retained, while native-handle-relative mutation is
   // unavailable on every platform.
@@ -1380,7 +1457,11 @@ async function start() {
   const createProxyServer = async (servingContext?: McpRequestContext) => {
     // Relay the backend's server instructions (vault agent instructions
     // pointers, computed for this client's mode) to the stdio client.
-    const instructions = backend?.client.getInstructions();
+    let instructions = backend?.client.getInstructions();
+    if (instructions?.includes("obsidian_read_note")) {
+      const exposed = await currentRestrictedProxyTools();
+      if (exposed) instructions = projectVaultInstructionsText(instructions, exposed);
+    }
     const proxyServer = new Server(
       { name: `${packageName}-stdio-proxy`, version: packageVersion },
       {
@@ -1389,7 +1470,9 @@ async function start() {
       },
     );
     installLegacyToolCatalog(proxyServer);
-    const skills = await configuredSkillRegistry(externalRootsService, toolProfile, servingContext);
+    const skills = await configuredSkillRegistry(
+      externalRootsService, toolProfile, servingContext, currentRestrictedProxyTools,
+    );
     if (skills) installSkillsExtension(proxyServer, skills);
 
     proxyServer.setRequestHandler("tools/list", async (request) =>
@@ -1397,15 +1480,14 @@ async function start() {
     );
 
     proxyServer.setRequestHandler("tools/call", async (request, ctx) => {
-      // Apply and rollback are local retained endpoints. Their visibility is
-      // derivable from the static profile contract, so do not call tools/list
-      // before returning their stable unsupported result. This keeps the
-      // fail-closed boundary deterministic through cold metadata and a backend
-      // outage, while profiles that do not include external.move still see a
-      // hidden tool.
+      if (toolAllowlist && !toolAllowlist.has(request.params.name)) {
+        return hiddenToolResult();
+      }
+
       if (isLocalFailClosedExternalMoveMutationTool(request.params.name)) {
         if (
-          !localFailClosedExternalMoveMutationIsVisible(request.params.name)
+          !staticallyVisibleLocalExternalMoveMutationTools.has(request.params.name) ||
+          !(await toolIsExposed(request.params.name))
         ) {
           return hiddenToolResult();
         }
@@ -1624,10 +1706,18 @@ async function start() {
       const callBackend = (params: typeof request.params) =>
         withBackendRetry(
           "callTool",
-          (client) =>
-            relaying
+          async (client) => {
+            // Capture exposure from the same backend generation as this call,
+            // even if another request reconnects while the response is pending.
+            const exposed = toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
+            const result = await (relaying
               ? client.callTool(params, { allowInputRequired: true })
-              : client.callTool(params),
+              : client.callTool(params));
+            if (!exposed || isInputRequiredResult(result)) return result;
+            if (request.params.name === "obsidian_runtime_status") return restrictRuntimeStatusResult(result, exposed);
+            const role = vaultInstructionsToolRole(request.params.name);
+            return role && role.kind !== "read-proof" ? projectVaultInstructionsResult(result, exposed) : result;
+          },
           { replayNetworkFailure: { toolName: request.params.name } },
         );
       try {
@@ -1648,6 +1738,7 @@ async function start() {
           } catch {
             return refuse("apply_confirmation_unavailable");
           }
+          if (!(await toolIsExposed(request.params.name))) return hiddenToolResult();
           result = await callBackend(
             relay.params(base, {
               inputResponses: { [APPLY_CONFIRMATION_INPUT_KEY]: answer },
@@ -1660,6 +1751,7 @@ async function start() {
         }
         return chatgptCompatibleResult(result);
       } catch (error) {
+        if (error instanceof BackendToolNotExposedError) return hiddenToolResult();
         // Do not imply that a lost response means a failed write, and never
         // copy arbitrary input or backend error text into the public result.
         const uncertain = proxyMutationFailure(request.params.name, request.params.arguments);

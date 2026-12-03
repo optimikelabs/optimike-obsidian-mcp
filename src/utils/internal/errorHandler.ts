@@ -305,7 +305,9 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_note_hard_link",
   "headless_note_too_large",
   "headless_note_unsupported_encoding",
+  "note_json_requires_obsidian",
   "base_query_invalid_filter",
+  "base_query_requires_obsidian",
   "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
@@ -813,6 +815,10 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "Direct reads refuse notes with multiple hard links.";
   if (reasonCode === "headless_note_case_ambiguous")
     return "Multiple notes match this case-insensitive vault path. Use the exact path.";
+  if (reasonCode === "note_json_requires_obsidian")
+    return "The JSON note format is not served without Obsidian yet. Read the note with format \"markdown\", or use Obsidian.";
+  if (reasonCode === "base_query_requires_obsidian")
+    return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

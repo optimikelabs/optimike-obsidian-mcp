@@ -6,17 +6,22 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
-## Optional filesystem Bases selection
+## Filesystem Bases selection
 
-Set `OBSIDIAN_HEADLESS_BASES_SELECTION=true` with `OBSIDIAN_RUNTIME_MODE=headless-readonly`
-and a configured vault with the shared cache enabled to use strict disk
-selection for `bases_query`. It reads the Base and inventory directly from
-the vault. The row set follows the native `base:query` handler used by the live
-Bases Bridge. Only Markdown files, including uppercase `.MD`, can be rows.
-The Bases interface can also display attachments.
+Without Obsidian, `bases_query` reads the Base and its inventory directly from
+the configured vault in `headless-readonly`, `headless-guarded` and
+`headless-filesystem`. The row set follows the native `base:query` handler used
+by the live Bases Bridge. Only Markdown files, including uppercase `.MD`, can be
+rows. The Bases interface can also display attachments.
 Give the exact vault-relative `.base` path and optionally an exact view name.
 An omitted name selects the first view. List and schema reads keep their
 existing behavior.
+
+The shared cache never serves Base rows. A reply carries the selector's exact
+page, total and values, or a refusal. A query the selector cannot prove returns
+`base_query_requires_obsidian`. In `headless-readonly`, set
+`OBSIDIAN_HEADLESS_BASES_SELECTION=true` to receive the selector's own
+refusal, `base_row_selection_requires_desktop`, instead.
 
 The disk selector supports table views, path and extension comparisons,
 `file.inFolder()`, literal `file.path.startsWith("…")` and
@@ -28,6 +33,12 @@ or a supported expression in parentheses. Request filters can use the Bridge's
 JSON property tables on supported file values and a restricted subset of YAML
 frontmatter. Dates and links in saved comparisons require Desktop.
 
+Saved filters recognize ASCII space, tab, LF and CR as separators.
+Other Unicode separators, format characters and controls outside strings
+require Desktop. String arguments retain their literal spelling before the
+individual operator interprets them. The tokens `true`, `false` and `null`
+cannot be used as bare property names, including after `note.`.
+
 A stored view limit accepts a nonnegative safe integer. Zero leaves the view
 unlimited. A positive limit keeps the first rows in the proven native view
 order, before request filtering, sorting and pagination. A request's numeric
@@ -36,6 +47,8 @@ view sort, or the default filename sort. Supported saved sorts use filenames,
 paths or numeric properties with missing values last. The local selector
 requires an unambiguous ASCII path order that agrees across the checked Desktop
 collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+Tied rows whose paths contain a run of four or more digits below the folder
+they share also require Desktop.
 Without an explicit request page size, the service uses the stored limit,
 clamped to 1–500, or 20 when the view has no limit.
 If Node.js ICU lacks any of those locales, the selector returns
@@ -199,6 +212,19 @@ pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
 and line endings, and refuse notes over 16 MiB or with multiple hard links.
+With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
+as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
+The match with Desktop covers the text. Other non-Markdown files are reported
+as not found, and the cache route keeps refusing `.base` files.
+Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
+Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
+does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
+birthtime, as Desktop reports it on the same disk, or the change time where the
+filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Windows, the reported birthtime is used even when it is the epoch itself.
+The cache route keeps reporting the change time. With
+`OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from
+the Frontmatter Date Manager property instead, in direct reads too (see below).
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an
@@ -489,17 +515,18 @@ before its exchange or link.
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
 verified filesystem statistics for `obsidian_read_note` in a `headless-*` mode.
-The default is `false`. A JSON read or a Markdown read with `includeStat: true`
-then verifies the cache-matched note against disk. If that observation fails,
+The default is `false`. A JSON read (cache route only) or a Markdown read with
+`includeStat: true` then verifies the cache-matched note against disk. If that observation fails,
 the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time. `statProvenance` identifies it as local-only because Sync replicas
+change time when the birthtime is zero, on Windows too: only direct reads trust
+a Windows epoch birthtime. `statProvenance` identifies it as local-only because Sync replicas
 can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
-with minute or second precision. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
+with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
 timezone to the same zone. Missing settings, disabled tracking, excluded
 notes and invalid or ambiguous dates produce `N/A` with a reason. The read
 policy refreshes after two seconds.
