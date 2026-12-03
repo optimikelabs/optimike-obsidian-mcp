@@ -354,7 +354,7 @@ test("worker follows the guarded production catalog, cache and snapshot refusals
   await writeFile(path.join(vault, "outside.md"), "different label");
   const target = await stdio(t, rest, {
     OBSIDIAN_RUNTIME_MODE: "headless-guarded", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
-    MCP_TOOL_PROFILE: "operational", OBSIDIAN_VAULT: vault, OBSIDIAN_API_KEY: undefined, TZ: "UTC",
+    MCP_TOOL_PROFILE: "operational", OBSIDIAN_VAULT: vault, OBSIDIAN_API_KEY: undefined,
   });
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 10000, coldBudgetMs: 30000 });
   t.after(() => runner.close());

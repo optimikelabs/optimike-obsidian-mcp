@@ -147,7 +147,9 @@ export async function fixture(overrides = {}) {
     child.stderr.on("data", (b) => {
       output += b;
     });
-    for (let i = 0; i < 300; i++) {
+    // A shadow-enabled server boots its replay worker before listening,
+    // which roughly doubles startup on a loaded machine.
+    for (let i = 0; i < 1200; i++) {
       if (child.exitCode !== null)
         throw new Error("Fixture server failed: " + output);
       try {
