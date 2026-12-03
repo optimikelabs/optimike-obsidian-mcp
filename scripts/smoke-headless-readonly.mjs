@@ -736,6 +736,7 @@ async function main() {
           name: "bases_query",
           arguments: {
             base_id: "Smoke.base",
+            evaluate: false,
             filter: { and: [{ type: { eq: "root" } }, 'file.name == "Root"'] },
             sort: [{ prop: "file.name", dir: "asc" }],
             limit: 10,
