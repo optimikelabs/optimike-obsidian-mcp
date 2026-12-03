@@ -134,13 +134,16 @@ try {
     assert.equal(read.payload.content, bytes.toString("utf8"));
     assert.deepEqual(read.payload.headlessRead, responseFreshness);
     // Desktop reports the birthtime as the creation time, not the last change.
-    const originalStat = await fs.stat(physical);
-    const hasBirthtime = originalStat.birthtimeMs > 0;
-    const created = hasBirthtime ? originalStat.birthtimeMs : originalStat.ctimeMs;
+    const originalStat = await fs.stat(physical, { bigint: true });
+    const hasBirthtime = originalStat.birthtimeNs > 0n || process.platform === "win32";
+    // Round to the millisecond as the reader does: at .9996 s a truncation would
+    // name the previous second.
+    const ms = ns => Math.round(Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000);
+    const created = ms(hasBirthtime ? originalStat.birthtimeNs : originalStat.ctimeNs);
     assert.equal(read.payload.stats.createdTime, formatVaultTimestamp(created));
-    assert.equal(read.payload.stats.modifiedTime, formatVaultTimestamp(originalStat.mtimeMs));
+    assert.equal(read.payload.stats.modifiedTime, formatVaultTimestamp(ms(originalStat.mtimeNs)));
     if (hasBirthtime) {
-      assert.notEqual(read.payload.stats.createdTime, formatVaultTimestamp(originalStat.ctimeMs),
+      assert.notEqual(read.payload.stats.createdTime, formatVaultTimestamp(ms(originalStat.ctimeNs)),
         "the fixture separates the birthtime from the last change");
     }
     assert.equal(read.payload.statProvenance, undefined);

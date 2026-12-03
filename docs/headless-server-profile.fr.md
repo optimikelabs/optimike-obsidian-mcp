@@ -242,6 +242,11 @@ que le disque seul ne reproduit pas encore. Avec `includeStat: true`,
 `stats.createdTime` est la date de naissance du fichier, comme Desktop la donne
 sur le même disque, ou la date de changement si le système de fichiers n'en
 fournit pas. Une autre copie Sync a ses propres dates de naissance.
+Sous Windows, la date de naissance donnée par le système sert même quand elle
+vaut l'origine des temps (1970). La route du cache continue de donner la date de
+changement. Avec `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`,
+`stats.createdTime` vient plutôt de la propriété de Frontmatter Date Manager,
+y compris en lecture directe (voir plus bas).
 Les fichiers à liens multiples peuvent apparaître dans les
 listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
 renvoie un conflit si le changement persiste. Un fichier partiellement écrit
@@ -410,7 +415,8 @@ en repli. `statProvenance` indique que cette valeur est locale, car deux
 répliques Sync peuvent avoir des dates de naissance différentes.
 
 `stats.createdTime` utilise une propriété de création admissible de
-Frontmatter Date Manager, à la minute ou à la seconde. Régler
+Frontmatter Date Manager, à la minute ou à la seconde, en lecture directe comme
+sur la route du cache. Régler
 `OPTIMIKE_VAULT_TIMEZONE` sur le fuseau du processus. Un réglage manquant,
 un suivi désactivé, une note exclue ou une date invalide ou ambiguë donne
 `N/A` avec un motif. Les réglages de lecture sont relus après deux secondes.

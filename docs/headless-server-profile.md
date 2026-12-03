@@ -221,6 +221,10 @@ Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
 does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
 birthtime, as Desktop reports it on the same disk, or the change time where the
 filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Windows, the reported birthtime is used even when it is the epoch itself.
+The cache route keeps reporting the change time. With
+`OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from
+the Frontmatter Date Manager property instead, in direct reads too (see below).
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an
@@ -374,7 +378,7 @@ change time. `statProvenance` identifies it as local-only because Sync replicas
 can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
-with minute or second precision. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
+with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
 timezone to the same zone. Missing settings, disabled tracking, excluded
 notes and invalid or ambiguous dates produce `N/A` with a reason. The read
 policy refreshes after two seconds.

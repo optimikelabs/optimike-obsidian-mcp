@@ -205,11 +205,16 @@ if (modes.includes(mode)) {
       // inventory and a recent Sync receipt cannot prove the old bytes.
       const staged = path.join(vault, "swap.tmp");
       await fs.writeFile(staged, replacement);
+      // Let the birthtime and the last change differ by more than a millisecond.
+      await new Promise(resolve => setTimeout(resolve, 20));
       await fs.utimes(staged, initialTime / 1000, initialTime / 1000);
       await fs.rename(staged, note);
       const disk = await client.call("obsidian_read_note", { filePath: "Note.md", format: "json" });
       assert.equal(disk.isError, false);
       assert.equal(disk.payload.content.content, replacement);
+      // Only direct reads report the birthtime; this route keeps the last change.
+      const swapped = await fs.stat(note, { bigint: true });
+      assert.equal(disk.payload.content.stat.ctime, Math.round(Number(swapped.ctimeNs) / 1e6));
       assert.equal(disk.payload.sha256, sha(replacement));
       assert.equal(disk.payload.provenance.mtime, disk.payload.content.stat.mtime);
       assert.equal(disk.payload.provenance.mtime, initialTime);

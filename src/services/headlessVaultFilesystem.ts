@@ -153,7 +153,9 @@ function noteSnapshot(
       reasonCode: "headless_note_unsupported_encoding",
     });
   }
-  const hasBirthtime = after.birthtimeNs > 0n;
+  // Windows always reports a creation time, the epoch included; elsewhere a
+  // zero birthtime means the filesystem keeps none.
+  const hasBirthtime = after.birthtimeNs > 0n || process.platform === "win32";
   const observedCtimeNs = hasBirthtime ? after.birthtimeNs : after.ctimeNs;
   // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
   const observedCtimeMs = Number(observedCtimeNs / 1_000_000_000n) * 1_000 +
@@ -161,9 +163,7 @@ function noteSnapshot(
   return {
     path: "/" + diskPath,
     content,
-    // Desktop reports the file's birthtime as `stat.ctime`; the change time
-    // stands in only where the filesystem reports no birthtime.
-    ctime: Math.round(observedCtimeMs),
+    ctime: Math.round(Number(after.ctimeNs) / 1e6),
     ctimeObservation: {
       milliseconds: Math.round(observedCtimeMs),
       source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
