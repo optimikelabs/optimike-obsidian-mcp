@@ -908,7 +908,8 @@ après coup. Il n'applique jamais de réparation.
 - **Notifications.** Une notification est une alerte enregistrée dans le
   registre et consultable par l'API (`notified` dans `GET /sync-reconciler` ;
   `/statusz` compte les propositions ouvertes). Le réconciliateur n'envoie lui-même aucun
-  message : « notifie » ne veut jamais dire qu'une alerte a été livrée ou lue.
+  message : « notifie » ne veut jamais dire qu'une alerte a été livrée ou lue ;
+  les notes d'alerte ci-dessous sont sa seule livraison.
   Les constats incertains d'une note (occurrence ambiguë,
   réception non prouvée, place introuvable, gardé en copie de conflit, copie
   du serveur différente de la tête, absente ou illisible) sont regroupés : au
@@ -924,6 +925,169 @@ après coup. Il n'applique jamais de réparation.
   garde jamais ouvert) : une perte suivante notifie de nouveau, même le jour
   même. L'épisode se clôt perte par perte : une occurrence rétablie puis
   reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
+- **Alertes et notes d'alerte.** Chaque constat qui n'est pas un récapitulatif
+  est une alerte. Une alerte qui cite des lignes appartient à une
+  **disparition** : le contenu d'une note trouvé perdu ensemble (les lignes
+  qu'une alerte cite, ou que citent les alertes d'une même écriture gouvernée,
+  dans un contrôle). Un ordre des lignes perdu compte comme une disparition.
+  Une disparition a un identifiant stable (`sra-` et 24 chiffres
+  hexadécimaux) dérivé du chemin de la note et des lignes qu'elle contenait à
+  son premier enregistrement, jamais du type d'alerte, des versions Sync ni de
+  ce qui manque encore plus tard : plusieurs types d'alerte qui citent ses
+  lignes, ou un écrasement dont la dernière version Sync change, gardent cet
+  identifiant et donnent une seule note. Tant que sa note n'est pas écrite, les
+  lignes trouvées perdues avec les siennes la rejoignent : un même retrait vu
+  en plusieurs fois reste une seule note. Une ligne perdue après l'écriture de
+  la note est une nouvelle disparition, avec sa propre note. Une alerte qui ne
+  cite aucune ligne (un contrôle non vérifié, par exemple) a son propre
+  identifiant, dérivé du chemin de la note, du type et de l'opération
+  gouvernée. Aucune orthographe du chemin du coffre n'entre dans un
+  identifiant : un lien, une autre casse de la lettre de lecteur ou un coffre
+  déplacé donnent le même identifiant. Renommer la note surveillée donne de
+  nouvelles alertes (son chemin fait partie de leur définition). La même alerte
+  revue (redémarrage, nouvel essai, second passage) garde son identifiant et ne
+  devient jamais une seconde alerte. Trois mots, trois états :
+  - **enregistrée** : l'alerte est dans le registre et consultable aussitôt par
+    l'outil MCP `obsidian_sync_alerts` (alertes ouvertes par défaut, closes
+    avec `state: "closed"` ou `"all"`), avec son identifiant. Une page contient
+    jusqu'à 200 alertes, dans l'ordre de leur premier enregistrement. Renvoyer
+    `nextCursor` tel quel comme `cursor` avec le même `state` jusqu'à ce qu'il
+    soit nul. Chaque identifiant apparaît au plus une fois, et toute alerte
+    qui correspond au filtre pendant tout le parcours apparaît. Chaque page
+    utilise l'état courant. Une alerte qui se ferme avant sa lecture disparaît
+    de la liste des alertes ouvertes. Si une alerte commence à correspondre
+    au filtre après le passage du curseur, elle est visible lors d'un nouveau
+    parcours. Les nouvelles alertes peuvent rejoindre les pages restantes.
+    Le registre fixe la place de chaque alerte à son insertion, quelle que
+    soit la version du serveur qui l'insère : une version encore en marche
+    pendant une mise à niveau ne cache jamais une alerte d'un parcours. Un
+    curseur nomme le registre qui l'a émis : il reste valable après un
+    redémarrage sur ce registre, et un autre registre le refuse
+    (`alerts_cursor_ledger_mismatch`). Après une mise à niveau depuis un
+    ancien format de curseur, repartir sans curseur.
+
+    La liste affiche jusqu'à 20 lignes de chaque tableau de citations. Pour
+    toutes les lire, passer le `sync_alert_id` de la note dans `alertId`.
+    Chaque page contient uniquement cette alerte, ouverte ou close, avec
+    jusqu'à 20 entrées dans chacun des tableaux `missingLines` et
+    `revivedLines`. Renvoyer `nextCursor` avec le même `alertId` jusqu'à ce
+    qu'il soit nul. Les paramètres `limit` et `state` de la liste sont sans
+    effet sur cette lecture. Un identifiant inconnu renvoie une liste vide ;
+  - **écrite dans la note** : avec `MCP_SYNC_RECONCILER_ALERT_FOLDER` réglé,
+    une alerte dont l'épisode de perte a duré
+    `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` (30 par défaut, en temps
+    observé : l'arrêt du serveur ne compte pas) est écrite dans une note,
+    `<dossier>/<identifiant>.md`, en français, par le chemin gouverné (création
+    exclusive indexée par l'identifiant, avec son plan et son reçu). Chaque
+    alerte appartient à un épisode qui porte son début, et toutes les
+    échéances se comptent depuis ce début. Une disparition est son propre
+    épisode : il commence à son premier enregistrement et garde ce début tant
+    qu'elle reste ouverte, et quand elle se rouvre moins de 30 minutes
+    observées après sa fermeture (des lignes d'elle seule perdues de nouveau).
+    Une alerte sans ligne citée, ou la partie en retard d'une alerte
+    (ci-dessous), rejoint l'épisode d'une alerte de la note qui partage son
+    opération ou une ligne citée (perdue ou revenue), ouverte ou fermée depuis
+    moins de 30 minutes observées, et garde son début quand elle se rouvre dans
+    ce délai. Après une
+    fermeture d'au moins 30 minutes observées, ou après qu'une personne a
+    supprimé la note d'alerte, un nouvel épisode attend son propre délai. Une
+    vraie perte (ci-dessous) est écrite dès sa détection, sans attendre.
+    La note dit quelle note, ce qui a disparu, depuis quand, et comment
+    le récupérer ; Obsidian Sync la porte sur tous les appareils.
+    `note.state: "open"` (ou `"closed"`), `note.operationId` et
+    `note.receipt: "governed"` dans l'outil MCP sont le reçu de cette écriture
+    gouvernée : c'est ce que « livrée » veut dire ici
+    (`note.receipt: "existing"` : une note déjà présente portait cet
+    identifiant, d'une tentative antérieure dont le reçu s'est perdu). Rien ne
+    dit si quelqu'un l'a lue ;
+  - **traitée** : une disparition ne se ferme que quand tout son contenu est
+    revenu : plus aucune alerte de la note ne cite ses lignes, et chacune de
+    ses lignes perdues est de nouveau dans la copie du serveur (ou une écriture
+    gouvernée du serveur l'a retirée elle-même). Un retour partiel la laisse
+    ouverte, avec la même note. Une alerte sans ligne citée se ferme quand un
+    contrôle suivant ne la trouve plus. Sa note reçoit alors un patch de frontmatter gouverné
+    (`sync_alert_state: closed`, `sync_alert_closed_at`) qui ne change que ces
+    clés : les modifications d'une personne dans la note d'alerte sont gardées.
+    Supprimer la note d'alerte vaut aussi traitement : elle n'est pas réécrite,
+    sauf si la perte revient après la fermeture (un nouvel épisode reçoit une
+    nouvelle note). L'alerte reste listée avec `state: "closed"`.
+  Une alerte qui se ferme avant le délai (un envoi Sync arrivé en retard, une
+  coupure réseau de quelques minutes) n'est jamais écrite dans une note : elle
+  reste consultable par MCP. Une perte qui dure est écrite au plus
+  `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` de temps observé après le début de
+  son épisode, plus un passage, quand l'écriture réussit. Une vraie perte est
+  écrite au passage qui l'enregistre, sans délai ; rien ne le désactive
+  (l'ancien réglage `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE` a disparu et
+  est ignoré). Une écriture qui
+  échoue apparaît dans l'outil MCP (`note.write: "retrying"`, puis `"failing"`
+  après trois échecs de suite, avec `note.error`) et est retentée après 30 s,
+  en doublant jusqu'à toutes les 30 minutes, aussi longtemps que l'alerte le
+  demande. Une tentative terminée sans commit (par exemple un conflit parce
+  qu'une personne a modifié la note entre-temps) ne réutilise jamais sa clé :
+  la suivante replanifie sur la note telle qu'elle est. Une note indexée par
+  l'identifiant n'est créée qu'une fois : un nouvel essai, un redémarrage, ou un
+  arrêt entre le commit gouverné et la mise à jour du registre redonne la même
+  opération, et la création exclusive par chemin n'écrit jamais une seconde
+  note. Le dossier doit exister : la création gouvernée ne crée jamais de
+  dossier (`alert_folder_missing` tant qu'il manque). Il ne devrait contenir
+  que des notes d'alerte : le réconciliateur n'ignore que ses propres notes
+  d'alerte (nommées par un identifiant et le portant dans leur frontmatter) ;
+  toute autre note de ce dossier reste surveillée, et `/statusz` les compte
+  dans `alertNotes.otherEntries`. Les échecs de lecture de l'historique sans
+  ligne citée ni opération partagent une note d'incident par coffre et par
+  coupure. Elle liste les notes concernées, est datée à l'ouverture de
+  l'incident, est écrite après le même délai de stabilité et se ferme au
+  retour de l'accès. Un incident qui se rouvre moins de 30 minutes observées
+  après sa fermeture garde son identifiant, sa note et son échéance ; après
+  une fermeture plus longue, un nouvel incident attend son propre délai. Les
+  historiques incomplets ou trop volumineux et les disparitions ont leurs
+  propres notes. Avec un dossier d'alertes configuré, chaque ligne citée par
+  une alerte est **en retard** ou **disparue** (règle 1). Une ligne n'est en
+  retard que si l'alerte peut venir d'un envoi tardif (une écriture jamais
+  publiée, un contenu manquant d'intention inconnue, une copie du serveur en
+  avance sur la tête Sync, `reason: "server_copy_differs_from_sync_head"`, ou
+  un ordre qui diffère entre la copie du serveur et la tête Sync, `reason:
+  "local_copy_order_differs"`), si la copie du serveur la garde à sa place
+  (autant d'occurrences que la dernière écriture gouvernée du serveur en a
+  laissé, dans le même ordre), si aucune version Sync d'un contrôle complet ne
+  l'a jamais eue à cette place, et si aucune disparition ouverte ne la
+  contient. Les lignes en retard partagent une note d'incident de retard Sync
+  par coffre, sous l'identifiant de la partie en retard de l'alerte ; le MCP
+  liste toujours chacune avec ses lignes et l'identifiant de l'incident dans
+  `groupedIn`. Toute autre ligne citée a disparu : un ordre de lignes perdu,
+  une perte faite dans Sync (même avant que le serveur la reçoive), une ligne
+  que la copie du serveur a perdue. Une ligne reconnue perdue ne retourne
+  jamais dans l'incident de retard. Une disparition est une **vraie perte**
+  (`realLoss: true`) quand les octets la prouvent : la copie du serveur a
+  perdu la ligne à sa place (`localLoss: true`) ou Sync l'a perdue, une
+  version l'avait à cette place et la plus récente ne l'a plus
+  (`syncLoss: true`), et l'alerte peut juger (pas un contrôle non vérifié, pas
+  une lecture incertaine comme `ambiguous_occurrence` ou `place_not_found`).
+  Une ligne que la copie du serveur et la version Sync la plus récente ont
+  toutes deux n'est jamais prouvée perdue. Sa note est écrite au passage qui l'enregistre. Les
+  autres disparitions (copie illisible, historique incomplet, lecture
+  incertaine) attendent le délai de stabilité depuis leur propre début. Entre
+  deux contrôles, chaque passage juge de nouveau les alertes de chaque note qui
+  a une ligne en retard, ou une disparition pas encore prouvée ni notée, sur
+  sa copie telle qu'elle est : une ligne que la copie perd quitte l'incident
+  au même passage, et une disparition que la copie prouve désormais réelle est
+  écrite à ce passage, même quand la lecture de l'historique attend. Quand l'historique n'a pas été lu en entier, une ligne
+  ne reste en retard que si elle l'était déjà. La note de retard est due dès
+  que l'épisode d'un membre dure depuis 30 minutes observées. Comme l'incident
+  d'historique, l'incident de retard se rouvre dans les 30 minutes observées
+  avec son identifiant et sa note. Si une ligne est encore en retard six
+  heures observées après avoir été trouvée en retard (compté par ligne, jamais
+  par épisode), une note d'incident de
+  coffre de plus dit que Sync est en retard depuis plus de six heures
+  (`reason: "sync_delay_exceeded"`, écrite aussitôt, fermée quand plus aucune
+  ligne n'attend depuis si longtemps) ; aucun membre ne quitte l'incident de
+  retard, la borne n'écrit donc jamais une rafale de notes. Sans dossier
+  d'alertes, il n'y a pas d'incident de retard : chaque ligne citée appartient
+  à une disparition, et le réconciliateur retire le regroupement dès son
+  démarrage, avant que l'outil MCP puisse le lire ; le premier appel après un
+  redémarrage ne montre alors aucun membre `groupedIn` ni incident de retard
+  ouvert. `/statusz` donne `openAlerts`,
+  `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un
   changement voulu d'une perte : une heure de téléversement, deux versions
@@ -1032,6 +1196,9 @@ MCP_SYNC_RECONCILER_OB_CLI=/usr/local/lib/node_modules/obsidian-headless/cli.js
 MCP_SYNC_RECONCILER_READER_PATH=/data/sync-history-reader
 MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
+# Facultatif : une note par alerte stable, dans ce dossier existant du coffre.
+MCP_SYNC_RECONCILER_ALERT_FOLDER=Agents/Sync alerts
+MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES=30
 ```
 
 Comportements à connaître :
@@ -1057,7 +1224,10 @@ Comportements à connaître :
   et le temps observé ont tous deux atteint son échéance. Le temps observé est
   le temps que le réconciliateur a vu passer sur son horloge monotone et sur
   l'horloge murale, au plus une heure par passage, conservé d'un redémarrage à
-  l'autre (le temps d'arrêt n'est pas compté), et au moins la fenêtre elle-même
+  l'autre (le temps d'arrêt n'est pas compté), compté une seule fois quand
+  plusieurs processus du serveur partagent le registre (un passage ajoute au
+  plus le temps mural écoulé depuis la dernière avance, par n'importe lequel
+  d'entre eux), et au moins la fenêtre elle-même
   doit avoir été observée. Un saut d'horloge, dans un sens ou dans l'autre, ne
   ferme donc jamais une surveillance plus tôt : au pire, il la prolonge. Sync
   date ses versions avec sa propre horloge, à l'arrivée : toute heure comparée à

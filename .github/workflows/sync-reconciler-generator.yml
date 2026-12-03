@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/sync-reconciler-generator.yml'
       - 'scripts/sync-reconciler-generator/**'
-      - 'scripts/test-sync-reconciler-cases.mjs'
+      - 'scripts/test-sync-reconciler-*.mjs'
       - 'scripts/test-support/sync-reconciler-*.mjs'
       - 'src/services/syncReconciler/**'
       - 'src/services/operations/**'
@@ -29,7 +29,12 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Replay the fixed regression corpus
-        run: node scripts/test-sync-reconciler-cases.mjs
+        run: |
+          node scripts/test-sync-reconciler-cases.mjs
+          node scripts/test-sync-reconciler-cases-v11-v13.mjs
+          node scripts/test-sync-reconciler-cases-v14-v18.mjs
+          node scripts/test-sync-reconciler-generated-range.mjs
+          node scripts/test-sync-reconciler-cases-alerts.mjs
       # 4096 seeds reach every zone: Sync-only losses, writes targeting an earlier
       # version, sleep, jumps. Calibration: H1 is met almost surely, H3 (about one
       # scenario in 3 000 on 16dff007) with probability about 0.75.

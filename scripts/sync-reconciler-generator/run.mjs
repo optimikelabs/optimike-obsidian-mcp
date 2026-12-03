@@ -57,7 +57,7 @@ if (values.replay) {
   const reduceLimit = integer(values["reduce-limit"], 0, 1000);
   const wanted = values.until ? new Set(values.until.split(",")) : undefined;
   const started = performance.now(), positions = {}, checks = {}, reducedCount = new Map();
-  const families = {}, first = {}, watch = { during: 0, after: 0 }, noise = { notified: 0, unconfirmed: 0, scenariosWithUnconfirmed: 0 };
+  const families = {}, first = {}, watch = { during: 0, after: 0 }, noise = { notified: 0, unconfirmed: 0, scenariosWithUnconfirmed: 0 }, alerts = { recorded: 0, notes: 0, scenariosWithNotes: 0 };
   let executionMs = 0, failedScenarios = 0, groupedEpisodes = 0, ran = 0;
   mkdirSync(values.output, { recursive: true });
   for (let i = 0; i < count; i++) {
@@ -75,6 +75,9 @@ if (values.replay) {
     noise.notified += result.noise?.notified ?? 0;
     noise.unconfirmed += result.noise?.unconfirmed ?? 0;
     if (result.noise?.unconfirmed) noise.scenariosWithUnconfirmed++;
+    alerts.recorded += result.alerts?.recorded ?? 0;
+    alerts.notes += result.alerts?.notes ?? 0;
+    if (result.alerts?.notes) alerts.scenariosWithNotes++;
     for (const [pos, { type }] of events.entries()) {
       if (!result.executed[pos]) continue;
       const byPosition = positions[type] ??= {};
@@ -117,7 +120,7 @@ if (values.replay) {
   }
   const elapsedMs = performance.now() - started;
   const summary = { seed, count: ran, failedScenarios, familiesByScenario: families, firstFound: first, groupedEpisodes, checks,
-    watchTicks: watch, noise, positions, executionMs: Math.round(executionMs), elapsedMs: Math.round(elapsedMs),
+    watchTicks: watch, noise, alerts, positions, executionMs: Math.round(executionMs), elapsedMs: Math.round(elapsedMs),
     scenariosPerMinute: Math.round(ran * 60_000 / elapsedMs), dist: process.env.SYNC_RECONCILER_DIST ?? "dist" };
   writeFileSync(path.join(values.output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   console.log(JSON.stringify({ ...summary, positions: Object.keys(positions), firstFound: Object.fromEntries(Object.entries(first).map(([k, v]) => [k, { scenarios: v.scenarios, seed: v.seed, elapsedMs: v.elapsedMs }])) }));

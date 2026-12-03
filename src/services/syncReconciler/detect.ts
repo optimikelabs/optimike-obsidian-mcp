@@ -86,6 +86,8 @@ export type Finding = {
   severity?: "alert" | "digest";
   /** Why a check could not judge (check_unverified). */
   reason?: string;
+  /** Whether a failed check stopped while reading Sync history or at another stage. */
+  checkFailure?: "history" | "other";
 };
 
 export type DetectionInput = {

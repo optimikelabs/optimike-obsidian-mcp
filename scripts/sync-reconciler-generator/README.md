@@ -66,6 +66,26 @@ budget reaches them; their shapes follow production.
 - **I5** Once a published write is watched, the note stays watched for a week
   of real time. The state is read at every pass, during a jump and after the
   clock comes back.
+- **I6** Each alert note (written by an in-memory writer keyed like the
+  governed path, kept across restarts) is created once and bears the
+  identifier of an alert the ledger lists, with that note's path.
+- **I7** Each alert note is created at the pass the generator's own model makes
+  it due, never earlier and never later, and a written note follows its alert's
+  state in the same pass (`alert-oracle.mjs`). The oracle takes the alerts the
+  ledger recorded (identifier, path, state, finding) and the server's disk as
+  input, and never asks the code under test what is due: it replays the
+  observed clock from the fixture's wall and monotonic clocks, builds its own
+  episodes (a reopening or a new identifier sharing an operation or a cited
+  line with an alert open, or closed less than 30 observed minutes ago, keeps
+  that episode's start), its own incident membership (history reads; Sync
+  delay members whose cited occurrences are all on disk, with no note in their
+  episode, for six hours) and its own deadlines (30 minutes from the episode's
+  start; the history incident 30 minutes after it opened; the Sync delay
+  incident once a member's episode lasted 30 minutes). A violation names the
+  alert, the expected deadline and the minute it was missed or anticipated.
+
+Set `SYNC_RECONCILER_ALERT_NOTES=0` to run the same scenarios without an alert
+writer, for comparison with builds that predate alert notes.
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it
@@ -78,6 +98,8 @@ event counts by one-based position, and watch reads during and after jumps.
 `noise` counts the notified proposals, those citing a loss whose publication is
 unconfirmed (`publication_unconfirmed`), and the scenarios with at least one:
 the cost of the rule that equal bytes never confirm a write.
+`alerts` counts the alerts recorded, the alert notes written and the scenarios
+with at least one note.
 Events discarded with the old call stack do not count. A failing run exits 1.
 Its replay file holds the original trace, the failed predicate and a 1-minimal
 witness: removing any write or any event, or lowering a jump, a lag or a copy

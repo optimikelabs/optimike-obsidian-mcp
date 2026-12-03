@@ -842,4 +842,375 @@ const detect = (versions, ledger, extra = {}) => {
   }
 }
 
+// Alerts: one stable identifier per alert finding; its note is written once it stayed open 30 minutes (observed time),
+// through a writer keyed by that identifier. No duplicate after two passes, a retry, a restart, or a crash between the
+// governed commit and the ledger's update; a passing alert is never written; closing writes the state once.
+{
+  const { citedLines, disappearanceIdentity, renderAlertNote } = await import("../dist/services/syncReconciler/alerts.js");
+  const { syncAlertsView } = await import("../dist/mcp-server/tools/syncAlertsTool/registration.js");
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-alerts-")));
+  let ledger;
+  try {
+    const vault = path.join(root, "vault");
+    mkdirSync(vault);
+    const t = 50_000_000;
+    const server = insertAfter(base, "Première section.", "Ajout serveur.");
+    writeFileSync(path.join(vault, "note.md"), server);
+    let versions = [version(HUMAN, t, base), version(HUMAN, t + 20_000, insertAfter(base, "Ancre.", "Ajout humain.")), version(SERVER, t + 20_100, server)];
+    let down = false;
+    const history = { list: async () => { if (down) throw Error("network down"); return { versions, complete: true }; }, state: () => ({ state: "ready" }), close() {} };
+    // A vault of alert notes, keyed like the governed path: a key already used returns its operation (or its failure),
+    // and the creation is exclusive by path (a note already there bearing the identifier is `existing`). `fail` throws
+    // before anything; `conflictState` ends a state patch in conflict (a person edited the note meanwhile): key spent.
+    const notes = new Map(), ops = new Map(), calls = [];
+    let fail = 0, conflictState = 0;
+    const writer = {
+      folder: "Agents/Sync alerts",
+      async create(notePath, content, key, alertId) {
+        calls.push(["create", key]);
+        if (fail > 0) { fail--; throw Error("disk full"); }
+        if (ops.has(key)) return ops.get(key);
+        if (notes.has(notePath)) return notes.get(notePath).content.includes(`sync_alert_id: ${alertId}`) ? { operationId: null, outcome: "existing" } : { operationId: null, outcome: "failed" };
+        const receipt = { operationId: `op-${ops.size}`, outcome: "committed" };
+        ops.set(key, receipt); notes.set(notePath, { content, created: 1 });
+        return receipt;
+      },
+      async setState(notePath, state, closedAt, key) {
+        calls.push(["state", key, state]);
+        if (!notes.has(notePath)) return { operationId: null, outcome: "missing" };
+        if (ops.has(key)) return ops.get(key);
+        const receipt = conflictState > 0 ? (conflictState--, { operationId: `op-${ops.size}`, outcome: "failed", reason: "conflict" }) : { operationId: `op-${ops.size}`, outcome: "committed" };
+        ops.set(key, receipt);
+        if (receipt.outcome === "committed") { notes.get(notePath).state = state; notes.get(notePath).closedAt = closedAt; }
+        return receipt;
+      },
+    };
+    let now = t + 30_000;
+    const file = path.join(root, "state", "reconciler.sqlite");
+    ledger = new SyncReconcilerLedger(file);
+    const make = () => new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: [SERVER], now: () => now, alertWriter: writer, vaultKey: "test-vault" });
+    let reconciler = make();
+    reconciler.recordWrite({ ...write("op-a", base, server, t + 15_000) });
+    await reconciler.checkAll();
+    const [alert] = reconciler.alerts();
+    assert.ok(alert, "the loss is recorded as an alert");
+    assert.equal(alert.alertId, disappearanceIdentity("test-vault", alert.path, citedLines(alert.finding)), "identifier derived from the note and the lines lost");
+    assert.equal(alert.noteState, "none");
+    // Readable through MCP at once, with the same identifier.
+    const view = syncAlertsView(reconciler, {});
+    assert.deepEqual(view.alerts.map(a => [a.alertId, a.state, a.note.state]), [[alert.alertId, "open", "none"]]);
+    assert.ok(view.alerts[0].missingLines.includes("Ajout humain."), JSON.stringify(view.alerts[0]));
+    // A real loss (Sync held the line the server's write overwrote): written on the first delivery, not after 30 minutes.
+    assert.equal(view.alerts[0].realLoss, true);
+    await reconciler.deliverAlerts();
+    assert.deepEqual(calls.map(c => c[0]), ["create"], "a real loss is written at detection");
+    // 31 minutes and many passes later: still one note, written once.
+    for (let pass = 0; pass < 31; pass++) { now += 60_000; await reconciler.tick(); }
+    await reconciler.tick();
+    assert.equal(notes.size, 1, "one note");
+    assert.deepEqual(calls.map(c => c[0]), ["create"], "written once over many passes");
+    const notePath = `Agents/Sync alerts/${alert.alertId}.md`;
+    assert.ok(notes.has(notePath) && notes.get(notePath).content === renderAlertNote(alert), "named by its identifier, rendered from the stored alert");
+    assert.match(notes.get(notePath).content, new RegExp(`sync_alert_id: ${alert.alertId}`, "u"));
+    assert.deepEqual(syncAlertsView(reconciler, {}).alerts.map(a => [a.alertId, a.note.state, a.note.path]), [[alert.alertId, "open", notePath]]);
+    // Restart: same ledger, same alert, nothing written again.
+    ledger.close();
+    ledger = new SyncReconcilerLedger(file);
+    reconciler = make();
+    await reconciler.checkAll();
+    await reconciler.tick();
+    assert.equal(reconciler.alerts("all").length, 1, "one alert after a restart");
+    assert.equal(reconciler.alerts()[0].alertId, alert.alertId, "same identifier after a restart");
+    assert.deepEqual(calls.map(c => c[0]), ["create"], "no second note after a restart");
+
+    // A second loss on another note: a failed attempt, then a crash right after the governed commit.
+    const other = insertAfter(base, "Dernière section.", "Ajout serveur 2.");
+    writeFileSync(path.join(vault, "other.md"), other);
+    const otherVersions = [version(HUMAN, now, base), version(HUMAN, now + 20_000, insertAfter(base, "Ancre.", "Ligne B.")), version(SERVER, now + 20_100, other)];
+    const both = versions;
+    history.list = async p => { if (down) throw Error("network down"); return { versions: p === "other.md" ? otherVersions : both, complete: true }; };
+    reconciler.recordWrite({ ...write("op-b", base, other, now + 15_000), path: "other.md" });
+    now += 30_000;
+    await reconciler.checkAll();
+    const second = reconciler.alerts().find(a => a.path === "other.md");
+    assert.ok(second, "second alert recorded");
+    // The process stopped right after the governed commit of the note, before the ledger heard of it.
+    const crashed = await writer.create(`Agents/Sync alerts/${second.alertId}.md`, renderAlertNote(second), second.alertId, second.alertId);
+    for (let pass = 0; pass < 31; pass++) { now += 60_000; await reconciler.tick(); }
+    await reconciler.tick(); await reconciler.tick();
+    const secondRow = reconciler.alerts().find(a => a.alertId === second.alertId);
+    assert.equal(notes.get(`Agents/Sync alerts/${second.alertId}.md`).created, 1, "the retry after a crash returns the committed note, never a second one");
+    assert.deepEqual([secondRow.noteState, secondRow.noteOperationId, secondRow.noteReceipt], ["open", crashed.operationId, "governed"], "same operation as the crashed attempt");
+    assert.equal(notes.size, 2);
+
+    // Closing: the note is whole again; the alert closes and its note's state is written once.
+    const repaired = insertAfter(server, "Ancre.", "Ajout humain.");
+    writeFileSync(path.join(vault, "note.md"), repaired);
+    versions = [...versions, version(HUMAN, now + 1_000, repaired)];
+    history.list = async p => { if (down) throw Error("network down"); return { versions: p === "other.md" ? otherVersions : versions, complete: true }; };
+    now += 5_000;
+    await reconciler.checkAll();
+    assert.equal(reconciler.alerts("closed").map(a => a.alertId).includes(alert.alertId), true, "closed when the note is whole");
+    await reconciler.tick(); await reconciler.tick();
+    assert.deepEqual(calls.filter(c => c[0] === "state").map(c => [c[1], c[2]]), [[`${alert.alertId}:r1`, "closed"]], "closed state written once");
+    assert.equal(notes.get(notePath).state, "closed");
+    assert.deepEqual(syncAlertsView(reconciler, { state: "closed" }).alerts.map(a => [a.alertId, a.note.state]), [[alert.alertId, "closed"]]);
+    assert.deepEqual(syncAlertsView(reconciler, { state: "all" }).alerts.map(a => a.alertId).sort(), [alert.alertId, second.alertId].sort(), "all: open and closed");
+
+    // A passing alert (history down 5 minutes) is recorded, readable, and never written.
+    reconciler.recordWrite({ ...write("op-c", repaired, repaired + "Fin.\n", now) });
+    writeFileSync(path.join(vault, "note.md"), repaired + "Fin.\n");
+    versions = [...versions, version(SERVER, now + 2_000, repaired + "Fin.\n")];
+    down = true;
+    for (let pass = 0; pass < 5; pass++) { now += 60_000; await reconciler.checkAll(); }
+    const passing = reconciler.alerts().filter(a => a.kind === "check_unverified");
+    assert.ok(passing.length >= 1, "the unverified check is an alert at once");
+    down = false;
+    now += 60_000; await reconciler.checkAll();
+    for (let pass = 0; pass < 40; pass++) { now += 60_000; await reconciler.tick(); }
+    assert.ok(passing.every(a => reconciler.alerts("closed").some(c => c.alertId === a.alertId)), "closed when the history answers");
+    assert.equal(notes.size, 2, "a passing alert is never written");
+
+    // An alert note is never watched (it never alerts on itself); any other note of the alert folder is.
+    reconciler.recordWrite({ ...write("op-note", "", notes.get(notePath).content, now), path: notePath });
+    assert.equal(ledger.known("op-note"), undefined, "an alert note's write is not inscribed");
+    assert.ok(!reconciler.watched().some(w => w.path === notePath), "nor watched");
+    reconciler.recordWrite({ ...write("op-real", "", "Une vraie note.\n", now), path: "Agents/Sync alerts/Journal.md" });
+    assert.ok(ledger.known("op-real"), "a real note in the alert folder stays watched");
+    reconciler.recordWrite({ ...write("op-fake", "", "x\n", now), path: `Agents/Sync alerts/${second.alertId}.md` });
+    assert.ok(ledger.known("op-fake"), "a note named like an alert but without its identifier stays watched");
+  } finally {
+    try { ledger?.close(); } catch { /* already closed */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Review of #331, its witnesses as tests: A the identifier never depends on how the vault's path is spelled; B the
+// delay follows the loss episode on the note, not the identifier; C a note a person deleted is written again when the
+// loss comes back; D a write that ended without a commit is retried under a new key, visibly; E one incident note per
+// outage for checks that could not run; F a folder holding other notes is reported.
+{
+  const { alertIdentity } = await import("../dist/services/syncReconciler/alerts.js");
+  const { syncAlertsView } = await import("../dist/mcp-server/tools/syncAlertsTool/registration.js");
+  const { cpSync, symlinkSync } = await import("node:fs");
+  const MIN = 60_000;
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-alerts-review-")));
+  const open = [];
+  const ledgerAt = name => { const l = new SyncReconcilerLedger(path.join(root, `${name}.sqlite`)); open.push(l); return l; };
+  try {
+    // A. The same loss seen through the vault's real path, a link to it, another drive-letter case, and a moved copy.
+    const vault = path.join(root, "vault");
+    mkdirSync(vault);
+    const t = 70_000_000;
+    const server = insertAfter(base, "Première section.", "Ajout serveur.");
+    writeFileSync(path.join(vault, "note.md"), server);
+    const versions = [version(HUMAN, t, base), version(HUMAN, t + 20_000, insertAfter(base, "Ancre.", "Ajout humain.")), version(SERVER, t + 20_100, server)];
+    const history = { list: async () => ({ versions, complete: true }), state: () => ({ state: "ready" }), close() {} };
+    const linked = path.join(root, "link");
+    symlinkSync(vault, linked, process.platform === "win32" ? "junction" : "dir");
+    const moved = path.join(root, "moved");
+    cpSync(vault, moved, { recursive: true });
+    const roots = [vault, linked, moved, ...(process.platform === "win32" ? [vault.replace(/^[A-Z]:/u, d => d.toLowerCase())] : [])];
+    const ids = [];
+    for (const [i, vaultRoot] of roots.entries()) {
+      const reconciler = new SyncReconciler({ vaultRoot, ledger: ledgerAt(`a${i}`), history, serverDevices: [SERVER], now: () => t + 40_000 });
+      reconciler.recordWrite({ ...write("op-a", base, server, t + 15_000) });
+      await reconciler.checkAll();
+      ids.push(reconciler.alerts().map(a => a.alertId).sort().join(","));
+    }
+    assert.ok(ids[0] && ids.every(id => id === ids[0]), `one identifier whatever the vault path ${JSON.stringify(ids)}`);
+
+    // B. Four lines lost; a person restores one every 25 minutes: the identifier changes, the loss goes on. Its note
+    // is due once the episode lasted 30 minutes, whatever happened to the identifier.
+    {
+      const ledger = ledgerAt("b");
+      const finding = { kind: "server_content_missing", path: "Note.md", operationId: "op-1", missingLines: [], revivedLines: [], severity: "alert" };
+      let lines = ["L1", "L2", "L3", "L4"], elapsed = 0;
+      const due = [];
+      const sync = at => ledger.syncAlerts("Note.md", [{ alertId: alertIdentity("v", { ...finding, missingLines: lines }), finding: { ...finding, missingLines: lines }, grouping: 0 }], at);
+      sync(t);
+      for (let step = 0; step < 3; step++) {
+        ledger.advanceObserved(25 * MIN); elapsed += 25;
+        due.push([elapsed, ledger.alertsDueForNote(30 * MIN).length]);
+        lines = lines.slice(1);
+        sync(t + elapsed * MIN);
+      }
+      assert.deepEqual(due, [[25, 0], [50, 1], [75, 1]], `due by the episode's start ${JSON.stringify(due)}`);
+    }
+
+    // C. Mike deletes the alert note (handled); the loss is repaired, then comes back: a new note is due, under a new key.
+    {
+      const ledger = ledgerAt("c");
+      const finding = { kind: "server_content_missing", path: "Note.md", operationId: "op-1", missingLines: ["Ligne A"], revivedLines: [], severity: "alert" };
+      const id = alertIdentity("v", finding);
+      ledger.syncAlerts("Note.md", [{ alertId: id, finding, grouping: 5 }], t);
+      ledger.markAlertNote(id, { notePath: "A/x.md", state: "gone", revision: 0, operationId: null, atMs: t, receipt: null });
+      ledger.advanceObserved(40 * MIN);
+      assert.equal(ledger.alertsDueForNote(30 * MIN).length, 0, "deleted while open: handled, not written again");
+      ledger.syncAlerts("Note.md", [], t + 41 * MIN);
+      ledger.syncAlerts("Note.md", [{ alertId: id, finding, grouping: 5 }], t + 60 * MIN);
+      ledger.advanceObserved(31 * MIN);
+      const row = ledger.alert(id);
+      assert.deepEqual([row.state, row.noteState, row.noteKeySeq, ledger.alertsDueForNote(30 * MIN).length], ["open", "none", 1, 1], "a new episode gets a new note");
+    }
+
+    // D, E, F with a writer keyed like the governed path.
+    {
+      const notes = new Map(), ops = new Map();
+      let conflict = 0;
+      const writer = {
+        folder: "Alertes",
+        async create(notePath, content, key, alertId) {
+          if (ops.has(key)) return ops.get(key);
+          if (notes.has(notePath)) return notes.get(notePath).content.includes(alertId) ? { operationId: null, outcome: "existing" } : { operationId: null, outcome: "failed" };
+          const receipt = { operationId: `op-${ops.size}`, outcome: "committed" };
+          ops.set(key, receipt); notes.set(notePath, { content, state: "open" });
+          return receipt;
+        },
+        async setState(notePath, state, closedAt, key) {
+          if (!notes.has(notePath)) return { operationId: null, outcome: "missing" };
+          if (ops.has(key)) return ops.get(key);
+          const receipt = conflict > 0 ? (conflict--, { operationId: `op-${ops.size}`, outcome: "failed", reason: "conflict" }) : { operationId: `op-${ops.size}`, outcome: "committed" };
+          ops.set(key, receipt);
+          if (receipt.outcome === "committed") notes.get(notePath).state = state;
+          return receipt;
+        },
+      };
+      const vaultD = path.join(root, "vault-d");
+      mkdirSync(path.join(vaultD, "Alertes"), { recursive: true });
+      const paths = ["n1.md", "n2.md", "n3.md"];
+      const hist = new Map();
+      let down = false;
+      for (const [i, p] of paths.entries()) {
+        const s = insertAfter(base, "Première section.", `Serveur ${i}.`);
+        writeFileSync(path.join(vaultD, p), s);
+        hist.set(p, { s, versions: [version(HUMAN, t, base), version(SERVER, t + 20_100, s)] });
+      }
+      const historyD = { list: async p => { if (down) throw Error("network down"); return { versions: hist.get(p).versions, complete: true }; }, state: () => ({ state: "ready" }), close() {} };
+      let now = t + 40_000;
+      const ledger = ledgerAt("d");
+      const reconciler = new SyncReconciler({ vaultRoot: vaultD, ledger, history: historyD, serverDevices: [SERVER], now: () => now, alertWriter: writer, vaultKey: "d" });
+      for (const [i, p] of paths.entries()) reconciler.recordWrite({ ...write(`op-${i}`, base, hist.get(p).s, t + 15_000), path: p });
+      await reconciler.checkAll();
+      assert.equal(reconciler.alerts().length, 0, "no loss");
+      // E. The history is down 45 minutes: three notes cannot be checked, one incident note.
+      down = true;
+      for (let m = 0; m < 45; m++) { now += MIN; await reconciler.checkAll(); await reconciler.tick(); }
+      const incidents = reconciler.alerts().filter(a => a.grouping === 2);
+      assert.equal(incidents.length, 1, "one incident");
+      assert.equal(notes.size, 1, `one note for the outage ${[...notes.keys()]}`);
+      assert.deepEqual(incidents[0].finding.affected, paths, "the incident lists the notes concerned");
+      const view = syncAlertsView(reconciler, {});
+      assert.ok(view.alerts.filter(a => a.groupedIn === incidents[0].alertId).length === 3 && view.alerts.some(a => a.scope === "vault"), JSON.stringify(view.alerts));
+      down = false;
+      now += MIN; await reconciler.checkAll();
+      for (let m = 0; m < 5; m++) { now += MIN; await reconciler.tick(); }
+      assert.equal(reconciler.alerts("closed").filter(a => a.grouping === 2).length, 1, "the incident closes when the history answers");
+      // D. Closing the incident's note ended in conflict once (a person edited it): retried under a new key, visibly.
+      const incidentNote = notes.get(`Alertes/${incidents[0].alertId}.md`);
+      assert.equal(incidentNote.state, "closed", "closed after the history returned");
+      conflict = 1;
+      // A new loss on n1, written, then closed with a conflict on the first attempt.
+      const lost = hist.get("n1.md");
+      lost.versions.push(version(HUMAN, now + 1_000, base));
+      writeFileSync(path.join(vaultD, "n1.md"), base);
+      now += 5_000; await reconciler.checkAll();
+      for (let m = 0; m < 32; m++) { now += MIN; await reconciler.tick(); }
+      const loss = reconciler.alerts().find(a => a.path === "n1.md" && a.grouping === 5);
+      assert.equal(loss?.noteState, "open", `the loss is written ${JSON.stringify(reconciler.alerts())}`);
+      writeFileSync(path.join(vaultD, "n1.md"), lost.s);
+      lost.versions.push(version(HUMAN, now + 1_000, lost.s));
+      now += 5_000; await reconciler.checkAll();
+      await reconciler.tick();
+      const failed = syncAlertsView(reconciler, { state: "closed" }).alerts.find(a => a.alertId === loss.alertId);
+      assert.deepEqual([failed.state, failed.note.state, failed.note.write], ["closed", "open", "retrying"], `the failure is visible ${JSON.stringify(failed)}`);
+      for (let m = 0; m < 3; m++) { now += MIN; await reconciler.tick(); }
+      const retried = syncAlertsView(reconciler, { state: "closed" }).alerts.find(a => a.alertId === loss.alertId);
+      assert.deepEqual([retried.note.state, retried.note.write], ["closed", "ok"], `retried under a new key ${JSON.stringify(retried)}`);
+      assert.equal(notes.get(`Alertes/${loss.alertId}.md`).state, "closed");
+      // F. A real note in the alert folder is reported.
+      writeFileSync(path.join(vaultD, "Alertes", "Journal.md"), "x\n");
+      assert.equal(reconciler.status().alertNotes.otherEntries, 1, "a folder holding other notes is reported");
+    }
+  } finally {
+    for (const l of open) { try { l.close(); } catch { /* closed */ } }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Paging (E1 lab, qual/e1-train-2026-12-03): with 405 open alerts and limit at most 200, a client must reach every
+// alert, the 201 it expects included. A stable cursor walks the list without duplicate or gap, survives a client restart
+// (the cursor is data, not a server session), and alerts created or closed between two pages never hide another one.
+{
+  const { syncAlertsView } = await import("../dist/mcp-server/tools/syncAlertsTool/registration.js");
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-alerts-paging-")));
+  let ledger;
+  try {
+    const file = path.join(root, "reconciler.sqlite");
+    ledger = new SyncReconcilerLedger(file);
+    const history = { list: async () => ({ versions: [], complete: true }), state: () => ({ state: "ready" }), close() {} };
+    let now = 90_000_000;
+    const make = () => new SyncReconciler({ vaultRoot: root, ledger, history, serverDevices: [SERVER], now: () => now, vaultKey: "paging" });
+    let reconciler = make();
+    const finding = i => ({ kind: "server_content_missing", path: `n${i}.md`, operationId: `op-${i}`, missingLines: [`Ligne ${i}`],
+      revivedLines: [], severity: "alert" });
+    const open = i => { ledger.syncAlerts(`n${i}.md`, [{ alertId: `sra-${String(i).padStart(24, "0")}`, finding: finding(i), grouping: 0 }], now++); };
+    const close = i => { ledger.syncAlerts(`n${i}.md`, [], now++); };
+    for (let i = 0; i < 405; i++) open(i);
+    // The 201 alerts the client waits for (recorded while it was disconnected): the most recent ones and a few old ones.
+    const expected = new Set([...Array(201)].map((_, k) => `sra-${String(k < 190 ? 215 + k : (k - 190) * 7).padStart(24, "0")}`));
+    const walk = (first = {}, between = () => {}) => {
+      const seen = [];
+      let cursor;
+      for (let page = 0; page < 20; page++) {
+        const view = syncAlertsView(reconciler, { limit: 200, ...first, ...(cursor ? { cursor } : {}) });
+        seen.push(...view.alerts.map(a => a.alertId));
+        cursor = view.nextCursor;
+        if (!cursor) break;
+        between(page, cursor);
+      }
+      return seen;
+    };
+    // Every open alert, once.
+    const all = walk();
+    assert.equal(all.length, 405, `every open alert reached (${all.length})`);
+    assert.equal(new Set(all).size, 405, "no duplicate");
+    assert.ok([...expected].every(id => all.includes(id)), `the 201 expected alerts are reached (${[...expected].filter(id => all.includes(id)).length})`);
+    // Alerts created and closed between two pages: none of those still open is missed or repeated; the new ones come.
+    const stillOpenAtStart = new Set(all);
+    let created = 405;
+    const moving = walk({}, page => {
+      if (page !== 0) return;
+      for (let k = 0; k < 10; k++) open(created++);
+      for (const i of [3, 250, 300, 404]) { close(i); stillOpenAtStart.delete(`sra-${String(i).padStart(24, "0")}`); }
+    });
+    assert.equal(new Set(moving).size, moving.length, "no duplicate while alerts move");
+    assert.ok([...stillOpenAtStart].every(id => moving.includes(id)), "no alert still open is missed");
+    assert.ok([...Array(10)].every((_, k) => moving.includes(`sra-${String(405 + k).padStart(24, "0")}`)), "alerts created meanwhile come");
+    // Closed alerts are reachable with `state: "closed"`.
+    const closedIds = walk({ state: "closed" });
+    assert.deepEqual(closedIds.sort(), [3, 250, 300, 404].map(i => `sra-${String(i).padStart(24, "0")}`).sort(), "closed alerts reachable");
+    // Resume after a client restart, and a server restart: the cursor of the first page still continues the walk.
+    const first = syncAlertsView(reconciler, { limit: 200 });
+    ledger.close();
+    ledger = new SyncReconcilerLedger(file);
+    reconciler = make();
+    const rest = [];
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const view = syncAlertsView(reconciler, { limit: 200, cursor });
+      rest.push(...view.alerts.map(a => a.alertId));
+      cursor = view.nextCursor;
+    }
+    const resumed = [...first.alerts.map(a => a.alertId), ...rest];
+    assert.equal(new Set(resumed).size, resumed.length, "no duplicate across a restart");
+    assert.equal(resumed.length, reconciler.alerts("open").length, "every open alert across a restart");
+    // A cursor belongs to its filter: reusing it for another state is refused, never silently misread.
+    assert.throws(() => syncAlertsView(reconciler, { state: "closed", cursor: first.nextCursor }), /cursor/u);
+  } finally {
+    try { ledger?.close(); } catch { /* closed */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 console.log("sync reconciler: ok");

@@ -67,6 +67,7 @@ import { FilesystemRevert } from "../../../services/operations/filesystemRevert.
 import { HeadlessBaseRowsPatch } from "../../../services/headlessBaseRowsPatch.js";
 import { headlessWitnessesAbsent } from "../../../services/operations/headlessJournalWitnesses.js";
 import { startHeadlessSyncReconciler } from "../../../services/syncReconciler/index.js";
+import { governedAlertNoteWriter } from "./alertNoteWriter.js";
 import {
   AdministrativeClosureService,
   type AdministrativeClosureReasonCode,
@@ -1427,6 +1428,13 @@ export function createGovernedNoteReplaceRuntime(
     obsidianService ? new RestNoteDeleteBackend(obsidianService) : undefined,
     obsidianService ? [new RestVaultFileCreateBackend(obsidianService, "base"), new RestVaultFileCreateBackend(obsidianService, "canvas")] : [],
   );
+
+  // Stable alerts are written as notes in the configured folder, through this runtime's governed creation and patches.
+  // Without a folder (or a governed creation), delivery is disabled: the reconciler drops its Sync delay grouping.
+  if (reconciler && headless) {
+    const folder = config.syncReconciler.alertFolder;
+    reconciler.setAlertWriter(folder ? governedAlertNoteWriter(runtime, headless, folder) : undefined);
+  }
 
   // The application lifecycle closes the runtime explicitly. This synchronous
   // exit hook is a final fail-safe for startup paths that terminate through
