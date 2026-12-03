@@ -1,5 +1,6 @@
 export type SemanticGenerationReason =
   | "semantic_publication_invalid"
+  | "semantic_publication_unavailable"
   | "semantic_generation_too_old"
   | "semantic_coverage_insufficient"
   | "semantic_generation_disappeared"
@@ -12,6 +13,7 @@ export class SemanticGenerationError extends Error {
   }
 
   get retryable(): boolean {
-    return this.reasonCode === "semantic_generation_disappeared" || this.reasonCode === "semantic_generation_busy";
+    return this.reasonCode === "semantic_generation_disappeared" || this.reasonCode === "semantic_generation_busy" ||
+      this.reasonCode === "semantic_publication_unavailable";
   }
 }

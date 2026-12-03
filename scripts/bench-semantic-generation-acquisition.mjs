@@ -74,13 +74,14 @@ async function measure() {
   await Promise.race([pinned.promise, a]);
   try {
     await activateGeneration(pointer, "b");
-    return await store.withSnapshot(snapshot => {
+    const { result } = await store.withSnapshot(snapshot => {
       assert.equal(snapshot.sectionVector(sections - 1)[0], -1);
       const both = process.memoryUsage();
       return { notes, sections, dimensions, rawMiBPerGeneration: mib((notes + sections) * dimensions * 4),
         baselineRssMiB: mib(baseline.rss), bothRssMiB: mib(both.rss),
         peakRssMiB: mib(process.resourceUsage().maxRSS * 1024), bothWorkerArrayBuffersMiB: mib(both.arrayBuffers) };
     });
+    return result;
   } finally { release.resolve(); await a; }
 }
 

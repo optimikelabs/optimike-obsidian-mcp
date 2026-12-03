@@ -62,15 +62,19 @@ const admissionPolicy = z.object({
   minCoveragePercent: z.coerce.number().positive().max(100),
 });
 
-export function validateGenerationAdmission(manifest: ExternalSemanticGeneration["manifest"]): void {
+export function validateGenerationAdmission(
+  manifest: ExternalSemanticGeneration["manifest"],
+  { requireFresh = true } = {},
+): { checkedAt: string; ageSeconds: number } {
   const policy = admissionPolicy.safeParse({
     maxAgeSeconds: process.env.SMART_ENV_GENERATION_MAX_AGE_SECONDS ?? 86400,
     minCoveragePercent: process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? 90,
   });
   if (!policy.success) throw new Error("Invalid semantic generation age or coverage policy");
-  const ageSeconds = (Date.now() - Date.parse(manifest.builtAt)) / 1000;
+  const now = Date.now();
+  const ageSeconds = (now - Date.parse(manifest.builtAt)) / 1000;
   if (ageSeconds < 0) throw new Error("Semantic generation build time is in the future");
-  if (ageSeconds > policy.data.maxAgeSeconds)
+  if (requireFresh && ageSeconds > policy.data.maxAgeSeconds)
     throw new SemanticGenerationError("semantic_generation_too_old", "Semantic generation exceeds the maximum age");
 
   const { indexedNotes, indexedSections, candidateNotes } = manifest.coverage;
@@ -79,6 +83,7 @@ export function validateGenerationAdmission(manifest: ExternalSemanticGeneration
     throw new Error("Semantic generation coverage does not match its vector counts");
   if (indexedNotes / candidateNotes < policy.data.minCoveragePercent / 100)
     throw new SemanticGenerationError("semantic_coverage_insufficient", "Semantic generation coverage is below the configured minimum");
+  return { checkedAt: new Date(now).toISOString(), ageSeconds };
 }
 
 async function validateVaultBinding(manifest: ExternalSemanticGeneration["manifest"]): Promise<void> {
@@ -118,6 +123,7 @@ export async function captureSemanticGenerationPointer() {
 export async function observeSemanticGeneration(
   { id, directory, device }: NonNullable<Awaited<ReturnType<typeof captureSemanticGenerationPointer>>>,
   previous?: SemanticGenerationObservation,
+  agePolicy?: { requireFresh?: boolean },
 ): Promise<ExternalSemanticGeneration> {
   if (path.relative(directory, await fs.realpath(directory)) !== "")
     throw new Error("Semantic generation directory must not redirect");
@@ -143,7 +149,7 @@ export async function observeSemanticGeneration(
     manifest = manifestSchema.parse(JSON.parse(manifestText));
     manifestDigest = createHash("sha256").update(manifestText).digest("hex");
   }
-  validateGenerationAdmission(manifest);
+  validateGenerationAdmission(manifest, agePolicy);
   await validateVaultBinding(manifest);
   const { model, fingerprint, vectors } = manifest;
   if (manifest.generation !== id ||

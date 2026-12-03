@@ -1396,6 +1396,8 @@ test("acquisition refuses a produced manifest without its encoding and source pr
   for (const [label, change] of [
     ["unsupported version", m => { m.version++; }],
     ["encoding lock", m => { m.lockHash = "0".repeat(64); }],
+    ["absent inventory hashes", m => { delete m.inventoryHashes; }],
+    ["absent inventory stamps", m => { delete m.inventoryStamps; }],
     ["absent proofs", m => { delete m.sources; }],
     ["absent artifacts", m => { delete m.artifacts; }],
     ["wrong stats", m => { m.stats.sections++; }],
@@ -1420,6 +1422,40 @@ test("acquisition refuses a produced manifest without its encoding and source pr
     await f.save(m);
     await assert.rejects(reader.acquire(), invalidPublication);
   });
+});
+
+test("acquisition refuses sealed vector rows that violate unit L2", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  for (const [kind, folder, scale] of [["notes", "smart_sources", 0], ["sections", "smart_blocks", 2]]) {
+    const relative = folder + "/" + f.manifest.fingerprint;
+    const disk = path.join(f.generation(f.id), relative);
+    const original = await readFile(disk);
+    const vector = Buffer.from(original);
+    for (let offset = 0; offset < f.manifest.model.dimensions * 4; offset += 4) {
+      vector.writeFloatLE(vector.readFloatLE(offset) * scale, offset);
+    }
+    const manifest = structuredClone(f.manifest);
+    manifest.artifacts[relative].sha256 = manifest.vectors[kind].sha256 = hash(vector);
+    await writeFile(disk, vector);
+    await f.save(manifest);
+    await assert.rejects(reader.acquire(), invalidPublication);
+    await writeFile(disk, original);
+  }
+});
+
+test("acquisition classifies transient manifest reads as retryable and reloads", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  for (const readError of [
+    ...["EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"].map(code => ({ code })),
+    { name: "TimeoutError" },
+  ]) {
+    await t.test(JSON.stringify(readError), async () => {
+      await assert.rejects(reader.acquire({ readError }), { reasonCode: "semantic_publication_unavailable", retryable: true });
+    });
+  }
+  assert.equal((await reader.acquire()).id, f.id);
 });
 
 test("every sealed file participates in warm acquisition, including the section vector file", async t => {
@@ -1460,7 +1496,14 @@ test("acquisition admits zero declared sections and rechecks age and note covera
   const first = await reader.acquire({ now: limit });
   assert.equal(first.blocks, 0);
   assert.equal((await reader.acquire({ now: limit })).loads, 1);
-  await assert.rejects(reader.acquire({ now: limit + 1 }), { reasonCode: "semantic_generation_too_old" });
+  await assert.rejects(reader.acquire({ now: limit + 1, requireFresh: true }), { reasonCode: "semantic_generation_too_old" });
+  const reply = await reader.acquire({ now: limit - 1, nowAfterUse: limit + 120_000 });
+  assert.equal(reply.checkedAt, new Date(limit + 120_000).toISOString());
+  assert.equal(reply.ageSeconds, 86_520);
+  assert.equal((await reader.acquire({ now: limit + 1 })).ageSeconds, 86_400.001);
+  await assert.rejects(reader.acquire({ now: limit - 1, nowAfterUse: limit + 1, requireFresh: true }),
+    { reasonCode: "semantic_generation_too_old", retryable: false });
+  assert.equal((await reader.acquire({ now: limit, requireFresh: true })).ageSeconds, 86_400);
   await assert.rejects(reader.acquire({ now: builtAt - 1 }), invalidPublication);
   await reader.acquire({ now: builtAt });
   await assert.rejects(reader.acquire({ minCoverage: 90.0001 }), { reasonCode: "semantic_coverage_insufficient" });

@@ -32,9 +32,18 @@ const store = new SemanticGenerationAcquisition(async generation => {
   return readProducedSemanticSnapshot(generation);
 });
 
-parentPort.on("message", async ({ port, hold, checkImmutable, now, minCoverage, announce }) => {
+parentPort.on("message", async ({ port, hold, checkImmutable, now, nowAfterUse, requireFresh, readError, minCoverage, announce }) => {
   if (now !== undefined) Date.now = () => now;
   if (minCoverage !== undefined) process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = String(minCoverage);
+  const readFile = fs.readFile;
+  if (readError) {
+    fs.readFile = async (file, ...args) => {
+      if (path.basename(file) === "generation.json") {
+        throw Object.assign(new Error("Injected filesystem failure"), readError);
+      }
+      return readFile(file, ...args);
+    };
+  }
   try {
     const acquisition = store.withSnapshot(async snapshot => {
       if (hold) {
@@ -60,14 +69,17 @@ parentPort.on("message", async ({ port, hold, checkImmutable, now, minCoverage, 
           assert.throws(() => { snapshot.blocks[0].lineStart++; }, TypeError);
         }
       }
+      if (nowAfterUse !== undefined) Date.now = () => nowAfterUse;
       return { id: snapshot.id, key: snapshot.cacheKey, notes: snapshot.notes.length, blocks: snapshot.blocks.length,
         first: first.notePath, tags: first.tags, loads: loads.get(snapshot.id) };
-    });
+    }, { requireFresh });
     if (announce) parentPort.postMessage({ requested: true });
-    port.postMessage({ result: await acquisition });
+    const { result, checkedAt, ageSeconds } = await acquisition;
+    port.postMessage({ result: { ...result, checkedAt, ageSeconds } });
   } catch (error) {
     port.postMessage({ error: { message: error.message, reasonCode: error.reasonCode, retryable: error.retryable } });
   } finally {
+    if (readError) fs.readFile = readFile;
     port.close();
   }
 });

@@ -9,12 +9,18 @@ import { SemanticGenerationError } from "./semanticGenerationError.js";
 
 type Pointer = NonNullable<Awaited<ReturnType<typeof captureSemanticGenerationPointer>>>;
 const ROTATION_LIMIT = 2;
+const transientIo = new Set(["EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"]);
+const checkAgeWithoutLimit = { requireFresh: false };
 
 type Slot = { generation: ExternalSemanticGeneration; loading: Promise<ProducedSemanticSnapshot>; users: number };
 
 function publicationError(cause: unknown) {
-  return cause instanceof SemanticGenerationError ? cause :
-    new SemanticGenerationError("semantic_publication_invalid", "Invalid external semantic publication", { cause });
+  if (cause instanceof SemanticGenerationError) return cause;
+  if (cause instanceof Error &&
+      (cause.name === "TimeoutError" || transientIo.has((cause as NodeJS.ErrnoException).code ?? ""))) {
+    return new SemanticGenerationError("semantic_publication_unavailable", "External semantic publication is temporarily unavailable", { cause });
+  }
+  return new SemanticGenerationError("semantic_publication_invalid", "Invalid external semantic publication", { cause });
 }
 
 async function generationError(pointer: Pointer, cause: unknown) {
@@ -43,7 +49,10 @@ export class SemanticGenerationAcquisition {
     if (isMainThread) throw new Error("Semantic generation acquisition requires a search worker");
   }
 
-  async withSnapshot<T>(use: (snapshot: ProducedSemanticSnapshot) => T | Promise<T>): Promise<T> {
+  async withSnapshot<T>(
+    use: (snapshot: ProducedSemanticSnapshot) => T | Promise<T>,
+    { requireFresh = false } = {},
+  ): Promise<{ result: T; checkedAt: string; ageSeconds: number }> {
     const request = ++this.nextRequest;
     const slot = await this.select(request).catch(error => {
       this.setCurrent(request, undefined);
@@ -54,15 +63,21 @@ export class SemanticGenerationAcquisition {
         if (this.current === slot) this.current = undefined;
         throw error;
       });
-      try {
-        validateGenerationAdmission(slot.generation.manifest);
-      } catch (error) {
-        throw publicationError(error);
-      }
-      return await use(snapshot);
+      const manifest = slot.generation.manifest;
+      this.checkAdmission(manifest, checkAgeWithoutLimit);
+      const result = await use(snapshot);
+      return { result, ...this.checkAdmission(manifest, { requireFresh }) };
     } finally {
       slot.users--;
       this.retire(slot);
+    }
+  }
+
+  private checkAdmission(manifest: ExternalSemanticGeneration["manifest"], agePolicy: { requireFresh: boolean }) {
+    try {
+      return validateGenerationAdmission(manifest, agePolicy);
+    } catch (error) {
+      throw publicationError(error);
     }
   }
 
@@ -85,7 +100,7 @@ export class SemanticGenerationAcquisition {
     // this directory during validation is a retryable retirement.
     if (!(await lstat(pointer.directory)).isDirectory()) throw new Error("Invalid generation directory");
     try {
-      return await observeSemanticGeneration(pointer, this.current?.generation);
+      return await observeSemanticGeneration(pointer, this.current?.generation, checkAgeWithoutLimit);
     } catch (error) {
       throw await generationError(pointer, error);
     }
@@ -124,7 +139,7 @@ export class SemanticGenerationAcquisition {
       const snapshot = await this.load(generation);
       // Fence every file consumed during loading against the original cache key.
       // Re-observe the captured directory even if CURRENT now points elsewhere.
-      const after = await observeSemanticGeneration(pointer, generation);
+      const after = await observeSemanticGeneration(pointer, generation, checkAgeWithoutLimit);
       if (after.cacheKey !== generation.cacheKey) throw new Error("Generation changed during acquisition");
       return snapshot;
     } catch (error) {

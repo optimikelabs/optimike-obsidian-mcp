@@ -20,7 +20,7 @@ const source = z.object({
 const format = z.object({
   version: z.literal(1), lockHash: sha,
   model: z.record(z.unknown()), identity: z.record(z.unknown()), chunking: z.record(z.unknown()),
-  inventoryHashes: z.record(sha).optional(), inventoryStamps: z.record(z.string()).optional(),
+  inventoryHashes: z.record(sha), inventoryStamps: z.record(z.string()),
   stats: z.object({ notes: count, sections: count, encoded: count, reused: count, imported: count.optional() }),
   artifacts: z.record(z.object({ size: count, sha256: sha })), sources: z.record(source),
 }).passthrough();
@@ -61,7 +61,11 @@ async function vectorRows(file: string, seal: Artifact, dimensions: number) {
   const bytes = Buffer.from(vectors.buffer);
   await readArtifact(file, seal, (chunk, offset) => chunk.copy(bytes, offset));
   if (endianness() === "BE") bytes.swap32();
-  requireValid(vectors.every(Number.isFinite), "non-finite vector");
+  for (let start = 0; start < vectors.length; start += dimensions) {
+    let squares = 0;
+    for (let i = start; i < start + dimensions; i++) squares += vectors[i] * vectors[i];
+    requireValid(Number.isFinite(squares) && Math.abs(Math.sqrt(squares) - 1) <= 1e-5, "vector L2 norm");
+  }
   // Typed arrays cannot be frozen. Keep the backing store private. A consumer
   // can retain or mutate its row without changing another search's snapshot.
   return (row: number): Float32Array => {
@@ -119,11 +123,10 @@ export async function readProducedSemanticSnapshot(generation: ExternalSemanticG
 
   // A new note deferred by the producer can lack a stamp, but stamped
   // candidates cannot exceed the declared denominator.
-  if (manifest.inventoryStamps)
-    requireValid(Object.keys(manifest.inventoryStamps).length <= summary.coverage.candidateNotes, "candidate inventory");
+  requireValid(Object.keys(manifest.inventoryStamps).length <= summary.coverage.candidateNotes, "candidate inventory");
   for (const [file, proof] of Object.entries(manifest.sources)) {
-    if (manifest.inventoryHashes) requireValid(manifest.inventoryHashes[file] === proof.sha256, "source inventory hash");
-    if (manifest.inventoryStamps) requireValid(Object.hasOwn(manifest.inventoryStamps, file), "source inventory stamp");
+    requireValid(manifest.inventoryHashes[file] === proof.sha256, "source inventory hash");
+    requireValid(Object.hasOwn(manifest.inventoryStamps, file), "source inventory stamp");
   }
   const expectedRecords = createHash("sha256");
   const { notes, blocks } = indexProofs(manifest.sources, fingerprint, expectedRecords);
