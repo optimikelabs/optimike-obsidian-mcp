@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Without Obsidian, `bases_get_schema` no longer returns a schema parsed from `.base` YAML that differed from the Bases Bridge answer. Every headless mode now refuses it with `base_schema_requires_obsidian` (`retryable: false`); open Obsidian Desktop to read a schema.
 - Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.
 
 ## [3.23.4] - 2026-11-30

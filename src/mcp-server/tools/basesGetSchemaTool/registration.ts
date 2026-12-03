@@ -1,6 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
-import { LocalBasesService } from "../../../services/localBasesService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
@@ -19,12 +18,11 @@ import { mcpSchema } from "../../mcpSchema.js";
 
 const TOOL_NAME = "bases_get_schema";
 const TOOL_DESCRIPTION =
-  "Retourne le schéma (propriétés, vues, formules) d'une base .base via le bridge REST.";
+  "Retourne le schéma (propriétés, vues, formules) d'une base .base via le bridge REST. Sans Obsidian, refus base_schema_requires_obsidian.";
 
 export async function registerBasesGetSchemaTool(
   server: McpServer,
   obsidianService: ObsidianRestApiService | undefined,
-  localBasesService?: LocalBasesService,
 ): Promise<void> {
   const registrationContext: RequestContext =
     requestContextService.createRequestContext({
@@ -54,7 +52,6 @@ export async function registerBasesGetSchemaTool(
               params,
               handlerContext,
               obsidianService,
-              localBasesService,
             );
 
             return {

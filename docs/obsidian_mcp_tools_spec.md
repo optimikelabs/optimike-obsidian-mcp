@@ -325,7 +325,7 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
 ## Bases
 
 - `bases_list`: list `.base` definitions via Bases Bridge REST or local fallback.
-- `bases_get_schema`: inspect a `.base` schema via REST or local fallback.
+- `bases_get_schema`: inspect a `.base` schema via the Bases Bridge REST; headless modes refuse with `base_schema_requires_obsidian`.
 - `bases_query`: query Bases via REST, or via the
   [disk selector](headless-server-profile.md#filesystem-bases-selection) in
   headless modes. The selector serves only a page it can prove and otherwise

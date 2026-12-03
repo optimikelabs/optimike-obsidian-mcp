@@ -14,8 +14,14 @@ the configured vault in `headless-readonly`, `headless-guarded` and
 by the live Bases Bridge. Only Markdown files, including uppercase `.MD`, can be
 rows. The Bases interface can also display attachments.
 Give the exact vault-relative `.base` path and optionally an exact view name.
-An omitted name selects the first view. List and schema reads keep their
-existing behavior.
+An omitted name selects the first view. `bases_list` keeps its existing
+listing.
+
+`bases_get_schema` is served only by the Bases Bridge. In every headless mode
+it returns `base_schema_requires_obsidian` (`SERVICE_UNAVAILABLE`,
+`retryable: false`) for any Base, without reading the file: a schema rebuilt
+from the `.base` YAML would differ from the Desktop answer. Open Obsidian
+Desktop with the live runtime to read a schema.
 
 The shared cache never serves Base rows. A reply carries the selector's exact
 page, total and values, or a refusal. A query the selector cannot prove returns
