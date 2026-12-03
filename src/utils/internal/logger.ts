@@ -727,7 +727,7 @@ export class Logger {
       winston.format.json(),
     );
     return new winston.transports.File({
-      filename: path.join(resolvedLogsDir, filename),
+      filename: path.join(resolvedLogsDir!, filename),
       format: onlyLevel
         ? winston.format.combine(
             onlyWinstonLevel({ level: onlyLevel }),

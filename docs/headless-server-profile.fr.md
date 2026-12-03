@@ -21,17 +21,39 @@ pièces jointes. Donner le chemin relatif exact du
 fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
-Le sélecteur accepte les vues de type table avec comparaisons de chemin et
-d’extension, `file.inFolder()` et groupes imbriqués `and`, `or` et `not`
-à un seul opérande. Les filtres de requête peuvent utiliser les tables de
-propriétés JSON du Bridge sur les champs de fichier et sur certaines valeurs
-YAML, dont les chaînes simples, les dates rendues en chaînes et les listes
-simples. Plusieurs lignes exigent un tri numérique explicite sans égalité
-restante avant la pagination. Ce tri peut remplacer un tri de vue pris en
-charge. La largeur des colonnes ne change pas la sélection. Les formules
-déclarées et inutilisées sont admises si leur évaluation est désactivée.
-Les expressions hors périmètre, l’évaluation de formules, les limites de
-vue et les identités ambiguës exigent Desktop.
+Le sélecteur accepte les vues de type table, les comparaisons de chemin et
+d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
+`file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples
+d’égalité et d’inégalité sur des propriétés. Le test de présence respecte la
+casse de la clé, même si sa valeur est vide ou nulle et que le frontmatter est
+pris en charge. Les filtres acceptent les groupes `and`, `or` et `not` à un
+seul opérande. L’opérateur `!` peut nier directement un appel de fichier pris
+en charge, ou une expression prise en charge entre parenthèses. Les filtres de
+requête peuvent utiliser les tables de propriétés JSON du Bridge sur les champs
+de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
+impliquant des dates ou des liens exigent Desktop.
+
+La limite de vue accepte un entier positif ou nul représentable exactement en
+JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
+premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la
+pagination de la requête. Le tri numérique de la requête est alors prioritaire.
+Ses égalités sont départagées par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
+naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
+défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
+propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
+de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
+même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
+Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
+`base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
+page explicite, le service prend la limite de vue bornée entre 1 et 500,
+ou 20 si la vue n’a pas de limite.
+
+Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
+sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les
+options d’affichage des tables, cartes et listes et les colonnes de formules
+inutilisées sont prises en charge. Le tri actif sur une formule, les groupes
+qui filtrent les lignes, les valeurs de limite non prises en charge et les
+identités ambiguës exigent Desktop.
 
 Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
 `.obsidian/app.json` avant et après la requête. Il applique les préfixes de
@@ -39,7 +61,11 @@ chemin et les expressions simples entre barres obliques. Un réglage illisible
 (y compris un `app.json` avec un BOM UTF-8),
 une expression hors périmètre ou un dossier de configuration alternatif
 détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
-peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+peut encore entrer dans la sélection. Un fichier ordinaire dont le nom contient
+un deux-points peut être écarté uniquement si un filtre positif et obligatoire
+`file.inFolder()` ou `file.path.startsWith()` de la Base ou de la vue active
+prouve que son dossier est hors de la sélection. Un préfixe doit désigner au
+moins un composant de dossier complet. Un changement détecté pendant la lecture
 est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,
@@ -47,6 +73,50 @@ Une réponse acceptée indique `source: filesystem-selection`,
 `baseSnapshot` lié au coffre local. La réponse reflète une
 observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
+
+### Compilateur expérimental de configurations ciblées
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` active la compilation en
+`headless-readonly` et prend la priorité sur la sélection stricte des Bases.
+Cette option est désactivée par défaut. Cette étape ne renvoie aucune ligne.
+Une configuration admise renvoie `target_execution_unavailable` tant que
+l'exécution publique n'est pas activée.
+
+Le compilateur relève les dépendances des filtres globaux et de la vue choisie,
+des colonnes, tris, regroupements, propriétés configurées et formules renvoyées.
+Il exige `evaluate:true` et refuse les filtres et tris ajoutés par la requête.
+Les refus indiquent la position de la construction et, selon le cas, la
+position dans l'expression. Ils omettent l'expression et le nom de la vue.
+Une dépendance inconditionnelle à `file.ctime` ou `file.mtime` renvoie
+`file_date_provenance` à la compilation. Dans une branche de résultat de
+`if`, l'évaluateur refuse seulement si cette branche lit la date du fichier.
+Le refus d'une ligne invalide toute la vue. Une clé de tri absente de
+l'ordre des colonnes est relevée comme inactive.
+
+
+L'évaluateur ciblé fonctionne en interne pour les filtres par ligne et les
+formules calculées. Les requêtes publiques renvoient toujours un refus à
+cette étape. L'ordre, la pagination, la projection des résultats et la
+confirmation du snapshot restent nécessaires pour servir des lignes.
+L'évaluateur suit le contrat `base:query` du Bridge. L'ancienne API
+BasesView reste hors périmètre. Un contrôle natif dédié confirme qu'un
+tri masqué sur `file.mtime` est ignoré sur les deux pages du Bridge.
+Les dépendances actives aux dates et les dates utilisées par une formule
+restent bloquées. Les clés de `columnSize` sont relevées pour l'affichage.
+
+Les dates de formule acceptent les jours calendaires ISO validés. Les
+propriétés de note admettent aussi les dates-heures ISO locales avec un
+fuseau explicite Paris ou Los Angeles, lorsque l’heure locale correspond à un seul instant. Les
+valeurs avec décalage restent refusées. Les chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
+L'égalité des liens exige une cible prouvée dans le même inventaire
+Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
+les suffixes ambigus et les contextes de formule non prouvés sont refusés.
+Un alias d'affichage conserve l'identité de la cible.
+La recherche `contains` dans le texte ignore la casse pour les caractères
+qualifiés, et la recherche dans une liste la respecte. Les comparaisons
+entre chaînes gardent l'ordre textuel. Une valeur vide reste vide pendant
+l'évaluation et devient `null` à la sortie du Bridge.
+
 
 ## Liens filesystem facultatifs
 
@@ -221,7 +291,11 @@ de la copie synchronisée.
 La recherche texte peut être refusée si son périmètre contient une tâche-fichier
 dont une date vient du système de fichiers. Les filtres de chemin ou de source
 limitent ce périmètre. Les listes et les filtres enregistrés passent par le
-Bridge Desktop en cas d’identifiant dupliqué. Les lectures du cache
+Bridge Desktop en cas d’identifiant dupliqué. Un lien Markdown ambigu dont la
+destination est entre chevrons entraîne un refus s’il peut affecter les tâches demandées
+(`operon_filesystem_task_link_unsupported`). Les critères d’identifiant, de chemin ou
+de source peuvent exclure les tâches concernées. Pour un filtre enregistré,
+utiliser un périmètre de chemin qui les exclut. Les lectures du cache
 annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
 changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
 y compris pour un filtre enregistré.
@@ -395,6 +469,9 @@ disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
 `SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
 [producteur d’index sémantique](semantic-index-producer.fr.md).
 
+La recherche sur cache partagé, y compris en mode hybride sans API, refuse `mode: ranked`
+avec `headless_search_ranked_unavailable`. Le mode exact sert les résultats lexicaux. Une lecture disque demandée avec `freshRead: true` exige la recherche directe et renvoie sinon `headless_search_fresh_read_unavailable`.
+
 Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
 vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100
 résultats. En mode hybride, `totalFilesFound` compte les résultats fusionnés et
@@ -564,3 +641,82 @@ Ne jamais utiliser cette phase pour modifier des notes de production existantes 
 ## Décision go/no-go serveur
 
 Go si `test:runtime`, `smoke:headless-server-profile`, une validation longue courte puis longue, et `npm pack --dry-run` sont verts. No-go si le vault serveur synchronise encore dans le même emplacement que le Desktop vivant, si le cache est dans le vault, ou si les écritures sont activées avant snapshot/rollback.
+
+## Échantillonner les lectures live au laboratoire
+
+La garde SQLite de ce diagnostic exige Node 24.10 ou plus récent. Sur un
+**serveur live de laboratoire** avec `OBSIDIAN_VAULT` renseigné, définir
+`MCP_SHADOW_PARITY=true` et `MCP_SHADOW_SAMPLE_RATE` à un nombre strictement
+positif et inférieur ou égal à 1. Un taux nul, absent ou invalide laisse le
+diagnostic désactivé. Le serveur échantillonne les résultats MCP transmis
+puis rejoue les requêtes admissibles dans un processus en lecture seule. Le
+client reçoit la réponse habituelle. Le lanceur donne au processus un accès
+en lecture au coffre ou à la copie choisie et à `dist/`, `node_modules/` et
+`package.json`. Il ne lui donne aucun droit d’écriture. Le processus ignore
+dotenv et ne reçoit ni les paramètres REST ni la clé du journal. La connexion
+SQLite live reste dans le serveur. Le cache et l’index de liens du processus
+utilisent la même connexion SQLite en mémoire, avec une garde chargée au
+démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
+liens symboliques accessibles depuis ces emplacements. Le
+[modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+ne restreint pas le réseau et ne transmet pas les permissions du processus
+aux threads de recherche. Le processus de rejeu et ses threads exécutent du
+code et des dépendances de confiance.
+
+Les notes sont lues directement et le processus extrait les propriétés typées
+du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
+(`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
+du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
+que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
+aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list,
+query et filtres enregistrés pris en charge, il rafraîchit son cache avant
+chaque rejeu. Bases utilise la sélection stricte sur disque. La recherche
+lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
+`OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
+`SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers
+un modèle Transformers déjà installé et compatible avec l’index. Le modèle,
+l’index sémantique et son pointeur de génération doivent se trouver dans le
+coffre ou la copie choisie. Installer le paquet Transformers facultatif et sa
+dépendance native depuis une source de confiance. Le chargement désactive les modèles distants et le cache disque.
+Un repli lexical d’une recherche hybride reste non concluant, comme le finder
+Operon et les curseurs opaques.
+
+Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
+`MCP_SHADOW_REPLICA` peut désigner une copie séparée. Dans ce cas, il faut un
+reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
+le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
+cours ou un reçu modifié rend l’échantillon non concluant.
+La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
+les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
+horodatages et autres champs de provenance propres au moteur sont exclus de
+la comparaison. Les données manquantes, refus, plantages et délais dépassés
+sont exclus du taux d’accord.
+
+L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
+vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
+de 30 secondes au démarrage, puis de 5 secondes (`MCP_SHADOW_COLD_BUDGET_MS` et
+`MCP_SHADOW_BUDGET_MS`). Le taux s’applique aux requêtes pour lesquelles une
+place est disponible. La fraction effectivement comparée peut baisser sous
+charge. Le processus est réutilisé entre les échantillons et s’arrête après
+cinq minutes d’inactivité.
+
+Lors d’une mesure indépendante d’une heure sous Windows sur 8 800 notes
+synthétiques, à 10 % et avec l’intervalle par défaut, l’ancienne limite
+d’inactivité de 30 secondes a entraîné 33 démarrages pour 139 échantillons.
+Les processus de rejeu ont consommé au moins 74 secondes de CPU, avec une
+médiane de 2,0 secondes par processus et un pic de mémoire résidente de
+155 Mio. Le serveur live a consommé environ 1,1 seconde de CPU supplémentaire
+sur l’heure. La limite de cinq minutes garde la mémoire allouée plus longtemps
+entre les échantillons et réduit les démarrages à froid. Le coût CPU dépend de
+l’espacement des échantillons, des outils sollicités et de la taille du coffre.
+
+Après compilation, `node dist/shadow-parity.js report` affiche les accords,
+les écarts et les cas non concluants. L’état reste dans le répertoire local
+de l’application ou dans `MCP_SHADOW_STATE_DIR`, hors coffre, copie et dépôt.
+Utiliser un dossier privé. Le journal contient des formes bornées, des codes
+et des empreintes à clé pour les requêtes et les chemins. Si un partage est
+nécessaire, transmettre seulement `shadow.jsonl`. Le dossier contient aussi
+`fingerprint.key`, qui reste privée. Les commandes `pause` et `resume`
+utilisent le même dossier et exigent `OBSIDIAN_VAULT` dans leur environnement.
+Le [juge natif planifié](../scripts/native-oracle/host-judge/README.fr.md)
+reste disponible pour le banc Sync synthétique.

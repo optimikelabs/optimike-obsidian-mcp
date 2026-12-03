@@ -57,7 +57,10 @@ assert.doesNotMatch(
 );
 
 const runtimeWorkflow = fs.readFileSync(".github/workflows/runtime.yml", "utf8");
-assert.match(runtimeWorkflow, /timeout-minutes:\s*20/u);
+assert.match(
+  runtimeWorkflow,
+  /timeout-minutes:\s*\$\{\{\s*matrix\.os == 'windows-latest' && 35 \|\| 20\s*\}\}/u,
+);
 assert.match(runtimeWorkflow, /npm run test:tool-routing:fast/u);
 assert.doesNotMatch(runtimeWorkflow, /run:\s*npm run test:tool-routing\s*$/mu);
 

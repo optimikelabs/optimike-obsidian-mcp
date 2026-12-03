@@ -6,8 +6,10 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
+import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
+import { requireTargetBaseExecution } from "./headlessTargetBaseCompiler.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
-import type { BaseQueryRequest, BaseQueryResponse, BaseQueryRow } from "./obsidianRestAPI/types.js";
+import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
 import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
 import {
@@ -36,6 +38,11 @@ function changed(feature: string): never {
 function collision(): never {
   throw new McpError(BaseErrorCode.CONFLICT, "The selected vault path identity is ambiguous.",
     { reasonCode: PATH_NORMALIZATION_COLLISION });
+}
+
+function clampInt(value: number, fallback: number, max: number): number {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.min(max, Math.max(1, Math.trunc(num))) : fallback;
 }
 
 function propertyKey(reference: string): string | undefined {
@@ -86,12 +93,19 @@ function requestFilterReferences(filter: unknown, references: Set<string>, depth
   }
 }
 
-type InventoryEntry = { diskPath: string; identity: string; colliding: boolean; excluded: boolean };
+type InventoryEntry = {
+  diskPath: string;
+  identity: string;
+  colliding: boolean;
+  excluded: boolean;
+  colonFileParent?: string;
+};
+type ViewRow = OrderedRow & { read: (ref: string) => unknown };
 
 export class HeadlessBaseSelectionService {
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 
-  constructor(private readonly vault: string) {}
+  constructor(private readonly vault: string, readonly targetCompiler = false) {}
 
   private async inventory(root: string) {
     const paths = new Map<string, InventoryEntry>();
@@ -109,14 +123,18 @@ export class HeadlessBaseSelectionService {
         const policySuffix = entry.isDirectory() ? "/" : "";
         const excluded = ancestorExcluded || isVaultPathExcluded(diskPath + policySuffix, this.exclusions) ||
             isVaultPathExcluded(identity + policySuffix, this.exclusions);
-        if (/[:\\\x00-\x1f\ufffd]/u.test(entry.name) || entry.name.endsWith(".")) {
+        const colon = entry.name.includes(":");
+        // A colon in a regular file's basename makes that file unsafe to open,
+        // but the already-verified parent directory still bounds its scope.
+        if (/[\\\x00-\x1f\ufffd]/u.test(entry.name) || entry.name.endsWith(".") || colon && !entry.isFile()) {
           return requiresDesktop("entry_identity");
         }
         const colliding = ancestorCollision || collisions.has(entry.name);
         if (entry.isDirectory()) {
           await walk(path.join(directory, entry.name), diskPath + "/", colliding, excluded);
         } else if (entry.isFile()) {
-          paths.set(diskPath, { diskPath, identity, colliding, excluded });
+          paths.set(diskPath, { diskPath, identity, colliding, excluded,
+            ...(colon && { colonFileParent: prefix }) });
         } else {
           return requiresDesktop("entry_type");
         }
@@ -151,17 +169,22 @@ export class HeadlessBaseSelectionService {
     const definitions = [...entries.values()].filter(entry => entry.identity === baseId);
     if (definitions.length > 1 || definitions[0]?.colliding) return collision();
     const definition = definitions[0];
-    if (!definition || definition.excluded) return requiresDesktop("base_identity");
+    if (!definition || definition.excluded || definition.colonFileParent !== undefined) return requiresDesktop("base_identity");
     const reader = new HeadlessVaultReader(root);
     const before = await reader.readBase(definition.diskPath);
-    const selection = compileHeadlessBaseSelection(before.content, request.view);
-    if (selection.hasFormulas && request.evaluate) return requiresDesktop("formulas");
+    if (this.targetCompiler) return requireTargetBaseExecution(before.content, request);
+    const selection = compileHeadlessBaseSelection(before.content, request.view, Boolean(request.evaluate));
+    const { viewLimit } = selection;
+    for (const entry of entries.values()) {
+      if (entry.colonFileParent !== undefined && !selection.isOutsideRequiredFolders(entry.colonFileParent)) {
+        return requiresDesktop("entry_identity");
+      }
+    }
 
     // Reuse the Bridge's property-table predicates over the same proven values.
     // Native function expressions and formula references need Desktop.
     const filter = compileBaseQueryFilter(request.filter, true);
     const sort = request.sort ?? [];
-    if (selection.hasViewSort && sort.length === 0) return requiresDesktop("view_sort");
     const references = new Set([...selection.properties, ...sort.map(item => item.prop)]);
     const filterRefs = new Set<string>();
     requestFilterReferences(request.filter, filterRefs);
@@ -173,14 +196,37 @@ export class HeadlessBaseSelectionService {
 
     // The live Bridge calls base:query, whose row universe is getMarkdownFiles().
     const matched = [...entries.values()].filter(entry =>
-      path.posix.extname(entry.identity).toLowerCase() === ".md" &&
+      entry.colonFileParent === undefined && path.posix.extname(entry.identity).toLowerCase() === ".md" &&
       selection.matches(entry.diskPath) && !isIgnored(entry.identity));
     if (matched.some(entry => entry.colliding)) return collision();
-    const needsFrontmatter = [...keys.values()].some(key => key !== undefined);
+    const viewKeys = selection.viewSort.map(item => {
+      if (nativeFileSort.has(item.property)) return undefined;
+      if (!item.property.startsWith("note.")) return requiresDesktop("view_sort");
+      return propertyKey(item.property);
+    });
+    const readsViewProperties = viewKeys.some(key => key !== undefined);
+    const needsFrontmatter = selection.filterKeys.size > 0 || readsViewProperties ||
+      [...keys.values()].some(key => key !== undefined);
     const fileOnlyFilter = [...filterRefs].every(ref => fileProperties.has(ref));
     const observed = new Map<string, string>();
     let propertyBytes = 0;
-    const rows: Array<BaseQueryRow & { sortValues: number[] }> = [];
+    const rows: OrderedRow[] = [];
+    const viewRows: ViewRow[] = [];
+    const nativeValues: unknown[][] = [];
+    const addRequestRow = ({ file, viewValues, read }: ViewRow) => {
+      if (!filter.matches({ read })) return;
+      const sortValues = sort.map(item => read(item.prop));
+      if (!sortValues.every((value): value is number => typeof value === "number" && Number.isFinite(value))) {
+        return requiresDesktop("request_sort_type");
+      }
+      rows.push({
+        file,
+        props: Object.fromEntries(selection.properties.map(key => [key, read(key)])),
+        sortValues,
+        viewValues,
+      });
+    };
+    let unseenViewRows = false;
     for (const entry of matched) {
       const extension = path.posix.extname(entry.identity);
       const file = { path: entry.identity, name: path.posix.basename(entry.identity, extension) };
@@ -189,8 +235,13 @@ export class HeadlessBaseSelectionService {
         ["file.path", file.path], ["file.name", file.name],
         ["file.ext", extension.slice(1).toLowerCase()], ["file.folder", entry.identity.slice(0, Math.max(0, lastSlash))],
       ]);
-      // A file-only request can disqualify a note before checking the MCP path policy.
-      if (fileOnlyFilter && !filter.matches({ read: ref => fileValues.get(ref) })) continue;
+      // Only an unlimited view can skip candidates using a file-only request filter.
+      const passesFileFilter = viewLimit !== undefined || !fileOnlyFilter ||
+        filter.matches({ read: ref => fileValues.get(ref) });
+      if (!passesFileFilter && (!readsViewProperties || entry.excluded)) {
+        unseenViewRows ||= readsViewProperties;
+        continue;
+      }
       if (entry.excluded) return requiresDesktop("excluded_entries");
       let frontmatter: Record<string, unknown> = {};
       if (needsFrontmatter) {
@@ -202,26 +253,43 @@ export class HeadlessBaseSelectionService {
         observed.set(entry.diskPath, sha256(note.content));
         frontmatter = readProvenNoteProperties(note.content);
       }
+      const readNativeProperty = (key: string) => {
+        if (Object.hasOwn(frontmatter, key)) return frontmatter[key];
+        const lower = key.toLowerCase();
+        const match = Object.keys(frontmatter).find(name => name.toLowerCase() === lower);
+        return match === undefined ? undefined : frontmatter[match];
+      };
+      if (!selection.matchesProperties(entry.identity, {
+        read: readNativeProperty, has: key => Object.hasOwn(frontmatter, key),
+      })) continue;
+      const viewValues = selection.viewSort.map(({ property }, i) => {
+        const key = viewKeys[i];
+        return key === undefined ? fileValues.get(property) : readNativeProperty(key);
+      });
+      if (readsViewProperties) nativeValues.push(viewValues);
+      if (!passesFileFilter) continue;
       const read = (ref: string) => {
         const key = keys.get(ref);
         return key === undefined ? fileValues.get(ref) :
           Object.hasOwn(frontmatter, key) ? frontmatter[key] : undefined;
       };
-      if (!filter.matches({ read })) continue;
-      const sortValues = sort.map(item => read(item.prop));
-      if (!sortValues.every((value): value is number => typeof value === "number" && Number.isFinite(value))) {
-        return requiresDesktop("request_sort_type");
-      }
-      rows.push({
-        file,
-        props: Object.fromEntries(selection.properties.map(key => [key, read(key)])),
-        sortValues,
-      });
+      const row = { file, props: {}, viewValues, read, sortValues: [] };
+      if (viewLimit === undefined) addRequestRow(row);
+      else viewRows.push(row);
     }
 
-    // Desktop's native order can vary between otherwise equivalent snapshots.
-    // A numeric request sort may override it only when every pair is ordered.
-    const compare = (left: typeof rows[number], right: typeof rows[number]) => {
+    // The Bridge filters and sorts the request only after the native view has
+    // selected its rows. Prove that order before dropping any candidate.
+    const capped = viewLimit !== undefined && viewRows.length > viewLimit;
+    if (capped) {
+      establishNativeTieOrder(viewRows, () => 0, selection.viewSort, nativeValues, unseenViewRows);
+      viewRows.length = viewLimit;
+    }
+    for (const row of viewRows) addRequestRow(row);
+
+    // Request sorts in the Bridge are stable. A capped view already supplies
+    // the native tie order, otherwise prove it wherever the request needs it.
+    const compare = (left: OrderedRow, right: OrderedRow) => {
       for (const [index, item] of sort.entries()) {
         const difference = left.sortValues[index]! - right.sortValues[index]!;
         if (difference) return item.dir === "desc" ? -difference : difference;
@@ -229,9 +297,7 @@ export class HeadlessBaseSelectionService {
       return 0;
     };
     rows.sort(compare);
-    if (rows.some((row, index) => index > 0 && compare(row, rows[index - 1]!) === 0)) {
-      return requiresDesktop("native_row_order");
-    }
+    if (!capped) establishNativeTieOrder(rows, compare, selection.viewSort, nativeValues, unseenViewRows);
 
     const after = await reader.readBase(definition.diskPath);
     for (const [diskPath, digest] of observed) {
@@ -248,14 +314,15 @@ export class HeadlessBaseSelectionService {
     if (entries.size !== confirmation.size ||
         [...entries.values()].some(entry => {
           const current = confirmation.get(entry.diskPath);
-          return current?.colliding !== entry.colliding || current.excluded !== entry.excluded;
+          return current?.colliding !== entry.colliding || current.excluded !== entry.excluded ||
+            current.colonFileParent !== entry.colonFileParent;
         })) {
       return changed("inventory_changed");
     }
     if (settings !== await readBaseExclusionSettings(root)) return changed("obsidian_config_changed");
 
-    const page = Math.min(1_000_000, Math.max(1, Math.trunc(request.page ?? 1)));
-    const limit = Math.min(500, Math.max(1, Math.trunc(request.limit ?? 20)));
+    const page = clampInt(request.page ?? 1, 1, 1_000_000);
+    const limit = clampInt(request.limit ?? selection.storedLimit ?? 20, 20, 500);
     const start = (page - 1) * limit;
     return {
       source: "filesystem-selection",

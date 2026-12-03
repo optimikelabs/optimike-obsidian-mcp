@@ -1,0 +1,3076 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "bases-view-selection",
+  "basesApi": "base:query",
+  "locale": "en-US",
+  "notes": {
+    "Cases/display-7-false/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "value": 1
+      }
+    },
+    "Cases/limit-above-size/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-above-size/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-above-size/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-above-size/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-accented-order/été.md": {
+      "name": "été",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-at-size/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-at-size/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-at-size/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-at-size/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-below-missing/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-below-missing/c.md": {
+      "name": "c",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-cards/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-cards/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-default-sort/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-default-sort/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-file-filter/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-fraction/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-fraction/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-grouped-default/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-grouped-default/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-grouped/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-grouped/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-inactive-invalid/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-inactive-invalid/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-inactive-invalid/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-inactive-invalid/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-inactive-view/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-inactive-view/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-inactive-view/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-inactive-view/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-int32/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-int32/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-int32/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-int32/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-list/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-list/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-five/Part 13.md": {
+      "name": "Part 13",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-five/Part 18.md": {
+      "name": "Part 18",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-five/Part 23.md": {
+      "name": "Part 23",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-five/Part 3.md": {
+      "name": "Part 3",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-five/Part 8.md": {
+      "name": "Part 8",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 1.md": {
+      "name": "Part 1",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 10.md": {
+      "name": "Part 10",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 11.md": {
+      "name": "Part 11",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 12.md": {
+      "name": "Part 12",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 13.md": {
+      "name": "Part 13",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 14.md": {
+      "name": "Part 14",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 15.md": {
+      "name": "Part 15",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 16.md": {
+      "name": "Part 16",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 17.md": {
+      "name": "Part 17",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 18.md": {
+      "name": "Part 18",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 19.md": {
+      "name": "Part 19",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 2.md": {
+      "name": "Part 2",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 20.md": {
+      "name": "Part 20",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 21.md": {
+      "name": "Part 21",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 22.md": {
+      "name": "Part 22",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 23.md": {
+      "name": "Part 23",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 24.md": {
+      "name": "Part 24",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 25.md": {
+      "name": "Part 25",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 26.md": {
+      "name": "Part 26",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 27.md": {
+      "name": "Part 27",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 28.md": {
+      "name": "Part 28",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 29.md": {
+      "name": "Part 29",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 3.md": {
+      "name": "Part 3",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 30.md": {
+      "name": "Part 30",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 31.md": {
+      "name": "Part 31",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 32.md": {
+      "name": "Part 32",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 33.md": {
+      "name": "Part 33",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 34.md": {
+      "name": "Part 34",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 35.md": {
+      "name": "Part 35",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 36.md": {
+      "name": "Part 36",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 37.md": {
+      "name": "Part 37",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 39.md": {
+      "name": "Part 39",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 4.md": {
+      "name": "Part 4",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 40.md": {
+      "name": "Part 40",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 41.md": {
+      "name": "Part 41",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 5.md": {
+      "name": "Part 5",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 6.md": {
+      "name": "Part 6",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 7.md": {
+      "name": "Part 7",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 8.md": {
+      "name": "Part 8",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-forty/Part 9.md": {
+      "name": "Part 9",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-many-ties-four/Part 1.md": {
+      "name": "Part 1",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-four/Part 11.md": {
+      "name": "Part 11",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-four/Part 16.md": {
+      "name": "Part 16",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-four/Part 6.md": {
+      "name": "Part 6",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-one/Part 1.md": {
+      "name": "Part 1",
+      "frontmatter": {
+        "score": 0
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 10.md": {
+      "name": "Part 10",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 13.md": {
+      "name": "Part 13",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 15.md": {
+      "name": "Part 15",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 18.md": {
+      "name": "Part 18",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 2.md": {
+      "name": "Part 2",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 20.md": {
+      "name": "Part 20",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 23.md": {
+      "name": "Part 23",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 25.md": {
+      "name": "Part 25",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 28.md": {
+      "name": "Part 28",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 3.md": {
+      "name": "Part 3",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 30.md": {
+      "name": "Part 30",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 33.md": {
+      "name": "Part 33",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 35.md": {
+      "name": "Part 35",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 38.md": {
+      "name": "Part 38",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 40.md": {
+      "name": "Part 40",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 5.md": {
+      "name": "Part 5",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/limit-many-ties-seventeen/Part 8.md": {
+      "name": "Part 8",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/limit-multi-sort/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-multi-sort/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-named-view/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-named-view/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-named-view/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-native-sort/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-native-sort/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-negative/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-negative/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-negative/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-negative/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-null/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-null/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-null/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-null/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-outside-request-sort/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1,
+        "other": 3
+      }
+    },
+    "Cases/limit-overflow/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-overflow/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-overflow/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-overflow/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-page-empty/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-page-empty/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-page-two/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-page-two/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-page-two/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-path-tie/part 2.md": {
+      "name": "part 2",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-quoted/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-quoted/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-quoted/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-quoted/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-request-filter/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-request-filter/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-request-sort/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-request-sort/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-request-sort/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-safe/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-safe/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-safe/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-safe/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-uint32/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-uint32/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-uint32/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-uint32/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/limit-zero/A one.md": {
+      "name": "A one",
+      "frontmatter": {
+        "score": 9
+      }
+    },
+    "Cases/limit-zero/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-zero/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/limit-zero/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/negate-double-prefix/Section one/Child/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/negate-double-prefix/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/negate-in-folder/a-present.md": {
+      "name": "a-present",
+      "frontmatter": {
+        "score": 1,
+        "Flag": true
+      }
+    },
+    "Cases/negate-in-folder/b-missing.md": {
+      "name": "b-missing",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/negate-in-folder/c-false.md": {
+      "name": "c-false",
+      "frontmatter": {
+        "score": 3,
+        "flag": false
+      }
+    },
+    "Cases/negate-in-folder/d-null.md": {
+      "name": "d-null",
+      "frontmatter": {
+        "score": 4,
+        "flag": null
+      }
+    },
+    "Cases/negate-in-folder/e-empty-text.md": {
+      "name": "e-empty-text",
+      "frontmatter": {
+        "score": 5,
+        "flag": ""
+      }
+    },
+    "Cases/negate-in-folder/f-zero.md": {
+      "name": "f-zero",
+      "frontmatter": {
+        "score": 6,
+        "flag": 0
+      }
+    },
+    "Cases/negate-in-folder/g-list.md": {
+      "name": "g-list",
+      "frontmatter": {
+        "score": 7,
+        "flag": [
+          "item"
+        ]
+      }
+    },
+    "Cases/negate-in-folder/h-other.md": {
+      "name": "h-other",
+      "frontmatter": {
+        "score": 8,
+        "flagged": true
+      }
+    },
+    "Cases/negate-in-folder/j-accent.md": {
+      "name": "j-accent",
+      "frontmatter": {
+        "score": 9,
+        "café": true
+      }
+    },
+    "Cases/negate-in-folder/k-accent.md": {
+      "name": "k-accent",
+      "frontmatter": {
+        "score": 10,
+        "CAFÉ": false
+      }
+    },
+    "Cases/negate-in-folder/m-reserved.md": {
+      "name": "m-reserved",
+      "frontmatter": {
+        "score": 11,
+        "file": true,
+        "tags": [
+          "item"
+        ]
+      }
+    },
+    "Cases/negate-in-folder/n-two-casings.md": {
+      "name": "n-two-casings",
+      "frontmatter": {
+        "score": 12,
+        "flag": null,
+        "FLAG": true
+      }
+    },
+    "Cases/negate-path-comparison/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/negate-prefix/Narrow Space/g.md": {
+      "name": "g",
+      "frontmatter": {
+        "score": 8
+      }
+    },
+    "Cases/negate-prefix/White Space/f.md": {
+      "name": "f",
+      "frontmatter": {
+        "score": 7
+      }
+    },
+    "Cases/negate-prefix/section One-extra/d.md": {
+      "name": "d",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/negate-prefix/Étage nord/Été.md": {
+      "name": "Été",
+      "frontmatter": {
+        "score": 5
+      }
+    },
+    "Cases/negate-prefix/Étage sud/e.md": {
+      "name": "e",
+      "frontmatter": {
+        "score": 6
+      }
+    },
+    "Cases/negate-presence/a-present.md": {
+      "name": "a-present",
+      "frontmatter": {
+        "score": 1,
+        "Flag": true
+      }
+    },
+    "Cases/negate-presence/b-missing.md": {
+      "name": "b-missing",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/negate-presence/h-other.md": {
+      "name": "h-other",
+      "frontmatter": {
+        "score": 8,
+        "flagged": true
+      }
+    },
+    "Cases/negate-presence/j-accent.md": {
+      "name": "j-accent",
+      "frontmatter": {
+        "score": 9,
+        "café": true
+      }
+    },
+    "Cases/negate-presence/k-accent.md": {
+      "name": "k-accent",
+      "frontmatter": {
+        "score": 10,
+        "CAFÉ": false
+      }
+    },
+    "Cases/negate-presence/m-reserved.md": {
+      "name": "m-reserved",
+      "frontmatter": {
+        "score": 11,
+        "file": true,
+        "tags": [
+          "item"
+        ]
+      }
+    },
+    "Cases/negate-unknown-function/Narrow Space/g.md": {
+      "name": "g",
+      "frontmatter": {
+        "score": 8
+      }
+    },
+    "Cases/negate-unknown-function/Section one-more/c.md": {
+      "name": "c",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/negate-unknown-function/Section one/Child/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/negate-unknown-function/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/negate-unknown-function/White Space/f.md": {
+      "name": "f",
+      "frontmatter": {
+        "score": 7
+      }
+    },
+    "Cases/negate-unknown-function/section One-extra/d.md": {
+      "name": "d",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/negate-unknown-function/Étage nord/Été.md": {
+      "name": "Été",
+      "frontmatter": {
+        "score": 5
+      }
+    },
+    "Cases/negate-unknown-function/Étage sud/e.md": {
+      "name": "e",
+      "frontmatter": {
+        "score": 6
+      }
+    },
+    "Cases/negate-wrapped-prefix/Narrow Space/g.md": {
+      "name": "g",
+      "frontmatter": {
+        "score": 8
+      }
+    },
+    "Cases/negate-wrapped-prefix/White Space/f.md": {
+      "name": "f",
+      "frontmatter": {
+        "score": 7
+      }
+    },
+    "Cases/negate-wrapped-prefix/section One-extra/d.md": {
+      "name": "d",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/negate-wrapped-prefix/Étage nord/Été.md": {
+      "name": "Été",
+      "frontmatter": {
+        "score": 5
+      }
+    },
+    "Cases/negate-wrapped-prefix/Étage sud/e.md": {
+      "name": "e",
+      "frontmatter": {
+        "score": 6
+      }
+    },
+    "Cases/negate-wrapped-value/a-present.md": {
+      "name": "a-present",
+      "frontmatter": {
+        "score": 1,
+        "Flag": true
+      }
+    },
+    "Cases/negate-wrapped-value/c-false.md": {
+      "name": "c-false",
+      "frontmatter": {
+        "score": 3,
+        "flag": false
+      }
+    },
+    "Cases/negate-wrapped-value/d-null.md": {
+      "name": "d-null",
+      "frontmatter": {
+        "score": 4,
+        "flag": null
+      }
+    },
+    "Cases/negate-wrapped-value/e-empty-text.md": {
+      "name": "e-empty-text",
+      "frontmatter": {
+        "score": 5,
+        "flag": ""
+      }
+    },
+    "Cases/negate-wrapped-value/f-zero.md": {
+      "name": "f-zero",
+      "frontmatter": {
+        "score": 6,
+        "flag": 0
+      }
+    },
+    "Cases/negate-wrapped-value/g-list.md": {
+      "name": "g-list",
+      "frontmatter": {
+        "score": 7,
+        "flag": [
+          "item"
+        ]
+      }
+    },
+    "Cases/negate-wrapped-value/h-other.md": {
+      "name": "h-other",
+      "frontmatter": {
+        "score": 8,
+        "flagged": true
+      }
+    },
+    "Cases/negate-wrapped-value/j-accent.md": {
+      "name": "j-accent",
+      "frontmatter": {
+        "score": 9,
+        "café": true
+      }
+    },
+    "Cases/negate-wrapped-value/k-accent.md": {
+      "name": "k-accent",
+      "frontmatter": {
+        "score": 10,
+        "CAFÉ": false
+      }
+    },
+    "Cases/negate-wrapped-value/m-reserved.md": {
+      "name": "m-reserved",
+      "frontmatter": {
+        "score": 11,
+        "file": true,
+        "tags": [
+          "item"
+        ]
+      }
+    },
+    "Cases/negate-wrapped-value/n-two-casings.md": {
+      "name": "n-two-casings",
+      "frontmatter": {
+        "score": 12,
+        "flag": null,
+        "FLAG": true
+      }
+    },
+    "Cases/prefix-case/section One-extra/d.md": {
+      "name": "d",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/prefix-dynamic/Narrow Space/g.md": {
+      "name": "g",
+      "frontmatter": {
+        "score": 8
+      }
+    },
+    "Cases/prefix-dynamic/Section one-more/c.md": {
+      "name": "c",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/prefix-dynamic/Section one/Child/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/prefix-dynamic/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/prefix-dynamic/White Space/f.md": {
+      "name": "f",
+      "frontmatter": {
+        "score": 7
+      }
+    },
+    "Cases/prefix-dynamic/section One-extra/d.md": {
+      "name": "d",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/prefix-dynamic/Étage nord/Été.md": {
+      "name": "Été",
+      "frontmatter": {
+        "score": 5
+      }
+    },
+    "Cases/prefix-dynamic/Étage sud/e.md": {
+      "name": "e",
+      "frontmatter": {
+        "score": 6
+      }
+    },
+    "Cases/prefix-empty/Narrow Space/g.md": {
+      "name": "g",
+      "frontmatter": {
+        "score": 8
+      }
+    },
+    "Cases/prefix-empty/Section one-more/c.md": {
+      "name": "c",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/prefix-empty/Section one/Child/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/prefix-empty/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/prefix-empty/White Space/f.md": {
+      "name": "f",
+      "frontmatter": {
+        "score": 7
+      }
+    },
+    "Cases/prefix-empty/section One-extra/d.md": {
+      "name": "d",
+      "frontmatter": {
+        "score": 4
+      }
+    },
+    "Cases/prefix-empty/Étage nord/Été.md": {
+      "name": "Été",
+      "frontmatter": {
+        "score": 5
+      }
+    },
+    "Cases/prefix-empty/Étage sud/e.md": {
+      "name": "e",
+      "frontmatter": {
+        "score": 6
+      }
+    },
+    "Cases/prefix-extension/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/prefix-normalized-space/White Space/f.md": {
+      "name": "f",
+      "frontmatter": {
+        "score": 7
+      }
+    },
+    "Cases/prefix-partial/Section one-more/c.md": {
+      "name": "c",
+      "frontmatter": {
+        "score": 3
+      }
+    },
+    "Cases/prefix-partial/Section one/Child/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/prefix-partial/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/prefix-root-negation/B two.md": {
+      "name": "B two",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/prefix-root-negation/c three.md": {
+      "name": "c three",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/prefix-root-negation/z last.md": {
+      "name": "z last",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/prefix-slash/Section one/Child/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/prefix-slash/Section one/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1
+      }
+    },
+    "Cases/prefix-space-and-accent/Étage nord/Été.md": {
+      "name": "Été",
+      "frontmatter": {
+        "score": 5
+      }
+    },
+    "Cases/property-accent-upper/k-accent.md": {
+      "name": "k-accent",
+      "frontmatter": {
+        "score": 10,
+        "CAFÉ": false
+      }
+    },
+    "Cases/property-accent/j-accent.md": {
+      "name": "j-accent",
+      "frontmatter": {
+        "score": 9,
+        "café": true
+      }
+    },
+    "Cases/property-authored-position/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1,
+        "position": "center"
+      }
+    },
+    "Cases/property-body-tag/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2,
+        "tags": [
+          "item"
+        ]
+      }
+    },
+    "Cases/property-case/n-two-casings.md": {
+      "name": "n-two-casings",
+      "frontmatter": {
+        "score": 12,
+        "flag": null,
+        "FLAG": true
+      }
+    },
+    "Cases/property-explicit-list-empty/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1,
+        "flag": []
+      }
+    },
+    "Cases/property-file/m-reserved.md": {
+      "name": "m-reserved",
+      "frontmatter": {
+        "score": 11,
+        "file": true,
+        "tags": [
+          "item"
+        ]
+      }
+    },
+    "Cases/property-implicit-null/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1,
+        "flag": null
+      }
+    },
+    "Cases/property-object/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1,
+        "flag": {
+          "item": true
+        }
+      }
+    },
+    "Cases/property-only-scan/c-false.md": {
+      "name": "c-false",
+      "frontmatter": {
+        "score": 3,
+        "flag": false
+      }
+    },
+    "Cases/property-only-scan/d-null.md": {
+      "name": "d-null",
+      "frontmatter": {
+        "score": 4,
+        "flag": null
+      }
+    },
+    "Cases/property-only-scan/e-empty-text.md": {
+      "name": "e-empty-text",
+      "frontmatter": {
+        "score": 5,
+        "flag": ""
+      }
+    },
+    "Cases/property-only-scan/f-zero.md": {
+      "name": "f-zero",
+      "frontmatter": {
+        "score": 6,
+        "flag": 0
+      }
+    },
+    "Cases/property-only-scan/g-list.md": {
+      "name": "g-list",
+      "frontmatter": {
+        "score": 7,
+        "flag": [
+          "item"
+        ]
+      }
+    },
+    "Cases/property-only-scan/n-two-casings.md": {
+      "name": "n-two-casings",
+      "frontmatter": {
+        "score": 12,
+        "flag": null,
+        "FLAG": true
+      }
+    },
+    "Cases/property-path-tristate/b.md": {
+      "name": "b",
+      "frontmatter": {
+        "score": 2
+      }
+    },
+    "Cases/property-present/c-false.md": {
+      "name": "c-false",
+      "frontmatter": {
+        "score": 3,
+        "flag": false
+      }
+    },
+    "Cases/property-present/d-null.md": {
+      "name": "d-null",
+      "frontmatter": {
+        "score": 4,
+        "flag": null
+      }
+    },
+    "Cases/property-present/e-empty-text.md": {
+      "name": "e-empty-text",
+      "frontmatter": {
+        "score": 5,
+        "flag": ""
+      }
+    },
+    "Cases/property-present/f-zero.md": {
+      "name": "f-zero",
+      "frontmatter": {
+        "score": 6,
+        "flag": 0
+      }
+    },
+    "Cases/property-present/g-list.md": {
+      "name": "g-list",
+      "frontmatter": {
+        "score": 7,
+        "flag": [
+          "item"
+        ]
+      }
+    },
+    "Cases/property-present/n-two-casings.md": {
+      "name": "n-two-casings",
+      "frontmatter": {
+        "score": 12,
+        "flag": null,
+        "FLAG": true
+      }
+    },
+    "Cases/property-spaced-key/a.md": {
+      "name": "a",
+      "frontmatter": {
+        "score": 1,
+        "team name": true
+      }
+    },
+    "Cases/property-special/m-reserved.md": {
+      "name": "m-reserved",
+      "frontmatter": {
+        "score": 11,
+        "file": true,
+        "tags": [
+          "item"
+        ]
+      }
+    },
+    "Data/Alpha.md": {
+      "name": "Alpha",
+      "frontmatter": {
+        "score": 10,
+        "label": "open",
+        "active": true
+      }
+    },
+    "Data/Beta.md": {
+      "name": "Beta",
+      "frontmatter": {
+        "score": 2,
+        "label": "",
+        "active": false
+      }
+    }
+  },
+  "bases": [],
+  "nativeQueries": [
+    {
+      "id": "limit-native-sort",
+      "rows": [
+        {
+          "path": "Cases/limit-native-sort/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-native-sort/B two.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-default-sort",
+      "rows": [
+        {
+          "path": "Cases/limit-default-sort/A one.md",
+          "file name": "A one"
+        },
+        {
+          "path": "Cases/limit-default-sort/B two.md",
+          "file name": "B two"
+        }
+      ]
+    },
+    {
+      "id": "limit-at-size",
+      "rows": [
+        {
+          "path": "Cases/limit-at-size/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-at-size/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-at-size/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-at-size/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-above-size",
+      "rows": [
+        {
+          "path": "Cases/limit-above-size/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-above-size/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-above-size/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-above-size/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-zero",
+      "rows": [
+        {
+          "path": "Cases/limit-zero/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-zero/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-zero/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-zero/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-negative",
+      "rows": [
+        {
+          "path": "Cases/limit-negative/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-negative/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-negative/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-negative/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-fraction",
+      "rows": [
+        {
+          "path": "Cases/limit-fraction/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-fraction/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-quoted",
+      "rows": [
+        {
+          "path": "Cases/limit-quoted/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-quoted/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-quoted/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-quoted/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-null",
+      "rows": [
+        {
+          "path": "Cases/limit-null/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-null/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-null/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-null/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-overflow",
+      "rows": [
+        {
+          "path": "Cases/limit-overflow/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-overflow/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-overflow/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-overflow/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-empty-selection",
+      "rows": []
+    },
+    {
+      "id": "limit-request-sort",
+      "rows": [
+        {
+          "path": "Cases/limit-request-sort/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-request-sort/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-request-sort/c three.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-request-filter",
+      "rows": [
+        {
+          "path": "Cases/limit-request-filter/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-request-filter/B two.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-file-filter",
+      "rows": [
+        {
+          "path": "Cases/limit-file-filter/z last.md",
+          "score": "1"
+        }
+      ]
+    },
+    {
+      "id": "limit-outside-request-sort",
+      "rows": [
+        {
+          "path": "Cases/limit-outside-request-sort/a.md",
+          "score": "1"
+        }
+      ]
+    },
+    {
+      "id": "limit-page-two",
+      "rows": [
+        {
+          "path": "Cases/limit-page-two/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-page-two/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-page-two/c three.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-page-empty",
+      "rows": [
+        {
+          "path": "Cases/limit-page-empty/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-page-empty/B two.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-named-view",
+      "rows": [
+        {
+          "path": "Cases/limit-named-view/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-named-view/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-named-view/c three.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-inactive-view",
+      "rows": [
+        {
+          "path": "Cases/limit-inactive-view/A one.md",
+          "file name": "A one"
+        },
+        {
+          "path": "Cases/limit-inactive-view/B two.md",
+          "file name": "B two"
+        },
+        {
+          "path": "Cases/limit-inactive-view/c three.md",
+          "file name": "c three"
+        },
+        {
+          "path": "Cases/limit-inactive-view/z last.md",
+          "file name": "z last"
+        }
+      ]
+    },
+    {
+      "id": "limit-inactive-invalid",
+      "rows": [
+        {
+          "path": "Cases/limit-inactive-invalid/A one.md",
+          "file name": "A one"
+        },
+        {
+          "path": "Cases/limit-inactive-invalid/B two.md",
+          "file name": "B two"
+        },
+        {
+          "path": "Cases/limit-inactive-invalid/c three.md",
+          "file name": "c three"
+        },
+        {
+          "path": "Cases/limit-inactive-invalid/z last.md",
+          "file name": "z last"
+        }
+      ]
+    },
+    {
+      "id": "limit-cards",
+      "rows": [
+        {
+          "path": "Cases/limit-cards/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-cards/B two.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-list",
+      "rows": [
+        {
+          "path": "Cases/limit-list/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-list/B two.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-grouped",
+      "rows": [
+        {
+          "path": "Cases/limit-grouped/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-grouped/B two.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-grouped-default",
+      "rows": [
+        {
+          "path": "Cases/limit-grouped-default/A one.md",
+          "file name": "A one"
+        },
+        {
+          "path": "Cases/limit-grouped-default/B two.md",
+          "file name": "B two"
+        }
+      ]
+    },
+    {
+      "id": "limit-int32",
+      "rows": [
+        {
+          "path": "Cases/limit-int32/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-int32/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-int32/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-int32/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-uint32",
+      "rows": [
+        {
+          "path": "Cases/limit-uint32/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-uint32/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-uint32/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-uint32/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-safe",
+      "rows": [
+        {
+          "path": "Cases/limit-safe/z last.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-safe/B two.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-safe/c three.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-safe/A one.md",
+          "score": "9"
+        }
+      ]
+    },
+    {
+      "id": "limit-many-ties-one",
+      "rows": [
+        {
+          "path": "Cases/limit-many-ties-one/Part 1.md",
+          "score": "0"
+        }
+      ]
+    },
+    {
+      "id": "limit-many-ties-four",
+      "rows": [
+        {
+          "path": "Cases/limit-many-ties-four/Part 1.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-four/Part 6.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-four/Part 11.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-four/Part 16.md",
+          "score": "0"
+        }
+      ]
+    },
+    {
+      "id": "limit-many-ties-five",
+      "rows": [
+        {
+          "path": "Cases/limit-many-ties-five/Part 3.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-five/Part 8.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-five/Part 13.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-five/Part 18.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-five/Part 23.md",
+          "score": "4"
+        }
+      ]
+    },
+    {
+      "id": "limit-many-ties-seventeen",
+      "rows": [
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 3.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 8.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 13.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 18.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 23.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 28.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 33.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 38.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 5.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 10.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 15.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 20.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 25.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 30.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 35.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 40.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-seventeen/Part 2.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "limit-many-ties-forty",
+      "rows": [
+        {
+          "path": "Cases/limit-many-ties-forty/Part 1.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 6.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 11.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 16.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 21.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 26.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 31.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 36.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 41.md",
+          "score": "0"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 4.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 9.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 14.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 19.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 24.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 29.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 34.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 39.md",
+          "score": "1"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 2.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 7.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 12.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 17.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 22.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 27.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 32.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 37.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 5.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 10.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 15.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 20.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 25.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 30.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 35.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 40.md",
+          "score": "3"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 3.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 8.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 13.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 18.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 23.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 28.md",
+          "score": "4"
+        },
+        {
+          "path": "Cases/limit-many-ties-forty/Part 33.md",
+          "score": "4"
+        }
+      ]
+    },
+    {
+      "id": "limit-multi-sort",
+      "rows": [
+        {
+          "path": "Cases/limit-multi-sort/z last.md",
+          "score": "1",
+          "file name": "z last"
+        },
+        {
+          "path": "Cases/limit-multi-sort/c three.md",
+          "score": "2",
+          "file name": "c three"
+        }
+      ]
+    },
+    {
+      "id": "limit-below-missing",
+      "rows": [
+        {
+          "path": "Cases/limit-below-missing/c.md",
+          "score": "2"
+        },
+        {
+          "path": "Cases/limit-below-missing/b.md",
+          "score": "1"
+        }
+      ]
+    },
+    {
+      "id": "limit-path-tie",
+      "rows": [
+        {
+          "path": "Cases/limit-path-tie/part 2.md",
+          "file name": "part 2"
+        }
+      ]
+    },
+    {
+      "id": "limit-accented-order",
+      "rows": [
+        {
+          "path": "Cases/limit-accented-order/été.md",
+          "file name": "été"
+        }
+      ]
+    },
+    {
+      "id": "prefix-partial",
+      "rows": [
+        {
+          "path": "Cases/prefix-partial/Section one/a.md",
+          "file name": "a"
+        },
+        {
+          "path": "Cases/prefix-partial/Section one/Child/b.md",
+          "file name": "b"
+        },
+        {
+          "path": "Cases/prefix-partial/Section one-more/c.md",
+          "file name": "c"
+        }
+      ]
+    },
+    {
+      "id": "prefix-slash",
+      "rows": [
+        {
+          "path": "Cases/prefix-slash/Section one/a.md",
+          "file name": "a"
+        },
+        {
+          "path": "Cases/prefix-slash/Section one/Child/b.md",
+          "file name": "b"
+        }
+      ]
+    },
+    {
+      "id": "prefix-case",
+      "rows": [
+        {
+          "path": "Cases/prefix-case/section One-extra/d.md",
+          "file name": "d"
+        }
+      ]
+    },
+    {
+      "id": "prefix-space-and-accent",
+      "rows": [
+        {
+          "path": "Cases/prefix-space-and-accent/Étage nord/Été.md",
+          "file name": "Été"
+        }
+      ]
+    },
+    {
+      "id": "prefix-accent-case",
+      "rows": []
+    },
+    {
+      "id": "prefix-decomposed",
+      "rows": []
+    },
+    {
+      "id": "prefix-missing",
+      "rows": []
+    },
+    {
+      "id": "prefix-empty",
+      "rows": [
+        {
+          "path": "Cases/prefix-empty/Section one/a.md",
+          "file name": "a"
+        },
+        {
+          "path": "Cases/prefix-empty/Section one/Child/b.md",
+          "file name": "b"
+        },
+        {
+          "path": "Cases/prefix-empty/Section one-more/c.md",
+          "file name": "c"
+        },
+        {
+          "path": "Cases/prefix-empty/section One-extra/d.md",
+          "file name": "d"
+        },
+        {
+          "path": "Cases/prefix-empty/Étage sud/e.md",
+          "file name": "e"
+        },
+        {
+          "path": "Cases/prefix-empty/Étage nord/Été.md",
+          "file name": "Été"
+        },
+        {
+          "path": "Cases/prefix-empty/White Space/f.md",
+          "file name": "f"
+        },
+        {
+          "path": "Cases/prefix-empty/Narrow Space/g.md",
+          "file name": "g"
+        }
+      ]
+    },
+    {
+      "id": "prefix-absolute",
+      "rows": []
+    },
+    {
+      "id": "prefix-extension",
+      "rows": [
+        {
+          "path": "Cases/prefix-extension/Section one/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "prefix-normalized-space",
+      "rows": [
+        {
+          "path": "Cases/prefix-normalized-space/White Space/f.md",
+          "file name": "f"
+        }
+      ]
+    },
+    {
+      "id": "prefix-literal-nbsp",
+      "rows": []
+    },
+    {
+      "id": "prefix-literal-nnbsp",
+      "rows": []
+    },
+    {
+      "id": "prefix-dynamic",
+      "rows": [
+        {
+          "path": "Cases/prefix-dynamic/Section one/a.md",
+          "file name": "a"
+        },
+        {
+          "path": "Cases/prefix-dynamic/Section one/Child/b.md",
+          "file name": "b"
+        },
+        {
+          "path": "Cases/prefix-dynamic/Section one-more/c.md",
+          "file name": "c"
+        },
+        {
+          "path": "Cases/prefix-dynamic/section One-extra/d.md",
+          "file name": "d"
+        },
+        {
+          "path": "Cases/prefix-dynamic/Étage sud/e.md",
+          "file name": "e"
+        },
+        {
+          "path": "Cases/prefix-dynamic/Étage nord/Été.md",
+          "file name": "Été"
+        },
+        {
+          "path": "Cases/prefix-dynamic/White Space/f.md",
+          "file name": "f"
+        },
+        {
+          "path": "Cases/prefix-dynamic/Narrow Space/g.md",
+          "file name": "g"
+        }
+      ]
+    },
+    {
+      "id": "prefix-non-string",
+      "rows": []
+    },
+    {
+      "id": "negate-prefix",
+      "rows": [
+        {
+          "path": "Cases/negate-prefix/section One-extra/d.md",
+          "file name": "d"
+        },
+        {
+          "path": "Cases/negate-prefix/Étage sud/e.md",
+          "file name": "e"
+        },
+        {
+          "path": "Cases/negate-prefix/Étage nord/Été.md",
+          "file name": "Été"
+        },
+        {
+          "path": "Cases/negate-prefix/White Space/f.md",
+          "file name": "f"
+        },
+        {
+          "path": "Cases/negate-prefix/Narrow Space/g.md",
+          "file name": "g"
+        }
+      ]
+    },
+    {
+      "id": "negate-wrapped-prefix",
+      "rows": [
+        {
+          "path": "Cases/negate-wrapped-prefix/section One-extra/d.md",
+          "file name": "d"
+        },
+        {
+          "path": "Cases/negate-wrapped-prefix/Étage sud/e.md",
+          "file name": "e"
+        },
+        {
+          "path": "Cases/negate-wrapped-prefix/Étage nord/Été.md",
+          "file name": "Été"
+        },
+        {
+          "path": "Cases/negate-wrapped-prefix/White Space/f.md",
+          "file name": "f"
+        },
+        {
+          "path": "Cases/negate-wrapped-prefix/Narrow Space/g.md",
+          "file name": "g"
+        }
+      ]
+    },
+    {
+      "id": "negate-double-prefix",
+      "rows": [
+        {
+          "path": "Cases/negate-double-prefix/Section one/a.md",
+          "file name": "a"
+        },
+        {
+          "path": "Cases/negate-double-prefix/Section one/Child/b.md",
+          "file name": "b"
+        }
+      ]
+    },
+    {
+      "id": "negate-path-comparison",
+      "rows": [
+        {
+          "path": "Cases/negate-path-comparison/Section one/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "negate-bare-comparison",
+      "rows": []
+    },
+    {
+      "id": "negate-unknown-function",
+      "rows": [
+        {
+          "path": "Cases/negate-unknown-function/Section one/a.md",
+          "file name": "a"
+        },
+        {
+          "path": "Cases/negate-unknown-function/Section one/Child/b.md",
+          "file name": "b"
+        },
+        {
+          "path": "Cases/negate-unknown-function/Section one-more/c.md",
+          "file name": "c"
+        },
+        {
+          "path": "Cases/negate-unknown-function/section One-extra/d.md",
+          "file name": "d"
+        },
+        {
+          "path": "Cases/negate-unknown-function/Étage sud/e.md",
+          "file name": "e"
+        },
+        {
+          "path": "Cases/negate-unknown-function/Étage nord/Été.md",
+          "file name": "Été"
+        },
+        {
+          "path": "Cases/negate-unknown-function/White Space/f.md",
+          "file name": "f"
+        },
+        {
+          "path": "Cases/negate-unknown-function/Narrow Space/g.md",
+          "file name": "g"
+        }
+      ]
+    },
+    {
+      "id": "negate-boolean-expression",
+      "rows": []
+    },
+    {
+      "id": "property-present",
+      "rows": [
+        {
+          "path": "Cases/property-present/c-false.md",
+          "file name": "c-false"
+        },
+        {
+          "path": "Cases/property-present/d-null.md",
+          "file name": "d-null"
+        },
+        {
+          "path": "Cases/property-present/e-empty-text.md",
+          "file name": "e-empty-text"
+        },
+        {
+          "path": "Cases/property-present/f-zero.md",
+          "file name": "f-zero"
+        },
+        {
+          "path": "Cases/property-present/g-list.md",
+          "file name": "g-list"
+        },
+        {
+          "path": "Cases/property-present/n-two-casings.md",
+          "file name": "n-two-casings"
+        }
+      ]
+    },
+    {
+      "id": "property-case",
+      "rows": [
+        {
+          "path": "Cases/property-case/n-two-casings.md",
+          "file name": "n-two-casings"
+        }
+      ]
+    },
+    {
+      "id": "property-no-prefix",
+      "rows": []
+    },
+    {
+      "id": "property-qualified",
+      "rows": []
+    },
+    {
+      "id": "property-accent",
+      "rows": [
+        {
+          "path": "Cases/property-accent/j-accent.md",
+          "file name": "j-accent"
+        }
+      ]
+    },
+    {
+      "id": "property-accent-upper",
+      "rows": [
+        {
+          "path": "Cases/property-accent-upper/k-accent.md",
+          "file name": "k-accent"
+        }
+      ]
+    },
+    {
+      "id": "property-special",
+      "rows": [
+        {
+          "path": "Cases/property-special/m-reserved.md",
+          "file name": "m-reserved"
+        }
+      ]
+    },
+    {
+      "id": "property-file",
+      "rows": [
+        {
+          "path": "Cases/property-file/m-reserved.md",
+          "file name": "m-reserved"
+        }
+      ]
+    },
+    {
+      "id": "property-inherited",
+      "rows": []
+    },
+    {
+      "id": "property-metadata-position",
+      "rows": []
+    },
+    {
+      "id": "property-empty",
+      "rows": []
+    },
+    {
+      "id": "property-dynamic",
+      "rows": []
+    },
+    {
+      "id": "property-non-string",
+      "rows": []
+    },
+    {
+      "id": "negate-presence",
+      "rows": [
+        {
+          "path": "Cases/negate-presence/a-present.md",
+          "file name": "a-present"
+        },
+        {
+          "path": "Cases/negate-presence/b-missing.md",
+          "file name": "b-missing"
+        },
+        {
+          "path": "Cases/negate-presence/h-other.md",
+          "file name": "h-other"
+        },
+        {
+          "path": "Cases/negate-presence/j-accent.md",
+          "file name": "j-accent"
+        },
+        {
+          "path": "Cases/negate-presence/k-accent.md",
+          "file name": "k-accent"
+        },
+        {
+          "path": "Cases/negate-presence/m-reserved.md",
+          "file name": "m-reserved"
+        }
+      ]
+    },
+    {
+      "id": "negate-in-folder",
+      "rows": [
+        {
+          "path": "Cases/negate-in-folder/a-present.md",
+          "file name": "a-present"
+        },
+        {
+          "path": "Cases/negate-in-folder/b-missing.md",
+          "file name": "b-missing"
+        },
+        {
+          "path": "Cases/negate-in-folder/c-false.md",
+          "file name": "c-false"
+        },
+        {
+          "path": "Cases/negate-in-folder/d-null.md",
+          "file name": "d-null"
+        },
+        {
+          "path": "Cases/negate-in-folder/e-empty-text.md",
+          "file name": "e-empty-text"
+        },
+        {
+          "path": "Cases/negate-in-folder/f-zero.md",
+          "file name": "f-zero"
+        },
+        {
+          "path": "Cases/negate-in-folder/g-list.md",
+          "file name": "g-list"
+        },
+        {
+          "path": "Cases/negate-in-folder/h-other.md",
+          "file name": "h-other"
+        },
+        {
+          "path": "Cases/negate-in-folder/j-accent.md",
+          "file name": "j-accent"
+        },
+        {
+          "path": "Cases/negate-in-folder/k-accent.md",
+          "file name": "k-accent"
+        },
+        {
+          "path": "Cases/negate-in-folder/m-reserved.md",
+          "file name": "m-reserved"
+        },
+        {
+          "path": "Cases/negate-in-folder/n-two-casings.md",
+          "file name": "n-two-casings"
+        }
+      ]
+    },
+    {
+      "id": "negate-wrapped-value",
+      "rows": [
+        {
+          "path": "Cases/negate-wrapped-value/a-present.md",
+          "file name": "a-present"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/c-false.md",
+          "file name": "c-false"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/d-null.md",
+          "file name": "d-null"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/e-empty-text.md",
+          "file name": "e-empty-text"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/f-zero.md",
+          "file name": "f-zero"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/g-list.md",
+          "file name": "g-list"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/h-other.md",
+          "file name": "h-other"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/j-accent.md",
+          "file name": "j-accent"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/k-accent.md",
+          "file name": "k-accent"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/m-reserved.md",
+          "file name": "m-reserved"
+        },
+        {
+          "path": "Cases/negate-wrapped-value/n-two-casings.md",
+          "file name": "n-two-casings"
+        }
+      ]
+    },
+    {
+      "id": "prefix-root-negation",
+      "rows": [
+        {
+          "path": "Cases/prefix-root-negation/B two.md",
+          "file name": "B two"
+        },
+        {
+          "path": "Cases/prefix-root-negation/c three.md",
+          "file name": "c three"
+        },
+        {
+          "path": "Cases/prefix-root-negation/z last.md",
+          "file name": "z last"
+        }
+      ]
+    },
+    {
+      "id": "property-only-scan",
+      "rows": [
+        {
+          "path": "Cases/property-only-scan/c-false.md",
+          "file name": "c-false"
+        },
+        {
+          "path": "Cases/property-only-scan/d-null.md",
+          "file name": "d-null"
+        },
+        {
+          "path": "Cases/property-only-scan/e-empty-text.md",
+          "file name": "e-empty-text"
+        },
+        {
+          "path": "Cases/property-only-scan/f-zero.md",
+          "file name": "f-zero"
+        },
+        {
+          "path": "Cases/property-only-scan/g-list.md",
+          "file name": "g-list"
+        },
+        {
+          "path": "Cases/property-only-scan/n-two-casings.md",
+          "file name": "n-two-casings"
+        }
+      ]
+    },
+    {
+      "id": "property-authored-position",
+      "rows": [
+        {
+          "path": "Cases/property-authored-position/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "property-body-tag",
+      "rows": [
+        {
+          "path": "Cases/property-body-tag/b.md",
+          "file name": "b"
+        }
+      ]
+    },
+    {
+      "id": "property-spaced-key",
+      "rows": [
+        {
+          "path": "Cases/property-spaced-key/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "property-explicit-list-empty",
+      "rows": [
+        {
+          "path": "Cases/property-explicit-list-empty/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "property-implicit-null",
+      "rows": [
+        {
+          "path": "Cases/property-implicit-null/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "property-object",
+      "rows": [
+        {
+          "path": "Cases/property-object/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "property-path-tristate",
+      "rows": [
+        {
+          "path": "Cases/property-path-tristate/b.md",
+          "score": "2"
+        }
+      ]
+    },
+    {
+      "id": "display-7-false",
+      "rows": [
+        {
+          "path": "Cases/display-7-false/a.md",
+          "file name": "a"
+        }
+      ]
+    },
+    {
+      "id": "historical-limit",
+      "rows": [
+        {
+          "path": "Data/Alpha.md",
+          "file name": "Alpha"
+        }
+      ]
+    },
+    {
+      "id": "historical-sorted-limit",
+      "rows": [
+        {
+          "path": "Data/Alpha.md",
+          "file name": "Alpha"
+        },
+        {
+          "path": "Data/Beta.md",
+          "file name": "Beta"
+        }
+      ]
+    }
+  ],
+  "corpusDigest": "41542d3650e9359a34732c251f716e80502447caa0d0feac264110e019c7cf79",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

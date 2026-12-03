@@ -4,6 +4,9 @@ import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import { requestContextService, ErrorHandler } from "../../../utils/index.js";
+import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
+import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
+import { parseContentFrontmatter } from "../../../services/obsidianRestAPI/readFrontmatter.js";
 import { processObsidianManageFrontmatter } from "../obsidianManageFrontmatterTool/logic.js";
 
 const Input = z.object({
@@ -13,7 +16,7 @@ const Input = z.object({
 
 export function registerObsidianGetFrontmatterTool(
   server: McpServer,
-  obsidianService: ObsidianRestApiService,
+  obsidianService?: ObsidianRestApiService,
 ): void {
   server.registerTool("obsidian_get_frontmatter", {
     description: "Read one frontmatter key through Local REST. Read-only: no set/delete/value inputs and no note mutation. Use obsidian_frontmatter_patch_plan/apply/status for edits; obsidian_read_note remains the complete-note read path.",
@@ -25,6 +28,15 @@ export function registerObsidianGetFrontmatterTool(
     });
     return ErrorHandler.tryCatch(async () => {
       const parsed = Input.parse(params);
+      if (!obsidianService) {
+        const reader = configuredHeadlessVaultReader();
+        if (!reader) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Filesystem reader unavailable.");
+        const note = await reader.readNote(parsed.filePath);
+        const frontmatter = parseContentFrontmatter(note.content);
+        if (!frontmatter) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Frontmatter unavailable.");
+        const value = Object.hasOwn(frontmatter, parsed.key) ? frontmatter[parsed.key] : undefined;
+        return { content: [{ type: "text", text: JSON.stringify({ success: true, value }) }], isError: false };
+      }
       const response = await processObsidianManageFrontmatter(
         { ...parsed, operation: "get" }, context, obsidianService, undefined,
       );

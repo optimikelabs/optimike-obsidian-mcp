@@ -14,6 +14,8 @@ import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { compare, projectReferences, projectSelectorRows, validateCapture, verifyExceptions, verifyReplayProfile } from "./replay.mjs";
 
+import { windowsWindowPlacement } from "./windows-window.mjs";
+
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
 const optInError = "Native oracle lab is disabled. Set OBSIDIAN_NATIVE_ORACLE_ENABLED=true to opt in.";
 
@@ -262,6 +264,38 @@ test("capture starts Xvfb without TCP and launches Desktop with pipe-only debugg
     assert.deepEqual(desktop.args.filter((arg) => arg.startsWith("--remote-debugging-")), ["--remote-debugging-pipe"]);
     assert.deepEqual(desktop.options.stdio.slice(3), ["pipe", "pipe"]);
   }
+});
+
+test("Windows probes place only their own regular window outside every screen", () => {
+  const pid = 123;
+  const profile = "C:/Temp/Synthetic Profile";
+  const displays = [
+    { bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  let bounds = { x: -1000, y: 20, width: 1000, height: 700 };
+  let clamped = true;
+  let moves = 0;
+  const remote = {
+    process: { pid },
+    app: { getPath: () => "c:\\temp\\synthetic profile" },
+    screen: { getAllDisplays: () => displays },
+    getCurrentWindow: () => ({
+      isMaximized: () => false,
+      isMinimized: () => false,
+      setBounds: (requested) => { moves++; if (!clamped) bounds = requested; },
+      getBounds: () => bounds,
+    }),
+  };
+  const require = () => remote;
+  const run = (identity) => runInNewContext(windowsWindowPlacement(identity, {}), { require });
+  assert.equal(windowsWindowPlacement({ pid, profile }, { OBSIDIAN_ORACLE_SHOW_WINDOW: "1" }), null);
+  assert.equal(run({ pid: pid + 1, profile }), null);
+  assert.equal(run({ pid, profile: "C:/Temp/Other Profile" }), null);
+  assert.equal(moves, 0);
+  assert.equal(run({ pid, profile }), null, "clamping onto the second monitor must be detected");
+  clamped = false;
+  assert.deepEqual({ ...run({ pid, profile }) }, { x: -20000, y: -20000, width: 1280, height: 800 });
 });
 
 test("capture bootstrap enables the plugin only in the synthetic vault", async () => {

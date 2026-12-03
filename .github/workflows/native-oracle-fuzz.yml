@@ -4,6 +4,21 @@ on:
   pull_request:
     paths:
       - 'scripts/native-oracle/**'
+      - 'scripts/test-headless-bases-selection.mjs'
+      - 'src/services/headlessBase*.ts'
+      - 'src/services/localBasesService.ts'
+      - 'src/services/obsidianRestAPI/vaultCache/**'
+      - 'src/services/baseQueryFilter.ts'
+      - 'src/services/readMarkdownFrontmatter.ts'
+      - 'src/mcp-server/tools/basesQueryTool/**'
+      - 'src/services/headlessVaultReader.ts'
+      - 'src/services/headlessVaultFilesystem.ts'
+      - 'src/services/vaultExclusions.ts'
+      - 'src/services/vaultPathIdentity.ts'
+      - 'scripts/test-support/isolated-state.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
       - '.github/workflows/native-oracle-fuzz.yml'
   workflow_dispatch:
 
@@ -25,3 +40,11 @@ jobs:
         with:
           node-version: 22
       - run: node --test scripts/native-oracle/replay.test.mjs scripts/native-oracle/fuzz/fuzz.test.mjs
+      # The captured Desktop vault includes case-sensitive paths. Replay the
+      # compiled selector on Linux and keep fixture checks on both runners.
+      - if: runner.os == 'Linux'
+        run: npm ci
+      - if: runner.os == 'Linux'
+        run: npm run build
+      - if: runner.os == 'Linux'
+        run: node --test scripts/test-headless-bases-selection.mjs

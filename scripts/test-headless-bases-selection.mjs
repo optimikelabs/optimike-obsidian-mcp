@@ -6,10 +6,15 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
+import { build as buildUtilityCorpus } from "./native-oracle/bases-utility-corpus.mjs";
+import { buildBridgeQueryCorpus } from "./native-oracle/bases-bridge-query-corpus.mjs";
+import { buildViewSelectionCorpus } from "./native-oracle/bases-view-selection-corpus.mjs";
+import { pinnedDigest } from "./native-oracle/corpus.mjs";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
@@ -18,6 +23,7 @@ import { compare, loadReplaySelector } from "./native-oracle/replay.mjs";
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
 process.env.OBSIDIAN_API_KEY = "synthetic-loopback-key";
 process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
+const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/errorHandler.js");
 const { HeadlessBaseSelectionService } = await import("../dist/services/headlessBaseSelectionService.js");
 const { HeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
 
@@ -88,7 +94,6 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
     const root = await vault(t, corpus.files);
     const service = new HeadlessBaseSelectionService(root);
     for (const entry of observation.bases) {
-      count++;
       assert.equal(entry.status, "observed", entry.path);
       const name = observation.corpus + "/" + entry.path;
       const yaml = corpus.files[entry.path];
@@ -98,22 +103,28 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       } catch (error) {
         assert.equal(error.details?.reasonCode, desktopRequired, name);
       }
-      if (compiled) {
+      // The view API and base:query can choose different rows under a limit.
+      // The direct base:query test replays these stored views in full.
+      if (compiled?.viewLimit !== undefined) continue;
+      count++;
+      if (compiled && !compiled.filterKeys.size) {
         // Check native membership independently, even when the public query
         // must refuse because native order or path identity is ambiguous.
         assert.deepEqual(observation.files.filter(compiled.matches).sort(), entry.paths, name);
       }
       const sortable = observation.corpus === "snapshot-parity" &&
         ["/and.base", "/not.base", "/sort-numeric.base", "/sort-ties.base", "/null-vs-missing.base"].some(suffix => entry.path.endsWith(suffix));
-      const request = { view: entry.view, evaluate: true, ...(sortable && {
-        sort: [{ prop: "note.score", dir: "desc" }], limit: 1, page: 2,
-      }) };
       const eligibleSort = sortable && entry.path.endsWith("/sort-numeric.base");
+      const request = { view: entry.view, evaluate: true,
+        ...(sortable && { sort: [{ prop: "note.score", dir: "desc" }] }),
+        ...(eligibleSort && { limit: 1, page: 2 }),
+      };
       const markdownRows = entry.paths.filter(row => Object.hasOwn(observation.notes, row));
-      const expectedOrder = eligibleSort ? ["Data/Target.md", "Data/Alpha.md", "Data/Beta.md"] : markdownRows;
+      // Historical Bases view captures contain sorted membership only.
+      // Compare pagination only for the captured deterministic numeric sort.
       if (eligibleSort) {
-        assert.deepEqual([...expectedOrder].sort(), markdownRows, name);
-        assert.deepEqual(expectedOrder.map(row => observation.notes[row].frontmatter.score), [30, 10, 2]);
+        assert.deepEqual(markdownRows.map(row => observation.notes[row].frontmatter.score).sort((a, b) => b - a),
+          [30, 10, 2], name);
       }
       let result;
       try {
@@ -127,9 +138,7 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       }
       assert.ok(compiled, "an unsupported Base was accepted: " + name);
       assert.ok(!entry.path.endsWith("/formula-column.base"), "native formula output was omitted: " + name);
-      if (sortable) assert.ok(eligibleSort, "an unresolved sort tie was accepted: " + name);
-      if (!sortable) assert.ok(markdownRows.length <= 1, "an unproven native order was accepted: " + name);
-      const expectedRows = eligibleSort ? expectedOrder.slice(1, 2) : expectedOrder;
+      const expectedRows = eligibleSort ? ["Data/Alpha.md"] : markdownRows;
       const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
       assert.deepEqual(warnings, [], name);
       assert.deepEqual(baseSnapshot, {
@@ -137,6 +146,7 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
         sha256: createHash("sha256").update(yaml).digest("hex"),
         bindingFingerprint: createHash("sha256").update("filesystem-selection\0" + root).digest("hex"),
       }, name);
+      resultCore.rows.sort((a, b) => a.file.path < b.file.path ? -1 : 1);
       assert.deepEqual(resultCore, {
         source: "filesystem-selection", freshness: "local-disk", upstreamSync: "unknown",
         evaluate: true, total: markdownRows.length, page: eligibleSort ? 2 : 1,
@@ -148,6 +158,207 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
   assert.ok(count >= 40 && identical > 0 && refused > 0);
   t.diagnostic("Native captures " + count + ", identical " + identical +
     ", refused " + refused + ", accepted discrepancies 0");
+});
+
+test("filesystem answers and refusals match the native Bases query utility corpus", async t => {
+  const capture = await fixture("bases-utility-1.15.1");
+  const input = buildUtilityCorpus();
+  assert.equal(digest(input), capture.corpusSha256);
+  const expected = new Map(capture.probes.map(probe => [probe.id, probe]));
+  for (const probe of selectedProbes(input.probes)) {
+    const evidence = expected.get(probe.id);
+    assert.ok(evidence, probe.id);
+    const files = Object.fromEntries(Object.entries(input.files).filter(([file]) =>
+      file === probe.path || file.startsWith(probe.folder + "/")));
+    const root = await vault(t, files);
+    const query = () => new HeadlessBaseSelectionService(root).queryBase(probe.path, probe.request);
+    if (evidence.requiresDesktop) {
+      await assert.rejects(query, error => requiresDesktop(error) &&
+        error.details.feature === evidence.requiresDesktop, probe.id);
+    } else {
+      const result = await query().catch(error => {
+        if (!requiresDesktop(error)) throw error;
+        assert.fail(probe.id + ": unexpected refusal " + error.details.feature);
+      });
+      const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(result));
+      assert.deepEqual({ evaluate, total, page, rows, warnings }, evidence.expected, probe.id);
+    }
+  }
+});
+
+function selectedProbes(probes) {
+  const ids = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
+  if (!ids) return probes;
+  const filtered = probes.filter(probe => ids.includes(probe.id));
+  assert.equal(filtered.length, ids.length, "unknown mutation probe");
+  return filtered;
+}
+
+test("view limits and file predicates replay the Desktop base:query captures", async t => {
+  const capture = await fixture("bases-view-selection-1.15.1");
+  const input = buildViewSelectionCorpus();
+  assert.equal(capture.obsidianVersion, "1.15.1");
+  assert.equal(capture.basesApi, "base:query");
+  assert.equal(capture.corpus, input.corpusId);
+  assert.equal(capture.corpusDigest, input.corpusDigest);
+  assert.equal(capture.artifact.sha256, pinnedDigest);
+  assert.deepEqual(capture.nativeQueries.map(({ id }) => id), input.nativeQueries.map(({ id }) => id));
+
+  // Explicit refusals keep the admitted syntax and inputs bounded, including
+  // cases where Desktop happens to return rows for an unsupported expression.
+  const refused = {
+    "limit-negative": "view_limit", "limit-fraction": "view_limit", "limit-quoted": "view_limit",
+    "limit-null": "view_limit", "limit-overflow": "view_limit",
+    "limit-path-tie": "native_row_order", "limit-accented-order": "native_order_locale",
+    "prefix-decomposed": "non_nfc_path_literal", "prefix-dynamic": "filter_expression",
+    "prefix-non-string": "filter_expression", "negate-bare-comparison": "filter_expression",
+    "negate-unknown-function": "tags", "negate-boolean-expression": "filter_expression",
+    "property-dynamic": "file_name_semantics", "property-non-string": "filter_expression",
+    "property-spaced-key": "note_frontmatter", "property-explicit-list-empty": "note_frontmatter",
+    "property-implicit-null": "note_frontmatter", "property-object": "note_frontmatter",
+  };
+  const observations = new Map(capture.nativeQueries.map(probe => [probe.id, probe]));
+  let accepted = 0;
+  let declined = 0;
+  for (const probe of selectedProbes(input.nativeQueries)) {
+    const { id, path: base, folder, request, property = "note.score" } = probe;
+    const evidence = observations.get(id);
+    const files = Object.fromEntries(Object.entries(input.files).filter(([file]) =>
+      file === base || file.startsWith(folder + "/")));
+    const root = await vault(t, files);
+    const query = () => new HeadlessBaseSelectionService(root).queryBase(base, request);
+    if (Object.hasOwn(refused, id)) {
+      await assert.rejects(query, error => requiresDesktop(error) &&
+        error.details.feature === refused[id], id);
+      declined++;
+      continue;
+    }
+
+    assert.ok(Array.isArray(evidence.rows), id + ": missing native rows");
+    const rows = evidence.rows.map(({ path }) => {
+      const { name, frontmatter } = capture.notes[path];
+      return { file: { path, name }, frontmatter };
+    });
+    const filtered = rows.filter(({ file, frontmatter }) =>
+      (request.filter?.["file.path"] === undefined || file.path === request.filter["file.path"]) &&
+      (request.filter?.["note.score"] === undefined || frontmatter.score > request.filter["note.score"].gt));
+    if (request.sort) filtered.sort((a, b) => {
+      for (const { prop, dir } of request.sort) {
+        const key = prop.slice("note.".length);
+        const difference = a.frontmatter[key] - b.frontmatter[key];
+        if (difference) return dir === "desc" ? -difference : difference;
+      }
+      return 0;
+    });
+    const page = request.page ?? 1;
+    const storedLimit = parse(files[base]).views.find(view => view.name === probe.view).limit;
+    const limit = Math.max(1, Math.min(500, request.limit ?? storedLimit ?? 20));
+    const start = (page - 1) * limit;
+    const expected = filtered.slice(start, start + limit).map(({ file, frontmatter }) => {
+      const key = property?.slice("note.".length);
+      const props = key && Object.hasOwn(frontmatter, key) ? { [property]: frontmatter[key] } : {};
+      return { file, props };
+    });
+    const result = await query().catch(error => assert.fail(id + ": unexpected refusal " + error.details?.feature));
+    const { evaluate, total, page: actualPage, rows: actualRows, warnings } = JSON.parse(JSON.stringify(result));
+    assert.deepEqual({ evaluate, total, page: actualPage, rows: actualRows, warnings }, {
+      evaluate: Boolean(request.evaluate), total: filtered.length, page, rows: expected, warnings: [],
+    }, id);
+    accepted++;
+  }
+  t.diagnostic("Native base:query: " + accepted + " identical, " + declined +
+    " refused, 0 accepted discrepancies");
+});
+
+test("pagination and scoped inventory match the captured Bridge query route", async t => {
+  const capture = await fixture("bases-bridge-query-1.15.1");
+  const input = buildBridgeQueryCorpus();
+  assert.equal(capture.obsidianVersion, "1.15.1");
+  assert.equal(capture.basesApi, "Bridge.handleBaseQuery");
+  assert.equal(capture.corpusDigest, input.corpusDigest);
+  assert.equal(capture.artifact.sha256, pinnedDigest);
+  assert.match(capture.bridgeSha256, /^[0-9a-f]{64}$/u);
+  assert.deepEqual(capture.nativeQueries.map(({ id }) => id), input.nativeQueries.map(({ id }) => id));
+  const evidence = new Map(capture.nativeQueries.map(probe => [probe.id, probe]));
+  assert.ok(evidence.get("scope-overlap-parent").rows.some(row => row.file.path === "Shelf/Good old/x: 1.md"));
+  let accepted = 0;
+  let declined = 0;
+  for (const { id, path: base, request, refused, colon } of selectedProbes(input.nativeQueries)) {
+    if (colon && process.platform === "win32") continue;
+    const folders = colon ? /^(?:Shelf|Loose)\//u : id.startsWith("page-capped") ? /^Large\//u : /^Pagination\//u;
+    const files = Object.fromEntries(Object.entries(input.files).filter(([file]) => file === base || folders.test(file)));
+    const root = await vault(t, files);
+    const query = () => new HeadlessBaseSelectionService(root).queryBase(base, request);
+    const { status, ...observed } = evidence.get(id);
+    assert.equal(status, 200, id + ": Bridge status");
+    if (refused) {
+      await assert.rejects(query, error => requiresDesktop(error) && error.details.feature === refused, id);
+      declined++;
+    } else {
+      const result = await query().catch(error => assert.fail(id + ": unexpected refusal " + error.details?.feature));
+      const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(result));
+      assert.deepEqual({ id, evaluate, total, page, rows, warnings }, observed, id);
+      accepted++;
+    }
+  }
+  t.diagnostic("Bridge route: " + accepted + " identical, " + declined + " refused, 0 accepted discrepancies");
+});
+
+test("unsafe directory identities still refuse a scoped Base", { skip: process.platform === "win32" }, async t => {
+  const input = buildBridgeQueryCorpus();
+  const base = "Bases/scope-root.base";
+  const root = await vault(t, {
+    [base]: input.files[base], "Shelf/Good/a.md": "# Safe note", "Other: directory/hidden.md": "# Unsafe parent",
+  });
+  const result = new HeadlessBaseSelectionService(root).queryBase(base, {});
+  await assert.rejects(result, error => requiresDesktop(error) && error.details.feature === "entry_identity");
+});
+
+test("stored sort visibility in order is case-sensitive", async t => {
+  // Native review case f2-*-v5: note.V in order does not activate a sort on note.v.
+  const root = await vault(t, {
+    "Rows.base": [
+      'filters: \'file.inFolder("Data")\'',
+      "views:",
+      "  - type: table",
+      "    name: Rows",
+      "    order: [note.V]",
+      "    sort: [{ property: note.v, direction: ASC }]",
+    ].join("\n"),
+    "Data/a.md": "---\nv: 2\n---\n",
+    "Data/b.md": "---\nv: 1\n---\n",
+  });
+  const result = await new HeadlessBaseSelectionService(root).queryBase("Rows.base", {});
+  assert.deepEqual(result.rows.map(row => row.file.path), ["Data/a.md", "Data/b.md"]);
+});
+
+test("native tie order refuses when the ICU is missing a Desktop locale", async t => {
+  const { Collator } = Intl;
+  const supportedLocalesOf = Collator.supportedLocalesOf.bind(Collator);
+  const nativeCompare = Object.getOwnPropertyDescriptor(Collator.prototype, "compare").get;
+  const fallback = new Collator("en-US", { usage: "sort", sensitivity: "base", numeric: true });
+
+  // Simulate reduced ICU: the locale is unavailable and its collator silently
+  // falls back to English, where i precedes y. Lithuanian treats them as equal at base sensitivity.
+  t.mock.method(Collator, "supportedLocalesOf", (locales, options) =>
+    supportedLocalesOf(locales, options).filter(locale => locale !== "lt"));
+  t.mock.getter(Collator.prototype, "compare", function () {
+    return nativeCompare.call(this.resolvedOptions().locale === "lt" ? fallback : this);
+  });
+  // Load a separate instance so this test always exercises initialization.
+  const { establishNativeTieOrder } = await import("../dist/services/headlessBaseOrder.js?incomplete-icu");
+  const rows = ["i", "y"].map(name => ({
+    file: { path: "Data/" + name + ".md", name },
+    props: {}, sortValues: [], viewValues: [],
+  }));
+  assert.throws(() => establishNativeTieOrder(rows, () => 0, [], [], false),
+    error => {
+      const { error: publicError } = publicMcpToolErrorPayload(error, {
+        operation: "bases_query", toolName: "bases_query", params: {},
+      });
+      return publicError?.details?.reasonCode === "base_order_locale_unavailable" &&
+        /ICU is missing an Obsidian Desktop locale/u.test(publicError.message);
+    });
 });
 
 test("qualified request property filters distinguish missing from empty and refresh from disk", async t => {
@@ -175,7 +386,8 @@ test("qualified request property filters distinguish missing from empty and refr
     await assert.rejects(service.queryBase("Typed.base", { filter }), requiresDesktop);
   }
   await assert.rejects(service.queryBase(id, { filter: { and: ['file.hasTag("x")'] } }), requiresDesktop);
-  await assert.rejects(service.queryBase(id, { sort: [{ prop: "note.score" }] }), requiresDesktop);
+  const sorted = await service.queryBase(id, { sort: [{ prop: "note.score" }] });
+  assert.deepEqual(sorted.rows.map(row => row.file.name), ["Beta", "Gamma", "Alpha", "Target"]);
   assert.equal(await readFile(beta, "utf8"), original);
 });
 
@@ -184,12 +396,13 @@ test("ambiguity, excluded candidates, and incomplete requests never return parti
   const root = await vault(t, { "Rows.base": base, "Data/a.md": "# a", "Data/b.md": "# b" });
   const service = new HeadlessBaseSelectionService(root);
   await assert.rejects(service.queryBase("Rows.base", { view: "second" }), requiresDesktop);
-  await assert.rejects(service.queryBase("Rows.base", {}), requiresDesktop);
+  assert.deepEqual((await service.queryBase("Rows.base", {})).rows.map(row => row.file.path), ["Data/a.md", "Data/b.md"]);
   assert.deepEqual((await service.queryBase("Rows.base", { view: "Second" })).rows.map(row => row.file.path), ["Data/a.md"]);
 
   const unqualified = base.replace('name: Primary', 'name: Primary\n    filters: \'file.hasTag("x")\'');
   await writeFile(path.join(root, "Unqualified.base"), unqualified);
-  await assert.rejects(service.queryBase("Unqualified.base", { view: "Second" }), requiresDesktop);
+  await assert.rejects(service.queryBase("Unqualified.base", {}), requiresDesktop);
+  assert.equal((await service.queryBase("Unqualified.base", { view: "Second" })).total, 1);
 
   await writeFile(path.join(root, "Data", "a\u00a0note.md"), "NFC identity");
   await writeFile(path.join(root, "Data", "a note.md"), "Second spelling");
@@ -242,10 +455,9 @@ test("native exclusions and supported selection options match the captured rows"
   await assert.rejects(service.queryBase("B/unused-formula.base", {
     evaluate: true, sort: [{ prop: "note.score" }],
   }), error => requiresDesktop(error) && error.details.feature === "formulas");
-  await assert.rejects(service.queryBase("B/column-width-view-sort.base", {}), requiresDesktop);
+  assert.equal((await service.queryBase("B/column-width-view-sort.base", {})).total, 2);
   await writeFile(path.join(root, "C", "column-width-view-sort", "b.md"), "---\nscore: 2\n---\n");
-  await assert.rejects(service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] }),
-    error => requiresDesktop(error) && error.details.feature === "native_row_order");
+  assert.equal((await service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] })).total, 2);
   for (const settings of ['{', '{"userIgnoreFilters":"a.md"}', '{"userIgnoreFilters":["/(a+)+/"]}']) {
     await writeFile(path.join(root, ".obsidian", "app.json"), settings);
     await assert.rejects(service.queryBase("B/ign-only.base", {}),

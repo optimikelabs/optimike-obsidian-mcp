@@ -91,8 +91,8 @@ function incompleteSourcesCannotLink(db: DatabaseSync, cached: Indexed, target: 
 
 type Reference = Omit<HeadlessNoteLinksResponse["outgoing"][number], "resolution" | "subpathValidation" | "provenance">;
 
-class LinkSnapshot {
-  private db?: DatabaseSync;
+export class LinkSnapshot {
+  constructor(private db?: DatabaseSync) {}
   private version = -1;
   private indexedSnapshot?: Indexed;
   private readonly reductions: ProofCache = new Map();

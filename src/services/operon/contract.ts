@@ -1784,6 +1784,12 @@ function tagSet(task: OperonTask): Set<string> {
   return new Set(task.tags.map(normalizeNeedle));
 }
 
+export function matchesOperonTaskPath(path: string, query: Pick<OperonQuery, "pathIncludes" | "pathExcludes">): boolean {
+  const normalized = normalizeNeedle(path);
+  return (query.pathIncludes ?? []).every(value => normalized.includes(normalizeNeedle(value))) &&
+    !(query.pathExcludes ?? []).some(value => normalized.includes(normalizeNeedle(value)));
+}
+
 export function filterOperonTasks(
   tasks: OperonTask[],
   query: Omit<OperonQuery, "limit" | "includeProperties" | "forceRefresh">,
@@ -1817,21 +1823,7 @@ export function filterOperonTasks(
     if (priorities.size > 0 && !priorities.has(normalizeNeedle(task.priority)))
       return false;
     if (tiers.size > 0 && !tiers.has(task.tier)) return false;
-    if (
-      (query.pathIncludes ?? []).some(
-        (value: string) =>
-          !normalizeNeedle(task.path).includes(normalizeNeedle(value)),
-      )
-    ) {
-      return false;
-    }
-    if (
-      (query.pathExcludes ?? []).some((value: string) =>
-        normalizeNeedle(task.path).includes(normalizeNeedle(value)),
-      )
-    ) {
-      return false;
-    }
+    if (!matchesOperonTaskPath(task.path, query)) return false;
     const tags = tagSet(task);
     if (
       (query.tagsAny?.length ?? 0) > 0 &&

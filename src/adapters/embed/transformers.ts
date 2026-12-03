@@ -71,6 +71,8 @@ export const getEmbedder = async (model: string): Promise<EmbedFunction> => {
   }
   assertPackageInstalled();
 
+  const offline = process.env.MCP_SHADOW_INTERNAL_WORKER === "1" && process.permission &&
+    !process.permission.has("fs.write") ? process.env.MCP_SHADOW_MODEL_ROOT : undefined;
   const cached = embedderCache.get(modelId);
   if (cached) return cached;
 
@@ -78,11 +80,18 @@ export const getEmbedder = async (model: string): Promise<EmbedFunction> => {
   let extractor: Promise<FeatureExtractor> | null = null;
   const loadExtractor = (): Promise<FeatureExtractor> => {
     extractor ??= (async () => {
-      const { pipeline } = (await import(TRANSFORMERS_PACKAGE)) as {
+      const { env, pipeline } = (await import(TRANSFORMERS_PACKAGE)) as {
+        env: { localModelPath: string; allowRemoteModels: boolean; useFSCache: boolean };
         pipeline: (task: string, model: string, options: Record<string, unknown>) => Promise<FeatureExtractor>;
       };
+      if (offline) {
+        env.localModelPath = offline;
+        env.allowRemoteModels = false;
+        env.useFSCache = false;
+      }
       return pipeline("feature-extraction", modelId, {
         dtype: DTYPE,
+        ...(offline && { local_files_only: true }),
         ...(profile.revision ? { revision: profile.revision } : {}),
       });
     })().catch((error) => {

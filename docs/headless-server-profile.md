@@ -18,16 +18,34 @@ Give the exact vault-relative `.base` path and optionally an exact view name.
 An omitted name selects the first view. List and schema reads keep their
 existing behavior.
 
-The disk selector supports table views with path and extension comparisons,
-`file.inFolder()`, and nested `and`, `or` and single-operand `not` lists.
-Additional request filters can use the Bridge's JSON property tables on
-supported file values and a restricted subset of YAML frontmatter, including
-simple strings, dates returned as strings, and simple lists.
-Multi-row results require an explicit numeric request sort with no remaining
-ties before pagination. This request sort can override a supported stored
-view sort. Table column widths do not affect selection. Unused formula
-declarations are allowed when evaluation is off. Unsupported expressions,
-formula evaluation, stored view limits and ambiguous identities require Desktop.
+The disk selector supports table views, path and extension comparisons,
+`file.inFolder()`, literal `file.path.startsWith("…")` and
+`file.hasProperty("…")`, and simple saved property equality and inequality.
+Property presence uses the exact key, including when its value is empty or null
+and the frontmatter is supported. Filter groups support `and`, `or` and
+single-operand `not`. Unary `!` can negate a supported file call directly,
+or a supported expression in parentheses. Request filters can use the Bridge's
+JSON property tables on supported file values and a restricted subset of YAML
+frontmatter. Dates and links in saved comparisons require Desktop.
+
+A stored view limit accepts a nonnegative safe integer. Zero leaves the view
+unlimited. A positive limit keeps the first rows in the proven native view
+order, before request filtering, sorting and pagination. A request's numeric
+sort then takes precedence. Ties use the native order when it can be established. The selector checks natural path order and then the saved
+view sort, or the default filename sort. Supported saved sorts use filenames,
+paths or numeric properties with missing values last. The local selector
+requires an unambiguous ASCII path order that agrees across the checked Desktop
+collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+Without an explicit request page size, the service uses the stored limit,
+clamped to 1–500, or 20 when the view has no limit.
+If Node.js ICU lacks any of those locales, the selector returns
+`base_order_locale_unavailable`. Pagination follows sorting.
+
+Desktop parses all views, so a malformed view still causes a refusal.
+Selection checks apply to the requested view. With formula evaluation disabled,
+table, card and list presentation options and unused formula columns are
+supported. Active formula sorts, grouped row selection, unsupported limit
+values and ambiguous identities require Desktop.
 
 The selector checks Obsidian's Excluded files setting in
 `.obsidian/app.json` before and after the query. It applies path prefixes and
@@ -35,6 +53,10 @@ simple slash-delimited expressions. Unreadable settings (including an `app.json`
 with a UTF-8 BOM), unsupported
 expressions and detected alternate config directories require Desktop.
 MCP path exclusions cause a refusal if a candidate can still be selected.
+A regular file whose basename contains a colon can be set aside only if a
+required, positive `file.inFolder()` or literal `file.path.startsWith()` on the
+Base or active view proves its parent directory is disjoint from the selection.
+A prefix must establish at least one complete folder component.
 A change detected during the read is transient. Retry the query after the
 vault settles.
 
@@ -43,6 +65,47 @@ Successful responses report `source: filesystem-selection`,
 `baseSnapshot` bound to the local vault. This is a checked local
 disk observation and upstream Sync freshness remains unknown. The setting is
 off by default and has no effect in the other runtime modes.
+
+### Experimental targeted configuration compiler
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` opts into compilation in
+`headless-readonly` and takes precedence over strict Bases selection. It is
+off by default. This stage never serves rows. An admitted configuration
+returns `target_execution_unavailable` until public evaluation is enabled.
+
+The compiler maps dependencies in global and selected view filters, stored
+columns, sorts, grouping, configured properties and all emitted formulas.
+It requires `evaluate:true` and refuses additional request filters and sorts.
+Refusals identify the rejected construction using a structural position and,
+where applicable, an expression offset. They omit the expression and view name.
+An unconditional `file.ctime` or `file.mtime` dependency returns
+`file_date_provenance` at compilation. Inside an `if` result branch, the
+evaluator refuses only if that branch reads the file date. A row refusal
+invalidates the entire view. A stored sort key absent from the view's
+order is recorded as inactive.
+
+
+The targeted evaluator is available internally for row filters and computed
+formulas. Public requests still receive a refusal at this stage. Ordering,
+pagination, result projection and snapshot confirmation are required before
+public execution. The evaluator uses the Bridge's `base:query` contract.
+The older BasesView API is outside its scope. A dedicated native control
+confirmed that a hidden `file.mtime` sort is ignored across both Bridge pages.
+Visible timestamp dependencies and timestamp dependencies of formulas remain
+blocked. `columnSize` keys are mapped as display-only.
+
+Formula dates accept validated ISO calendar days. Note properties also
+admit ISO local date-times with explicit Paris or Los Angeles timezone
+context when the local time maps to exactly one instant. Offset-bearing values remain
+unqualified. Clock-dependent strings
+such as `now` and `today` are refused. Link equality uses a proven target
+from the same complete Markdown inventory. Missing targets, aliases as
+targets, ambiguous suffixes and unproven formula link contexts are refused.
+An alias used only as a display label does not change target identity.
+Text `contains` ignores case for qualified characters, while list membership
+is case sensitive. String comparisons keep text ordering. An empty value
+stays empty during evaluation and renders as `null` at the Bridge boundary.
+
 
 ## Optional filesystem links
 
@@ -203,6 +266,9 @@ Queries that depend on task-file dates derived from the synchronized copy are
 refused. Duplicate task IDs require the Desktop Bridge for task listings and
 saved filters. Text search can be refused if its scope includes a file task
 with a filesystem-derived date. Path and source filters narrow that scope.
+An ambiguous inline link with an angle-bracket destination is refused when it can affect the requested tasks
+(`operon_filesystem_task_link_unsupported`). Task IDs, paths and source filters can
+exclude affected tasks. A saved filter can use a path scope that excludes them.
 Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
 disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
 Native ranking, inferred relationships, active timers and Operon writes
@@ -360,6 +426,9 @@ Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
 query encoder as described in [Semantic index producer](semantic-index-producer.md).
+
+Shared-cache search, including hybrid mode without the API, refuses `mode: ranked`
+with `headless_search_ranked_unavailable`. Use exact mode for lexical results. A disk read requested with `freshRead: true` requires direct filesystem search and otherwise returns `headless_search_fresh_read_unavailable`.
 
 Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
 using reciprocal rank fusion, then paginates at most 100 results. On hybrid
@@ -523,3 +592,75 @@ Never use this phase to edit existing production notes until the server profile 
 ## Server Go/No-Go
 
 Go when `test:runtime`, `smoke:headless-server-profile`, a short then longer long-run validation, and `npm pack --dry-run` are green. No-go if the server vault still shares the live Desktop location, the cache lives inside the vault, or writes are enabled before snapshot/rollback.
+
+## Sample live reads in the lab
+
+Node 24.10 or later provides the SQLite authorizer used by this diagnostic.
+Set `MCP_SHADOW_PARITY=true` and `MCP_SHADOW_SAMPLE_RATE` to a number greater
+than 0 and at most 1 on a **live lab server** with `OBSIDIAN_VAULT` set. A zero,
+missing or invalid rate leaves the diagnostic off. The server samples delivered
+MCP results and replays eligible requests in a separate read-only process.
+The client receives the usual response. The launcher's filesystem allowlist
+grants the worker read access to the selected vault or replica and the app's
+`dist/`, `node_modules/` and `package.json`. It grants no filesystem writes,
+and the worker skips dotenv and receives neither REST settings nor the journal
+key. The live SQLite connection stays in the server. The worker's cache and
+link index share a single guarded in-memory SQLite connection. Keep secrets
+outside the readable locations and any symlink targets reachable from them.
+The [Node 24 permission model](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+does not restrict network access or extend these process-level permissions to
+worker threads. The replay process and its search threads run trusted
+application code and dependencies.
+
+Notes use direct reads and the worker projects typed frontmatter from
+Markdown. `obsidian_list_notes` samples are inconclusive (`scope`).
+Live inventories can include files and directories that the Markdown-only
+replay omits. A Markdown extension filter alone cannot establish equal
+directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list, query and saved-filter requests
+refresh their private cache before each replay. Bases uses strict filesystem
+selection. Search defaults to lexical with fresh reads. For an offline hybrid
+run, also set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`,
+`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the absolute
+`MCP_SHADOW_MODEL_ROOT` for a preloaded Transformers model matching the index.
+Keep the model and semantic index, including its generation pointer, within
+the selected vault or replica. Install the optional Transformers package and
+its native inference dependency from a trusted source. The model loader disables remote models and
+filesystem caching. A lexical fallback for a hybrid attempt is inconclusive.
+Operon finder and opaque continuation cursors are also inconclusive.
+
+By default the worker reads the live vault from disk. An absolute
+`MCP_SHADOW_REPLICA` can point at a separate copy. In that case the observation
+requires a current `OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to that copy and stable
+across the replay. The coordinator reads the receipt outside the worker. A
+running or changed receipt makes a sample inconclusive.
+These observations describe a bounded replay, not an atomic snapshot across
+Desktop and disk. Comparisons cover response fields such as note text,
+properties, link neighborhoods, members and order, ignoring backend-specific
+receipts, timestamps and other provenance fields. Missing data, refused reads,
+crashes and timeouts are excluded from the agreement rate.
+
+The default minimum gap is 15 seconds (`MCP_SHADOW_MIN_INTERVAL_MS`). At a zero
+gap the queue is bounded by `MCP_SHADOW_QUEUE_SIZE` (4 by default). Cold and warm
+budgets default to 30 and 5 seconds (`MCP_SHADOW_COLD_BUDGET_MS` and
+`MCP_SHADOW_BUDGET_MS`). The rate applies to requests with capacity, so the
+number compared can be smaller than the requested fraction under load. A
+worker is reused across samples and stops after five minutes idle.
+
+In an independent one-hour Windows run on 8,800 synthetic notes at 10% and
+the default gap, the previous 30-second idle limit caused 33 starts for 139
+samples. Worker CPU totaled at least 74 seconds, with a median of 2.0 seconds
+per worker and a peak working set of 155 MiB. The live server used about 1.1
+extra CPU seconds over the hour. The five-minute idle limit trades longer
+memory retention between samples for fewer cold starts. CPU use varies with
+sample spacing, tool mix and vault size.
+
+Run `node dist/shadow-parity.js report` after a build. The private state lives
+under the normal local application state or `MCP_SHADOW_STATE_DIR`, outside the
+vault, replica and repository. Use a user-private directory. The report counts
+agreements, differences and inconclusive reads. The journal contains bounded
+shapes, outcome codes and keyed request and path fingerprints. Share only the
+`shadow.jsonl` journal when needed. The containing folder also has
+`fingerprint.key`, which must stay private. The `pause` and `resume` commands
+use the same state directory and require `OBSIDIAN_VAULT` in their environment.
+The separate [scheduled native judge](../scripts/native-oracle/host-judge/README.md)
+remains available for the synthetic Sync bench.
