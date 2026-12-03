@@ -1629,6 +1629,22 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
     ["unrelated addition preserves the saved order", "A\nB\n", "B\nA\n", "B\nA\nExternal line.\n"],
     ["the saved block precedes the competing duplicate", "A\nB\n", "B\nA\n",
       "B\nA\nB\nExternal line.\n"],
+    ["the saved order survives an updated frontmatter date", "---\nm: 1\n---\nA\nB\n",
+      "---\nm: 1\n---\nB\nA\n", "---\nm: 2\n---\nB\nA\nB\nExternal line.\n"],
+    ["the saved order survives an insertion above it", "Title\nA\nB\n", "Title\nB\nA\n",
+      "Title\nInserted\nB\nA\nB\nExternal line.\n"],
+    ["the saved order survives an edit to a neighboring line", "A\nB\nC\n", "B\nA\nC\n",
+      "B\nA\nC2\nB\n"],
+    ["the saved sections survive a date change and an appended section", "m: 1\nA\n---\nB\n---\n",
+      "m: 1\nB\n---\nA\n---\n", "m: 2\nB\n---\nA\n---\nC\n---\n"],
+    ["the saved order precedes a full copy in the old order", "A\nB\n", "B\nA\n",
+      "B\nA\nA\nB\n"],
+    ["a full copy of the saved order follows the old order", "A\nB\n", "B\nA\n",
+      "A\nB\nB\nA\n", "orderAmbiguous"],
+    ["a changed line inside the saved span leaves the order uncertain", "A\nC\nB\n", "B\nC\nA\n",
+      "B\nC2\nA\nB\n", "orderAmbiguous"],
+    ["all saved repetitions must fit inside the intact span", "A\nB\nB\n", "B\nA\nB\n",
+      "B\nA\nC\nB\nB\n", "orderAmbiguous"],
     ["two full sections still form a block before the appended paragraph",
       "# Plan\n\n## North\nBirds\n\n## South\nTrees\n",
       "# Plan\n\n## South\nTrees\n\n## North\nBirds\n",
@@ -1665,6 +1681,26 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
       }
     } finally { reader.close(); }
   });
+});
+
+test("retaining one moved pair does not hide a different lost pair", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "A\nB\nC\n");
+  const saved = save(journal, "C\nA\nB\n");
+  const overwrite = put(journal, "A\nB\nC\nA\nExternal line.\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.reordered]),
+    [[saved.seq, overwrite.seq, ["C", "B"]]]);
+});
+
+test("retaining the saved span does not hide the loss of a newly saved line", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "A\nB\n");
+  const saved = save(journal, "B\nA\nNew content\n");
+  const overwrite = put(journal, "B\nA\nB\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, overwrite.seq, ["New content"]]]);
 });
 
 test("an existing journal keeps pending comparisons when it learns to check order", t => {

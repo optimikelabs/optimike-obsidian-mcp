@@ -138,23 +138,22 @@ function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
     return matched === pattern.length;
   }
   const first = position => Array.isArray(position) ? position[0] : position;
-  const blocks = new Map();
-  function* intactBlock(a, b) {
-    // Anchor the block at the first affected occurrence. A later copy can
-    // coexist with an old order at the start and does not settle the question.
-    const start = Math.min(first(a.positions[3]), first(b.positions[3])) -
-      Math.min(first(a.positions[1]), first(b.positions[1]));
-    if (start < 0 || start + savedLines.length > headLines.length) return false;
-    if (blocks.has(start)) return blocks.get(start);
-    let matched = 0;
-    for (; matched < savedLines.length; matched++) {
+  const last = position => Array.isArray(position) ? position.at(-1) : position;
+  function* intactSpan(a, b) {
+    // A copy must start at the first affected occurrence. Compare through
+    // the last saved occurrence of either line, including intervening lines.
+    // Edits elsewhere in the note do not affect this witness.
+    const savedStart = Math.min(first(a.positions[1]), first(b.positions[1]));
+    const savedEnd = Math.max(last(a.positions[1]), last(b.positions[1]));
+    const headStart = Math.min(first(a.positions[3]), first(b.positions[3]));
+    const length = savedEnd - savedStart + 1;
+    if (headStart + length > headLines.length) return false;
+    for (let i = 0; i < length; i++) {
       if ((++work & 2047) === 0) yield;
       if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
-      if (savedLines[matched] !== headLines[start + matched]) break;
+      if (savedLines[savedStart + i] !== headLines[headStart + i]) return false;
     }
-    const intact = matched === savedLines.length;
-    blocks.set(start, intact);
-    return intact;
+    return true;
   }
 
   let ambiguous;
@@ -174,7 +173,7 @@ function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
     if (!(yield* contains(head, kept))) return { lines };
     // Both histories fit. Prefer a confirmed loss if another pair proves it.
     const repeatsContent = [a, b].some(row => row.line && Array.isArray(row.positions[3]));
-    if (repeatsContent && !(yield* intactBlock(a, b))) ambiguous ??= { lines, ambiguous: true };
+    if (repeatsContent && !(yield* intactSpan(a, b))) ambiguous ??= { lines, ambiguous: true };
   }
   return ambiguous ?? null;
 }

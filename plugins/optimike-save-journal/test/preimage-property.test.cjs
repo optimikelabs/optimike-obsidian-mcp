@@ -67,16 +67,26 @@ function* orderScenarios() {
     if (extra) after.splice(pick(after.length + 1), 0, "Unrelated remote addition");
     const route = ["sync", "console", "vault", "stale editor", "plugin editor", "Mike"][pick(6)];
     yield { old, saved, before, after, route, extra };
-    // Keep the original seeded cases and replay selected writes with an
-    // additional occurrence of a shared line, which can fit both histories.
+    // Replay selected writes with an extra occurrence of a shared line.
     if (i % 24 === 0) {
       yield { old, saved, before, after: [...after, old[0]], route, extra };
-      yield { old, saved, before: saved, after: [...saved, "Unrelated remote addition", ...old], route, extra: true };
+      yield { old, saved, before: saved, after: [...saved, "Unrelated remote addition", ...old],
+        route, extra: true, expected: "quiet" };
+      const [a, b, middle] = shuffle(["First", "Second", "Between"]);
+      const original = ["modification: before", a, middle, b, "Old neighbor"];
+      const moved = ["modification: before", b, middle, a, "Old neighbor"];
+      const [metadata, addition, neighbor] = ["modification: after", "Inserted above", "Edited neighbor"];
+      // The first write leaves the move in place. The second restores the old
+      // order at the start while allowing the saved order to be read later.
+      yield { old: original, saved: moved, before: moved, route: "sync", extra: true, expected: "quiet",
+        after: [metadata, addition, b, middle, a, neighbor, b] };
+      yield { old: original, saved: moved, before: moved, route: "sync", extra: true, expected: "orderAmbiguous",
+        after: [metadata, addition, a, middle, b, middle, a, neighbor] };
     }
   }
 }
 
-function lostPairs({ old, saved, before, after }) {
+function orderWitnesses({ old, saved, before, after }) {
   const pairs = [];
   const names = [...new Set(saved)];
   const contains = (sequence, expected) => {
@@ -91,16 +101,12 @@ function lostPairs({ old, saved, before, after }) {
     if ([original, change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
     if (contains(prior, change) && !contains(prior, original) && contains(final, original)) {
       const ambiguous = contains(final, change);
-      // The first affected line must belong to the intact block. A second
-      // copy after a competing old prefix is not evidence that it stayed put.
-      if (ambiguous) {
-        const first = line => line === left || line === right;
-        const start = after.findIndex(first) - saved.findIndex(first);
-        const intact = start >= 0 && saved.every((line, index) => line === after[start + index]);
-        const repeatedNonempty = [left, right].some(line => line && final.filter(value => value === line).length > 1);
-        if (intact || !repeatedNonempty) continue;
-      }
-      pairs.push({ names: [left, right], ambiguous,
+      // These generated lines are nonempty. If the projection starts out of
+      // saved order, the saved span cannot be intact at its first occurrence.
+      // If it matches, pair order alone cannot settle the location of a copy.
+      // The constructed histories specify the outcome for that case.
+      const required = !ambiguous || change.some((line, index) => line !== final[index]);
+      pairs.push({ names: [left, right], ambiguous, required,
         repeated: original.length > 2 || change.length > 2 || prior.length > 2 || final.length > 2,
         exact: contains(change, prior) && contains(original, final) });
     }
@@ -276,6 +282,9 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
   checks.orderWithExtra = 0;
   checks.orderSilent = 0;
   checks.orderAmbiguous = 0;
+  checks.orderKnownQuiet = 0;
+  checks.orderKnownAmbiguous = 0;
+  checks.orderUnresolved = 0;
   checks.repeatedExactReversals = 0;
   checks.repeatedExactSilentLosses = 0;
   checks.orderSilentLosses = 0;
@@ -285,7 +294,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     const i = index++;
     if (i && i % 250 === 0) { batch++; reopen(); }
     const path = "Order " + i + ".md";
-    const { old, saved, before, after, route, extra } = scenario;
+    const { old, saved, before, after, route, extra, expected } = scenario;
     const contents = lines => lines.join("\n") + "\n";
     const append = (lines, traits = {}) => journal.append({
       path, bytes: Buffer.from(contents(lines)), origin: "external", event: "modify", observedMs: ++now, ...traits,
@@ -308,19 +317,29 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     const candidates = [[savedEntry, old, saved]];
     if (immediate.seq !== savedEntry.seq) candidates.push([immediate, saved, before]);
     const bySave = new Map(candidates.map(([entry, old, saved]) => [entry.seq, {
-      pairs: displayedCurrent ? [] : lostPairs({ old, saved, before, after }), saved,
+      pairs: displayedCurrent || expected === "quiet" ? [] : orderWitnesses({ old, saved, before, after }), saved,
     }]));
+    if (expected === "quiet") checks.orderKnownQuiet++;
+    if (expected === "orderAmbiguous") {
+      checks.orderKnownAmbiguous++;
+      const pairs = bySave.get(savedEntry.seq).pairs;
+      assert.ok(pairs.length && pairs.every(pair => pair.ambiguous), "Constructed history must fit both orders");
+    }
     for (const [seq, { pairs, saved }] of bySave) {
-      if (!pairs.length) continue;
+      const required = pairs.filter(pair => pair.required || expected === "orderAmbiguous");
+      if (!required.length) {
+        if (pairs.length) checks.orderUnresolved++;
+        continue;
+      }
       checks.order++;
       if (extra) checks.orderWithExtra++;
       const order = findings.find(finding => finding.seq === seq && finding.triggerSeq === final.seq);
       if (!order) checks.orderSilentLosses++;
-      if (seq === savedEntry.seq && pairs.some(pair => pair.repeated && pair.exact)) {
+      if (seq === savedEntry.seq && required.some(pair => pair.repeated && pair.exact)) {
         checks.repeatedExactReversals++;
         if (!findings.length) checks.repeatedExactSilentLosses++;
       }
-      const ambiguous = pairs.every(pair => pair.ambiguous);
+      const ambiguous = required.every(pair => pair.ambiguous);
       if (ambiguous) checks.orderAmbiguous++;
       const field = ambiguous ? "orderAmbiguous" : "reordered";
       const flagged = order?.details?.[field];
@@ -334,9 +353,13 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     }
     const expectsSilence = ![...bySave.values()].some(({ pairs }) => pairs.length);
     if (expectsSilence) checks.orderSilent++;
-    const unexpected = findings.filter(finding => expectsSilence ||
-      (finding.details?.orderAmbiguous && !bySave.get(finding.seq)?.pairs.some(pair => pair.ambiguous &&
-        finding.details.orderAmbiguous.every(line => pair.names.includes(line)))));
+    const unexpected = findings.filter(finding => {
+      const { orderAmbiguous, reordered } = finding.details ?? {};
+      if (expectsSilence) return true;
+      const flagged = orderAmbiguous ?? reordered;
+      return flagged && !bySave.get(finding.seq)?.pairs.some(pair =>
+        pair.ambiguous === Boolean(orderAmbiguous) && flagged.every(line => pair.names.includes(line)));
+    });
     if (unexpected.length) {
         checks.orderFalseAlerts++;
         const label = "e: an intact or intentionally changed order stays silent";
