@@ -2519,6 +2519,43 @@ syncBuiltinESMExports();
       record("out-of-scope identity is reported while private cleanup is pending", true);
     } finally { await instance.close(); }
   }
+  if (section("status-recovery-database-blocked") && process.platform !== "win32") {
+    await freshReceipt();
+    const relative = "Allowed/RecoveryDatabaseBlocked.md";
+    const id = key("recovery-database-blocked");
+    const instance = await pausing("after_exchange");
+    try {
+      const planned = (await plan(instance, "create", relative, id)).body;
+      const applied = await paused(instance, "create", planned, id, "after_exchange", async () => {
+        const worker = Number(await readFile(instance.marker, "utf8"));
+        kill(worker);
+        await gone(worker);
+      });
+      assert.equal(applied.body.outcome, "outcome_unknown");
+
+      const privateDir = path.resolve(vault, path.dirname(stageNameOf(relative)));
+      const mode = (await stat(privateDir)).mode & 0o777;
+      let blocked;
+      await chmod(privateDir, 0o555);
+      try { blocked = await status(instance, "create", planned); }
+      finally { await chmod(privateDir, mode); }
+
+      assert.equal(blocked.error, false);
+      assert.equal(blocked.body.outcome, "outcome_unknown");
+      assert.equal(blocked.body.refusal?.reasonCode, "headless_recovery_database_blocked");
+      assert.equal(blocked.body.refusal.retryable, false);
+      assert.equal(blocked.body.refusal.mutationMayHaveApplied, true);
+      assert.match(blocked.body.refusal.message, /operator.*restore.*owner-only permissions/u);
+      assert.ok(!JSON.stringify(blocked.body).includes(privateDir), "status must not disclose the private directory");
+      assert.equal(blocked.body.nextAction, "none");
+
+      const restored = await status(instance, "create", planned);
+      assert.equal(restored.body.outcome, "committed");
+      assert.equal(restored.body.refusal, undefined);
+      record("status names a recovery database blocked by public directory permissions", true,
+        "headless_recovery_database_blocked (non-retryable), then committed after permissions were restored");
+    } finally { await instance.close(); }
+  }
   if (section("directory-move")) {
     const timings = path.join(scratch, "link-timings");
     let signalled = 0;

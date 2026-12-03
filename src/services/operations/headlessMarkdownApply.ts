@@ -4,6 +4,7 @@ import {
   AT_SEALED_PATH, CLEANUP_PENDING, DISPLACEMENT_SEARCH_INCOMPLETE, DISPLACEMENT_UNRESOLVED,
   HEADLESS_TRANSIENT_FILESYSTEM_ERROR, isPublicationDisplacement, OUTSIDE_PUBLICATION_SCOPE, OUTSIDE_SCOPE_CLEANUP_PENDING, SYNC_RUNNING_RETRY,
 } from "./headlessMarkdownPublication.js";
+import { HEADLESS_RECOVERY_DATABASE_BLOCKED } from "./headlessOperationJournal.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
@@ -35,7 +36,9 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
       outcome.proof));
   }
   if (plan.status === "outcome_unknown" && outcome.status === "outcome_unknown"
-    && outcome.reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) return { ...plan, failure: outcome.reason };
+    && (outcome.reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR || outcome.reason === HEADLESS_RECOVERY_DATABASE_BLOCKED)) {
+    return { ...plan, failure: outcome.reason };
+  }
   const observedVaultPath = "observedVaultPath" in outcome ? outcome.observedVaultPath : undefined;
   // A settled plan has discarded its content. A move can change the
   // diagnostic, but the operation remains terminal and unconfirmed.
@@ -103,6 +106,14 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
       message: "A filesystem error (access, or a reader that does not share deletion) interrupted the cleanup. No other writer is involved. The operation stays open: send recover, or status, again once the error is gone.",
       mutationMayHaveApplied: true,
       retryable: true,
+    };
+  }
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === HEADLESS_RECOVERY_DATABASE_BLOCKED) {
+    return {
+      reasonCode: HEADLESS_RECOVERY_DATABASE_BLOCKED,
+      message: "The private recovery database could not be opened. Ask the operator to restore the private recovery directory and database as ordinary entries with owner-only permissions and no extra links, then request status.",
+      mutationMayHaveApplied: true,
+      retryable: false,
     };
   }
   if (plan.headlessMarkdown && plan.status === "outcome_unknown" &&

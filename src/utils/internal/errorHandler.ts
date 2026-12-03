@@ -295,6 +295,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_markdown_plan_forbidden",
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
+  "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
   "headless_markdown_plan_non_ordinary_path",

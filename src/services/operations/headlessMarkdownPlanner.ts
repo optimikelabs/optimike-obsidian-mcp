@@ -22,7 +22,7 @@ import {
   CLEANUP_PENDING, DISPLACEMENT_SEARCH_INCOMPLETE, DISPLACEMENT_UNRESOLVED, HEADLESS_TRANSIENT_FILESYSTEM_ERROR, isPublicationDisplacement,
   OUTSIDE_SCOPE_CLEANUP_PENDING, publicationPlanDigest, SYNC_RUNNING_RETRY,
 } from "./headlessMarkdownPublication.js";
-import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
+import { HEADLESS_RECOVERY_DATABASE_BLOCKED, HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
 import { headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
@@ -436,9 +436,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         kind: "reconcile-publication", operationId: this.publicationId(plan), abandonUnstarted,
       }));
     } catch (error) {
-      // A cleanup error leaves the publication open and names itself.
-      return error instanceof McpError && error.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR
-        ? { status: "outcome_unknown", reason: HEADLESS_TRANSIENT_FILESYSTEM_ERROR } : { status: "pending" };
+      const reason = error instanceof McpError ? error.details?.reasonCode : undefined;
+      if (reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR || reason === HEADLESS_RECOVERY_DATABASE_BLOCKED) {
+        return { status: "outcome_unknown", reason };
+      }
+      return { status: "pending" };
     }
   }
 

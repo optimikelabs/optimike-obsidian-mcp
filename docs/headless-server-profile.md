@@ -567,6 +567,10 @@ a later Sync reconciler, with the stage identity, the admitted receipt and the
 settlement reason. `not_published` is recorded only when the worker stopped
 before its exchange or link.
 
+If the private recovery database is blocked, status reports `outcome_unknown` with
+`headless_recovery_database_blocked` and `retryable: false`. Request status again
+after the operator restores access to the private journal.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable

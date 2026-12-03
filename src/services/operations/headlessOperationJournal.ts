@@ -9,6 +9,7 @@ const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const DIGEST = /^[a-f0-9]{64}$/u;
 export const MAX_RECOVERY_NOTE_BYTES = 2 * 1024 * 1024;
+export const HEADLESS_RECOVERY_DATABASE_BLOCKED = "headless_recovery_database_blocked";
 export type BeforeWrite = { id: string; relativePath: string; stageName: string; before: Uint8Array; after: Uint8Array; mode: number };
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
@@ -72,7 +73,7 @@ function databaseBlocked(filePath: string, reasonCode: string, action: string, c
 }
 
 function recoveryBlocked(filePath: string, action: string, cause?: unknown) {
-  return databaseBlocked(filePath, "headless_recovery_database_blocked", action, cause);
+  return databaseBlocked(filePath, HEADLESS_RECOVERY_DATABASE_BLOCKED, action, cause);
 }
 
 function recoverySidecars(requested: string): string[] {

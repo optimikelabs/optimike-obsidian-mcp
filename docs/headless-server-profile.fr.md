@@ -626,6 +626,10 @@ pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le
 reçu admis et le motif du règlement. `not_published` n'est inscrit que si le
 processus s'est arrêté avant son échange ou son lien.
 
+Si la base privée de reprise est bloquée, le statut indique `outcome_unknown`
+avec `headless_recovery_database_blocked` et `retryable: false`. Redemandez le
+statut une fois que l'opérateur a rétabli l'accès au journal privé.
+
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour

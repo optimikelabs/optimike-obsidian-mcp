@@ -243,8 +243,9 @@ export class NoteCreateOperationAdapter {
   private receipt(row: ObsidianNoteReplacePlan, postflight: "pending" | "verified" | "unverified" = "unverified") {
     const plan = this.sealed(row);
     const refusal = headlessMarkdownRefusal(row);
-    const statusAvailable = ["applying", "outcome_unknown"].includes(row.status)
-      || (refusal && "retryable" in refusal && refusal.retryable);
+    const retryable = refusal && "retryable" in refusal ? refusal.retryable : undefined;
+    const statusAvailable = retryable !== false
+      && (["applying", "outcome_unknown"].includes(row.status) || retryable === true);
     const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",
