@@ -1823,6 +1823,32 @@ try {
       } finally { await holder.close(); }
     }
   }
+  if (section("displaced-location")) {
+    for (const kind of ["archive", "large", "unresolved"]) {
+      const dir = path.join(vault, "Allowed", kind);
+      await mkdir(dir);
+      const moved = kind === "unresolved" ? path.join(scratch, "outside") : path.join(vault, kind === "archive" ? ".archive" : "Large");
+      const holder = await pausing("after_exchange");
+      try {
+        const id = key(kind);
+        const planned = (await plan(holder, "create", "Allowed/" + kind + "/New.md", id)).body;
+        const reply = (await paused(holder, "create", planned, id, "after_exchange", async () => {
+          await rename(dir, moved);
+          if (kind === "large") for (let i = 0; i < 8200; i++) closeSync(openSync(path.join(vault, "entry-" + i), "wx"));
+        })).body;
+        if (kind === "unresolved") {
+          assert.equal(reply.refusal?.reasonCode, "publication_displacement_unresolved");
+          assert.equal(reply.nextAction, "status");
+          await rename(moved, path.join(vault, "Found"));
+        }
+        const checked = (await status(holder, "create", planned)).body;
+        assert.equal(checked.refusal?.reasonCode, "published_at_displaced_path", kind);
+        assert.equal(checked.refusal.observedVaultPath.split(path.sep).join("/"),
+          (kind === "unresolved" ? "Found" : path.basename(moved)) + "/New.md");
+        record("displaced note " + kind, true);
+      } finally { await holder.close(); }
+    }
+  }
   if (section("operator-alert")) {
     const dir = "Allowed/Notice";
     await mkdir(path.join(vault, dir));

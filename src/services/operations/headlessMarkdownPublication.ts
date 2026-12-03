@@ -64,19 +64,16 @@ function directoryChain(root: string, directory: string, expectedParent?: string
 async function displacedNote(root: string, basename: string, identity?: string | null) {
   if (!identity) return undefined;
   const pending = [root];
-  let budget = 8192;
-  while (pending.length && budget > 0) {
+  // Bound directory enumeration. A large flat folder costs one visit.
+  let directories = 8192;
+  while (pending.length && directories-- > 0) {
     const directory = pending.pop()!;
-    if (await realpath(directory) !== directory) continue;
-    const entries = await readdir(directory, { withFileTypes: true });
-    for (const entry of entries) {
-      if (--budget < 0) return undefined;
-      const name = path.join(directory, entry.name);
-      if (entry.isDirectory() && !entry.name.startsWith(".")) pending.push(name);
-      if (entry.name !== basename || !entry.isFile()) continue;
-      const info = await lstat(name, { bigint: true });
-      if (info.isFile() && filesystemIdentity(info) === identity) return path.relative(root, name);
-    }
+    if (await realpath(directory).catch(() => undefined) !== directory) continue;
+    const candidate = path.join(directory, basename);
+    const info = await lstat(candidate, { bigint: true }).catch(() => undefined);
+    if (info?.isFile() && filesystemIdentity(info) === identity) return path.relative(root, candidate);
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) if (entry.isDirectory()) pending.push(path.join(directory, entry.name));
   }
   return undefined;
 }
@@ -84,15 +81,23 @@ async function displacedNote(root: string, basename: string, identity?: string |
 async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRow,
   root: string, relative: string, identity?: string | null) {
   const actual = await displacedNote(root, path.basename(relative), identity).catch(() => undefined);
-  const reason = actual ? "published_at_displaced_path" : DIRECTORY_CHANGED;
+  const reason = actual ? "published_at_displaced_path" : identity ? "publication_displacement_unresolved" : DIRECTORY_CHANGED;
+  if (identity) journal.transaction(tx => tx.recordDisplacement(row.id));
   const image = journal.transaction(tx => tx.beforeWrite(row.id), true);
   if (identity && image && PRIVATE_STAGE.test(image.stageName)) {
     const privateStage = path.join(path.dirname(journal.recoveryPath()), image.stageName);
+    const parked = quarantineName(privateStage);
+    await removeIfSame(parked, identity, async () => {
+      const file = await inspect(parked, relative);
+      return file?.identity === identity && (file.nlink === 2n || prefixOf(file.bytes, image.after));
+    }).catch(() => "kept");
     await removeVerified(privateStage, relative, identity, observed =>
       observed.identity === identity && (observed.nlink === 2n || prefixOf(observed.bytes, image.after)),
     "displaced_private_stage").catch(() => "kept");
   }
-  const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
+  const result: FilesystemWriteResult = reason === "publication_displacement_unresolved"
+    ? { phase: "idle", operationId: row.id, reason }
+    : settle(journal, row, "conflict", "unconfirmed", reason, actual);
   process.send?.({ kind: "publication-alert", reason, operationId: row.id });
   return result;
 }
@@ -667,6 +672,8 @@ export async function resolvePublication(
     || row.payload.planDigest !== publicationPlanDigest(publication.path, publication.beforeSha256, publication.afterSha256)) {
     return settle(journal, row, "conflict", "unconfirmed", "recovery_image_unavailable");
   }
+  if (publication.reason === "publication_displacement_unresolved")
+    return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
   const parts = image.relativePath.split("/");
   const parentRelative = parts.slice(0, -1).join("/");
   const chain = PRIVATE_STAGE.exec(image.stageName)?.[1];

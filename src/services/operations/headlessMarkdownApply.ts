@@ -78,6 +78,10 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
     return { reasonCode: plan.failure, message: "The private publication link still needs cleanup. Request status to retry.",
       mutationMayHaveApplied: true, retryable: true };
   }
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === "publication_displacement_unresolved") {
+    return { reasonCode: plan.failure, message: "The publication directory moved. Request status to locate the note.",
+      mutationMayHaveApplied: true, retryable: true };
+  }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;
   const mutationMayHaveApplied = plan.status === "failed";
   return {
