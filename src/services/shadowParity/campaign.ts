@@ -11,7 +11,7 @@ const buckets = () => ({
 type Buckets = ReturnType<typeof buckets>;
 type Bucket = keyof Buckets;
 type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; otherReasons?: Record<string, number>; setupFailures?: number };
-const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "lostOnShutdown", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch"]);
+const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "lostOnShutdown", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch", "target-incident", "target-unavailable"]);
 const keys = Object.keys(buckets()) as Bucket[];
 
 export function sampleBucket(record: ShadowRecord): Bucket {

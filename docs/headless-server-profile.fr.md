@@ -645,154 +645,305 @@ La garde SQLite de ce diagnostic exige Node 24.10 ou plus récent. Sur un
 **serveur live de laboratoire** avec `OBSIDIAN_VAULT` renseigné, définir
 `MCP_SHADOW_PARITY=true` et `MCP_SHADOW_SAMPLE_RATE` à un nombre strictement
 positif et inférieur ou égal à 1. Un taux nul, absent ou invalide laisse le
-diagnostic désactivé. Le serveur échantillonne les résultats MCP transmis
-puis rejoue les requêtes admissibles dans un processus en lecture seule. Le
-client reçoit la réponse habituelle. Le lanceur donne au processus un accès
-en lecture au coffre ou à la copie choisie et à `dist/`, `node_modules/` et
-`package.json`. Il ne lui donne aucun droit d’écriture. Le processus ignore
-dotenv et ne reçoit ni les paramètres REST ni la clé du journal. La connexion
-SQLite live reste dans le serveur. Le processus utilise SQLite en mémoire avec une garde chargée au démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
-liens symboliques accessibles depuis ces emplacements. Le
-[modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
-ne restreint pas le réseau et ne transmet pas les permissions du processus
-aux threads de recherche. Le processus de rejeu et ses threads exécutent du
-code et des dépendances de confiance.
+diagnostic désactivé. Le client reçoit la réponse habituelle : la mesure a lieu
+après la livraison, sur une copie du résultat livré.
+
+### Ce qui est mesuré
+
+Avec `MCP_SHADOW_TARGET_URL`, chaque lecture échantillonnée est envoyée, avec
+les mêmes arguments, à la **cible en service**, et sa réponse est comparée à la
+réponse live. Seul ce mode produit des compteurs qui décrivent la cible. Sans URL
+de cible, le serveur rejoue la lecture dans un processus local isolé. Ce rejeu
+est un diagnostic : sa campagne porte `measuredBy: "local-replay"`, n’est jamais
+additionnée aux compteurs de la cible et ne doit pas être publiée comme le
+chiffre de la cible.
+
+Seuls les outils de lecture suivis (`obsidian_read_note`,
+`obsidian_get_frontmatter`, `obsidian_note_links`, `obsidian_list_notes`,
+`obsidian_global_search`, `bases_query` et les quatre lectures Operon) et
+`obsidian_runtime_status`, en lecture seule, peuvent quitter l’instrument. Tout
+autre outil est refusé avant l’envoi. `MCP_SHADOW_TARGET_TOKEN` n’est transmis
+que dans l’en-tête d’authentification ; aucune ligne de journal, aucun fichier
+de compteurs, rapport ou diagnostic ne le contient. La cible doit être en HTTPS
+ou sur une adresse HTTP locale.
 
 La cible de référence emploie la configuration Docker sous WSL, avec
 `headless-guarded`, le profil `operational`, le cache activé et sa source
-`filesystem`. Docker peut charger ce même fichier avec
-`--env-file profiles/guarded-read-target.env`. Le serveur et le worker enregistrent les lectures avec le même
-code. La lecture de notes, la recherche et les Bases locales utilisent le
-cache. Les arguments sont transmis tels quels. Le profil cible ne publie ni
-`obsidian_get_frontmatter` ni `obsidian_note_links`. Ces appels restent dans
-`sampled` et dans `absentOnTarget`. Une liste de fichiers dont le périmètre
+`filesystem` (`profiles/guarded-read-target.env`). Le profil peut aussi
+déclarer `TZ`, `LANG`, `LC_ALL` ou `OPTIMIKE_VAULT_TIMEZONE`. Le profil cible ne
+publie ni `obsidian_get_frontmatter` ni `obsidian_note_links`. Ces appels restent
+dans `sampled` et dans `absentOnTarget`. Une liste de fichiers dont le périmètre
 est incertain reste classée `scope`. Une lecture Operon qui exige un snapshot
 absent ou le Bridge est un refus.
 
+### Identité de la cible
+
+En mode `headless-guarded`, `obsidian_runtime_status` publie une
+`shadowIdentity` : version du paquet, commit du build (`MCP_BUILD_COMMIT`),
+empreinte du code compilé (fins de ligne normalisées), versions de Node, d’ICU,
+d’Unicode et de la base des fuseaux, fuseau effectif avec deux décalages témoins,
+fuseau du coffre, locale par défaut pour le formatage et le tri, nombre et
+empreinte des chemins de fichiers du coffre (dossiers cachés exclus) et un
+identifiant de démarrage. Au démarrage, l’instrument calcule les mêmes éléments
+pour le processus live et refuse d’échantillonner, avec un motif sur stderr, dès
+que l’un d’eux diffère :
+
+| Motif | Ce qu’il faut aligner |
+| --- | --- |
+| `the target runs different code from the live build` | Construire l’image depuis le commit live, à partir d’un `dist/` propre. |
+| `the target was built from a different commit` | Le même commit des deux côtés (`MCP_BUILD_COMMIT`). |
+| `the target uses a different ICU version` (ou Unicode, base des fuseaux) | La même version de Node des deux côtés. |
+| `time zones differ (live …, target …)` | Le `TZ` de la cible égal au fuseau live. |
+| `vault time zones differ` | `OPTIMIKE_VAULT_TIMEZONE` (ou l’ancien `OPERON_TIMEZONE`) identique des deux côtés. |
+| `locales differ (live …, target …)` | Le `LANG` de la cible égal à la locale live. |
+| `the target reads a different vault or copy (file sets differ)` | Monter le coffre live, ou déclarer la copie avec `MCP_SHADOW_REPLICA`. |
+| `the target does not match the qualified profile` | La configuration de lecture et le catalogue de la qualification. |
+
+Un écart n’est jamais masqué : rien n’impose UTC ni une locale d’un côté ou de
+l’autre. Plusieurs lectures trient selon la locale du processus, dont l’ordre
+des Bases locales ; la locale fait donc partie de l’identité au lieu d’être
+normalisée. Obsidian Desktop ordonne les lignes de Bases avec le collateur de sa
+propre langue d’affichage (voir les notes de sélection plus haut), que
+l’instrument ne peut pas lire : choisir la locale de la cible en conséquence.
+
+Après **chaque** appel à la cible, l’instrument revérifie l’identité. Un nouvel
+identifiant de démarrage, une cible injoignable ou une identité modifiée classe
+cet échantillon en `target-incident` ou `target-mismatch` (dans
+`otherInconclusiveReasons`). Un délai dépassé compte en `budget`. L’échantillon
+suivant est mesuré normalement dès que l’identité est de nouveau vérifiée : un
+incident ne contamine jamais le reste de la campagne. Si l’identité stable change
+(code, fuseau, locale, réglages), tous les échantillons restent en
+`target-mismatch` jusqu’au rétablissement de la cible.
+
+### Preuve de révision
+
+Pour un écart, l’instrument vérifie chaque fichier cité par l’une ou l’autre
+réponse. Un fichier cité par le live, absent ou modifié après la livraison, donne
+`temporal`. Quand la cible lit le coffre live, un fichier ordinaire dont le mtime
+est antérieur ou égal à la livraison classe l’écart en `engine`, y compris si les
+octets diffèrent à mtime identique ; un chemin inexistant cité seulement par la
+cible compte aussi en `engine`. Quand `MCP_SHADOW_REPLICA` déclare une copie
+séparée, l’instrument compare au moment de la mesure le SHA-256 de chaque fichier
+cité dans le coffre live et dans la copie. Des fichiers identiques classent
+l’écart en `engine` : une cible qui répond faux sur une copie identique compte
+fausse. Un fichier différent ou présent d’un seul côté compte en
+`unknownRevision`, raison `replica-revision`. Un fichier de la copie modifié après
+le début de l’appel compte en `temporal`. Le mtime est un indice opérationnel :
+un changement qui préserve la date peut échapper à cette vérification.
+
 ### Qualifier l’instrument avant la campagne
 
-Depuis le dossier du paquet installé, utiliser Node 24.10 ou ultérieur et un
-nouveau fichier de rapport privé. La commande crée un coffre synthétique
-temporaire. Elle démarre le serveur MCP guarded et interroge séparément le
-worker isolé. Elle compare les empreintes SHA-256 de la configuration de lecture
-effective et de toutes les pages de `tools/list`, schémas compris. Le budget
-est écrit avant le premier échantillon. Un essai complet doit classer
-correctement 750 témoins, 100 réponses fausses (25 contenus altérés, 25 résultats
-manquants, 25 chemins inventés et 25 NOT_FOUND sur note stable), 100 refus Operon
-et 50 modifications réelles de fichier. Chaque ligne du journal est vérifiée.
-Après un échec, le nouvel essai repart de zéro dans un nouveau rapport.
+La qualification démarre un serveur MCP guarded en HTTP local sur un coffre
+synthétique temporaire et fait tourner l’instrument contre lui ; les fautes sont
+injectées dans les réponses de la cible à l’intérieur du seul processus de
+qualification. Un essai complet doit classer correctement 750 témoins, 100
+réponses fausses (25 contenus altérés, 25 résultats manquants, 25 chemins
+inventés et 25 NOT_FOUND sur note stable), 100 refus Operon et 50 modifications
+réelles de fichier. Chaque ligne du journal est vérifiée. Le rapport consigne les
+empreintes de configuration de lecture et de catalogue de la cible, son identité
+servie et l’empreinte de l’instrument. Il est authentifié par une clé privée
+(`MCP_SHADOW_QUALIFICATION_KEY`, par défaut
+`<état local>/optimike-obsidian-mcp/shadow-qualification.key`) : un rapport écrit
+ou modifié à la main est refusé. Quiconque lit cette clé peut toutefois en
+fabriquer un. Après un échec, le nouvel essai repart de zéro dans un nouveau
+rapport. La lancer sur l’hôte live, dans son fuseau et sa locale.
 
-```sh
-umask 077
-run=$(mktemp -d "${TMPDIR:-/tmp}/shadow-proof.XXXXXXXX")
-node scripts/qualify-shadow-parity.mjs --report "$run/qualification.json"
-```
+### Campagne de sept jours sous Windows avec une cible Docker
 
-Pour sept jours, conserver la preuve, l’échéance et les compteurs dans un
-dossier privé durable hors du coffre et du paquet. Démarrer le service MCP live
-habituel avec son transport, ses identifiants REST et les variables suivantes.
-Affecter la preuve à `MCP_SHADOW_QUALIFICATION`, un nouveau dossier à
-`MCP_SHADOW_STATE_DIR`, puis définir `MCP_SHADOW_PARITY=true`,
-`MCP_SHADOW_SAMPLE_RATE=0.1`, `MCP_WRITE_MODE=readonly`,
-`OPERON_MUTATIONS_ENABLED=false` et `MCP_ASSET_IMPORT_ENABLED=false`.
-Calculer une seule fois l’échéance ISO avec
-`node -e 'console.log(new Date(Date.now()+7*86400000).toISOString())'` et la
-réutiliser comme `MCP_SHADOW_END_AT` après redémarrage. Renseigner
-`MCP_SHADOW_TARGET_URL` avec l’URL MCP de la cible guarded en service, route
-operational comprise, et `MCP_SHADOW_TARGET_TOKEN` si elle exige un jeton.
-Une campagne avec échéance contrôle cette cible au démarrage en HTTPS ou en
-HTTP local. Elle contrôle aussi le worker et le code installé avec la preuve.
-Un échec laisse la mesure désactivée. À l’échéance, le serveur live continue de
-servir et cesse d’admettre des échantillons. Le rapport de campagne conserve les
-empreintes de configuration, du catalogue et de l’instrument.
+Le service live, la qualification et l’image doivent venir du même commit.
+Conserver la preuve, le jeton, l’échéance et les compteurs dans un dossier privé
+hors du coffre et du dépôt ; les commandes ci-dessous l’appellent `$Private`.
 
-Pour simuler une cible qui démarre avec un cache vide, déclarer
-`MCP_SHADOW_TARGET_INITIAL_CACHE=empty`. Si le snapshot Operon est également
-absent, déclarer `MCP_SHADOW_TARGET_INITIAL_SNAPSHOT=empty`. Sans attestation,
-les appels dépendants comptent dans `stateUnreproduced` avec la raison
-`cache-unverified` ou `snapshot-unverified`. Après la perte du worker, les
-lectures qui dépendent de son ancien cache restent indéterminées. Le rejeu
-n’importe aucune base du serveur distant. Le rapport donne la version, les
-réglages effectifs, la route de chaque outil, l’état initial déclaré et leur
-empreinte. Chaque entrée de `campaigns` possède ses propres compteurs et
-diagnostics. En présence de plusieurs empreintes, `campaign` vaut null.
+1. Préparer le dossier privé et le build sur l’hôte Windows (PowerShell 7,
+   Node 24.17.0 comme dans l’image) :
 
-Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
-`MCP_SHADOW_REPLICA` peut désigner une copie séparée. Dans ce cas, il faut un
-reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
-le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
-cours ou un reçu modifié rend l’échantillon non concluant.
-La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
-les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
-horodatages et autres champs de provenance propres au moteur sont exclus de
-la comparaison. Le taux de référence inclut chaque appel échantillonné dans son dénominateur.
+   ```powershell
+   $Private = Join-Path $env:LOCALAPPDATA 'optimike-shadow-campaign'
+   New-Item -ItemType Directory -Force -Path $Private | Out-Null
+   icacls $Private /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" | Out-Null
+   git switch --detach <commit>
+   Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+   npm ci
+   npm run build
+   $Commit = git rev-parse HEAD
+   ```
+
+2. Qualifier (un nouveau rapport à chaque essai) :
+
+   ```powershell
+   $env:MCP_SHADOW_QUALIFICATION_KEY = Join-Path $Private 'qualification.key'
+   $Report = Join-Path $Private ("qualification-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json')
+   node scripts/qualify-shadow-parity.mjs --report $Report
+   ```
+
+3. Construire l’image cible depuis le même commit, dans WSL, à partir d’une
+   copie propre de `$Commit` :
+
+   ```sh
+   docker build --build-arg MCP_BUILD_COMMIT="$(git rev-parse HEAD)" -t optimike-mcp-target:"$(git rev-parse --short HEAD)" .
+   ```
+
+4. Démarrer la cible avec un volume de cache neuf, le profil guarded, le fuseau
+   et la locale du live, le coffre monté en lecture seule et un secret JWT gardé
+   hors du dépôt. Supprimer le volume de cache avant chaque nouvelle campagne pour
+   que la cible démarre vide :
+
+   ```sh
+   docker volume rm optimike-shadow-cache 2>/dev/null; docker volume create optimike-shadow-cache
+   docker run -d --name optimike-shadow-target --restart unless-stopped \
+     --env-file profiles/guarded-read-target.env \
+     -e TZ=Europe/Paris -e LANG=fr_FR.UTF-8 \
+     -e OBSIDIAN_VAULT=/vault -e OBSIDIAN_SHARED_CACHE_DB_PATH=/cache/shared-cache.sqlite \
+     -e MCP_TRANSPORT_TYPE=http -e MCP_HTTP_HOST=0.0.0.0 -e MCP_HTTP_PORT=3010 \
+     -e MCP_AUTH_MODE=jwt -e MCP_AUTH_SECRET_KEY="$SHADOW_JWT_SECRET" -e MCP_WRITE_MODE=readonly \
+     -e MCP_HTTP_IDENTITY_RATE_LIMIT_MAX=5000 -e MCP_HTTP_PREAUTH_RATE_LIMIT_MAX=5000 \
+     -v <coffre-ou-copie>:/vault:ro -v optimike-shadow-cache:/cache \
+     -p 127.0.0.1:3010:3010 optimike-mcp-target:<commit-court>
+   ```
+
+   Remplacer `Europe/Paris` et `fr_FR.UTF-8` par les valeurs du live. Le
+   contrôle de démarrage refuse toute autre combinaison. Chaque échantillon coûte
+   trois requêtes authentifiées (la lecture, `tools/list` et
+   `obsidian_runtime_status`) ; la limite par défaut de 100 requêtes par identité
+   et par 15 minutes transformerait des échantillons en `target-incident`, d’où
+   les limites relevées.
+
+5. Créer un jeton pour l’instrument sur l’hôte Windows (HS256, même secret,
+   valide au-delà de l’échéance) et le ranger dans `$Private` :
+
+   ```powershell
+   $env:SHADOW_JWT_SECRET = Read-Host -MaskInput 'JWT secret'
+   node -e "import('jose').then(async ({SignJWT})=>process.stdout.write(await new SignJWT({cid:'shadow-instrument',scp:['vault:read']}).setProtectedHeader({alg:'HS256'}).setIssuedAt().setExpirationTime('9d').sign(new TextEncoder().encode(process.env.SHADOW_JWT_SECRET))))" | Set-Content -NoNewline (Join-Path $Private 'target.token')
+   Remove-Item Env:SHADOW_JWT_SECRET
+   ```
+
+6. Fixer l’échéance une seule fois et la réutiliser à chaque redémarrage :
+
+   ```powershell
+   if (-not (Test-Path (Join-Path $Private 'end-at.txt'))) {
+     (Get-Date).ToUniversalTime().AddDays(7).ToString('o') | Set-Content -NoNewline (Join-Path $Private 'end-at.txt')
+   }
+   ```
+
+7. Ajouter ces variables au service live, puis le redémarrer :
+
+   | Variable | Valeur |
+   | --- | --- |
+   | `MCP_SHADOW_PARITY` | `true` |
+   | `MCP_SHADOW_SAMPLE_RATE` | `0.1` |
+   | `MCP_SHADOW_QUALIFICATION` | le chemin du rapport (`$Report`) |
+   | `MCP_SHADOW_QUALIFICATION_KEY` | `$Private\qualification.key` |
+   | `MCP_SHADOW_STATE_DIR` | un dossier neuf, par exemple `$Private\state` |
+   | `MCP_SHADOW_END_AT` | le contenu de `end-at.txt` |
+   | `MCP_SHADOW_TARGET_URL` | `http://127.0.0.1:3010/mcp/operational` |
+   | `MCP_SHADOW_TARGET_TOKEN` | le contenu de `target.token` |
+   | `MCP_SHADOW_TARGET_INITIAL_CACHE` | `empty` (volume neuf à l’étape 4) |
+   | `MCP_BUILD_COMMIT` | `$Commit` |
+   | `MCP_SHADOW_REPLICA` | seulement si la cible lit une copie séparée lisible depuis Windows |
+
+   Vérifier ensuite que le stderr du service ne contient aucune ligne
+   `Shadow parity could not start`. Un refus donne l’un des motifs du tableau
+   ci-dessus.
+
+   **Décision du propriétaire, facultative :** le service live peut aussi passer
+   en lecture seule pendant les sept jours (`MCP_WRITE_MODE=readonly`,
+   `OPERON_MUTATIONS_ENABLED=false`, `MCP_ASSET_IMPORT_ENABLED=false`). Moins
+   d’écritures donne moins d’échantillons `temporal`, mais la campagne mesure
+   alors un trafic sans écriture. L’instrument fonctionne dans les deux cas.
+
+8. Contrôle quotidien (PowerShell, lecture seule) :
+
+   ```powershell
+   $env:MCP_SHADOW_STATE_DIR = Join-Path $Private 'state'
+   $r = node dist/shadow-parity.js report | ConvertFrom-Json
+   $r.campaigns | ForEach-Object { [pscustomobject]@{ measuredBy = $_.target.measuredBy; eligible = $_.campaign.totals.eligible; sampled = $_.campaign.totals.sampled; exact = $_.campaign.totals.exact; engine = $_.campaign.totals.engine; reasons = ($_.campaign.totals.otherInconclusiveReasons | ConvertTo-Json -Compress) } }
+   Get-PSDrive -Name (Split-Path $Private -Qualifier).TrimEnd(':') | Select-Object Used, Free
+   Get-ChildItem $env:MCP_SHADOW_STATE_DIR | Measure-Object Length -Sum
+   ```
+
+   À vérifier : une seule campagne, `measuredBy` = `target` ; `sampled` augmente
+   chaque jour (comparer avec la veille) ; `cache-unverified` et
+   `snapshot-unverified` restent à 0 en mode cible ; `budget`, `target-incident`
+   et `target-mismatch` restent faibles (un `target-mismatch` qui grimpe signale
+   une cible modifiée : arrêter et corriger) ; l’espace disque libre reste
+   au-dessus de quelques centaines de Mo (le journal tourne à 4 Mio, les fichiers
+   de compteurs restent petits). Une deuxième entrée de campagne signale une
+   cible redéployée avec une autre identité.
+
+### Taux et compteurs
 
 L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
-vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
-de 30 secondes au démarrage, puis de 5 secondes (`MCP_SHADOW_COLD_BUDGET_MS` et
-`MCP_SHADOW_BUDGET_MS`). Le taux s’applique aux requêtes pour lesquelles une
+vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). L’appel à la
+cible est borné par `MCP_SHADOW_BUDGET_MS` (5 secondes par défaut) et chaque
+contrôle d’identité par `MCP_SHADOW_COLD_BUDGET_MS` (30 secondes par défaut). Le taux s’applique aux requêtes pour lesquelles une
 place est disponible. La fraction effectivement comparée peut baisser sous
-charge. Le worker conserve son cache reproductible et son rafraîchissement entre les
-échantillons. Les autres workers s’arrêtent après cinq minutes d’inactivité.
-
-Lors d’une mesure indépendante d’une heure sous Windows sur 8 800 notes
-synthétiques, à 10 % et avec l’intervalle par défaut, l’ancienne limite
-d’inactivité de 30 secondes a entraîné 33 démarrages pour 139 échantillons.
-Les processus de rejeu ont consommé au moins 74 secondes de CPU, avec une
-médiane de 2,0 secondes par processus et un pic de mémoire résidente de
-155 Mio. Le serveur live a consommé environ 1,1 seconde de CPU supplémentaire
-sur l’heure. La limite de cinq minutes garde la mémoire allouée plus longtemps
-entre les échantillons et réduit les démarrages à froid. Le coût CPU dépend de
-l’espacement des échantillons, des outils sollicités et de la taille du coffre.
+charge. L’échantillon n’est pas uniforme dans le temps : avec l’intervalle
+minimal, le premier appel éligible après un temps calme a le plus de chances
+d’être retenu, et les rafales sont sous-représentées.
 
 Après compilation, `node dist/shadow-parity.js report` affiche les accords,
 les écarts et les cas non concluants. L’état reste dans le répertoire local
 de l’application ou dans `MCP_SHADOW_STATE_DIR`, hors coffre, copie et dépôt.
-Pour une campagne de sept jours, partir d’un dossier privé neuf et le conserver
-entre les redémarrages. Lire `campaign.totals` pour toute la période et
-`campaign.tools` pour le détail par outil. Chaque coordinateur remplace
-atomiquement son propre fichier de compteurs. Les totaux survivent à la rotation
-du journal détaillé. Un dossier vide ou exclusivement ancien renvoie
-`campaign: null`, car le trafic éligible y est inconnu.
+Lire `campaign.totals` pour toute la période et `campaign.tools` pour le détail
+par outil. Chaque coordinateur remplace atomiquement son propre fichier de
+compteurs. Les totaux survivent à la rotation du journal détaillé. Un dossier
+vide ou exclusivement ancien renvoie `campaign: null`, car le trafic éligible y
+est inconnu. En présence de plusieurs empreintes (par exemple un rejeu local et
+une campagne cible), `campaign` vaut null ; lire chaque entrée de `campaigns`.
 
 | Compteur de campagne | Ce qu’il mesure |
 | --- | --- |
-| `eligible` | Appels aux outils suivis observés par le diagnostic actif, y compris les appels écartés au tirage, par saturation ou par l’intervalle minimal, et les réservations annulées avant livraison. |
-| `sampled` | Résultats live livrés et admis à la mesure, y compris les rejeux en erreur ou refusés. |
+| `eligible` | Appels aux outils suivis observés par le diagnostic actif, y compris les appels écartés au tirage, par saturation, par l’intervalle minimal ou pendant une pause, et les réservations annulées avant livraison. |
+| `sampled` | Résultats live livrés et admis à la mesure, y compris les appels à la cible en erreur ou refusés. |
 | `comparable` | Projections exactes et divergences établies sur la même révision du contenu. |
 | `exact` | Projections publiques complètes, identiques sur tous les champs comparés. |
-| `headlessRefused` | Refus explicites reconnus dans la réponse de l’outil headless. Les exclusions du coordinateur, erreurs live et réponses incomplètes sont comptées ailleurs. |
-| `inconclusive` | Autres résultats échantillonnés, dont les mesures inachevées, les écarts temporels et les écarts de révision inconnue. |
+| `headlessRefused` | Refus explicites reconnus dans la réponse de la cible. Les exclusions du coordinateur, erreurs live et réponses incomplètes sont comptées ailleurs. |
+| `inconclusive` | Autres résultats échantillonnés, dont les mesures inachevées, les incidents, les écarts temporels et les écarts de révision inconnue. |
 
 Publier `agreementLowerBound = exact / sampled`. Sur les mêmes appels échantillonnés,
 publier les parts refusée (`headlessRefusedRate`), fausse (`engineRate`) et indéterminée
-(`indeterminateRate`), avec les comptes par raison. Une erreur du moteur, y compris
+(`indeterminateRate`), avec les comptes par raison. Une erreur de la cible, y compris
 NOT_FOUND sur une note stable, compte dans `engine`. Les fichiers souvent modifiés
 peuvent masquer un défaut dans `temporal`. Le taux secondaire
 `agreementRateAmongComparable = exact / (exact + engine)` est conditionnel.
 Chaque taux vaut null si son dénominateur est nul.
 
-Pour un écart, le worker vérifie sur le montage live les fichiers référencés par
-l’une ou l’autre réponse. Un fichier cité par le live, absent ou modifié après livraison, donne
-`temporal`. Un chemin inexistant cité seulement au rejeu compte dans `engine`. Si tous sont ordinaires et ont un mtime antérieur ou égal à la livraison,
-l’écart compte dans `engine`, y compris si les octets diffèrent à mtime identique.
-Le mtime est un indice opérationnel : un changement qui préserve la date peut
-échapper à cette vérification. `unknownRevisionReasons` ventile les cas sans
-preuve (copie séparée, heure de livraison absente, chemin absent ou dangereux,
-échec du stat, anciens compteurs). Un échec de préparation est compté dans
-`setupFailures` et dans les non-concluants échantillonnés. Si le dossier d’état
-reste inaccessible, consulter les comptes anonymes `shadow-setup-failure` sur
-stderr. Ils recoupent le rapport après récupération. Un arrêt brutal peut précéder
-le premier enregistrement. L’arrêt propre vide la file.
+`unknownRevisionReasons` ventile les copies différentes (`replica-revision`), les
+copies séparées du rejeu local (`replica`), l’heure de livraison absente, les
+chemins absents ou dangereux, les échecs de stat et les anciens compteurs. Un
+échec de préparation est compté dans `setupFailures` et dans les non-concluants
+échantillonnés. Si le dossier d’état reste inaccessible, consulter les comptes
+anonymes `shadow-setup-failure` sur stderr. Ils recoupent le rapport après
+récupération. Un arrêt brutal peut précéder le premier enregistrement. L’arrêt
+propre vide la file.
 
 À la racine du rapport, `tools`, `differences`, `inconclusive` et `replicaLagMs`
 décrivent les lignes JSONL conservées, y compris les anciennes. Les non-concluants
-de ce diagnostic incluent les refus. L’ancien champ `agreementRate` s’appelle
-désormais `agreementRateAmongComparable`. Pour partager les résultats de campagne,
+de ce diagnostic incluent les refus. Pour partager les résultats de campagne,
 transmettre `campaign.totals` ou `campaign.tools`. Pour un diagnostic détaillé,
 `shadow.jsonl` contient des formes bornées, des codes et des empreintes à clé
 pour les requêtes et les chemins. Le dossier contient aussi
 `fingerprint.key`, qui reste privée. Les commandes `pause` et `resume`
 utilisent le même dossier et exigent `OBSIDIAN_VAULT` dans leur environnement.
+Une campagne en pause ne mesure rien ; ses appels restent comptés dans `eligible`.
+
+### Diagnostic par rejeu local
+
+Sans URL de cible, le serveur rejoue les requêtes admissibles dans un processus
+séparé en lecture seule. Le lanceur lui donne un accès en lecture au coffre ou à
+la copie choisie et à `dist/`, `node_modules/` et `package.json`, sans aucun
+droit d’écriture. Le processus ignore dotenv et ne reçoit ni les paramètres REST
+ni la clé du journal. Il utilise SQLite en mémoire sous garde et tourne dans le
+fuseau live, sauf si le profil cible déclare `TZ`. Le
+[modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+ne restreint pas le réseau. Pour simuler un cache cible vide, déclarer
+`MCP_SHADOW_TARGET_INITIAL_CACHE=empty` (et `MCP_SHADOW_TARGET_INITIAL_SNAPSHOT=empty`) ;
+sinon les appels dépendants comptent dans `stateUnreproduced`. Après la perte du
+processus de rejeu, les lectures qui dépendent de son ancien cache restent
+indéterminées : c’est l’une des raisons pour lesquelles le rejeu ne peut pas
+remplacer la cible. Une copie séparée exige un reçu
+`OBSIDIAN_SYNC_HEARTBEAT_FILE` courant et lié à la copie, et ses écarts comptent
+en `unknownRevision` (`replica`).
+
 Le [juge natif planifié](../scripts/native-oracle/host-judge/README.fr.md)
 reste disponible pour le banc Sync synthétique.

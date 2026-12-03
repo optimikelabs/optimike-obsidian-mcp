@@ -10,6 +10,9 @@ export function referenceReadEnvironment(): NodeJS.ProcessEnv {
   return {
     OBSIDIAN_RUNTIME_MODE: values.OBSIDIAN_RUNTIME_MODE, OBSIDIAN_CACHE_SOURCE: values.OBSIDIAN_CACHE_SOURCE,
     OBSIDIAN_ENABLE_CACHE: values.OBSIDIAN_ENABLE_CACHE, MCP_TOOL_PROFILE: values.MCP_TOOL_PROFILE,
+    // An optional declared time zone. Without one, the target must run in the
+    // live time zone; the serving identity check refuses any other.
+    ...(values.TZ && { TZ: values.TZ }),
   };
 }
 
@@ -19,7 +22,7 @@ export function shadowTarget(env = process.env, source: NodeJS.ProcessEnv = refe
   const settings = resolveReadSettings({ ...source, OBSIDIAN_VAULT: "target" });
   const initial = (value: string | undefined) => value === "empty" ? "empty" : "unverified";
   return {
-    ...readIdentity(settings, source.MCP_TOOL_PROFILE ?? "standard", source.TZ ?? "UTC", false, settings.obsidianEnableCache),
+    ...readIdentity(settings, source.MCP_TOOL_PROFILE ?? "standard", source.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone, false, settings.obsidianEnableCache),
     initialState: { cache: initial(env.MCP_SHADOW_TARGET_INITIAL_CACHE), snapshot: initial(env.MCP_SHADOW_TARGET_INITIAL_SNAPSHOT) },
   };
 }

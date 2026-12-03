@@ -21,7 +21,11 @@ async function startShadow(rate: number) {
     mirror = await makeShadowRunner(rate);
     if (mirror) activeModern = new AsyncLocalStorage();
     else process.stderr.write("Shadow parity requires Node 24.10 or later.\n");
-  } catch { process.stderr.write("Shadow parity could not start. Check the qualification report, target fingerprints and campaign deadline.\n"); }
+  } catch (error) {
+    // Refusal reasons are fixed, non-secret strings; other errors stay generic.
+    const reason = (error as Error)?.constructor?.name === "ShadowStartupRefusal" ? " Reason: " + (error as Error).message + "." : "";
+    process.stderr.write("Shadow parity could not start. Check the qualification report, target identity and campaign deadline." + reason + "\n");
+  }
 }
 
 export function closeShadow() { return mirror?.close(); }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { RevisionIssue, ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
 
@@ -187,6 +187,7 @@ function referencedFiles(tool: string, args: Data, data: Data): unknown[] {
 export async function attributeDifference(job: ShadowJob, live: Data, disk: Data, root: string):
 Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionIssue">> {
   const unknown = (revisionIssue: RevisionIssue) => ({ comparable: false, reason: "unknown-revision", revisionIssue } as const);
+  if (job.replicaRoot !== undefined) return replicaRevision(job, live, disk, root, job.replicaRoot);
   if (!job.sameVault) return unknown("replica");
   if (typeof job.deliveredAt !== "number" || !Number.isFinite(job.deliveredAt)) return unknown("delivery-time");
   const liveFiles = new Set(referencedFiles(job.tool, job.args, live));
@@ -221,6 +222,51 @@ Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionI
   }
   if (!files.size || issue) return unknown(issue ?? "missing-path");
   return { sameRevision: true };
+}
+
+async function regularDigest(root: string, file: string): Promise<{ digest: string; mtimeMs: number } | null | "unsafe"> {
+  let current = root;
+  const parts = file.replace(/^\//u, "").split("/");
+  try {
+    for (const part of parts.slice(0, -1)) {
+      current = path.join(current, part);
+      if (!(await lstat(current)).isDirectory()) return "unsafe";
+    }
+    const target = path.join(current, parts.at(-1)!);
+    const stats = await lstat(target);
+    if (!stats.isFile() || stats.nlink > 1) return "unsafe";
+    return { digest: createHash("sha256").update(await readFile(target)).digest("hex"), mtimeMs: stats.mtimeMs };
+  } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw failure;
+  }
+}
+
+// A separate copy: a difference is a different revision only on proof, when a
+// referenced file differs between the live vault and the target's copy at
+// measurement time. Identical files make it the target's (engine) difference.
+async function replicaRevision(job: ShadowJob, live: Data, disk: Data, root: string, replica: string):
+Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionIssue">> {
+  const unknown = (revisionIssue: RevisionIssue) => ({ comparable: false, reason: "unknown-revision", revisionIssue } as const);
+  const temporal = { comparable: false, reason: "temporal" } as const;
+  if (typeof job.deliveredAt !== "number" || !Number.isFinite(job.deliveredAt) ||
+      typeof job.targetCalledAt !== "number" || !Number.isFinite(job.targetCalledAt)) return unknown("delivery-time");
+  const liveFiles = new Set(referencedFiles(job.tool, job.args, live));
+  const files = new Set([...liveFiles, ...referencedFiles(job.tool, job.args, disk)]);
+  if (!files.size) return unknown("missing-path");
+  let differs = false;
+  for (const file of files) {
+    if (typeof file !== "string" || !file) return unknown("missing-path");
+    if (!relativePath(file)) return unknown("unsafe-path");
+    let a, b;
+    try { [a, b] = await Promise.all([regularDigest(root, file), regularDigest(replica, file)]); }
+    catch { return unknown("stat-error"); }
+    if (a === "unsafe" || b === "unsafe") return unknown("unsafe-path");
+    if (liveFiles.has(file) && (a === null || a.mtimeMs > job.deliveredAt)) return temporal;
+    if (b && b.mtimeMs > job.targetCalledAt) return temporal;
+    if ((a === null) !== (b === null) || (a && b && a.digest !== b.digest)) differs = true;
+  }
+  return differs ? unknown("replica-revision") : { sameRevision: true };
 }
 
 export async function attributeEngineError(job: ShadowJob, live: Data, error: Data, root: string) {

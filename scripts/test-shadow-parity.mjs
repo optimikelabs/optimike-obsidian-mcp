@@ -5,16 +5,16 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
-import { link, symlink, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { cp, link, symlink, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { envelope, fixture as httpRuntime, raw, token } from "./fixtures/mcp-2026/runtime.mjs";
+import { envelope, fixture as httpRuntime, freePort, raw, secret as jwtSecret, token } from "./fixtures/mcp-2026/runtime.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { compareShadow, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
 import { appendShadowRecord, setShadowPaused, shadowDirectory, shadowReport } from "../dist/services/shadowParity/journal.js";
@@ -38,9 +38,15 @@ const profiles = ["standard", "authoring", "tasks", "full", "operational"];
 const modes = ["live", "hybrid", "headless-readonly", "headless-guarded", "headless-filesystem"];
 const covered = { available: true, total: 0, returned: 0, truncated: false };
 
+// Serving targets started by a test, stopped before any temporary folder is
+// removed: Windows refuses to delete a folder a running server still holds.
+const runningTargets = new Set();
 async function temporary(t, prefix) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+  t.after(async () => {
+    await Promise.all([...runningTargets].map(stop => stop()));
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  });
   return root;
 }
 
@@ -636,7 +642,10 @@ test("sampling, minimum gap and pause are enforced before a replay", async t => 
   assert.equal(runner.reserve(list.name), true);
   runner.delivered({ ...job, tool: list.name });
   await runner.waitForIdle();
-  assert.deepEqual(await readdir(state), ["paused"]);
+  // Nothing is measured or journaled while paused, yet both calls stay eligible.
+  assert.deepEqual((await readdir(state)).filter(file => !file.startsWith("campaign-")), ["paused"]);
+  const paused = (await shadowReport(state)).campaign.totals;
+  assert.deepEqual([paused.eligible, paused.sampled], [2, 0]);
   await setShadowPaused(state, false);
   const dispatch = controlledWorkers(t);
   const admitted = await dispatch(runner, { ...job, tool: list.name });
@@ -1022,6 +1031,13 @@ test("qualification rejects a one-setting drift before the first admission", { s
   const { makeShadowRunner } = await import("../dist/services/shadowParity/runner.js");
   t.after(replaceEnv("MCP_SHADOW_QUALIFICATION", ""));
   await assert.rejects(makeShadowRunner(1), /qualification report required/iu);
+  // A receipt written or edited by hand is refused before anything else.
+  const forged = path.join(state, "..", path.basename(state) + "-forged.json");
+  const genuine = JSON.parse(await readFile(proof, "utf8"));
+  await writeFile(forged, JSON.stringify({ ...genuine, misclassified: 0, plannedAt: new Date().toISOString() }));
+  t.after(() => rm(forged, { force: true }));
+  process.env.MCP_SHADOW_QUALIFICATION = forged;
+  await assert.rejects(makeShadowRunner(1), /not authentic/u);
   process.env.MCP_SHADOW_QUALIFICATION = proof;
   t.after(replaceEnv("MCP_SHADOW_TARGET_URL", ""));
   t.after(replaceEnv("MCP_SHADOW_END_AT", new Date(Date.now() + 86400000).toISOString()));
@@ -1042,10 +1058,290 @@ test("qualification rejects a one-setting drift before the first admission", { s
 test("deployed HTTP target must match the calibrated configuration and catalog", { skip: !native }, async t => {
   const { target } = JSON.parse(await readFile(await fixtureQualification(), "utf8"));
   const { checkServingTarget } = await import("../dist/services/shadowParity/qualification.js");
-  const server = await httpRuntime({ OBSIDIAN_RUNTIME_MODE: "headless-guarded", MCP_TOOL_PROFILE: "operational", TZ: "UTC" });
+  const server = await httpRuntime({ OBSIDIAN_RUNTIME_MODE: "headless-guarded", MCP_TOOL_PROFILE: "operational",
+    TZ: process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone });
   t.after(() => server.close());
   const endpoint = server.base + "/mcp/operational";
   const bearer = await token();
   await checkServingTarget(endpoint, bearer, target);
   await assert.rejects(checkServingTarget(endpoint, bearer, { ...target, catalogFingerprint: "0".repeat(64) }), /catalogFingerprint mismatch/u);
+});
+
+// ---------------------------------------------------------------------------
+// The serving target. Each target below is the repository's own server over
+// loopback HTTP, in its own Node process, with settings that differ from the
+// live side where a test needs it.
+const project = fileURLToPath(new URL("../", import.meta.url));
+const faults = pathToFileURL(fileURLToPath(new URL("./test-support/shadow-target-faults.mjs", import.meta.url))).href;
+const liveZone = () => process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+async function servingTarget(t, vault, overrides = {}, packageRoot = project) {
+  const port = await freePort();
+  const state = await temporary(t, "optimike-shadow-target-state-");
+  await mkdir(path.join(packageRoot, ".tmp"), { recursive: true });
+  const logs = await mkdtemp(path.join(packageRoot, ".tmp", "shadow-target-"));
+  const env = {
+    SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: process.env.TEMP, TMP: process.env.TMP,
+    ...isolatedStateEnv(), APPDATA: state, NODE_ENV: "test",
+    OBSIDIAN_RUNTIME_MODE: "headless-guarded", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
+    MCP_TOOL_PROFILE: "operational", OBSIDIAN_VAULT: vault, OBSIDIAN_API_KEY: "", OBSIDIAN_BASE_URL: "http://127.0.0.1:1",
+    OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(state, "target.sqlite"), MCP_TRANSPORT_TYPE: "http", MCP_PROTOCOL_MODE: "dual",
+    MCP_HTTP_HOST: "127.0.0.1", MCP_HTTP_PORT: String(port), MCP_HTTP_PORT_RETRIES: "0", MCP_AUTH_MODE: "jwt",
+    MCP_AUTH_SECRET_KEY: jwtSecret, MCP_WRITE_MODE: "readonly", MCP_HTTP_PREAUTH_RATE_LIMIT_MAX: "100000",
+    MCP_HTTP_IDENTITY_RATE_LIMIT_MAX: "1000000", MCP_HTTP_LOOPBACK_PREAUTH_RATE_LIMIT_MAX: "1000000", MCP_LOG_LEVEL: "error", LOGS_DIR: logs,
+    MCP_EXTERNAL_ROOTS_FILE: "", MCP_SKILLS_CONFIG_FILE: "", SEMANTIC_SEARCH_PREWARM: "false", ENABLE_QUERY_EMBEDDING: "false",
+    TZ: liveZone(), ...overrides,
+  };
+  if (env.SHADOW_TEST_WRONG_TOOL || env.SHADOW_TEST_SLOW_PATH || env.SHADOW_TEST_LOCALE) env.NODE_OPTIONS = "--import=" + faults;
+  let child;
+  let output = "";
+  let start = async function () {
+    child = spawn(process.execPath, [path.join(packageRoot, "dist/index.js")], { cwd: packageRoot, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    child.stdout.on("data", chunk => { output = (output + chunk).slice(-4000); });
+    child.stderr.on("data", chunk => { output = (output + chunk).slice(-4000); });
+    for (let i = 0; i < 600; i++) {
+      if (child.exitCode !== null) throw new Error("Serving target exited: " + output);
+      try { if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return; } catch { /* starting */ }
+      await delay(50);
+    }
+    throw new Error("Serving target startup timed out: " + output);
+  };
+  async function stop() {
+    runningTargets.delete(stop);
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+  }
+  t.after(async () => { await stop(); await rm(logs, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); });
+  const launch = start;
+  start = async () => { runningTargets.add(stop); await launch(); };
+  await start();
+  return { url: `http://127.0.0.1:${port}/mcp/operational`, token: await token(), start, stop, output: () => output };
+}
+
+async function targetRunner(t, target, settings = {}) {
+  const { ShadowRunner, connectTarget } = await import("../dist/services/shadowParity/runner.js");
+  const { ShadowTargetClient } = await import("../dist/services/shadowParity/targetClient.js");
+  const probe = new ShadowTargetClient(target.url, target.token);
+  const observed = await probe.identity().finally(() => probe.close());
+  const remote = await connectTarget(target.url, target.token, observed.read);
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 10_000, coldBudgetMs: 30_000, ...settings, remote });
+  t.after(() => runner.close());
+  return { runner, remote };
+}
+
+async function sampleOne(runner, item) {
+  assert.equal(runner.reserve(item.tool), true);
+  runner.delivered(item);
+  await runner.waitForIdle();
+}
+
+const envelopeOf = value => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+
+test("the instrument interrogates the serving target and counts its wrong answers", { skip: !native }, async t => {
+  const { vault, state, job } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  const honest = await servingTarget(t, vault);
+  const honestRun = await targetRunner(t, honest);
+  const before = honestRun.remote.client.requests;
+  await sampleOne(honestRun.runner, job);
+  assert.ok(honestRun.remote.client.requests > before, "the target never received the sampled read");
+  await honestRun.runner.close();
+  // Same code digest, same settings: only the target's answer is wrong.
+  const defective = await servingTarget(t, vault, { SHADOW_TEST_WRONG_TOOL: read.name });
+  const { runner } = await targetRunner(t, defective);
+  await sampleOne(runner, job);
+  await runner.close();
+  const report = await shadowReport(state);
+  assert.ok(report.campaigns.every(group => group.target.measuredBy === "target"));
+  const totals = report.campaigns.map(group => group.campaign.totals);
+  const sum = key => totals.reduce((n, row) => n + row[key], 0);
+  assert.deepEqual([sum("sampled"), sum("exact"), sum("engine")], [2, 1, 1]);
+});
+
+test("a target running different code at the same version is refused at startup", { skip: !native }, async t => {
+  const { vault } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  const copy = await temporary(t, "optimike-shadow-modified-");
+  for (const entry of ["dist", "profiles", "package.json"]) await cp(path.join(project, entry), path.join(copy, entry), { recursive: true });
+  await symlink(path.join(project, "node_modules"), path.join(copy, "node_modules"), "junction");
+  // A one-token engine change in search, at the same package version.
+  const projection = path.join(copy, "dist/mcp-server/tools/obsidianGlobalSearchTool/projection.js");
+  const source = await readFile(projection, "utf8");
+  assert.ok(source.includes("totalMatchesFound: totalMatchesCount,"));
+  await writeFile(projection, source.replace("totalMatchesFound: totalMatchesCount,", "totalMatchesFound: totalMatchesCount + 1,"));
+  const target = await servingTarget(t, vault, {}, copy);
+  const { connectTarget } = await import("../dist/services/shadowParity/runner.js");
+  const { ShadowTargetClient } = await import("../dist/services/shadowParity/targetClient.js");
+  const probe = new ShadowTargetClient(target.url, target.token);
+  const observed = await probe.identity().finally(() => probe.close());
+  assert.equal(observed.serving.build.version, JSON.parse(await readFile(path.join(project, "package.json"), "utf8")).version);
+  await assert.rejects(connectTarget(target.url, target.token, observed.read), /different code/u);
+});
+
+test("time zones: same zone agrees on 13 searches, another zone is refused, a real date difference counts", { skip: !native }, async t => {
+  const { vault, state } = await runnerFixture(t);
+  t.after(replaceEnv("TZ", "Europe/Paris"));
+  const terms = Array.from({ length: 13 }, (_, i) => "zoneterm" + String.fromCharCode(97 + i));
+  for (const [i, term] of terms.entries()) {
+    const file = path.join(vault, `Zone ${i}.md`);
+    await writeFile(file, term + " body\n");
+    // 23:30 UTC: the formatted local date differs between Paris and UTC.
+    const at = new Date(Date.UTC(2026, 10, 3 + i, 23, 30));
+    await utimes(file, at, at);
+  }
+  const liveServer = await servingTarget(t, vault, { TZ: "Europe/Paris" });
+  const target = await servingTarget(t, vault, { TZ: "Europe/Paris" });
+  const { ShadowTargetClient } = await import("../dist/services/shadowParity/targetClient.js");
+  const liveClient = new ShadowTargetClient(liveServer.url, liveServer.token);
+  t.after(() => liveClient.close());
+  const { runner } = await targetRunner(t, target);
+  const searches = [];
+  for (const term of terms) {
+    const args = { query: term, responseMode: "compact" };
+    const live = await liveClient.call(search.name, args, 30_000);
+    assert.equal(JSON.parse(live.content[0].text).results.length, 1);
+    searches.push({ tool: search.name, args, live });
+  }
+  for (const item of searches) await sampleOne(runner, item);
+  let totals = (await shadowReport(state)).campaign.totals;
+  assert.equal(totals.exact, 13, JSON.stringify(totals));
+  // A real date difference in the live answer stays a wrong answer.
+  const altered = JSON.parse(searches[0].live.content[0].text);
+  altered.results[0].modifiedTime = "1999-01-01 00:00:00";
+  await sampleOne(runner, { ...searches[0], live: envelopeOf(altered) });
+  totals = (await shadowReport(state)).campaign.totals;
+  assert.deepEqual([totals.exact, totals.engine], [13, 1]);
+  const utc = await servingTarget(t, vault, { TZ: "UTC" });
+  const { connectTarget } = await import("../dist/services/shadowParity/runner.js");
+  const probe = new ShadowTargetClient(utc.url, utc.token);
+  const observed = await probe.identity().finally(() => probe.close());
+  await assert.rejects(connectTarget(utc.url, utc.token, observed.read), /time zones differ \(live Europe\/Paris, target UTC\)/u);
+});
+
+test("after a timeout, a restart or an outage the campaign resumes with verifiable samples", { skip: !native }, async t => {
+  const { vault, state, job } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  await writeFile(path.join(vault, "Slow.md"), "slow\n");
+  const target = await servingTarget(t, vault, { SHADOW_TEST_SLOW_PATH: "Slow.md" });
+  const { runner } = await targetRunner(t, target, { budgetMs: 1000 });
+  await sampleOne(runner, { ...job, args: { filePath: "Slow.md" }, live: envelopeOf({ content: "slow\n" }) });
+  for (let i = 0; i < 10; i++) await sampleOne(runner, job);
+  let totals = (await shadowReport(state)).campaign.totals;
+  assert.deepEqual([totals.sampled, totals.exact, totals.otherInconclusiveReasons.budget], [11, 10, 1], JSON.stringify(totals));
+  await target.stop();
+  await target.start();
+  await sampleOne(runner, job); // answered by a new boot: a named incident
+  for (let i = 0; i < 10; i++) await sampleOne(runner, job);
+  await target.stop();
+  await sampleOne(runner, job); // target down
+  await target.start();
+  await sampleOne(runner, job); // first sample after the outage: new boot
+  for (let i = 0; i < 10; i++) await sampleOne(runner, job);
+  totals = (await shadowReport(state)).campaign.totals;
+  assert.equal(totals.sampled, 34);
+  assert.equal(totals.exact, 30, JSON.stringify(totals));
+  assert.equal(totals.stateUnreproduced, 0);
+  assert.deepEqual(totals.otherInconclusiveReasons, { budget: 1, "target-incident": 3 });
+  assert.equal(runner.targetRestarts, 2);
+});
+
+test("a separate copy: identical files count wrong answers, a stale copy is a different revision", { skip: !native }, async t => {
+  const { vault, state, job } = await runnerFixture(t);
+  const replica = await temporary(t, "optimike-shadow-replica-");
+  t.after(replaceEnv("MCP_SHADOW_REPLICA", replica));
+  const old = new Date(Date.now() - 60_000);
+  for (const root of [vault, replica]) {
+    await writeFile(path.join(root, note), markdown);
+    await utimes(path.join(root, note), old, old);
+  }
+  const honest = await servingTarget(t, replica);
+  const honestRun = await targetRunner(t, honest);
+  await sampleOne(honestRun.runner, job); // identical copy, honest target
+  await honestRun.runner.close();
+  const defective = await servingTarget(t, replica, { SHADOW_TEST_WRONG_TOOL: read.name });
+  const wrong = await targetRunner(t, defective);
+  await sampleOne(wrong.runner, job); // identical copy, wrong target: engine
+  await wrong.runner.close();
+  // The copy lags: its bytes differ from the live note, proven by digest. A
+  // new target reads the changed copy (a running one may still serve its cache).
+  await writeFile(path.join(replica, note), different);
+  await utimes(path.join(replica, note), old, old);
+  const lagging = await targetRunner(t, await servingTarget(t, replica));
+  await sampleOne(lagging.runner, job);
+  await lagging.runner.close();
+  const groups = (await shadowReport(state)).campaigns.map(group => group.campaign.totals);
+  const sum = key => groups.reduce((n, row) => n + row[key], 0);
+  assert.deepEqual([sum("sampled"), sum("exact"), sum("engine"), sum("unknownRevision")], [3, 1, 1, 1]);
+  assert.ok(groups.some(row => row.unknownRevisionReasons["replica-revision"] === 1));
+  assert.ok(!groups.some(row => row.unknownRevisionReasons.replica));
+});
+
+test("locales and vaults: a target with another locale or vault is refused at startup", { skip: !native }, async t => {
+  const { vault } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  const live = new Intl.Collator().resolvedOptions().locale;
+  const other = new Intl.Collator(live.startsWith("sv") ? "de-DE" : "sv-SE").resolvedOptions().locale;
+  const target = await servingTarget(t, vault, { SHADOW_TEST_LOCALE: other });
+  const { connectTarget } = await import("../dist/services/shadowParity/runner.js");
+  const { ShadowTargetClient } = await import("../dist/services/shadowParity/targetClient.js");
+  const probe = new ShadowTargetClient(target.url, target.token);
+  const observed = await probe.identity().finally(() => probe.close());
+  assert.equal(observed.serving.locale.collation, other);
+  await assert.rejects(connectTarget(target.url, target.token, observed.read), new RegExp(`locales differ \\(live ${live}, target ${other}\\)`, "u"));
+  const elsewhere = await temporary(t, "optimike-shadow-other-vault-");
+  await writeFile(path.join(elsewhere, "Other.md"), markdown);
+  const wrongVault = await servingTarget(t, elsewhere);
+  const second = new ShadowTargetClient(wrongVault.url, wrongVault.token);
+  const seen = await second.identity().finally(() => second.close());
+  await assert.rejects(connectTarget(wrongVault.url, wrongVault.token, seen.read), /different vault or copy/u);
+});
+
+test("only read tools reach the target and its token never appears", { skip: !native }, async t => {
+  const { ShadowTargetClient, ShadowTargetRefusal } = await import("../dist/services/shadowParity/targetClient.js");
+  let requests = 0;
+  const counter = createServer((req, res) => { requests++; res.statusCode = 500; res.end(); }).listen(0, "127.0.0.1");
+  await once(counter, "listening");
+  t.after(() => new Promise(resolve => counter.close(resolve)));
+  const client = new ShadowTargetClient(`http://127.0.0.1:${counter.address().port}/mcp`, "fixture");
+  for (const tool of ["obsidian_update_note", "obsidian_text_patch_apply", "operon_task_apply", "obsidian_runtime_maintenance"]) {
+    await assert.rejects(client.call(tool, {}, 1000), ShadowTargetRefusal);
+  }
+  assert.equal(requests, 0);
+  await client.close();
+
+  const { vault, state, job } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  const target = await servingTarget(t, vault);
+  const written = [];
+  const write = process.stderr.write;
+  t.mock.method(process.stderr, "write", (chunk, ...rest) => { written.push(String(chunk)); return write.call(process.stderr, chunk, ...rest); });
+  const { runner } = await targetRunner(t, target);
+  await sampleOne(runner, job);
+  await target.stop();
+  await sampleOne(runner, job);
+  await runner.close();
+  const files = await readdir(state);
+  const stored = (await Promise.all(files.map(file => readFile(path.join(state, file), "utf8").catch(() => "")))).join("\n");
+  const report = JSON.stringify(await shadowReport(state));
+  for (const surface of [stored, report, written.join("")]) assert.ok(!surface.includes(target.token), "the target token leaked");
+});
+
+test("target measurement leaves live wire bytes unchanged and records the target's answer", { skip: !native }, async t => {
+  const rest = await bench(t);
+  const target = await servingTarget(t, rest.vault);
+  const off = await stdio(t, rest);
+  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", MCP_SHADOW_TARGET_URL: target.url, MCP_SHADOW_TARGET_TOKEN: target.token });
+  const plain = await off.call(read);
+  const sampled = await on.call(read);
+  assert.equal(plain.text, sampled.text);
+  const { records: [record] } = await journal(on.state);
+  assert.deepEqual(record.categories, ["value"], JSON.stringify(record) + on.stderr());
+  assert.equal(record.sameRevision, true);
+  const report = await shadowReport(on.state);
+  assert.equal(report.campaign.totals.engine, 1);
+  assert.equal(report.campaigns[0].target.measuredBy, "target");
+  assert.ok(!on.stderr().includes(target.token));
+  await assert.rejects(stat(on.observed), { code: "ENOENT" }); // no local replay worker
 });

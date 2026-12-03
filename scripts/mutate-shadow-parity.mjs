@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import path from "node:path";
-import { instrumentFingerprint } from "../dist/services/shadowParity/qualification.js";
+import { instrumentFingerprint, qualificationKeyPath, signQualification } from "../dist/services/shadowParity/qualification.js";
 import { readFileSync, writeFileSync } from "node:fs";
 
 // Exercise a local build. Each mutation is rebuilt from the original emitted
@@ -15,6 +15,11 @@ const guard = "dist/services/shadowParity/sqliteGuard.js";
 const runner = "dist/services/shadowParity/runner.js";
 const journal = "dist/services/shadowParity/journal.js";
 const transport = "dist/mcp-server/transports/shadowTransport.js";
+const identity = "dist/services/shadowParity/servingIdentity.js";
+const targetClient = "dist/services/shadowParity/targetClient.js";
+const qualification = "dist/services/shadowParity/qualification.js";
+const interrogates = "the instrument interrogates the serving target";
+const incident = "after a timeout, a restart or an outage";
 const inactive = "inert across";
 const shapes = "only complete public shapes";
 const wire = "same stdio wire bytes";
@@ -104,6 +109,19 @@ const singleMutations = [
   ["changed sync receipt accepted", runner, "before?.receiptFingerprint !== after?.receiptFingerprint ||\n            ", "", "a changed Sync receipt"],
   ["read-only sync evidence never fingerprinted", receipt, 'receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),',
     "", "a changed Sync receipt"],
+
+  // Target measurement (independent review of the target runtime).
+  ["target answers replaced by the local replay", runner, "this.remote ? await this.measureTarget(job, root, replica, this.remote)", "false ? null", interrogates],
+  ["target code digest ignored", identity, "if (a.codeDigest !== b.codeDigest)", "if (false)", "different code at the same version"],
+  ["time zone difference masked", identity, "if (tz.process !== observed.timezone.process || tz.offsets.join() !== observed.timezone.offsets.join())", "if (false)", "time zones:"],
+  ["locale difference masked", identity, "if (locale.format !== observed.locale.format || locale.collation !== observed.locale.collation)", "if (false)", "locales and vaults"],
+  ["different vault accepted", identity, "if (expected.vault && (expected.vault.pathsDigest !== observed.vault?.pathsDigest))", "if (false)", "locales and vaults"],
+  ["identity not checked after a target call", runner, "const verdict = await this.verifyServing(remote);", 'const verdict = "same";', incident],
+  ["target restart not detected", runner, "if (observed.serving.bootId !== this.bootId) {", "if (false) {", incident],
+  ["separate copy excused without proof", compare, "if (job.replicaRoot !== undefined)", "if (false)", "a separate copy"],
+  ["identical copy not counted wrong", compare, 'return differs ? unknown("replica-revision") : { sameRevision: true };', 'return unknown("replica-revision");', "a separate copy"],
+  ["hand-written qualification accepted", qualification, "await verifySignature(report);", "", "qualification rejects a one-setting"],
+  ["paused admission leaves the denominator", runner, 'this.campaign.add(job.tool, "unsampled");', "", admission],
 ];
 const cases = singleMutations.map(([description, file, from, to, target]) => [description, target, [[file, from, to]]]);
 cases.push(["journal accepted in vault", "shadow state is refused inside the vault", [
@@ -114,6 +132,10 @@ cases.push(["worker reuses the live cache database", "worker follows the guarded
   [runner, 'OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",', "OBSIDIAN_SHARED_CACHE_DB_PATH: config.obsidianSharedCacheDbPath,"],
   [worker, 'config.obsidianSharedCacheDbPath !== ":memory:" || ', ""],
   [guard, 'location !== ":memory:" || ', ""],
+]]);
+cases.push(["write tool sent to the target", "only read tools reach the target", [
+  [targetClient, "if (!shadowTools.has(tool))\n            throw new ShadowTargetRefusal(tool);", ""],
+  [targetClient, "if (!targetReadTools.has(tool))\n            throw new ShadowTargetRefusal(tool);", ""],
 ]]);
 // Calibrate pristine code once. Each mutation gets this synthetic receipt
 // rebound to the mutated build so the startup build check cannot kill an
@@ -132,7 +154,9 @@ for (const [description, target, patches] of cases) {
       assert.equal(current.split(from).length, 2, "Cannot target " + description);
       writeFileSync(file, current.replace(from, to), "utf8");
     }
-    writeFileSync(receiptFile, JSON.stringify({ ...proof, instrument: await instrumentFingerprint() }));
+    const rebound = { ...proof, instrument: await instrumentFingerprint() };
+    rebound.signature = await signQualification(rebound, qualificationKeyPath());
+    writeFileSync(receiptFile, JSON.stringify(rebound));
     const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", target, "scripts/test-shadow-parity.mjs"],
       { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1", SHADOW_TEST_MUTATION_RECEIPT: receiptFile } });
     if (result.error) throw result.error;

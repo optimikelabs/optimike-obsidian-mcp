@@ -1,4 +1,5 @@
 import { runningReadFingerprint } from "../../../services/shadowParity/target.js";
+import { servingIdentity } from "../../../services/shadowParity/servingIdentity.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
@@ -148,6 +149,7 @@ export async function registerRuntimeTools(
                 }),
                 ...(config.obsidianRuntimeMode === "headless-guarded" && {
                   readConfigurationFingerprint: runningReadFingerprint(profile, Boolean(obsidianService), Boolean(vaultCacheService)),
+                  ...(config.obsidianVaultPath && { shadowIdentity: await servingIdentity(config.obsidianVaultPath) }),
                 }),
                 capabilityManifest,
               },

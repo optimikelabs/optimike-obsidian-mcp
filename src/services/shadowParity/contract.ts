@@ -10,6 +10,10 @@ export type ShadowJob = {
   live: unknown;
   deliveredAt?: number;
   sameVault?: boolean;
+  // A separate copy read by the target, and when the target call started:
+  // revision evidence then compares file digests on both sides.
+  replicaRoot?: string;
+  targetCalledAt?: number;
   cacheHistoryLost?: boolean;
   qualifiedIdentity?: import("./qualification.js").ReadIdentity;
   targetFingerprint?: string;
@@ -18,7 +22,7 @@ export type ShadowJob = {
 export type ShadowCategory =
   | "agreement" | "missing" | "extra" | "value" | "order" | "refusal" | "error";
 
-export const revisionIssues = ["replica", "delivery-time", "missing-path", "unsafe-path", "stat-error", "legacy"] as const;
+export const revisionIssues = ["replica", "replica-revision", "delivery-time", "missing-path", "unsafe-path", "stat-error", "legacy"] as const;
 export type RevisionIssue = typeof revisionIssues[number];
 
 export type ShadowRecord = {
@@ -33,7 +37,7 @@ export type ShadowRecord = {
   comparable?: false;
   sameRevision?: true;
   revisionIssue?: RevisionIssue;
-  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope" | "temporal" | "unknown-revision" | "headless-refusal" | "absentOnTarget" | "cache-unverified" | "snapshot-unverified" | "target-mismatch";
+  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope" | "temporal" | "unknown-revision" | "headless-refusal" | "absentOnTarget" | "cache-unverified" | "snapshot-unverified" | "target-mismatch" | "target-incident" | "target-unavailable";
   replica: {
     lastRefreshAt: number | null;
     upstreamSync: "current" | "lagging" | "stalled" | "error" | "unknown";

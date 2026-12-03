@@ -1,16 +1,26 @@
-import { checkServingTarget, qualifiedTarget, requireSameIdentity, type ReadIdentity } from "./qualification.js";
+import { qualifiedTarget, requireSameIdentity, type ReadIdentity } from "./qualification.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { constants, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { config } from "../../config/index.js";
+import { config, packageVersion } from "../../config/index.js";
 import { captureBoundedUpstreamSync } from "../upstreamSyncEvidence.js";
 import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
 import { fingerprint, referenceReadEnvironment, shadowTarget } from "./target.js";
 import { CampaignCounts, sampleBucket } from "./campaign.js";
 import { maxPayloadBytes, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
+import { attributeDifference, attributeEngineError, compareShadow, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
+import { codeDigest, localeIdentity, runtimeIdentity, servingDifference, timezoneIdentity, vaultIdentity, type ServingIdentity } from "./servingIdentity.js";
+import { isTimeout, ShadowTargetClient, type ObservedTarget } from "./targetClient.js";
+
+// A configuration that would change target responses. Its message is a stable,
+// non-secret reason shown to the operator; sampling stays off.
+export class ShadowStartupRefusal extends Error {}
+
+type Expected = Omit<ServingIdentity, "bootId" | "vault">;
+type Remote = { client: ShadowTargetClient; observed: ObservedTarget; expected: Expected };
 
 type Settings = {
   sample: number;
@@ -21,6 +31,7 @@ type Settings = {
   qualifiedIdentity?: ReadIdentity & { instrument?: string };
   endAt?: number;
   intervalMs: number;
+  remote?: Remote;
 };
 type WorkerReply = {
   id: string;
@@ -59,11 +70,23 @@ export class ShadowRunner {
   private readonly reservations = new Map<string, number>();
   private unsavedSetup = false;
   private misses = new Map<string, number>();
+  private readonly remote?: Remote;
+  private bootId?: string;
+  private servingProblem?: string;
+  targetRestarts = 0;
   private readonly queue: ShadowJob[] = [];
   resources?: WorkerReply["resources"];
 
   constructor(private readonly settings: Settings) {
-    const target = settings.qualifiedIdentity ? { ...this.target, qualification: settings.qualifiedIdentity } : this.target;
+    this.remote = settings.remote;
+    this.bootId = settings.remote?.observed.serving.bootId;
+    // Target measurements and local replays never share counters: only the
+    // former measure the serving target. The cohort carries the stable part
+    // of the target's serving identity, so a redeployment starts a new cohort.
+    const { bootId: _boot, vault: _vault, ...serving } = settings.remote?.observed.serving ?? {} as Partial<ServingIdentity>;
+    const measured = { ...this.target, measuredBy: settings.remote ? "target" : "local-replay",
+      ...(settings.remote && { serving }) };
+    const target = settings.qualifiedIdentity ? { ...measured, qualification: settings.qualifiedIdentity } : measured;
     this.campaign = new CampaignCounts(target);
     this.campaignFingerprint = fingerprint(target);
   }
@@ -143,7 +166,14 @@ export class ShadowRunner {
       const requested = process.env.MCP_SHADOW_REPLICA;
       replica = requested === undefined ? root : await optionalReadPath(requested);
       directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], true);
-      if (await shadowPaused(directory)) { await this.stopWorker(); return; }
+      if (await shadowPaused(directory)) {
+        // A paused campaign measures nothing, yet the calls remain eligible.
+        for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
+        if (job) this.campaign.add(job.tool, "unsampled");
+        if (job || misses.size) await this.campaign.save(directory);
+        await this.stopWorker();
+        return;
+      }
     } catch {
       for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
       if (job) {
@@ -185,8 +215,11 @@ export class ShadowRunner {
     let measurement = inconclusive(replica ? "payload" : "unavailable");
     if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
       try {
-        if (!this.stopped) measurement = await this.measure(job, root, replica);
-      } catch { measurement = inconclusive("worker"); }
+        if (!this.stopped) {
+          measurement = this.remote ? await this.measureTarget(job, root, replica, this.remote)
+            : await this.measure(job, root, replica);
+        }
+      } catch { measurement = inconclusive(this.remote ? "target-unavailable" : "worker"); }
     }
     if (this.stopped) return this.recordShutdownLoss(job, directory);
     const paths = measurement.paths.slice(0, 4).map(value => authenticate("path", value));
@@ -236,6 +269,67 @@ export class ShadowRunner {
     return { ...reply.measurement, replica: evidence };
   }
 
+  // The serving target answers the same request. Its identity is verified
+  // after every call: a restart, redeployment or outage between two checks
+  // turns that sample into a named incident, and the next one resumes.
+  private async measureTarget(job: ShadowJob, root: string, replica: string, remote: Remote): Promise<WorkerReply["measurement"]> {
+    const paths = shadowArgumentPaths(job.args);
+    const inc = (reason: ShadowRecord["reason"], category: "error" | "refusal" = "error"): WorkerReply["measurement"] =>
+      ({ comparable: false, categories: [category], reason, paths, replica: unknownReplica });
+    if (!remote.observed.tools.has(job.tool)) return inc("absentOnTarget", "refusal");
+    const targetCalledAt = Date.now();
+    let response: unknown;
+    let failure: "budget" | "target-unavailable" | undefined;
+    try { response = await remote.client.call(job.tool, job.args, this.settings.budgetMs); }
+    catch (error) { failure = isTimeout(error) ? "budget" : "target-unavailable"; }
+    const verdict = await this.verifyServing(remote);
+    if (verdict === "changed") return inc("target-mismatch");
+    if (verdict !== "same") return inc("target-incident");
+    if (failure) return inc(failure);
+    const live = parseToolResult(job.live);
+    if (live.error) return inc("live-error");
+    const disk = parseToolResult(response);
+    const separate = path.relative(root, replica) !== "";
+    const evidence = { ...job, sameVault: !separate, targetCalledAt, ...(separate && { replicaRoot: replica }) };
+    const measured = (extra: object) => ({ paths, replica: unknownReplica, ...extra }) as WorkerReply["measurement"];
+    if (disk.error) {
+      if (isExplicitRefusal(disk.data)) return inc("headless-refusal", "refusal");
+      return measured(await attributeEngineError(evidence, live.data, disk.data, root));
+    }
+    if (job.tool === "obsidian_list_notes") return inc("scope", "refusal");
+    const liveShape = responseShape(job.tool, live.data);
+    const diskShape = responseShape(job.tool, disk.data);
+    if (!liveShape || !diskShape) return inc("incomplete", "refusal");
+    if (job.tool === "obsidian_global_search" && Object.hasOwn(disk.data, "hybridSearch") &&
+        object(disk.data.hybridSearch).semanticStatus !== "ready") return inc("hybrid", "refusal");
+    const result = compareShadow(job.tool, live.data, disk.data, job.args);
+    const revision = result.categories.includes("agreement") ? {} : await attributeDifference(evidence, live.data, disk.data, root);
+    return measured({ ...result, ...revision, shapes: [liveShape, diskShape], catalogFingerprint: remote.observed.read.catalogFingerprint });
+  }
+
+  private async verifyServing(remote: Remote): Promise<"same" | "restarted" | "changed" | "unreachable"> {
+    let observed: ObservedTarget;
+    // Verifying a freshly restarted target can take longer than a warm read.
+    try { observed = await remote.client.identity(Math.max(this.settings.budgetMs, this.settings.coldBudgetMs)); }
+    catch { return "unreachable"; }
+    const problem = servingDifference(remote.expected, observed.serving) ??
+      (observed.read.configurationFingerprint !== remote.observed.read.configurationFingerprint ||
+       observed.read.catalogFingerprint !== remote.observed.read.catalogFingerprint
+        ? "the target read configuration or catalog changed" : undefined);
+    if (problem !== this.servingProblem) {
+      this.servingProblem = problem;
+      process.stderr.write(JSON.stringify(problem ? { diagnostic: "shadow-target-changed", reason: problem }
+        : { diagnostic: "shadow-target-verified" }) + "\n");
+    }
+    if (problem) return "changed";
+    if (observed.serving.bootId !== this.bootId) {
+      this.bootId = observed.serving.bootId;
+      this.targetRestarts++;
+      return "restarted";
+    }
+    return "same";
+  }
+
   private async startWorker(replica: string, probe = false) {
     if (!(await stat(replica)).isDirectory()) throw new Error("Unavailable shadow replica.");
     const project = await realpath(config.projectRoot);
@@ -253,7 +347,9 @@ export class ShadowRunner {
       env: {
         SystemRoot: process.env.SystemRoot,
         ...this.environment,
-        TZ: "UTC",
+        // The diagnostic replay runs in the live time zone unless the target
+        // profile declares one. Nothing forces UTC any more.
+        TZ: this.environment.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
         OBSIDIAN_VAULT: replica,
         OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",
         MCP_SHADOW_TARGET_INITIAL_CACHE: this.target.initialState.cache,
@@ -360,6 +456,7 @@ export class ShadowRunner {
     if (this.misses.size) this.schedule();
     const flush = async () => {
       await this.stopWorker();
+      await this.remote?.client.close();
       await this.waitForIdle();
       if (this.unsavedSetup) await this.record(undefined, new Map());
     };
@@ -424,9 +521,47 @@ export async function makeShadowRunner(sample: number) {
     intervalMs: setting("MCP_SHADOW_MIN_INTERVAL_MS", 15000, 0, 3600000),
   };
   if (endAt !== undefined && !process.env.MCP_SHADOW_TARGET_URL) throw new Error("A timed campaign requires the serving target URL.");
-  if (process.env.MCP_SHADOW_TARGET_URL) {
-    await checkServingTarget(process.env.MCP_SHADOW_TARGET_URL, process.env.MCP_SHADOW_TARGET_TOKEN, identity);
-  }
+  const url = process.env.MCP_SHADOW_TARGET_URL;
+  if (url) return new ShadowRunner({ ...settings, remote: await connectTarget(url, process.env.MCP_SHADOW_TARGET_TOKEN, identity) });
+  // Without a target URL only the local diagnostic replay runs. Its counters
+  // carry measuredBy "local-replay" and never describe the serving target.
   requireSameIdentity(identity, await new ShadowRunner(settings).probeIdentity());
   return new ShadowRunner(settings);
+}
+
+export async function liveServingExpectation(): Promise<Expected> {
+  return {
+    protocol: 2,
+    build: { version: packageVersion, commit: process.env.MCP_BUILD_COMMIT?.trim() || null, codeDigest: await codeDigest() },
+    runtime: runtimeIdentity(),
+    timezone: timezoneIdentity(),
+    locale: localeIdentity(),
+  };
+}
+
+// The vault check compares the file set the target reads with the live vault,
+// or with the declared copy. Concurrent creations can race one walk; retry.
+export async function connectTarget(url: string, token: string | undefined, qualified: ReadIdentity, attempts = 3): Promise<Remote> {
+  const client = new ShadowTargetClient(url, token);
+  try {
+    const expected = await liveServingExpectation();
+    const root = await realpath(config.obsidianVaultPath!);
+    const requested = process.env.MCP_SHADOW_REPLICA;
+    const copy = requested === undefined ? root : await optionalReadPath(requested);
+    if (!copy) throw new ShadowStartupRefusal("the declared vault copy (MCP_SHADOW_REPLICA) is not readable");
+    for (let attempt = 1; ; attempt++) {
+      let observed: ObservedTarget;
+      try { observed = await client.identity(); }
+      catch { throw new ShadowStartupRefusal("the target is unreachable or refused the token"); }
+      const problem = servingDifference({ ...expected, vault: await vaultIdentity(copy) }, observed.serving);
+      if (problem?.includes("vault or copy") && attempt < attempts) continue;
+      if (problem) throw new ShadowStartupRefusal(problem);
+      try { requireSameIdentity(qualified, observed.read); }
+      catch (error) { throw new ShadowStartupRefusal("the target does not match the qualified profile: " + (error as Error).message); }
+      return { client, observed, expected };
+    }
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
 }

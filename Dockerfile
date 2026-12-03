@@ -1,6 +1,8 @@
 # ---- Base Node ----
-# Use a specific Node.js version known to work, Alpine for smaller size
-FROM node:23-alpine AS base
+# Pinned to an exact Node.js release supported by the project. Shadow parity
+# needs Node 24.10 or later (SQLite authorizer) and compares the ICU and tz
+# database versions with the live host, so keep both sides on the same release.
+FROM node:24.17.0-alpine3.24 AS base
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
@@ -37,7 +39,13 @@ COPY --from=builder /usr/src/app/dist ./dist
 COPY package.json .
 COPY profiles/guarded-read-target.env ./profiles/guarded-read-target.env
 COPY scripts/qualify-shadow-parity.mjs ./scripts/qualify-shadow-parity.mjs
-COPY scripts/test-support/shadow-calibration-worker.mjs ./scripts/test-support/shadow-calibration-worker.mjs
+
+# The serving identity reports the commit the image was built from:
+#   docker build --build-arg MCP_BUILD_COMMIT=$(git rev-parse HEAD) .
+ARG MCP_BUILD_COMMIT=""
+ENV MCP_BUILD_COMMIT=$MCP_BUILD_COMMIT
+# Time zone names for TZ; the identity check still compares effective offsets.
+RUN apk add --no-cache tzdata
 
 # Create a non-root user and switch to it
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
