@@ -145,7 +145,7 @@ cases.push(["registration deferred to the first save", "registers its campaign b
 ]]);
 // A pause returns before the delivery is counted, as before registration.
 cases.push(["a pause erases a delivered response", "a pause after delivery cancels the replay", [
-  [runner, "this.campaign.deliver(job.tool);\n        this.countsChanged = true;\n        this.queue.push", "this.countsChanged = true;\n        this.queue.push"],
+  [runner, "this.campaign.deliver(job.tool);\n        this.countsChanged = true;\n        if (this.stopped) {", "this.countsChanged = true;\n        if (this.stopped) {"],
   [runner, 'conclude(() => this.campaign.other(job.tool, "paused"));', "conclude(() => undefined);"],
   [runner, "if (await paused())\n                return;\n            if (this.stopped)\n                return this.recordShutdownLoss(job, directory);\n            const authenticate",
     "if (await paused())\n                return;\n            this.campaign.deliver(job.tool);\n            if (this.stopped)\n                return this.recordShutdownLoss(job, directory);\n            const authenticate"],
