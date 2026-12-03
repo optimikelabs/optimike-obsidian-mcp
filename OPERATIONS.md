@@ -1080,6 +1080,9 @@ and its own copy:
 - The person's upload may contain exactly the same bytes as the server's.
   Without another change or an extra copy, this history can be silent even
   when Sync collapsed the two insertions.
+- Moving the only line that anchored the server's insertion from before the
+  inserted run to after it can remove the evidence that the insertions share
+  a place. A collapsed copy can go unreported.
 - When the person's version contains two identical copies separated by another
   line at the insertion site (`R / Note. / R`), this check stays quiet. The
   same bytes can also come from someone who received the server's line and

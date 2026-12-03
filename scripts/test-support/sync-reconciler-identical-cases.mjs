@@ -21,6 +21,7 @@ cases.push(
   ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
   ["unconfirmed-repeated-run", unconfirmed],
   ["late-upload", identicalInsertion(1, { late: true })],
+  ["moved-insertion-anchor", identicalInsertion(1, { move: true, skewMs: 1 })],
 );
 for (const [id, events] of cases) {
   let receptionCitations = 0;
@@ -37,8 +38,9 @@ for (const [id, events] of cases) {
     assert.equal(checked.I8, 1, id);
     assert.equal(receptionCitations, events[0].copies, id);
   }
-  if (id === "late-upload") {
-    assert.deepEqual(knownLimits, [{ invariant: "I8", id: 1, expected: 1, actual: 0, reason: "late_identical_insertion" }]);
+  const expectedLimit = { "late-upload": "late_identical_insertion", "moved-insertion-anchor": "identical_insertion_place_moved" }[id];
+  if (expectedLimit) {
+    assert.deepEqual(knownLimits, [{ invariant: "I8", id: 1, expected: 1, actual: 0, reason: expectedLimit }]);
   } else {
     assert.deepEqual(knownLimits, [], id);
   }

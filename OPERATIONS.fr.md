@@ -1129,6 +1129,9 @@ l'historique Sync et sa propre copie.
 - L'envoi de la personne peut contenir exactement les mêmes octets que celui
   du serveur. Sans autre modification ni exemplaire supplémentaire, le
   contrôle peut rester silencieux même si Sync a fusionné les deux insertions.
+- Déplacer la seule ligne qui ancrait l'insertion du serveur, de l'avant
+  vers l'après du bloc inséré, peut effacer l'indice que les insertions ont
+  eu lieu au même endroit. Un exemplaire fusionné peut passer sans alerte.
 - Si la version de la personne contient deux exemplaires identiques séparés
   par une autre ligne au point d'insertion (`R / Note. / R`), le contrôle
   reste silencieux. Les mêmes octets peuvent aussi venir d'une personne qui a
