@@ -51,7 +51,8 @@ budget reaches them; their shapes follow production.
 
 - **I1** Every occurrence the server's last governed text holds and the final
   note lacks is cited by an open finding of its operation (or of a later
-  governed write that put it back).
+  governed write that put it back). Only occurrences that governed writes
+  added count: a line the person already wrote (`seedLine`) is theirs.
 - **I2** What the person's episode removed is notified within 30 minutes of the
   loss or of the history's return. A write whose producer stayed alive and
   never returned is judged by the documented bound, 30 minutes after it was
