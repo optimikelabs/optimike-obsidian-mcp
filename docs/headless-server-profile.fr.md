@@ -21,6 +21,10 @@ pièces jointes. Donner le chemin relatif exact du
 fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
+Quand seul le cache partagé est disponible, `bases_query` refuse
+`evaluate: true` (valeur par défaut) avec `base_query_requires_obsidian`.
+Une demande explicite `evaluate: false` renvoie la liste non évaluée du cache.
+
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
 d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
 `file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples

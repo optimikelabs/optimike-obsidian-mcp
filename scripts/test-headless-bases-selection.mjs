@@ -579,6 +579,7 @@ const call = async (client, args) => {
 test("the five runtime modes and every tool profile preserve the default Bases dispatch", async t => {
   const root = await vault(t, {
     "Rows.base": 'filters: \'file.path == "A.md"\'\nviews:\n  - type: table\n    name: Rows\n',
+    "Empty.base": 'filters: \'file.path == "Missing.md"\'\nviews:\n  - type: table\n    name: Empty\n',
     "A.md": "---\nlabel: \"open\"\n---\n",
     "B.md": "# B",
   });
@@ -635,6 +636,17 @@ test("the five runtime modes and every tool profile preserve the default Bases d
     }
   }
 
+  for (const mode of ["headless-filesystem", "headless-guarded", "headless-readonly"]) {
+    await t.test("local fallback refuses evaluated rows in " + mode, () =>
+      run(mode, "full", mode !== "headless-readonly", async client => {
+        for (const evaluate of [true, undefined]) {
+          const reply = await call(client, { base_id: "Empty.base", view: "Empty", evaluate });
+          assert.equal(reply.isError, true, JSON.stringify(reply.payload));
+          assert.equal(reply.payload.error.details.reasonCode, "base_query_requires_obsidian");
+          assert.equal(reply.payload.rows, undefined);
+        }
+      }));
+  }
   for (const profile of TOOL_PROFILE_IDS) {
     await run("headless-readonly", profile, false, async (client, registered) => {
       assert.equal(registered, profile !== "tasks", profile);
@@ -667,6 +679,11 @@ test("the five runtime modes and every tool profile preserve the default Bases d
     assert.equal(reply.payload.source, "filesystem-selection");
     assert.equal(reply.payload.freshness, "local-disk");
     assert.deepEqual(reply.payload.rows.map(row => row.file.path), ["A.md"]);
+    const empty = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: true });
+    assert.equal(empty.isError, false);
+    assert.equal(empty.payload.source, "filesystem-selection");
+    assert.equal(empty.payload.total, 0);
+    assert.deepEqual(empty.payload.rows, []);
     const refusal = await call(client, { ...args, view: "wrong" });
     assert.equal(refusal.isError, true);
     assert.equal(refusal.payload.error.details.reasonCode, desktopRequired);

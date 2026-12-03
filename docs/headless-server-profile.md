@@ -18,6 +18,10 @@ Give the exact vault-relative `.base` path and optionally an exact view name.
 An omitted name selects the first view. List and schema reads keep their
 existing behavior.
 
+When only the shared-cache fallback is available, `bases_query` refuses
+`evaluate: true` (the default) with `base_query_requires_obsidian`. An explicit
+`evaluate: false` requests the unevaluated cache listing.
+
 The disk selector supports table views, path and extension comparisons,
 `file.inFolder()`, literal `file.path.startsWith("…")` and
 `file.hasProperty("…")`, and simple saved property equality and inequality.
