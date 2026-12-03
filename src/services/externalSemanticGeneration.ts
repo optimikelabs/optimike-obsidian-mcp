@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod/v3";
+import { readGenerationEncoderProfile, type SemanticEncoderProfile } from "./semanticEncoderProfile.js";
 import { semanticVaultBinding } from "./semanticVaultBinding.js";
 import { readSmartEnvV3, smartBlockVectorFile, smartModelFingerprint } from "./smartEnvV3.js";
 
@@ -43,7 +44,7 @@ export type ExternalSemanticGeneration = {
   metadataBytes: bigint;
   manifestDigest: string;
   manifestVersion: string;
-  manifest: z.infer<typeof manifestSchema>;
+  manifest: z.infer<typeof manifestSchema> & { encoderProfile?: SemanticEncoderProfile };
 };
 
 export type SemanticGenerationObservation = Pick<ExternalSemanticGeneration,
@@ -124,7 +125,8 @@ export async function resolveExternalSemanticGeneration(
     ({ manifest, manifestDigest } = previous);
   } else {
     const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
-    manifest = manifestSchema.parse(JSON.parse(manifestText));
+    const raw = JSON.parse(manifestText);
+    manifest = { ...manifestSchema.parse(raw), encoderProfile: readGenerationEncoderProfile(raw) };
     manifestDigest = createHash("sha256").update(manifestText).digest("hex");
   }
   await validateAdmission(manifest);

@@ -252,3 +252,28 @@ lire de fichier. Il ouvre la génération identifiée, vérifie le manifeste, le
 registre et les sommes de contrôle, puis renvoie les vecteurs validés.
 Le serveur MCP conserve sa configuration de recherche et n’appelle pas ce
 lecteur.
+
+### Contrat interne de l’encodeur de requêtes
+
+Le lecteur déduit `manifest.encoderProfile` des champs `model`, `identity` et
+`chunking` déjà écrits par le producteur après vérification de leur empreinte
+SHA-256 `lockHash`. Le profil couvre la révision du modèle et les empreintes des
+poids, le tokenizer, le pooling, la normalisation, la dimension ainsi que, pour
+chaque rôle, le préfixe, son nombre d’applications, la fenêtre de contexte et la
+politique de troncature. Les rôles CUDA utilisent l’empreinte des poids GPU.
+Les notes et sections importées conservent leur provenance `sc-hash32`.
+
+Pour préparer une requête, appeler
+`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
+puis utiliser la fonction renvoyée pour obtenir un vecteur validé. L’adaptateur
+BitNet exige une déclaration complète `encoder_profile` de version 1 sur
+`GET /health` de l’origine configurée. Une ancienne réponse de santé sans cette
+déclaration ne permet pas de vérifier l’encodeur. La requête de vecteur envoie
+le texte d’origine avec `purpose: "query"` et l’empreinte canonique
+`expected_profile_sha256` à `POST /bitnet/embed`. Le bridge doit renvoyer HTTP
+409 si l’identité a changé avant l’encodage. Le résultat unique doit indiquer
+l’empreinte du profil et `encoded_input_sha256`, calculée sur le texte UTF-8
+exact après application du préfixe, ainsi que `prefix_applied`, `tokens`,
+`truncated` et le vecteur. Le lecteur accepte les vecteurs de norme L2 unitaire
+à `1e-5` près et refuse les entrées tronquées. Utiliser un bridge de confiance,
+capable de déclarer l’encodeur et le texte réellement employés.

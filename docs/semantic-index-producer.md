@@ -239,3 +239,26 @@ files. The reader opens the captured generation, checks the manifest, registry
 and vector checksums, and returns validated vectors to its caller. The MCP
 server continues using its existing search configuration and does not call
 this reader.
+
+### Internal query encoder contract
+
+The reader derives `manifest.encoderProfile` from the producer's existing
+`model`, `identity` and `chunking` fields after verifying their SHA-256
+`lockHash`. The profile covers the model revision and weight digests, tokenizer,
+pooling, normalization, dimensions, and each role's prefix, prefix application
+count, context and truncation policy. CUDA roles use the GPU weight digest.
+Imported notes and sections keep their `sc-hash32` provenance.
+
+To prepare a query, call
+`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
+and use the returned function to obtain a validated vector. The BitNet query
+adapter requires a complete version-1 `encoder_profile` declaration at
+`GET /health` on the configured origin. A legacy health response without this
+declaration cannot qualify an encoder. The vector request sends the original
+text with `purpose: "query"` and the canonical `expected_profile_sha256` to
+`POST /bitnet/embed`. The bridge must reject an identity change with HTTP 409
+before encoding. The single result must report the profile SHA-256 and
+`encoded_input_sha256` computed from the exact prefixed UTF-8 input, along with
+`prefix_applied`, `tokens`, `truncated` and the vector. The reader accepts unit
+L2 vectors within `1e-5` and rejects truncated inputs. Use this contract with
+a trusted bridge that reports its actual encoder and input.
