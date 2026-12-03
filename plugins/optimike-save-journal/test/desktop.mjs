@@ -925,8 +925,8 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   const cmSaves = new Map();
   for (const route of ["Mike", "replaceRange", "dispatch"]) {
     const path = "Order editor " + route + ".md";
-    await save(path, oldOrder);
-    cmSaves.set(route, await save(path, savedOrder));
+    await saveNote(path, oldOrder);
+    cmSaves.set(route, await saveNote(path, savedOrder));
     const edited = await evaluate(async ({ route, oldOrder, path, id }) => {
       const view = app.workspace.activeLeaf.view;
       if (view.file.path !== path || view.editor.getValue() === oldOrder) throw new Error("Wrong editor fixture base");
