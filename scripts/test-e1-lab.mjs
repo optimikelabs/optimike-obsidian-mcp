@@ -13,7 +13,7 @@ import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { openJournal } from "../plugins/optimike-save-journal/store.cjs";
 import { openReader } from "../plugins/optimike-save-journal/reader.cjs";
 
-import { memoryGate, qualification } from "./e1-budget-run.mjs";
+import { memoryGate, qualification, calibrate } from "./e1-budget-run.mjs";
 
 await memoryGate();
 const repository = fileURLToPath(new URL("../", import.meta.url));
@@ -67,10 +67,12 @@ const expectedId = overwriteAlertId(relative, op, lostUid, overwriterUid, line);
 const version = (uid, ts, device, text) => ({ uid, ts, device, text, sha256: sha(text), deleted: false });
 const versions = [version(101, t - 40_000, "desktop", saved)];
 const histories = new Map([[relative, versions]]);
-let now = t, historyReads = 0;
+let now = t, monoOverride, historyReads = 0;
+const offline = new Set();
 const history = {
   async list(p, since) {
     historyReads++;
+    if (offline.has(p)) throw Error("synthetic transport offline");
     return { complete: true, versions: (histories.get(p) ?? []).filter(v => v.ts >= since) };
   },
   state: () => ({ state: "stopped" }), close() {},
@@ -84,7 +86,7 @@ function append(journal, name, text, origin, observedMs) {
   return journal.append({ path: name, event: "modify", origin, observedMs, bytes: Buffer.from(text) });
 }
 function child(args) {
-  const r = spawnSync(process.execPath, args, { cwd: repository, encoding: "utf8", timeout: 150_000,
+  const r = spawnSync(process.execPath, args, { cwd: repository, encoding: "utf8", timeout: args.includes("--calibrate-only") ? 1_800_000 : 150_000,
     env: { ...process.env, MCP_TEST_KEEP_STATE: "0" } });
   if (r.error || r.status !== 0) throw Error([r.error, r.stdout, r.stderr].filter(Boolean).join("\n"));
   return r.stdout;
@@ -111,7 +113,7 @@ async function train() {
   async function connect() {
     ledger = new SyncReconcilerLedger(authority.journal + ".markdown-plans.sync-reconciler.sqlite");
     observer = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: ["server"],
-      now: () => now, monotonicNow: () => now - t, alertStableMs: 60_000 });
+      now: () => now, monotonicNow: () => monoOverride ?? now - t, alertStableMs: 60_000 });
     // Substitute the history transport and clocks only. The runtime installs its own
     // pending journal source and governed writer on this instance via the registry.
     setActiveSyncReconciler(observer);
@@ -143,14 +145,27 @@ async function train() {
   }
   const alerts = () => call("obsidian_sync_alerts", { state: "all" });
   try {
+    if (process.argv.includes("--retention")) {
+      await connect();
+      const { retention } = await import("./e1-retention.mjs");
+      return await retention({ root, vault, histories, offline, version, observer, ledger, call, start: t,
+        setTime(wall, mono) { now = wall; monoOverride = mono; } });
+    }
+    if (process.argv.includes("--calibrate-only")) {
+      await connect();
+      await calibrate(vault, async () => { await disconnect(); await connect(); });
+      return true;
+    }
     if (process.argv.includes("--qualification")) {
+      // A separate process gives calibration its own vault, receipts, state and alert ledger.
+      console.log(child(["scripts/test-e1-lab.mjs", "--calibrate-only"]).trim());
       await connect();
       return await qualification({ root, vault, call, restart: async () => { await disconnect(); await connect(); },
         check: async () => { now += 90000; await observer.checkAll(); await observer.tick(); },
         observe(name, i, before, saved, after) {
           const uid = 100000 + 3*i;
           histories.set(name, [version(uid, now-40000, "desktop", before), version(uid+1, now, "desktop", saved),
-            { ...version(uid+2, now+600, "phone", after ?? ""), deleted: after === undefined }]);
+            { ...version(uid+2, now+600, i % 8 === 0 && Math.floor(i / 8) % 8 === 6 ? "server" : "phone", after ?? ""), deleted: after === undefined }]);
         } });
     }
     journal = openJournal(journalOptions);
@@ -352,12 +367,16 @@ async function corpus() {
     const retained = reader.restore(sha(earlier))?.equals(Buffer.from(earlier)) === true;
     const recovery = child(["scripts/test-headless-markdown-recovery.mjs", "--only=reservation"]);
     assert.match(recovery, /PASS review2 N3b .*next write committed/);
-    result(boundaries, "F6", retained, "governed restore, quota refusal and new write after a real stop pass; superseded acknowledged bytes retained after 31 days: " + retained);
+    assert.equal(retained, false, "ordinary superseded bytes may expire after 30 days in this fixture");
+    const r = spawnSync(process.execPath, ["scripts/test-e1-lab.mjs", "--retention"], { cwd: repository, encoding: "utf8" });
+    if (r.error || ![0, 1].includes(r.status)) throw Error([r.error, r.stdout, r.stderr].join("\n"));
+    console.log(r.stdout.trim());
+    result(boundaries, "F6", r.status === 0, "governed restore, quota refusal and reservation recovery pass; retention requires A1–A4");
   } finally { reader?.close(); journal.close(); }
 }
 
 try {
-  if (process.argv.includes("--qualification")) { process.exitCode = (await train()) ? 0 : 1; } else {
+  if (process.argv.some(arg => ["--qualification", "--retention", "--calibrate-only"].includes(arg))) { process.exitCode = (await train()) ? 0 : 1; } else {
   await train();
   await corpus();
   const linked = [...jumps.values()].filter(Boolean).length;

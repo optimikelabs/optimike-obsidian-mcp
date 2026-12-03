@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { crashPublication } from "./e1-publication-crash.mjs";
 import { lostSave } from "./e1-loss-judge.mjs";
 import { openJournal } from "../plugins/optimike-save-journal/store.cjs";
 import { openReader } from "../plugins/optimike-save-journal/reader.cjs";
@@ -36,9 +37,8 @@ function spec(i, family) {
 function read(root, name) {
   try { return readFileSync(path.join(root, name)); } catch (e) { if (e.code !== "ENOENT") throw e; }
 }
-// Deterministic device / Sync model. The restart discards a pending stage and
-// reopens the observer. Crash/dispatch identity itself has its own real-worker witness.
-async function disturb(root, family, s, inject, i, restart, jump) {
+// Model the device and transport. Crash injection uses the real stdio server and publisher.
+async function disturb(root, family, s, inject, i, restart, jump, calibrating = false) {
   const f = path.join(root, s.name);
   const extra = "External " + i + "\n";
   const retained = s.saved + extra;
@@ -63,14 +63,10 @@ async function disturb(root, family, s, inject, i, restart, jump) {
       break;
     }
     case "restart":
-      // A separate synthetic publisher exits between writing the stage and promotion.
-      const crash = spawnSync(process.execPath, ["-e",
-        "require('node:fs').writeFileSync(process.argv[1], process.argv[2], { flush: true }); process.exit(19)",
-        f + ".stage", retained]);
-      assert.equal(crash.status, 19, crash.error?.message);
-      await restart();
-      if (inject) { rmSync(f + ".stage"); writeFileSync(f, s.base); }
-      else renameSync(f + ".stage", f);
+      if (inject || calibrating) {
+        await crashPublication(root, s, inject ? s.base + extra : retained);
+        await restart();
+      } else writeFileSync(f, retained);
       break;
     case "clock":
       const jumped = jump(45 * 86400000);
@@ -90,7 +86,7 @@ export async function calibrate(vault, restart) {
       mkdirSync(path.join(vault, s.dir), { recursive: true });
       writeFileSync(path.join(vault, s.name), s.saved);
       let clock = 0;
-      await disturb(vault, family, s, seed, i, restart, ms => (clock += ms));
+      await disturb(vault, family, s, seed, i, restart, ms => (clock += ms), true);
       if (family === "clock") assert.equal(clock, 45 * 86400000);
       const lost = lostSave(s, name => read(vault, name));
       if (lost && seed) caught++;
@@ -103,7 +99,7 @@ export async function calibrate(vault, restart) {
   assert.ok(report.every(r => r.missed === 0 && r.falseAlarms === 0), "calibration gate");
 }
 export async function qualification({ root, vault, call, restart, check, observe }) {
-  await calibrate(vault, restart);
+
   let wall = Date.now(), mono = 0;
   const options = { root: path.join(root, "lab-client"), vault, syncRoots: [], now: () => wall, monotonicNow: () => mono };
   let journal = openJournal(options);
@@ -127,7 +123,7 @@ export async function qualification({ root, vault, call, restart, check, observe
         const receipt = capture(readFileSync(f), "editor-save");
         assert.equal(receipt.sha256, sha(s.saved));
         acknowledged++;
-        if (reader.restore(sha(s.saved))?.equals(Buffer.from(s.saved))) recovered++;
+        
         await disturb(vault, family, s, inject, i, async () => {
           journal.close(); journal = openJournal(options); await restart();
         }, ms => (wall += ms));
@@ -135,7 +131,8 @@ export async function qualification({ root, vault, call, restart, check, observe
         observe(s.name, i, s.base, s.saved, observed?.toString("utf8"));
         if (observed) capture(observed, "external");
         else capture(null, "external", "delete");
-        if (lostSave(s, name => read(vault, name))) losses.push({ path: s.name, seq: receipt.seq, lines: s.lines, hash: sha(s.saved), family });
+        if (lostSave(s, name => read(vault, name))) losses.push({ path: s.name, seq: receipt.seq, hash: sha(s.saved), remoteUid: 100001 + 3*i, family });
+        if (reader.restore(sha(s.saved))?.equals(Buffer.from(s.saved))) recovered++;
         mono += 10;
       }
       journal.checkDisappearances();
@@ -149,8 +146,8 @@ export async function qualification({ root, vault, call, restart, check, observe
       const page = await call("obsidian_sync_alerts", { state: "all", limit: 200, ...(cursor && { cursor }) });
       alerts.push(...page.alerts); cursor = page.nextCursor;
     } while (cursor);
-    const silent = losses.filter(loss => !alerts.some(a => a.path === loss.path && (a.lostVersion?.sha256 === loss.hash || a.lostVersion?.uid === 100001 + 3 * Number(loss.path.split("/")[1].slice(5)))));
-    const report = { acknowledged, recoveredAtAck: recovered, losses: losses.length,
+    const silent = losses.filter(loss => !alerts.some(a => a.path === loss.path && (a.lostVersion?.sha256 === loss.hash || a.lostVersion?.uid === loss.remoteUid)));
+    const report = { acknowledged, recoveredAfterDisturbance: recovered, losses: losses.length,
       localReportsMatched: losses.filter(loss => local.some(f => f.path === loss.path && f.seq === loss.seq && f.sha256 === loss.hash)).length,
       clientReadAlerts: alerts.length, silent: silent.length, perFamily: Object.fromEntries(families.map(f => [f, losses.filter(l => l.family === f).length])) };
     console.log("QUALIFICATION", JSON.stringify(report));
