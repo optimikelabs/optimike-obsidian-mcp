@@ -191,23 +191,32 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
   }
 
-  watchWorker(generation, reason, since = new Date().toISOString()) {
+  watchWorker(generation, reason, captureId) {
+    const since = new Date().toISOString();
+    window.clearTimeout(generation.watchdog);
     const timer = window.setTimeout(() => {
-      if (this.generation === generation && generation.watchdog === timer) this.restartWorker(reason, since);
+      if (this.generation === generation && generation.watchdog === timer) this.restartWorker(reason, since, captureId);
     }, WORKER_DEADLINE_MS);
     generation.watchdog = timer;
   }
 
-  restartWorker(reason, since) {
+  watchCapture(generation, id, transferring = false) {
+    const item = this.pending.get(id);
+    if (!item) return;
+    const reason = transferring ? "Journal worker did not receive another block of " : "Journal worker did not confirm ";
+    this.watchWorker(generation, reason + item.entry.path, id);
+  }
+
+  restartWorker(reason, since, captureId) {
     const { generation, worker } = this;
     if (!generation) return;
-    this.workerStopped(generation, reason, since);
+    this.workerStopped(generation, reason, since, captureId);
     // A native I/O call can delay termination. Fence off its callbacks and
     // let the next worker recover through SQLite rather than waiting on it.
     worker.terminate();
   }
 
-  workerStopped(generation, error, since = new Date().toISOString()) {
+  workerStopped(generation, error, since = new Date().toISOString(), captureId) {
     if (this.generation !== generation) return;
     window.clearTimeout(generation.watchdog);
     this.generation = null;
@@ -226,6 +235,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     this.healthySince = undefined;
     this.outageStarted ??= since;
+    const stalled = captureId !== undefined && this.pending.get(captureId);
+    if (stalled && this.restartAttempts >= RESTART_LIMIT) {
+      // A worker which became ready but kept timing out on the head capture
+      // can still commit the later items. Only this receipt is unconfirmed.
+      this.release(captureId);
+      this.lost([stalled.entry.path], error + ". Capture skipped after the retry limit");
+      this.restartAttempts = 0;
+    }
     const retry = this.restartAttempts < RESTART_LIMIT;
     const detail = (error || "Journal worker stopped") + ". " + this.pending.size +
       " captures awaiting confirmation since the outage began at " + this.outageStarted;
@@ -463,7 +480,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     if (!item.request) return;
     generation.inFlight = item.request.id;
-    this.watchWorker(generation, "Journal worker did not confirm " + item.entry.path);
+    this.watchCapture(generation, item.request.id);
     this.send(item.request);
   }
 
@@ -775,6 +792,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       }
       return;
     }
+    if (message.type === "append-progress") {
+      if (message.id === generation.inFlight) this.watchCapture(generation, message.id, message.transferring);
+      return;
+    }
     if (message.type === "startup-error") {
       generation.startupError = message.message;
       return;
@@ -926,11 +947,14 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit)
   };
 
   function sendChunk() {
+    while (sending.fields[sending.index]?.value.length === 0) sending.index++;
     const index = sending.index;
     const field = sending.fields[index];
     if (!field) {
+      const { id } = sending;
       port.postMessage({ type: "append-end" });
       sending = undefined;
+      onMessage({ type: "append-progress", id, transferring: false });
       return;
     }
     const end = field.text ? textSliceEnd(field.value, sending.offset)
@@ -943,8 +967,8 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit)
     } else {
       sending.offset = end;
     }
-    const message = { type: "append-chunk", field: index, data };
-    port.postMessage(message, field.text ? [] : [data.buffer]);
+    sending.awaiting = { field: index, offset: end };
+    port.postMessage({ type: "append-chunk", field: index, data }, field.text ? [] : [data.buffer]);
   }
 
   function receive(event) {
@@ -953,7 +977,10 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit)
       if (!active) return;
       if (data.type === "transport-exit") close(data.error);
       else if (data.type === "append-chunk-received") {
-        if (sending?.id === data.id) sendChunk();
+        if (sending?.id === data.id && sending.awaiting.field === data.field && sending.awaiting.offset === data.offset) {
+          onMessage({ type: "append-progress", id: data.id, transferring: true });
+          sendChunk();
+        }
       } else if (data.type === "finding-chunk") {
         findings[data.field].push(...data.rows);
       } else if (data.type === "disappearances" || data.type === "open-disappearances") {
@@ -1001,6 +1028,7 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit)
         return;
       }
       sending = { id: message.id, index: 0, offset: 0, fields };
+      onMessage({ type: "append-progress", id: message.id, transferring: true });
       port.postMessage({ type: "append-start", append: { ...message, input },
         fields: fields.map(({ value, target, text }) => ({ length: value.length, target, text })) });
       sendChunk();

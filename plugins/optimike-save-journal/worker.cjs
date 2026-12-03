@@ -311,12 +311,13 @@ function start() {
         const field = incoming?.fields[request.field];
         const isText = typeof request.data === "string";
         if (!field || field.text !== isText || request.data.length > WIRE_BYTES ||
-            field.offset + request.data.length > field.length) throw new Error("Invalid capture chunk");
+            !request.data.length || field.offset + request.data.length > field.length) throw new Error("Invalid capture chunk");
         if (field.target === "editorBase") field.value.update(request.data);
         else if (field.text) field.value.push(request.data);
         else field.value.set(request.data, field.offset);
         field.offset += request.data.length;
-        parentPort.postMessage({ type: "append-chunk-received", id: incoming.request.id });
+        parentPort.postMessage({ type: "append-chunk-received", id: incoming.request.id,
+          field: request.field, offset: field.offset });
         return;
       }
       if (request.type === "append-end") {

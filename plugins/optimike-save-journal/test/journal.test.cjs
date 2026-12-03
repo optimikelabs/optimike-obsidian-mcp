@@ -967,21 +967,113 @@ test("a recovery download streams bounded chunks and preserves the exact saved v
 function fakeWorkerTimers(window) {
   const timers = new Map();
   let nextId = 0;
+  let now = 0;
   window.setTimeout = (callback, delay) => {
-    timers.set(++nextId, { callback, delay });
+    timers.set(++nextId, { callback, at: now + delay });
     return nextId;
   };
   window.clearTimeout = id => timers.delete(id);
+  const next = () => [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+  const fire = () => {
+    const [id, timer] = next();
+    timers.delete(id);
+    const elapsed = timer.at - now;
+    now = timer.at;
+    timer.callback();
+    return elapsed;
+  };
   return {
-    delays: () => [...timers.values()].map(timer => timer.delay),
-    fire: () => {
-      const [id, timer] = timers.entries().next().value;
-      timers.delete(id);
-      timer.callback();
-      return timer.delay;
+    delays: () => [...timers.values()].map(timer => timer.at - now),
+    fire,
+    advance(ms) {
+      const target = now + ms;
+      while (next()?.[1].at <= target) fire();
+      now = target;
     },
   };
 }
+
+test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", { timeout: 15_000 }, async t => {
+  const config = fixture(t);
+  const progress = new EventEmitter();
+  let generations = 0;
+  const { create, window } = pluginFixture(config, startWorker => (owner, config, notify, exit) => {
+    generations++;
+    return startWorker(owner, config, message => {
+      if (message.type !== "append-chunk-received") return notify(message);
+      window.setTimeout(() => notify(message), 125);
+      progress.emit("held");
+    }, exit);
+  });
+  const timers = fakeWorkerTimers(window);
+  const plugin = create();
+  const held = on(progress, "held");
+  const receipts = [];
+  plugin.onload();
+  try {
+    await plugin.initialDiskCheck;
+    assert.ok(plugin.directory, plugin.lastGap);
+    const reader = openReader(plugin.directory);
+    try {
+      const done = Promise.withResolvers();
+      plugin.receipts.addEventListener("durable", ({ detail: { entry } }) => {
+        receipts.push([entry, [...reader.entries({ path: entry.path })].map(row => row.seq)]);
+        if (receipts.length === 2) done.resolve();
+      });
+      const big = Buffer.alloc(32 * 1024 * 1024, 97);
+      for (const [path, value] of [["Big.md", big], ["Tiny.md", "Following save"]]) {
+        plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, value);
+      }
+      for (let elapsed = 0; elapsed < 16_000; elapsed += 125) {
+        await held.next();
+        timers.advance(125);
+        assert.equal(generations, 1, "one valid block at a time keeps the first connection alive");
+        assert.equal(plugin.gapActive, false);
+      }
+      await done.promise;
+      assert.deepEqual(receipts.map(([entry, visible]) => [entry.path, visible]),
+        [["Big.md", [receipts[0][0].seq]], ["Tiny.md", [receipts[1][0].seq]]]);
+      assert.deepEqual(reader.restore(receipts[0][0].sha256), big);
+      assert.equal(reader.restore(receipts[1][0].sha256).toString(), "Following save");
+      assert.equal(plugin.unconfirmedLosses, 0);
+    } finally { reader.close(); }
+  } finally { await held.return(); plugin.onunload(); await plugin.stopped; }
+});
+
+test("an exhausted durable-receipt retry skips only the stalled capture", { timeout: 15_000 }, async t => {
+  const stalled = new EventEmitter();
+  const config = fixture(t);
+  const { create, window } = pluginFixture(config, startWorker => (...args) => {
+    const worker = startWorker(...args);
+    return { ...worker, post(request) {
+      if (request.type === "append" && request.input.path === "Stalled.md") stalled.emit("blocked");
+      else worker.post(request);
+    } };
+  });
+  const timers = fakeWorkerTimers(window);
+  const plugin = create();
+  const attempts = on(stalled, "blocked");
+  plugin.onload();
+  try {
+    const received = once(plugin.receipts, "durable");
+    for (const path of ["Stalled.md", "Following.md"]) {
+      plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, path);
+    }
+    for (let i = 0; i < 6; i++) {
+      await attempts.next();
+      timers.advance(15_000);
+      if (timers.delays().length) timers.fire();
+    }
+    assert.equal(plugin.unconfirmedLosses, 1);
+    assert.match(plugin.lastLoss, /Stalled.md/);
+    assert.doesNotMatch(plugin.lastLoss, /Following.md/);
+    const [{ detail: { entry } }] = await received;
+    assert.equal(entry.path, "Following.md");
+    const reader = openReader(plugin.directory);
+    try { assert.deepEqual([...reader.entries()], [entry]); }
+    finally { reader.close(); }
+  } finally { await attempts.return(); plugin.onunload(); await plugin.stopped; }
+});
 
 test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", async t => {
   const config = fixture(t);
