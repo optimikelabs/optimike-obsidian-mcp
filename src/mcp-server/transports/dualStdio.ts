@@ -1,3 +1,4 @@
+import { installShadowTransport } from "./shadowTransport.js";
 import {
   isJSONRPCRequest,
   PROTOCOL_VERSION_META_KEY,
@@ -62,6 +63,7 @@ export function serveDualStdio(
     }
     transport.onmessage?.(message);
   };
+  installShadowTransport(transport);
   return serveStdio(
     (context) => {
       era = context.era;

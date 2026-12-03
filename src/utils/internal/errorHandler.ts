@@ -230,6 +230,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "reasonCode",
   "validationIssues",
   "filterNode",
+  "targetBaseFeature",
+  "targetBaseConstruction",
+  "targetBaseOffset",
   // Bases engine refusal: bounded, schema-checked formula diagnosis.
   "formulaCheck",
   // Note-name refusal (shared rule): closed hint and a validated suggestion.
@@ -255,6 +258,8 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const HEADLESS_SEARCH_MESSAGES = new Map([
+  ["headless_search_ranked_unavailable", "Ranked search requires direct local filesystem search. Hybrid fusion was not applied. Request exact mode for lexical results."],
+  ["headless_search_fresh_read_unavailable", "Fresh reads require direct local filesystem search. Omit freshRead to allow cached content."],
   ["headless_search_invalid_input", "Invalid input for local filesystem search. Check the directory, dates and matching mode."],
   ["headless_search_unsupported_query", "Local filesystem search cannot interpret Obsidian query syntax. Use plain text, or set useRegex for a JavaScript pattern."],
   ["headless_search_no_indexable_terms", "The ranked local filesystem search has no indexable terms. Use exact mode for stop words or single letters."],
@@ -341,6 +346,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_frontmatter",
   "ambiguous_base_view",
   "base_row_selection_requires_desktop",
+  "base_order_locale_unavailable",
   "base_query_row_disappeared",
   "base_query_selection_unavailable",
   "base_view_not_found",
@@ -668,6 +674,19 @@ function safeMcpErrorDetails(
     : undefined;
 }
 
+const TARGET_BASE_FEATURES = new Set([
+  "base_shape", "base_yaml", "base_yaml_structure", "column_size",
+  "evaluate_required", "expression_arity", "expression_date_literal", "expression_context", "expression_depth",
+  "expression_file_reference", "expression_function", "expression_reference", "expression_size_or_type",
+  "expression_syntax", "expression_token", "file_date_provenance", "filter_depth",
+  "filter_group", "formula_cycle", "formula_depth", "formula_identifier",
+  "formula_missing", "formulas_shape", "properties_shape", "property_options",
+  "property_reference", "request_filter", "request_sort", "sort_direction",
+  "sort_shape", "target_execution_unavailable", "unsupported_option", "view_columns",
+  "view_identity", "view_limit", "view_missing", "view_type",
+  "views_shape",
+]);
+
 function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "requestId") return UUID.test(value);
   if (field === "timestamp") {
@@ -689,6 +708,10 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
     return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
   }
   if (field === "filterNode") return isBaseQueryFilterNode(value);
+  if (field === "targetBaseFeature") return TARGET_BASE_FEATURES.has(value);
+  if (field === "targetBaseConstruction") {
+    return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
+  }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
@@ -723,6 +746,7 @@ function isSafeDiagnosticValue(
     ]).has(field);
   }
   if (typeof value === "number") {
+    if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
@@ -793,6 +817,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
     return "Property-table filters require Bases Bridge 1.3.1 or later. Update the Bridge bundle and retry.";
+  if (reasonCode === "base_order_locale_unavailable")
+    return "Node.js ICU is missing an Obsidian Desktop locale required to verify row order.";
   if (reasonCode === "base_row_selection_requires_desktop")
     return code === BaseErrorCode.CONFLICT
       ? "The vault changed during selection. This is transient; retry the query."

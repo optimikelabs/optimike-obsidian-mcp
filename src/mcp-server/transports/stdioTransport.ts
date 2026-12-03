@@ -18,6 +18,7 @@
  * @module src/mcp-server/transports/stdioTransport
  */
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { installShadowTransport } from "./shadowTransport.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { ErrorHandler, logger, RequestContext } from "../../utils/index.js";
 
@@ -55,6 +56,7 @@ export async function connectStdioTransport(
   try {
     logger.debug("Creating StdioServerTransport instance...", operationContext);
     const transport = new StdioServerTransport();
+    installShadowTransport(transport);
 
     logger.debug(
       "Connecting McpServer instance to StdioServerTransport...",

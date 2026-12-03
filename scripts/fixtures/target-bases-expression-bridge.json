@@ -1,0 +1,40 @@
+{
+  "obsidian": "1.15.1",
+  "bridge": "1.3.2",
+  "locale": "en-US",
+  "source": "engine",
+  "base": "filters: file.path == \"Data/Alpha.md\"\nformulas:\n  a: 'if(true, number(text), 0)'\n  b: 'number(\"8\")'\n  c: 'null == missing'\n  d: 'false || 4'\n  e: 'true && 4'\n  f: 'text == 7'\n  g: 'links.contains(link(\"Data/Beta\"))'\n  h: 'link(file, file.name)'\n  i: 'link(\"Data/Beta\")'\n  j: 'date(\"2025-01-03\")'\n  k: 'text.isType(\"string\")'\n  l: 'file.folder.replace(/^Data/, \"Synthetic\").split(\"/\")[0]'\n  m: 'missing'\n  n: 'score.toString()'\n  o: 'date(\"2025-01-03\").isType(\"date\")'\nviews:\n  - type: table\n    name: Rows\n    order: [file.name]\n",
+  "input": {
+    "file": "Data/Alpha.md",
+    "properties": {
+      "score": 4,
+      "text": "7",
+      "links": [
+        "[[Data/Beta|Shown]]"
+      ]
+    }
+  },
+  "files": [
+    "Ready.md",
+    "Probe.md",
+    "Data/Beta.md",
+    "Data/Alpha.md"
+  ],
+  "computed": {
+    "a": "7",
+    "b": "8",
+    "c": "true",
+    "d": "true",
+    "e": "true",
+    "f": "true",
+    "g": "true",
+    "h": "[[Data/Alpha.md|Alpha]]",
+    "i": "[[Data/Beta]]",
+    "j": "2025-01-03",
+    "k": "true",
+    "l": "Synthetic",
+    "m": null,
+    "n": "4",
+    "o": "true"
+  }
+}
