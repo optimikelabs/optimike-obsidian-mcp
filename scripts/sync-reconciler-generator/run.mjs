@@ -51,15 +51,15 @@ if (values.replay) {
     proposals: ledger.proposals({}).map(p => ({ id: p.id, state: p.state, head: p.headUid, seen: createdSeen.get(p.id), notified: notifiedSeen.get(p.id),
       findings: p.findings.map(f => ({ kind: f.kind, op: f.operationId, severity: f.severity, reason: f.reason, missing: f.missingLines })) })),
   }, null, 1)) : undefined;
-  const { violations } = await exercise(events, { tailMinutes: integer(values.tail, 0, 100_000), inspect });
-  console.log(JSON.stringify({ expected: failure, violations }, null, 2));
+  const { violations, checked, knownLimits } = await exercise(events, { tailMinutes: integer(values.tail, 0, 100_000), inspect });
+  console.log(JSON.stringify({ expected: failure, checked, violations, knownLimits }, null, 2));
   process.exitCode = violations.length ? 1 : 0;
 } else {
   const seed = integer(values.seed, 0, 0xffffffff), count = integer(values.count, 1, 10_000_000);
   const reduceLimit = integer(values["reduce-limit"], 0, 1000);
   const wanted = values.until ? new Set(values.until.split(",")) : undefined;
   const started = performance.now(), positions = {}, checks = {}, reducedCount = new Map();
-  const families = {}, first = {}, watch = { during: 0, after: 0 }, noise = { notified: 0, unconfirmed: 0, scenariosWithUnconfirmed: 0 };
+  const families = {}, first = {}, knownLimits = {}, watch = { during: 0, after: 0 }, noise = { notified: 0, unconfirmed: 0, scenariosWithUnconfirmed: 0 };
   let executionMs = 0, failedScenarios = 0, groupedEpisodes = 0, ran = 0;
   mkdirSync(values.output, { recursive: true });
   for (let i = 0; i < count; i++) {
@@ -71,6 +71,7 @@ if (values.replay) {
     executionMs += performance.now() - start;
     ran++;
     if (result.violations.length) failedScenarios++;
+    for (const { reason } of result.knownLimits) knownLimits[reason] = (knownLimits[reason] ?? 0) + 1;
     groupedEpisodes += result.groupedEpisodes ?? 0;
     watch.during += result.watch?.during ?? 0;
     watch.after += result.watch?.after ?? 0;
@@ -118,7 +119,7 @@ if (values.replay) {
     if (wanted && [...wanted].every(f => first[f])) break;
   }
   const elapsedMs = performance.now() - started;
-  const summary = { seed, count: ran, failedScenarios, familiesByScenario: families, firstFound: first, groupedEpisodes, checks,
+  const summary = { seed, count: ran, failedScenarios, familiesByScenario: families, firstFound: first, groupedEpisodes, checks, knownLimits,
     watchTicks: watch, noise, positions, executionMs: Math.round(executionMs), elapsedMs: Math.round(elapsedMs),
     scenariosPerMinute: Math.round(ran * 60_000 / elapsedMs), dist: process.env.SYNC_RECONCILER_DIST ?? "dist" };
   writeFileSync(path.join(values.output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");

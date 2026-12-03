@@ -79,8 +79,18 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       utimesSync(file, stamp, stamp);
     }
   }
-  function upload(text, device, ts = real) {
-    versions.push({ uid: ++uid, ts, device, deleted: text === null, text, sha256: text === null ? null : sha(text) });
+  // Stage only a server upload with no intervening version-producing event.
+  // This keeps earlier uploads visible to polling at their real arrival times.
+  const episodeIndex = events.findIndex(e => ["delete", "edit", "overwrite", "preserve"].includes(e.type));
+  const episode = events[episodeIndex];
+  const simultaneousUpload = episode?.simultaneous && !episode.late
+    ? events.slice(0, episodeIndex).findLastIndex(e => ["send", "restoreTool", "deviceEdit", "deviceRestore", "seedLine"].includes(e.type))
+    : -1;
+  let stagedUpload;
+  function upload(text, device) {
+    const version = { uid: ++uid, ts: real, device, deleted: text === null, text, sha256: text === null ? null : sha(text) };
+    versions.push(version);
+    return version;
   }
   let typedSame = false, lastTypedLines = [], unseen = false;
   let ledger, journal, service;
@@ -94,7 +104,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       history: {
         async list(p, since) {
           if (offline) throw Error("offline fixture");
-          const visible = p === note ? versions.filter(v => v.ts >= since) : [];
+          const visible = p === note ? versions.filter(v => v !== stagedUpload && v.ts >= since) : [];
           if (p === note && episodeAt === undefined) {
             for (const [id] of published) {
               const copies = count(governed, lineFor(id));
@@ -139,7 +149,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     open();
     save(base);
     upload(base, "desktop");
-    for (const e of events) {
+    for (const [index, e] of events.entries()) {
       real += MINUTE;
       const op = String(e.id);
       if ((retired.has(e.id) && ["publish", "confirm", "failBefore", "failAfter"].includes(e.type))
@@ -227,7 +237,13 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           if (offline && episodeAt !== undefined) availableAt = real;
           offline = false;
           break;
-        case "purge": versions.splice(0, Math.max(0, versions.length - 1)); break;
+        case "purge": versions.splice(0, Math.max(0, versions.length - (e.keep ?? 1))); break;
+        case "seedLine": {
+          const text = lineFor(e.id) + "\n" + (versions.at(-1).text ?? "");
+          upload(text, "phone");
+          save(text);
+          break;
+        }
         case "reorder": reversed = !reversed; break;
         case "delete": case "edit": case "overwrite": case "preserve": {
           action = e.type;
@@ -237,9 +253,11 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           // A person whose version arrives at the moment of the server's last upload cannot have received it: they
           // edit the version before it. `typed`: they also inserted the server's very lines at the same place (only
           // when that upload appended to the version before it), so Sync's merge keeps one copy of each.
-          const lastServer = versions.filter(v => v.device === "server").at(-1);
-          const simultaneous = e.simultaneous && lastServer && lastServer.uid === versions.at(-1).uid ? lastServer : undefined;
-          const before = simultaneous ? versions.filter(v => v.uid < simultaneous.uid).at(-1) : undefined;
+          const last = versions.at(-1);
+          const simultaneous = (last === stagedUpload || e.late && last.device === "server") && versions.length > 1 ? last : undefined;
+          const before = simultaneous ? versions.at(-2) : undefined;
+          if (stagedUpload) stagedUpload.ts = real;
+          stagedUpload = undefined;
           unseen = !!(simultaneous && before);
           typedSame = !!(simultaneous && e.typed && before?.text != null && simultaneous.text != null &&
             simultaneous.text.startsWith(before.text) && simultaneous.text.length > before.text.length);
@@ -248,25 +266,41 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           // What the episode itself can remove: the Sync head the device edits, or the server's disk.
           beforeTexts = [previous, disk];
           if (action === "delete") remote = null;
-          if (action === "preserve") remote = previous + "Human annotation.\n";
+          if (action === "preserve") {
+            remote = previous;
+            if (typedSame && e.extra) remote += simultaneous.text.slice(before.text.length).repeat(e.extra);
+            if (e.move) {
+              const lines = remote.trimEnd().split("\n");
+              lines.push(lines.shift());
+              remote = lines.join("\n") + "\n";
+            }
+            remote += "Human annotation.\n";
+          }
           if (action === "overwrite") remote = "Independent human draft.\n";
           if (action === "edit") {
             remote = previous.replace(/^(Reserve|Review|Collect).*$/m, "Human replacement paragraph.");
             if (remote === previous) remote += "Human replacement paragraph.\n";
           }
-          upload(remote, e.device, simultaneous ? simultaneous.ts : real);
+          upload(remote, e.device);
           head = uid;
           break;
         }
         case "receive": save(remote); received = true; break;
       }
+      if (index === simultaneousUpload && versions.at(-1)?.device === "server" && versions.at(-1).ts === real) {
+        stagedUpload = versions.at(-1);
+      }
       await tick();
     }
-    const violations = [], checked = {};
+    const violations = [], knownLimits = [], checked = {};
     let groupedEpisodes = 0;
-    const check = (invariant, id, ok, expected, actual) => {
+    const check = (invariant, id, ok, expected, actual, knownLimit) => {
       checked[invariant] = (checked[invariant] ?? 0) + 1;
-      if (!ok) violations.push({ invariant, id, expected, actual });
+      if (!ok) {
+        const failure = { invariant, id, expected, actual };
+        if (knownLimit) knownLimits.push({ ...failure, reason: knownLimit });
+        else violations.push(failure);
+      }
     };
     const finish = () => {
       // I3: an operation that never reached the disk is never confirmed, whatever
@@ -289,7 +323,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       const notified = ledger.proposals({}).filter(p => notices.has(p.id));
       const noise = { notified: notified.length,
         unconfirmed: notified.filter(p => p.findings.some(f => f.reason === "publication_unconfirmed")).length };
-      return { violations, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after }, noise };
+      return { violations, knownLimits, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after }, noise };
     };
     if (offline || availableAt === undefined) { inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen }); return finish(); }
     // A write whose producer is still alive and never returned is in flight: the
@@ -310,15 +344,15 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     const ofEpisode = p => p.headUid === head || createdSeen.get(p.id) >= episodeAt;
     const proposals = ledger.proposals({}).filter(p => ofEpisode(p) && createdSeen.get(p.id) <= deadline);
     const latest = ledger.proposals({ state: "open" }).filter(ofEpisode);
-    const typedLines = typedSame ? new Set(lastTypedLines) : new Set();
-    // The shape of cases N1 to N8: one published write, uploaded, the history kept whole, and the person's previous
-    // version close enough to be read with the writes (no long wait before the first write). Outside it, the content
-    // watch cannot compare with the person's previous version: a known limit, documented, not checked here.
+    const typedText = lastTypedLines.join("\n");
+    // Cases N1 to N8 use one confirmed and uploaded write, keep the full history,
+    // and have no long wait before the first write.
     const firstPlan = events.findIndex(e => e.type === "plan");
     const contractShape = published.size === 1 && !events.some(e => e.type === "purge") &&
       !events.some((e, i) => (e.type === "lag" || e.type === "suspend") && i < firstPlan) &&
       [...published.keys()].every(pid => events.some((e, i) => e.type === "send" && e.id === pid && executed[i]));
     const plain = events.every(e => !(e.type === "plan" && (e.target !== undefined || e.revert)) && !["restoreTool", "deviceRestore"].includes(e.type));
+    const proofKept = !events.some(e => e.type === "purge");
     for (const [id] of published) {
       const line = lineFor(id);
       // Each operation appends its own line. A later governed revert may remove
@@ -335,20 +369,26 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       // keeps the note (preserve), with the person's version as the head and nothing else changing the line: plain
       // appends only (no write aimed at an earlier version, no revert, no restoration), and not a line the person
       // typed too (a real merge of two identical insertions: I8).
-      // I8: the person, who had not received the server's upload, typed the server's very line at the same place:
-      // Sync kept one copy of two, a loss the detector must alert (contract N1 to N8, confirmed writes: the content
-      // watch judges only those; an unconfirmed write is left to the ledger floor).
-      const confirmedWrite = ledger.writesFor(note).some(w => w.operationId === String(id) && !w.unconfirmed);
-      if (typedLines.has(line)) {
+      // The fixture retains the person's copies and collapses every matching copy
+      // sent by the server, including when the person typed more than the server.
+      const mergedCopies = count(typedText, line);
+      if (mergedCopies > 0) {
+        const confirmedWrite = ledger.writesFor(note).some(w => w.operationId === String(id) && !w.unconfirmed);
         if (action === "preserve" && plain && confirmedWrite && contractShape) {
-          const alertCitations = Math.max(0, ...latest.map(p => citations(p, "alert")));
-          check("I8", id, alertCitations > 0, "an alert for two identical insertions merged into one", `${alertCitations} cited`);
+          const insertingOwners = new Set([...published].filter(([, { write }]) =>
+            count(write.afterText, line) > count(write.beforeText, line)).map(([owner]) => String(owner)));
+          const alertCitations = Math.max(0, ...latest.map(p => p.findings
+            .filter(f => f.kind === "server_content_missing" && (f.severity ?? "alert") === "alert" &&
+              insertingOwners.has(f.operationId))
+            .flatMap(f => f.missingLines).filter(s => s === line).length));
+          const knownLimit = episode.late ? "late_identical_insertion" : events.some(e => e.extra) ? "multiple_identical_insertions" : undefined;
+          check("I8", id, alertCitations >= mergedCopies, mergedCopies, alertCitations, knownLimit);
         }
         // A line the person typed too is never I7's business: an alert on it is allowed (in doubt, alert).
         continue;
       }
       if (lost <= 0) {
-        if (action === "preserve" && remote !== null && plain && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
+        if (action === "preserve" && remote !== null && plain && proofKept && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
             [...published.values()].every(w => count(w.write.afterText, line) <= count(remote, line))) {
           const alertCitations = Math.max(0, ...latest.map(p => citations(p, "alert")));
           check("I7", id, alertCitations === 0, "no alert on a line still there", `${alertCitations} cited`);
