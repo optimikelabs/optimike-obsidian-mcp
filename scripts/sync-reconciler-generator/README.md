@@ -69,8 +69,9 @@ budget reaches them; their shapes follow production.
   clock comes back.
 - **I7** A line the person's version still holds as often as the server's
   last governed text is not cited by an alert. Checked when the person keeps
-  the note (`preserve`), the writes are plain appends (no target, revert or
-  restoration), and the person did not type that line too (I8).
+  the note (`preserve`) without moving a block, keeps the full history, makes
+  only plain appends (no target, revert or restoration), and does not type
+  that line too (I8).
 - **I8** When Sync collapses identical insertions, the alert must cite at least
   the number of copies lost, in `server_content_missing` findings of the
   operations that inserted the line. The contract on this branch covers one
