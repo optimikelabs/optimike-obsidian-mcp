@@ -325,7 +325,10 @@ test("same stdio wire bytes, real differences, missing reads and redaction", { s
 });
 
 test("worker follows the guarded production catalog, cache and snapshot refusals", { skip: !native }, async t => {
-  const { ShadowRunner, vault, state, job } = await runnerFixture(t);
+  const { ShadowRunner, vault, state, job, config } = await runnerFixture(t);
+  const oldDatabase = config.obsidianSharedCacheDbPath;
+  config.obsidianSharedCacheDbPath = path.join(state, "live.sqlite");
+  t.after(() => { config.obsidianSharedCacheDbPath = oldDatabase; });
   const rest = await bench(t);
   await writeFile(path.join(vault, note), markdown);
   await writeFile(path.join(vault, base), "filters: 'note.label == \"private-property-value\"'\nviews:\n  - type: table\n    name: Select\n");
@@ -370,6 +373,7 @@ test("worker follows the guarded production catalog, cache and snapshot refusals
       ({ name, inputSchema, outputSchema, description, annotations, _meta }))
     .sort((a, b) => a.name.localeCompare(b.name)))).digest("hex");
   assert.equal(refusal.catalogFingerprint, schemaDigest(tools));
+  await assert.rejects(stat(config.obsidianSharedCacheDbPath), { code: "ENOENT" });
 });
 
 for (const [fault, reason] of [["block", "budget"], ["crash", "worker"]]) {
