@@ -260,8 +260,11 @@ real client** before activation.
    not yet uploaded, and deletes a local-only `Agents` folder recursively) nor
    `pull-only` (notes never leave the machine).
 2. Linux: agent directories at the top of the vault, each one a mount point in
-   the **sync client's** mount namespace (bind mount, or a separate volume in
-   the sync container). An ancestor that is not a mount point can still move.
+   the **sync client's** mount namespace: a bind mount of the same host
+   directory the server writes to. A separate (named) volume does not work:
+   the sync container would then see another directory, and the notes would
+   never reach the client. An ancestor that is not a mount point can still
+   move.
 3. Linux: the server must not see that mount point while it stages outside it
    (`link()` across mounts fails with `EXDEV`). Either the server's container
    has no submount, or the stage moves inside the agent directory.
@@ -302,6 +305,24 @@ English:
 - Variants were not run for the Windows handle held for the whole run (not
   deployable).
 - Copy then delete is analysed above, not run in the bench.
+- Windows witnesses without a handle lose notes: when `Agents` itself is
+  renamed during the run, the final inventory holds far fewer notes than were
+  created (for example 130 of 929 for `win-witness`). Rows with a handle, the
+  nested witnesses and every Linux run keep all their notes. The observer does
+  not count deletions, so this is not explained yet: until it is, the bench
+  does not show that a concurrent rename on NTFS destroys nothing.
+- Windows witness leak rate: the USN journal can only overstate notes outside,
+  so the witness rate behind the statistical threshold is not proven. This
+  bears on whether the handle is *needed*, not on whether it is *sufficient*
+  (the held handle blocks the rename, and 240 of 240 notes stayed inside).
+- The Windows runner creates a 512 MB USN journal when the volume has none.
+  Do not run it on a workstation volume.
+- With a handle held only per creation, the folder is unprotected between
+  creations. If the real client receives a remote deletion of `Agents` and its
+  local listing fails (for example a temporary file vanishing between
+  `readdir` and `stat`), it removes the folder recursively, unsent notes
+  included. Keep transient files out of agent directories, and test this with
+  the real client before activation.
 
 Français :
 
@@ -327,3 +348,24 @@ Français :
   l'essai (non déployable).
 - La copie suivie d'une suppression est analysée plus haut, pas exécutée dans
   le banc.
+- Les témoins Windows sans poignée perdent des notes : quand `Agents`
+  lui-même est renommé pendant l'essai, l'inventaire final en compte bien
+  moins qu'il n'en a été créé (par exemple 130 sur 929 pour `win-witness`).
+  Les lignes avec poignée, les témoins imbriqués et tous les essais Linux
+  gardent toutes leurs notes. L'observateur ne compte pas les suppressions :
+  ce n'est donc pas encore expliqué, et tant que ça ne l'est pas, le banc ne
+  montre pas qu'un renommage concurrent sur NTFS ne détruit rien.
+- Taux de fuite des témoins Windows : le journal USN ne peut que surestimer
+  les notes dehors, donc le taux qui sert au seuil statistique n'est pas
+  prouvé. Cela porte sur la *nécessité* de la poignée, pas sur sa
+  *suffisance* (la poignée tenue bloque le renommage, et 240 notes sur 240
+  sont restées dedans).
+- Le runner Windows crée un journal USN de 512 Mo si le volume n'en a pas. Ne
+  pas le lancer sur le volume d'un poste de travail.
+- Avec une poignée tenue seulement pendant chaque création, le dossier n'est
+  pas protégé entre deux créations. Si le vrai client reçoit une suppression
+  distante d'`Agents` et que sa liste locale échoue (par exemple un fichier
+  temporaire qui disparaît entre `readdir` et `stat`), il supprime le dossier
+  récursivement, notes pas encore envoyées comprises. Ne mettre aucun fichier
+  transitoire dans les dossiers agents, et l'essayer avec le vrai client avant
+  toute activation.
