@@ -44,13 +44,24 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+            plugins/obsidian-bases-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
       - name: Install Operon Bridge dependencies
-        run: npm --prefix plugins/obsidian-operon-bridge ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - name: Install Atomic Write Bridge dependencies
-        run: npm --prefix plugins/obsidian-atomic-write-bridge ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
       - name: Install Bases Bridge dependencies
-        run: npm --prefix plugins/obsidian-bases-bridge ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
       - name: Test transactional installer and rollback
         run: npm run test:bridge-package
       - name: Test documentation contract
