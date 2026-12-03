@@ -138,7 +138,8 @@ await safe("K3",async()=>{
   readerNow+=31_000; // a lease period of the reader's clock, the heartbeat unchanged
   await svc.tick();
   out("K3",{first,afterLease:{ledger:rowsOf(l,p),watched:svc.watched().length}});
-  svc.stop();l.close();jB.close();
+  // Closed only after the observations: an open handle keeps the file locked on Windows and fails the cleanup.
+  svc.stop();l.close();jB.close();jA.close();
 });
 
 /* R: two publications of one note pending; the first fails to import every time (R1), or its removal from the
