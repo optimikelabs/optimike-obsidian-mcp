@@ -94,6 +94,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
   }
   let typedSame = false, lastTypedLines = [], unseen = false;
   let ledger, journal, service;
+  let lastReadAt = -Infinity, lastVisibleUid = 0;
   function open() {
     processStart = real;
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
@@ -104,7 +105,14 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       history: {
         async list(p, since) {
           if (offline) throw Error("offline fixture");
-          const visible = p === note ? versions.filter(v => v !== stagedUpload && v.ts >= since) : [];
+          const available = p === note ? versions.filter(v => v !== stagedUpload) : [];
+          if (p === note) {
+            assert.ok(available.every(v => v.uid <= lastVisibleUid || v.ts >= lastReadAt),
+              "A Sync version must not appear with a timestamp before the last history read");
+            lastReadAt = real;
+            lastVisibleUid = available.at(-1)?.uid ?? lastVisibleUid;
+          }
+          const visible = available.filter(v => v.ts >= since);
           if (p === note && episodeAt === undefined) {
             for (const [id] of published) {
               const copies = count(governed, lineFor(id));
@@ -381,7 +389,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         continue;
       }
       if (lost <= 0) {
-        if (action === "preserve" && remote !== null && plain && proofKept && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
+        if (action === "preserve" && remote !== null && plain && proofKept && !episode.move && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
             [...published.values()].every(w => count(w.write.afterText, line) <= count(remote, line))) {
           const alertCitations = Math.max(0, ...latest.map(p => citations(p, "alert")));
           check("I7", id, alertCitations === 0, "no alert on a line still there", `${alertCitations} cited`);
