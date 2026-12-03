@@ -1,0 +1,199 @@
+{
+  "obsidianVersion": "1.15.1",
+  "appSha256": "31c39502ad7ca49b003ea3fb2fef5889b00160c0290e548e3cc5c6506b8c4d31",
+  "files": {
+    "Above.md": "kind: numeric\nscore: 2\nlabel: kept\nflag: false",
+    "Boundary.md": "kind: numeric\nscore: 1\nlabel: kept\nflag: false",
+    "Below.md": "kind: numeric\nscore: 0\nlabel: kept\nflag: true",
+    "Fraction.md": "kind: numeric\nscore: 1.5\nlabel: lost\nflag: true",
+    "Negative.md": "kind: numeric\nscore: -1.25\nlabel: 2\nflag: true",
+    "String.md": "kind: numeric_text\nscore: \"2\"",
+    "Missing.md": "kind: missing",
+    "Null.md": "kind: null_value\nscore: null",
+    "List.md": "kind: list_value\nscore:\n  - \"2\"",
+    "Date.md": "kind: date_value\nscore: 2026-12-03",
+    "Boolean.md": "kind: boolean_value\nscore: true",
+    "NoFrontmatter.md": ""
+  },
+  "probes": [
+    {
+      "id": "numeric-greater",
+      "filter": "note.kind == \"numeric\" && note.score > 1",
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ]
+    },
+    {
+      "id": "numeric-greater-equal",
+      "filter": "note.kind == \"numeric\" && note.score >= 1",
+      "paths": [
+        "Above.md",
+        "Boundary.md",
+        "Fraction.md"
+      ]
+    },
+    {
+      "id": "numeric-less",
+      "filter": "note.kind == \"numeric\" && note.score < -0.5",
+      "paths": [
+        "Negative.md"
+      ]
+    },
+    {
+      "id": "numeric-less-equal",
+      "filter": "note.kind == \"numeric\" && note.score <= 1",
+      "paths": [
+        "Below.md",
+        "Boundary.md",
+        "Negative.md"
+      ]
+    },
+    {
+      "id": "tight-conjunction",
+      "filter": "note.kind == \"numeric\"&&note.score>1",
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ]
+    },
+    {
+      "id": "label",
+      "filter": "note.kind == \"numeric\" && note.label == \"kept\" && note.flag == true",
+      "paths": [
+        "Below.md"
+      ]
+    },
+    {
+      "id": "yaml-and",
+      "filter": {
+        "and": [
+          "note.kind == \"numeric\"",
+          "note.score > 1"
+        ]
+      },
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ]
+    },
+    {
+      "id": "numeric-text",
+      "filter": "note.kind == \"numeric_text\" && note.score > 1",
+      "paths": [
+        "String.md"
+      ],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "missing",
+      "filter": "note.kind == \"missing\" && note.score > 1",
+      "paths": [],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "null",
+      "filter": "note.kind == \"null_value\" && note.score > 1",
+      "paths": [],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "list",
+      "filter": "note.kind == \"list_value\" && note.score > 1",
+      "paths": [
+        "List.md"
+      ],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "date",
+      "filter": "note.kind == \"date_value\" && note.score > 1",
+      "paths": [
+        "Date.md"
+      ],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "boolean",
+      "filter": "note.kind == \"boolean_value\" && note.score >= 1",
+      "paths": [],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "no-late-guard",
+      "filter": "note.score > 1 && note.kind == \"numeric\"",
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "numeric-text-literal",
+      "filter": "note.kind == \"numeric\" && note.score > \"1\"",
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ],
+      "refusal": "note_comparison_literal"
+    },
+    {
+      "id": "disjunction",
+      "filter": "note.kind == \"numeric\" && note.score > 1 || note.kind == \"missing\"",
+      "paths": [
+        "Above.md",
+        "Fraction.md",
+        "Missing.md"
+      ],
+      "refusal": "note_property_expression"
+    },
+    {
+      "id": "grouping",
+      "filter": "note.kind == \"numeric\" && (note.score > 1)",
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ],
+      "refusal": "note_property_expression"
+    },
+    {
+      "id": "negated-missing",
+      "filter": "!(note.kind == \"missing\" && note.score > 1)",
+      "paths": [
+        "Above.md",
+        "Below.md",
+        "Boolean.md",
+        "Boundary.md",
+        "Date.md",
+        "Fraction.md",
+        "List.md",
+        "Missing.md",
+        "Negative.md",
+        "NoFrontmatter.md",
+        "Null.md",
+        "String.md"
+      ],
+      "refusal": "note_comparison_type"
+    },
+    {
+      "id": "multiline-conjunction",
+      "filter": "note.kind == \"numeric\"\n&&\nscore > 1",
+      "paths": [
+        "Above.md",
+        "Fraction.md"
+      ]
+    },
+    {
+      "id": "keyword-property",
+      "filter": "note.true > 1",
+      "nativeSyntax": "invalid",
+      "refusal": "note_property_expression"
+    },
+    {
+      "id": "negation-syntax-space",
+      "filter": "! (note.score > 1)",
+      "nativeSyntax": "invalid",
+      "refusal": "note_property_expression"
+    }
+  ]
+}

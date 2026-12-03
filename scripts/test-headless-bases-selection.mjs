@@ -18,8 +18,8 @@ import { pinnedDigest } from "./native-oracle/corpus.mjs";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
-import { makeSample } from "./native-oracle/host-judge/cases.mjs";
-import { benchMarkers } from "./native-oracle/host-judge/fixtures.mjs";
+import { compareSample, makeSample } from "./native-oracle/host-judge/cases.mjs";
+import { benchMarkers, prefix as judgePrefix } from "./native-oracle/host-judge/fixtures.mjs";
 import { compare, loadReplaySelector } from "./native-oracle/replay.mjs";
 
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
@@ -68,6 +68,29 @@ test("inFolder and its negation match the pinned native operator", async () => {
   }
   for (const expression of capture.syntaxRefusals) {
     assert.throws(() => compileHeadlessBaseSelection(base(expression)), requiresDesktop, expression);
+  }
+});
+
+test("typed property conjunctions match or refuse the pinned native comparisons", async t => {
+  // Captured with the shipped parser, property conversion and comparison evaluator.
+  const capture = await fixture("bases-typed-comparisons-1.15.1");
+  const files = Object.fromEntries(Object.entries(capture.files).map(([file, yaml]) =>
+    [file, yaml ? `---\n${yaml}\n---\n` : ""]));
+  const root = await vault(t, files);
+  const service = new HeadlessBaseSelectionService(root);
+  const focused = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
+  for (const { id, filter, paths, refusal } of capture.probes) {
+    if (focused && !focused.includes(id)) continue;
+    const base = `filters: ${JSON.stringify(filter)}\nviews:\n  - type: table\n    name: Rows\n`;
+    await writeFile(path.join(root, "Selection.base"), base);
+    const query = service.queryBase("Selection.base", { evaluate: true, limit: 20, page: 1 });
+    if (refusal) {
+      await assert.rejects(query, error => requiresDesktop(error) && error.details.feature === refusal, id);
+      continue;
+    }
+    const result = await query;
+    assert.equal(result.total, paths.length, id);
+    assert.deepEqual(result.rows.map(row => row.file.path).sort(), paths, id);
   }
 });
 
@@ -852,14 +875,30 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       }, folderRoot);
     }
   });
-  await t.test("host judge Bases with compound stored expressions require Obsidian", async t => {
+  await t.test("host judge Bases scans and views match the existing native expectations", async t => {
     const judgeRoot = await vault(t, { ...sample.files,
       "Combined.base": 'filters: \'note.judge_score > 1\'\nviews:\n  - type: table\n    name: Both\n    filters: \'note.judge_flag == true\'\n',
     });
     const requests = sample.requests.filter(item => /^(view|scan)-(score|label)$/u.test(item.id));
-    requests.push({ id: "combined", args: { base_id: "Combined.base", filter: { judge_case: "parity_sample" } } });
+    const native = {
+      notes: {},
+      bases: sample.bases.filter(({ entry }) => entry).map(({ path, view, entry }) => ({
+        path, view, status: "observed", paths: entry.expected.map(row => judgePrefix + row),
+      })),
+    };
     await run("headless-guarded", "operational", false, async client => {
-      for (const { id, args } of requests) assert.deepEqual(page((await call(client, args)).payload), obsidianRefusal, id);
+      const responses = {};
+      for (const { id, args } of requests) {
+        const { payload } = await call(client, args);
+        responses[id] = payload.error ? {
+          refused: payload.error.details?.reasonCode, code: payload.error.code,
+        } : { data: payload };
+      }
+      const ids = new Set(requests.map(({ id }) => id));
+      assert.deepEqual(compareSample(sample, native, responses, "2026-12-03").filter(({ id }) => ids.has(id)),
+        requests.map(({ id }) => ({ id, status: "match" })));
+      const combined = { base_id: "Combined.base", filter: { judge_case: "parity_sample" } };
+      assert.deepEqual(page((await call(client, combined)).payload), obsidianRefusal);
     }, judgeRoot);
   });
   await run("headless-readonly", "full", false, async client => {

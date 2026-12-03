@@ -17,7 +17,7 @@ const quote = String.raw`"[^"\\\u0000-\u001f\u2028\u2029]*"`;
 const fileMethod = new RegExp(String.raw`^file\.(inFolder|path\.startsWith|hasProperty)\((${quote})\)$`, "u");
 const compare = new RegExp(String.raw`^file\.(path|ext)\s*(==|!=)\s*(${quote})$`, "u");
 const literal = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|${quote})`;
-const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*)\s*(==|!=)\s*(${literal})$`, "u");
+const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*)\s*(==|!=|<=|>=|<|>)\s*(${literal})$`, "u");
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const everyRow: Predicate = () => true;
@@ -29,6 +29,7 @@ const propertyDisplayKeys = new Set(["displayName", "name", "label", "kind", "ke
 const reservedIdentifiers = new Set(["note", "file", "formula", "this", "true", "false", "null", "and", "or", "not"]);
 // Keep whitespace the formula lexer cannot skip visible to the syntax checks.
 const trimFilterExpression = (value: string) => value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "");
+const unsupportedComparisonWhitespace = /[^\S \t\r\n]/u;
 const checkLiteral = (value: string) => {
   if (value !== value.normalize("NFC")) requiresDesktop("non_nfc_path_literal");
 };
@@ -150,13 +151,43 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
         return operator === "==" ? actual === expected : actual !== expected;
       };
     }
+    if (expression.includes("&&")) {
+      // Only a flat sequence of complete comparisons has proven precedence here.
+      const operands = expression.split("&&").map(trimFilterExpression);
+      if (operands.every(operand => propertyComparison.test(operand))) {
+        if (unsupportedComparisonWhitespace.test(value)) return unsupportedExpression(expression);
+        return combine("and", operands.map(operand => compile(operand, budget, keys, depth + 1)));
+      }
+    }
     const property = propertyComparison.exec(expression);
     if (property) {
       const [, prefix, key, operator, raw] = property;
       const lower = key!.toLowerCase();
-      if ((!prefix && reservedIdentifiers.has(lower)) || lower === "tags" || lower === "position" ||
-          Object.hasOwn(Object.prototype, key!)) return unsupportedExpression(expression);
+      // These tokens are parsed as literals even after note., not as property names.
+      if (["true", "false", "null"].includes(key!) || (!prefix && reservedIdentifiers.has(lower)) ||
+          lower === "tags" || lower === "position" || Object.hasOwn(Object.prototype, key!)) {
+        return unsupportedExpression(expression);
+      }
       const expected = JSON.parse(raw!) as string | number | boolean | null;
+      if (operator !== "==" && operator !== "!=") {
+        if (unsupportedComparisonWhitespace.test(value)) return unsupportedExpression(expression);
+        if (typeof expected !== "number") return requiresDesktop("note_comparison_literal");
+        keys.add(key!);
+        return (_note, properties) => {
+          if (!properties) return undefined;
+          const actual = properties.read(key!);
+          // Desktop may coerce text, lists or dates in an ordered comparison.
+          if (typeof actual !== "number" || !Number.isFinite(actual)) {
+            return requiresDesktop("note_comparison_type");
+          }
+          switch (operator) {
+            case "<": return actual < expected;
+            case "<=": return actual <= expected;
+            case ">": return actual > expected;
+            default: return actual >= expected;
+          }
+        };
+      }
       if (typeof expected === "string" && !comparableString(expected)) return requiresDesktop("note_comparison_literal");
       keys.add(key!);
       return (_note, properties) => {

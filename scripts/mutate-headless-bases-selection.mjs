@@ -49,6 +49,8 @@ const bridgeMutations = [
 ].map(entry => [...entry, bridgeTest]);
 
 const mutations = [
+  ["compiler", "require numeric comparison operands", 'typeof actual !== "number" || !Number.isFinite(actual)',
+    'false', ["numeric-text"], "typed property conjunctions match or refuse the pinned native comparisons"],
   ["compiler", "normalize inFolder literals", 'const prefix = normalizeVaultPathIdentity(argument) + "/";',
     'const prefix = argument + "/";', [], "inFolder and its negation match the pinned native operator"],
   ...bridgeMutations,
