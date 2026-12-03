@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import "../../config/toolProfileCli.js";
-import { installToolProfileRegistrationGate } from "../toolProfileRuntime.js";
+import { installToolProfileRegistrationGate, restrictedToolNames } from "../toolProfileRuntime.js";
 
 export const TOOL_ROUTING_RESOURCE_URI =
   "optimike://guides/tool-routing" as const;
@@ -96,14 +96,20 @@ export function registerToolRoutingResource(server: McpServer, planningOnlyFamil
         "Canonical precedence between direct, compatibility and governed Optimike MCP tools.",
       mimeType: "text/markdown",
     },
-    async () => ({
-      contents: [
-        {
-          uri: TOOL_ROUTING_RESOURCE_URI,
-          mimeType: "text/markdown",
-          text: TOOL_ROUTING_RESOURCE_TEXT + (planningOnlyFamilies?.length ? HEADLESS_PLANNING_GUIDANCE : ""),
-        },
-      ],
-    }),
+    async () => {
+      const visible = restrictedToolNames(server);
+      const text = visible
+        ? [
+            "# Optimike MCP tool routing",
+            "",
+            "Use the narrowest exposed tool that owns the required guarantee. Follow the tool's input and result contract.",
+            "",
+            ...[...visible].sort().map((name) => "- " + name),
+          ].join("\n") + "\n"
+        : TOOL_ROUTING_RESOURCE_TEXT + (planningOnlyFamilies?.length ? HEADLESS_PLANNING_GUIDANCE : "");
+      return {
+        contents: [{ uri: TOOL_ROUTING_RESOURCE_URI, mimeType: "text/markdown", text }],
+      };
+    },
   );
 }

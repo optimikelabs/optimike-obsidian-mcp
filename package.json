@@ -258,7 +258,7 @@
     "test:base-config": "npm run build && node scripts/test-base-config-patch.mjs",
     "test:note-links": "npm run build && node scripts/test-note-links-m2.mjs",
     "test:format-validation": "npm run build && node scripts/test-format-validation-vault.mjs",
-    "test:profiles": "npm run build && node scripts/test-tool-surface-registry.mjs && node scripts/test-tool-profiles.mjs && node scripts/test-elysia-task-profile.mjs && node scripts/test-tool-input-schemas.mjs",
+    "test:profiles": "npm run build && node scripts/test-tool-surface-registry.mjs && node scripts/test-tool-profiles.mjs && node scripts/test-elysia-task-profile.mjs && node scripts/test-tool-input-schemas.mjs && node scripts/test-tool-allowlist.mjs",
     "test:tool-annotations": "node scripts/test-tool-annotations.mjs",
     "test:tool-routing": "npm run build && node scripts/test-tool-routing-scorer.mjs && npm run test:tool-routing:fast",
     "test:tool-routing:fast": "node scripts/test-tool-routing-eval-corpus.mjs && node scripts/test-tool-routing-judge-rubric.mjs && node scripts/test-tool-catalog.mjs && node scripts/test-tool-profile-schema-measurement.mjs && node scripts/test-codex-routing-selection-eval.mjs && node scripts/test-tool-routing-contract.mjs && node scripts/smoke-headless-readonly.mjs && node scripts/test-tool-discovery-harness.mjs",

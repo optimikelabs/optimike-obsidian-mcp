@@ -1,6 +1,6 @@
 import { registerAssetImportTools } from "./tools/assetImportTools/registration.js";
 import { configuredSkillRegistry, installSkillsExtension } from "./resources/skillsExtension.js";
-import { resolveToolProfile } from "./toolProfileRuntime.js";
+import { resolveToolAllowlist, resolveToolProfile, restrictedToolNames } from "./toolProfileRuntime.js";
 import { installLegacyToolCatalog } from "./legacyToolCatalog.js";
 import {
   installToolSearchHints,
@@ -1875,7 +1875,7 @@ async function createMcpServerInstance(
     vaultCacheService,
   );
   const instructions = withToolSearchInstruction(
-    await vaultInstructionsServerText(vaultInstructions),
+    await vaultInstructionsServerText(vaultInstructions, resolveToolAllowlist()),
   );
   const server = new McpServer(
     { name: config.mcpServerName, version: config.mcpServerVersion },
@@ -1921,7 +1921,9 @@ async function createMcpServerInstance(
     if (skillsActive) {
       externalRootsService = config.externalRootsFile
         ? await ExternalRootsService.fromConfigFile(config.externalRootsFile) : undefined;
-      const registry = await configuredSkillRegistry(externalRootsService, resolveToolProfile(), servingContext);
+      const registry = await configuredSkillRegistry(
+        externalRootsService, resolveToolProfile(), servingContext, () => restrictedToolNames(server),
+      );
       if (registry) installSkillsExtension(server.server, registry, { deferResourceRead: true });
     }
     registerToolRoutingResource(server, governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined);
