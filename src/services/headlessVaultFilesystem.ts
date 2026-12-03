@@ -29,7 +29,7 @@ type FileSnapshot = {
   content: string;
   ctime: number;
   ctimeObservation: CtimeObservation;
-  // Direct reads answer as Desktop does, which trusts the Windows epoch birthtime.
+  // Direct reads and search use Desktop's creation-time rule, including the Windows epoch.
   directCtimeObservation: CtimeObservation;
   mtime: number;
   size: number;
@@ -39,7 +39,7 @@ type FileSnapshot = {
 export function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
   return first.dev === second.dev && first.ino === second.ino &&
     first.ctimeNs === second.ctimeNs && first.mtimeNs === second.mtimeNs &&
-    first.size === second.size && first.nlink === second.nlink;
+    first.birthtimeNs === second.birthtimeNs && first.size === second.size && first.nlink === second.nlink;
 }
 
 function invalidSegment(part: string): boolean {
@@ -158,9 +158,10 @@ export function observeFileCtimes(
       source: useBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
     };
   };
+  // Timestamp provenance treats zero as a missing birthtime on every platform.
   const reported = birthtimeNs > 0n;
-  // On Linux, a negative birthtime can be valid. Direct Windows reads also
-  // preserve their existing treatment of a reported epoch birthtime.
+  // Direct reads and search accept the reported Windows epoch as Desktop does.
+  // On Linux, a negative birthtime can be valid.
   const directReported = reported || platform === "win32" || (platform === "linux" && birthtimeNs !== 0n);
   return {
     ctimeObservation: observe(reported),

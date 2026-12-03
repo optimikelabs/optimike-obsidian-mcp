@@ -48,6 +48,19 @@ type SearchSuccess = { response: ObsidianGlobalSearchResponse; cachedRead?: Cach
 export type SearchReply = SearchSuccess | { error: ErrorResponse };
 
 type Document = Awaited<ReturnType<HeadlessVaultReader["readObservedNote"]>> & { diskPath: string };
+
+function formatSearchTimestamps(document: Document) {
+  try {
+    return {
+      createdTime: formatVaultTimestamp(document.directCtimeObservation.milliseconds),
+      modifiedTime: formatVaultTimestamp(document.mtime),
+    };
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    // Match direct read stats when either timestamp is outside the Date range.
+    return { createdTime: "N/A", modifiedTime: "N/A" };
+  }
+}
 type CachedNote = {
   version: VaultFileObservation["version"];
   document: Document;
@@ -384,8 +397,7 @@ async function search(
         matches: snippets,
         matchCount,
         returnedMatchCount: snippets.length,
-        modifiedTime: inPage ? formatVaultTimestamp(document.mtime) : "",
-        createdTime: inPage ? formatVaultTimestamp(document.ctime) : "",
+        ...(inPage ? formatSearchTimestamps(document) : { createdTime: "", modifiedTime: "" }),
         numericMtime: document.mtime,
         ...(score !== undefined && { score }),
       };

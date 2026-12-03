@@ -1408,7 +1408,7 @@ export function publicMcpToolErrorPayload(
      * from Streamable HTTP. */
     requestId?: string;
   },
-): Record<string, unknown> {
+) {
   const requestId = options.requestId ?? activeRequestCorrelationId();
   const handled = ErrorHandler.handleError(error, {
     operation: options.operation,
