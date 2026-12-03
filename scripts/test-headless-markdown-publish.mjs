@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, renameSync, unlinkSync, watch, writeFileSync, writeSync } from "node:fs";
-import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1922,6 +1922,192 @@ try {
         await clearLeftovers();
         record("quarantine N7 on the publishing path replace", true, "kept, not committed");
       } finally { await holder.close(); }
+    }
+  }
+
+  if (section("hardening")) {
+    const quarantineOf = stageName => stageName.replace(/\.tmp$/u, ".quarantine");
+    const kinds = replaceable ? ["create", "replace"] : ["create"];
+    /** A fault seam that fires once, at the first pass through `step` (see faultAt). */
+    const faultOnce = (step, code) => {
+      const marker = path.join(scratch, `fault-${++sequence}`);
+      writeFileSync(marker, "1");
+      return { OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: `${step}:${code}:${marker}`, marker };
+    };
+    /** One case: a failure is recorded and the next case still runs. */
+    const isolated = async (name, run) => {
+      try { await run(); } catch (error) {
+        record(name, false, error instanceof Error ? error.message.slice(0, 600) : String(error));
+        process.exitCode = 1;
+        for (const name of await stages().catch(() => [])) await rm(path.join(vault, name), { recursive: true, force: true }).catch(() => {});
+      }
+    };
+    /** Stop the server and its worker at a point, then act on the vault. Nothing settles yet. */
+    const stopAt = async (kind, point, label, act = async () => {}) => {
+      await freshReceipt();
+      const relative = kind === "create" ? `Allowed/${label}-${++sequence}.md` : await newNote(label);
+      const idempotencyKey = key(label);
+      const holder = await pausing(point);
+      const planned = (await plan(holder, kind, relative, idempotencyKey)).body;
+      const row = sealed(planned);
+      const pending = apply(holder, kind, planned, idempotencyKey).catch(() => undefined);
+      const worker = Number(await waitFor(holder.marker));
+      kill(holder.pid);
+      kill(worker);
+      await Promise.all([gone(holder.pid), gone(worker), pending]);
+      started.delete(holder.pid);
+      const stageName = stageNameOf(relative);
+      await act({ relative, row, stageName });
+      return { relative, row, planned, stageName };
+    };
+
+    // H1: a status on a server that cannot see a file renamed onto a removed
+    // name (no FFI runtime, macOS) removes nothing and claims nothing: the
+    // publication stays open, named, until a server that sees it settles it.
+    for (const kind of kinds) await isolated("hardening H1 " + kind, async () => {
+      const { relative, row, planned, stageName } = await stopAt(kind, "publish_before_clear_quarantined", "H1");
+      const left = await stages();
+      assert.ok(left.includes(quarantineOf(stageName)), "H1: a quarantine file expected " + JSON.stringify(left));
+      const blind = await server({ OPTIMIKE_TEST_HEADLESS_NO_RACE_DETECTION: "1" });
+      let first;
+      try { first = (await status(blind, kind, planned)).body; } finally { await blind.close(); }
+      assert.notEqual(first.outcome, "committed", "H1 " + kind + " " + JSON.stringify(first));
+      assert.equal(first.outcome, "outcome_unknown", "H1 " + kind + " " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_removal_race_detection_unavailable", "H1 " + kind + " " + JSON.stringify(first));
+      assert.equal(first.refusal?.retryable, true, "H1 " + kind + " " + JSON.stringify(first));
+      assert.equal(first.refusal?.mutationMayHaveApplied, true, "H1 " + kind + " " + JSON.stringify(first));
+      assert.deepEqual(await stages(), left, "H1 " + kind + ": nothing removed without race detection");
+      const seeing = await server();
+      let final;
+      try { final = await settled(seeing, kind, planned); } finally { await seeing.close(); }
+      assert.equal(final.outcome, "committed", "H1 " + kind + " final " + JSON.stringify(final));
+      assert.equal(await digestOf(relative), row.afterSha256, "H1 " + kind + ": published bytes");
+      assert.deepEqual(await stages(), [], "H1 " + kind + ": nothing left once settled");
+      record("hardening H1 status without removal race detection " + kind, true,
+        `${first.outcome}/${first.refusal.reasonCode}, nothing removed; then ${final.outcome}`);
+    });
+
+    // H2: a directory under the quarantine name is not ours: kept, never committed.
+    for (const kind of kinds) await isolated("hardening H2 " + kind, async () => {
+      let quarantine;
+      const { relative, row, planned } = await stopAt(kind, "publish_before_clear_quarantined", "H2", async ({ stageName }) => {
+        quarantine = path.join(vault, quarantineOf(stageName));
+        await rm(quarantine);
+        await mkdir(quarantine);
+        await writeFile(path.join(quarantine, "foreign.txt"), "Foreign directory.\n");
+      });
+      const resumed = await server();
+      let final;
+      try { final = await settled(resumed, kind, planned); } finally { await resumed.close(); }
+      assert.notEqual(final.outcome, "committed", "H2 " + kind + " " + JSON.stringify(final));
+      assert.equal(final.outcome, "failed", "H2 " + kind + " " + JSON.stringify(final));
+      assert.equal(final.refusal?.reasonCode, "displaced_external_change", "H2 " + kind + " " + JSON.stringify(final));
+      assert.equal(final.refusal?.mutationMayHaveApplied, true, "H2 " + kind);
+      assert.equal((await readFile(path.join(quarantine, "foreign.txt"), "utf8")), "Foreign directory.\n", "H2: the directory is kept");
+      assert.equal(await digestOf(relative), row.afterSha256, "H2 " + kind + ": note");
+      await rm(quarantine, { recursive: true, force: true });
+      await clearLeftovers();
+      record("hardening H2 directory under the quarantine name " + kind, true, `${final.outcome}/${final.refusal.reasonCode}`);
+    });
+
+    // H3: an access or I/O error reading the quarantine file is not an absence:
+    // the publication stays open (outcome_unknown), nothing is orphaned, and a
+    // later status settles it.
+    for (const kind of kinds) await isolated("hardening H3 " + kind, async () => {
+      const { relative, row, planned, stageName } = await stopAt(kind, "publish_before_clear_quarantined", "H3");
+      const fault = faultOnce("inspect_quarantine", "EACCES");
+      const resumed = await server({ OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT });
+      let first, final;
+      try {
+        first = (await status(resumed, kind, planned)).body;
+        assert.ok(!existsSync(fault.marker), "H3: the fault fired");
+        assert.ok((await stages()).includes(quarantineOf(stageName)), "H3: the quarantine file is still there after the error");
+        final = await settled(resumed, kind, planned);
+      } finally { await resumed.close(); }
+      assert.equal(first.outcome, "outcome_unknown", "H3 " + kind + " " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "H3 " + kind + " " + JSON.stringify(first));
+      assert.equal(first.refusal?.retryable, true, "H3 " + kind);
+      assert.equal(final.outcome, "committed", "H3 " + kind + " final " + JSON.stringify(final));
+      assert.equal(await digestOf(relative), row.afterSha256, "H3 " + kind);
+      assert.deepEqual(await stages(), [], "H3 " + kind + ": no quarantine file orphaned");
+      record("hardening H3 error reading the quarantine file " + kind, true, `${first.outcome}/${first.refusal.reasonCode}, then ${final.outcome}`);
+    });
+
+    // H4: an access or I/O error reading the second link of a creation after
+    // the link is not an absence: open, then settled, with no stage orphaned.
+    await isolated("hardening H4 create", async () => {
+      await freshReceipt();
+      const relative = `Allowed/H4-${++sequence}.md`;
+      const idempotencyKey = key("h4");
+      const fault = faultOnce("inspect_stage", "EIO");
+      const live = await server({ OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT });
+      let first, final, row;
+      try {
+        const planned = (await plan(live, "create", relative, idempotencyKey)).body;
+        row = sealed(planned);
+        first = (await apply(live, "create", planned, idempotencyKey)).body;
+        final = await settled(live, "create", planned);
+      } finally { await live.close(); }
+      assert.ok(!existsSync(fault.marker), "H4: the fault fired");
+      assert.equal(first.outcome, "outcome_unknown", "H4 " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "H4 " + JSON.stringify(first));
+      assert.equal(final.outcome, "committed", "H4 final " + JSON.stringify(final));
+      assert.equal(await digestOf(relative), row.afterSha256);
+      assert.equal((await lstat(path.join(vault, relative))).nlink, 1, "H4: one link");
+      assert.deepEqual(await stages(), [], "H4: no stage orphaned");
+      record("hardening H4 error reading the second link of a creation", true, `${first.outcome}/${first.refusal.reasonCode}, then ${final.outcome}`);
+    });
+
+    // H5, H6: a folder on the note's path swapped for a link (a junction on
+    // Windows) to a folder outside the vault while apply runs. Nothing is
+    // written, published or removed outside the vault, and nothing is committed.
+    const removeLink = async filename => { try { await unlink(filename); } catch { await rm(filename, { force: true }); } };
+    for (const kind of kinds) {
+      for (const [label, point] of [["H5", "after_intent"], ["H6", "before_exchange"]]) await isolated(`hardening ${label} ${kind}`, async () => {
+        await freshReceipt();
+        const outside = path.join(scratch, `outside-${label}-${++sequence}`);
+        await mkdir(outside);
+        const folder = `Sub-${label}-${++sequence}`;
+        const sub = path.join(vault, "Allowed", folder);
+        await mkdir(sub);
+        const relative = `Allowed/${folder}/${label}.md`;
+        if (kind === "replace") await writeFile(path.join(vault, relative), original);
+        const seen = [];
+        const watcher = watch(outside, { recursive: false }, (event, name) => seen.push(String(name)));
+        const escaped = path.join(outside, "EscapedSub");
+        const idempotencyKey = key(label.toLowerCase());
+        const holder = await pausing(point);
+        let result;
+        try {
+          const planned = (await plan(holder, kind, relative, idempotencyKey)).body;
+          result = (await paused(holder, kind, planned, idempotencyKey, point, async () => {
+            if (point === "after_intent") {
+              await rename(sub, sub + "-moved");
+              await symlink(outside, sub, "junction");
+            } else {
+              await rename(sub, escaped);
+              await symlink(escaped, sub, "junction");
+            }
+          })).body;
+        } finally { await holder.close(); }
+        await delay(300);
+        watcher.close();
+        if (point === "after_intent") {
+          assert.deepEqual(seen, [], `${label} ${kind}: nothing created outside the vault`);
+          assert.deepEqual(await readdir(outside), [], `${label} ${kind}: the outside folder stays empty`);
+        } else {
+          const note = await readFile(path.join(escaped, `${label}.md`)).catch(() => undefined);
+          assert.equal(note === undefined ? null : sha(note), kind === "create" ? null : sha(original),
+            `${label} ${kind}: nothing published outside the vault`);
+        }
+        assert.notEqual(result.outcome, "committed", `${label} ${kind}: ` + JSON.stringify(result));
+        assert.equal(result.refusal?.reasonCode, "headless_parent_directory_changed", `${label} ${kind}: ` + JSON.stringify(result));
+        assert.equal(result.refusal?.mutationMayHaveApplied, false, `${label} ${kind}: ` + JSON.stringify(result));
+        await removeLink(sub);
+        await rm(sub + "-moved", { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+        record(`hardening ${label} folder swapped for a link at ${point} ${kind}`, true, `${result.outcome}/${result.refusal.reasonCode}`);
+      });
     }
   }
 

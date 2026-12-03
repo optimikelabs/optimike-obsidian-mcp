@@ -6,6 +6,8 @@ import {
 } from "./obsidianNoteReplaceJournal.js";
 
 const SEAL_CONFLICTS = new Set(["seal", "basis", "target_missing"]);
+/** Reasons an open publication names on its receipt while it stays open. */
+const OPEN_REASONS = new Set([HEADLESS_TRANSIENT_FILESYSTEM_ERROR, REMOVAL_RACE_DETECTION_UNAVAILABLE]);
 
 function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan,
   work: () => ObsidianNoteReplacePlan): ObsidianNoteReplacePlan {
@@ -33,7 +35,7 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
   }
   if (outcome.status === plan.status) {
     // Still unknown after a cleanup error: the returned copy names it; nothing is persisted.
-    return outcome.status === "outcome_unknown" && outcome.reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR
+    return outcome.status === "outcome_unknown" && OPEN_REASONS.has(outcome.reason)
       ? { ...plan, failure: outcome.reason } : plan;
   }
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], outcome.status, outcome.reason,
@@ -82,6 +84,14 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
     return {
       reasonCode: HEADLESS_TRANSIENT_FILESYSTEM_ERROR,
       message: "A filesystem error (access, or a reader that does not share deletion) interrupted the cleanup. No other writer is involved. The operation stays open: send recover, or status, again once the error is gone.",
+      mutationMayHaveApplied: true,
+      retryable: true,
+    };
+  }
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === REMOVAL_RACE_DETECTION_UNAVAILABLE) {
+    return {
+      reasonCode: REMOVAL_RACE_DETECTION_UNAVAILABLE,
+      message: "This server cannot detect a file renamed onto a name the cleanup removes (macOS, or the optional native runtime is missing), so it neither removes the leftover files nor settles the publication. The note may hold the sealed bytes. The operation stays open: send status again from a server on Linux or Windows with the native runtime installed.",
       mutationMayHaveApplied: true,
       retryable: true,
     };

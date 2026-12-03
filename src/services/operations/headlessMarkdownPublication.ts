@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync,
+  appendFileSync, closeSync, constants as fsConstants, fstatSync, linkSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync,
   type BigIntStats,
 } from "node:fs";
 import { link, lstat, open, readdir, readFile } from "node:fs/promises";
@@ -13,7 +13,7 @@ import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDi
 import { operationDigest } from "./contract.js";
 import {
   ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRemovalWatch, nativeRenameNoReplace,
-  nativeWriterLease, removalRaceDetection, removalRaceDetectionUnavailable,
+  nativeWriterLease, REMOVAL_RACE_DETECTION_UNAVAILABLE, removalRaceDetection, removalRaceDetectionUnavailable,
 } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
@@ -38,6 +38,9 @@ export const MATCHING_BYTES_UNATTRIBUTED = "matching_bytes_unattributed";
  * stays applicable and the same apply can be sent again. */
 export const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 export const STAGE_IDENTITY_UNAVAILABLE = "headless_stage_identity_unavailable";
+/** A folder on the note's path was replaced (renamed, or swapped for a link or
+ * junction) after admission: names below it may now lead outside the vault. */
+export const PARENT_DIRECTORY_CHANGED = "headless_parent_directory_changed";
 const STAGE = /^\.optimike-[0-9a-f-]{36}\.tmp$/u;
 
 export function publicationPlanDigest(relativePath: string, expectedBefore: string | null, after: string) {
@@ -109,7 +112,8 @@ async function locate(root: string, relative: string, create: boolean) {
       assertNoFoldedSibling(segment, names);
       const parent = await lstat(directory, { bigint: true });
       if (!parent.isDirectory()) throw refused("headless_markdown_plan_non_ordinary_path", "The parent is not an ordinary directory.");
-      return { target: path.join(directory, segment), directory, identity: filesystemIdentity(parent) };
+      const identity = filesystemIdentity(parent);
+      return { target: path.join(directory, segment), directory, identity, directoryIdentity: identity };
     }
     if (name === undefined) throw refused("headless_markdown_plan_target_missing", "The sealed Markdown target no longer exists.");
     if (name !== segment) throw refused("headless_note_path_spelling", "The physical spelling of the sealed path changed.");
@@ -119,12 +123,53 @@ async function locate(root: string, relative: string, create: boolean) {
       if (!entry.isFile() || entry.nlink !== 1n) {
         throw refused("headless_markdown_plan_non_ordinary_path", "Governed filesystem paths require single-link regular files.");
       }
-      return { target: filename, directory, identity: filesystemIdentity(entry) };
+      const parent = await lstat(directory, { bigint: true });
+      if (!parent.isDirectory()) throw refused("headless_markdown_plan_non_ordinary_path", "The parent is not an ordinary directory.");
+      return { target: filename, directory, identity: filesystemIdentity(entry), directoryIdentity: filesystemIdentity(parent) };
     }
     if (!entry.isDirectory()) throw refused("headless_markdown_plan_non_ordinary_path", "Governed filesystem paths require ordinary directories.");
     directory = filename;
   }
   throw refused("headless_markdown_plan_changed", "The sealed Markdown path is invalid.");
+}
+
+function parentChanged() {
+  return refused(PARENT_DIRECTORY_CHANGED, "A folder on the note's path changed after admission. Nothing is written or removed through it.");
+}
+
+/**
+ * The folders from the vault root to an admitted note's folder, checked again
+ * synchronously: each one an ordinary directory, never a link or a junction,
+ * and the note's folder the very one admitted. Run right before every name
+ * this worker creates, publishes or removes there, so a folder replaced after
+ * admission cannot redirect a write, the effect or a cleanup outside the vault.
+ * No call here opens a name relative to a held folder, so a swap inside the
+ * last synchronous step stays possible; it is checked again after the effect.
+ */
+function assertParentChain(root: string, directory: string, identity: string) {
+  const relative = path.relative(root, directory);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) throw parentChanged();
+  let current = root;
+  try {
+    for (const segment of relative ? relative.split(path.sep) : []) {
+      current = path.join(current, segment);
+      if (!lstatSync(current, { bigint: true }).isDirectory()) throw parentChanged();
+    }
+    const folder = lstatSync(directory, { bigint: true });
+    if (!folder.isDirectory() || filesystemIdentity(folder) !== identity) throw parentChanged();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") throw parentChanged();
+    throw error;
+  }
+}
+
+/** Whether the admitted folder chain still holds (see `assertParentChain`). */
+function parentChainHolds(root: string, directory: string, identity: string) {
+  try { assertParentChain(root, directory, identity); return true; } catch (error) {
+    if (error instanceof McpError && error.details?.reasonCode === PARENT_DIRECTORY_CHANGED) return false;
+    throw error;
+  }
 }
 
 async function datePolicyDigest(root: string) {
@@ -147,7 +192,10 @@ type Observed = { bytes: Uint8Array | undefined; digest: string; mode: number; i
 
 async function inspect(filename: string, relative: string): Promise<Observed | undefined> {
   let entry: BigIntStats;
-  try { entry = await lstat(filename, { bigint: true }); } catch (error) {
+  try {
+    faultAt(filename.endsWith(".quarantine") ? "inspect_quarantine" : STAGE.test(path.basename(filename)) ? "inspect_stage" : "inspect_note");
+    entry = await lstat(filename, { bigint: true });
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
@@ -220,6 +268,8 @@ export const REMOVAL_RACED_EXTERNAL_CHANGE = "removal_raced_external_change";
  * judges the same names again. */
 function transientError(cause?: unknown) {
   if (cause instanceof McpError && cause.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) return cause;
+  // Not an error of the names: the removal was refused before any step.
+  if (cause instanceof McpError && cause.details?.reasonCode === REMOVAL_RACE_DETECTION_UNAVAILABLE) return cause;
   const code = (cause as NodeJS.ErrnoException | undefined)?.code;
   const error = new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
     "A filesystem error interrupted the cleanup. No other writer is involved; send recover again later.",
@@ -294,6 +344,14 @@ function busy() {
   return Object.assign(new Error("Another process holds the file open for writing."), { code: "EBUSY" });
 }
 
+/** No name is ever removed where a file renamed onto it in the last step would
+ * go unseen (macOS, or no FFI runtime): a removed foreign file could then hide
+ * behind a `removed` result. Every removal path refuses first, so a status or a
+ * recovery leaves the publication open instead of settling it. */
+function assertRemovalRaceDetection() {
+  if (!removalRaceDetection().available) throw removalRaceDetectionUnavailable();
+}
+
 /**
  * Remove `file` only while it still designates `identity` and, when given,
  * passes `check`. Never a file that another process renamed onto the name, nor
@@ -319,6 +377,7 @@ function busy() {
  *   native runtime or off Linux, without race detection).
  */
 async function removeIfSame(file: string, identity: string, check?: () => Promise<boolean>): Promise<Removal> {
+  assertRemovalRaceDetection();
   const pin = nativeRemovalPin();
   if (pin) {
     let held;
@@ -397,6 +456,8 @@ async function moveNoReplace(from: string, to: string) {
       if (code !== "ENOTSUP") throw error;
     }
   }
+  // The fallback removes a name: refuse before linking, so no extra link is left.
+  assertRemovalRaceDetection();
   const moving = filesystemIdentity(await lstat(from, { bigint: true }));
   await link(from, to);
   await pauseAt("move_after_link");
@@ -440,6 +501,7 @@ async function moveNoReplace(from: string, to: string) {
 async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
   point: string): Promise<Removal> {
   await pauseAt(point);
+  assertRemovalRaceDetection();
   const quarantine = quarantineName(stage);
   try { await moveNoReplace(stage, quarantine); } catch (error) { return classifyRemovalError(error, quarantine); }
   await pauseAt(point + "_quarantined");
@@ -541,13 +603,19 @@ export async function publishMarkdown(
 
   // Until the exchange or link succeeds in this run, nothing was published.
   let stagedIdentity: string | undefined;
+  let parentMoved = false;
   try {
+    // A folder replaced since admission would take the stage outside the vault.
+    assertParentChain(context.root, admitted.directory, admitted.directoryIdentity);
     const file = await open(stage, "wx", image.mode);
     try {
       await pauseAt("stage_opened");
       // The stage identity is durable before its first byte, so a recovery can
       // recognize this file, even partial, and attribute only it to the MCP.
       const created = await file.stat({ bigint: true });
+      // The file opened is the one under the admitted folder, before any byte.
+      assertParentChain(context.root, admitted.directory, admitted.directoryIdentity);
+      if (filesystemIdentity(lstatSync(stage, { bigint: true })) !== filesystemIdentity(created)) throw parentChanged();
       if (!birthIdentityAvailable(created)) {
         throw refused(STAGE_IDENTITY_UNAVAILABLE, "This filesystem reports no file birth time, so the stage file cannot be identified safely.");
       }
@@ -566,6 +634,7 @@ export async function publishMarkdown(
     // The last admission before the effect: root, Sync receipt, date policy,
     // identity and CAS again. The admitted receipt is recorded durably.
     const last = await admit(context, command);
+    if (last.directoryIdentity !== admitted.directoryIdentity) throw parentChanged();
     if (control.cancelled()) throw overdue();
     journal.transaction(tx => tx.recordPublicationSync(row.id, last.sync.fingerprint, last.sync.renewed));
     await pauseAt("before_exchange");
@@ -576,8 +645,11 @@ export async function publishMarkdown(
         { syncWriteRefusal: "receipt_changed" }, BaseErrorCode.SERVICE_UNAVAILABLE);
     }
     trace("effect");
+    // Back to back, no await in between: the folders, our stage under its name, the effect.
+    assertParentChain(context.root, admitted.directory, admitted.directoryIdentity);
+    if (filesystemIdentity(lstatSync(stage, { bigint: true })) !== stagedIdentity) throw changedStage();
     if (exchange) exchange(admitted.target, stage);
-    else await link(stage, admitted.target);
+    else linkSync(stage, admitted.target);
   } catch (error) {
     // Nothing was published: remove our stage only if it is still ours.
     const code = (error as NodeJS.ErrnoException)?.code;
@@ -589,8 +661,10 @@ export async function publishMarkdown(
       || reason === "upstream_sync_write_blocked" ? "abandoned" : "conflict";
     let cleared: Removal = "absent";
     try {
+      // A replaced folder: its names may lead outside the vault. Touch nothing there.
+      parentMoved = !parentChainHolds(context.root, admitted.directory, admitted.directoryIdentity);
       // A file that is not an ordinary one under our name is not ours; any other error is thrown.
-      const staged = await inspect(stage, command.relativePath).catch(foreignOnly);
+      const staged = parentMoved ? undefined : await inspect(stage, command.relativePath).catch(foreignOnly);
       if (staged) {
         cleared = await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n && (stagedIdentity === undefined
           ? observed.bytes?.byteLength === 0 : observed.identity === stagedIdentity && prefixOf(observed.bytes, command.bytes)),
@@ -609,6 +683,11 @@ export async function publishMarkdown(
       // removed a foreign file renamed onto its quarantine name.
       return settle(journal, applying, "conflict", "not_published", REMOVAL_RACED_EXTERNAL_CHANGE);
     }
+    if (parentMoved) {
+      // Nothing was published; any stage left behind stays where the folder went.
+      settle(journal, applying, "conflict", "not_published", PARENT_DIRECTORY_CHANGED);
+      throw parentChanged();
+    }
     const result = settle(journal, applying, phase, "not_published", reason);
     if (error instanceof McpError) {
       error.details = { ...error.details, mutationMayHaveApplied: false };
@@ -622,6 +701,11 @@ export async function publishMarkdown(
   // From here the note may hold the publication. No path below may conclude
   // "never published"; a failure keeps the intent unconfirmed.
   const ownStage = stagedIdentity!;
+  // A folder replaced inside the last step: the effect may have landed outside
+  // the vault. Remove nothing through it, and claim nothing.
+  if (!parentChainHolds(context.root, admitted.directory, admitted.directoryIdentity)) {
+    return settle(journal, applying, "conflict", "unconfirmed", PARENT_DIRECTORY_CHANGED);
+  }
   let removal: Removal = "absent";
   if (exchange) {
     const displaced = await inspect(stage, command.relativePath);
@@ -633,7 +717,8 @@ export async function publishMarkdown(
       && observed.identity === command.expectedIdentity && observed.digest === command.expectedBefore, "publish_before_clear");
   } else {
     // The stage is the second link of the created note: remove only that name.
-    const second = await inspect(stage, command.relativePath).catch(() => undefined);
+    // A changed or blocked entry is not ours; an access or I/O error leaves the publication open.
+    const second = await inspect(stage, command.relativePath).catch(foreignOnly).catch(error => { throw transientError(error); });
     if (second?.identity === ownStage) {
       // Still a link of the note, or our own file alone once the note name was replaced.
       removal = await removeVerified(stage, command.relativePath, ownStage,
@@ -645,7 +730,8 @@ export async function publishMarkdown(
   await syncDirectory(admitted.directory);
   const published = await inspect(admitted.target, command.relativePath);
   assertVaultBinding(context.root, context.binding);
-  if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
+  if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n
+    || !parentChainHolds(context.root, admitted.directory, admitted.directoryIdentity)) {
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
   await pauseAt("after_check");
@@ -708,6 +794,7 @@ export async function resolvePublication(
     throw error;
   }
   assertVaultBinding(context.root, context.binding);
+  const directoryIdentity = filesystemIdentity(await lstat(directory, { bigint: true }));
   const target = path.join(directory, parts.at(-1)!);
   const stage = path.join(directory, image.stageName);
   control.prepared();
@@ -736,8 +823,21 @@ export async function resolvePublication(
     return undefined;
   };
   const quarantine = quarantineName(stage);
-  let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
+  let parked: Observed | undefined;
+  try { parked = await inspect(quarantine, image.relativePath); } catch (error) {
+    // An access or I/O error is not an absence: the publication stays open.
+    if (!(error instanceof McpError)) throw transientError(error);
+    // A directory or special entry under the quarantine name is not ours: keep it, claim nothing.
+    return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
+  }
   let witness = await inspect(stage, image.relativePath);
+  if (parked || witness) {
+    // Every step below may remove a name: without race detection it would not
+    // see a foreign file lost in the last step, so nothing is removed and the
+    // publication stays open until a runtime that detects it settles it.
+    assertRemovalRaceDetection();
+    assertParentChain(context.root, directory, directoryIdentity);
+  }
   if (parked && witness && parked.identity === witness.identity) {
     // A move into quarantine stopped between its link and its unlink: the stage
     // name still holds the file, so the extra name loses nothing.
