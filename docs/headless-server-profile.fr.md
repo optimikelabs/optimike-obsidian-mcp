@@ -400,7 +400,7 @@ apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
 octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
 temporaire du processus, même partiel, reconnu à son identité inscrite. Le
 processus conserve le fichier temporaire privé si son identité manque, même s’il est vide. Les plans de remplacement et de patch sont
-indisponibles en session de publication. Leur réouverture exige une décision du mainteneur. Avant de supprimer un fichier, le processus le déplace sous le nom de
+indisponibles en session de publication. Leur réouverture exige une décision du mainteneur. Si la permission est retirée avant le renommage, le fichier privé `.tmp` reste en place. Après le renommage, le lien restant porte le nom de quarantaine. Avant de supprimer un fichier, le processus le déplace sous le nom de
 quarantaine situé à côté du fichier temporaire privé par un seul renommage natif qui ne remplace jamais un nom existant :
 `renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,
 `MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows, avec des chemins
@@ -418,8 +418,8 @@ refuse tant qu'un processus tient le fichier ouvert en écriture, détecte cet
 écrivain de la même façon ; un processus qui ouvre le fichier en écriture
 pendant le bail attend, et la dernière étape voit qu'il attend et garde le
 fichier. Dans ces deux cas, et pour toute erreur pendant une suppression (accès
-refusé, dossier en lecture seule, erreur d'entrée-sortie), le fichier reste en
-quarantaine et la publication reste non réglée (`outcome_unknown`) : le statut
+refusé, dossier en lecture seule, erreur d'entrée-sortie), le fichier privé garde le nom atteint avant
+l’erreur et la publication reste non réglée (`outcome_unknown`) : le statut
 suivant réessaie et juge le fichier avec les mêmes règles, si bien qu'un fichier
 modifié par un écrivain est gardé et signalé. Le noyau n'accorde le bail qu'au
 propriétaire du fichier ou à un processus qui a `CAP_LEASE` ; sinon, la

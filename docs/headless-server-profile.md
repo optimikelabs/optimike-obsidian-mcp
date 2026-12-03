@@ -366,7 +366,7 @@ Sync brought them, or the MCP published and another writer then rewrote the
 same bytes. Treat it as possibly published. Status removes the worker's own
 stage file, even partial, recognized by its recorded identity. The worker
 keeps a private stage when its identity was not recorded, even if it is empty. Replacement and patch plans are unavailable in publication
-sessions. The retained replacement implementation requires a future change in policy. Before removing a file, the
+sessions. The retained replacement implementation requires a future change in policy. If permission is denied before the rename, the private `.tmp` remains. After the rename, the remaining link has the quarantine name. Before removing a file, the
 worker moves it to the private staging file’s sibling quarantine name with one native rename that never replaces an
 existing name: `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
 on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, with
@@ -382,8 +382,8 @@ makes the hold fail. On Linux a read lease, which the kernel refuses while any
 process holds the file open for writing, detects such a writer the same way; a
 process that opens the file for writing during the lease waits, and the last
 step sees that it waits and keeps the file. In both cases, and on any error
-during a removal (access refused, read-only folder, I/O), the file stays in
-quarantine and the publication stays unsettled (`outcome_unknown`): the next
+during a removal (access refused, read-only folder, I/O), the private file stays under the name reached before the error
+and the publication stays unsettled (`outcome_unknown`): the next
 status tries again and judges the file by the same rules, so a file a writer
 changed is kept and reported. The kernel grants the lease only to the owner of
 the file or to a process with `CAP_LEASE`; otherwise the removal goes on
