@@ -77,6 +77,12 @@ import {
   restrictCapabilityManifest,
   type CapabilityManifest,
 } from "./services/capabilityManifest.js";
+import { projectToolDescriptions } from "./mcp-server/toolExposureGuidance.js";
+import {
+  projectVaultInstructionsResult,
+  projectVaultInstructionsText,
+  vaultInstructionsToolRole,
+} from "./mcp-server/vaultInstructionsGate.js";
 import { configuredHeadlessMarkdownPlans } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
@@ -1286,15 +1292,29 @@ async function filteredBackendTools(
   return {
     ...catalogue,
     ...(_meta && (memberships === undefined || Object.keys(publicMeta).length > 0) ? { _meta: publicMeta } : {}),
-    tools: result.tools.filter((tool) => selected.has(tool.name)),
+    tools: result.tools.filter((tool) => selected.has(tool.name)).map((tool) =>
+      toolAllowlist || backendEnforcesToolAllowlist ? projectToolDescriptions(tool, selected) : tool,
+    ),
   };
 }
 
 async function toolIsExposed(toolName: string): Promise<boolean> {
-  if (!allowedToolNames || toolMetadataGeneration !== backend?.generation) {
-    await filteredBackendTools();
+  const priorGeneration = toolMetadataGeneration;
+  try {
+    const { tools } = await filteredBackendTools();
+    return tools.some(({ name }) => name === toolName);
+  } catch (error) {
+    // When the backend is offline, a previously advertised local move
+    // mutation can still return its purely local, fail-closed refusal.
+    if (!isLocalFailClosedExternalMoveMutationTool(toolName) ||
+        priorGeneration === undefined || priorGeneration !== backend?.generation) throw error;
+    return allowedToolNames?.has(toolName) ?? false;
   }
-  return allowedToolNames?.has(toolName) ?? false;
+}
+
+async function currentRestrictedProxyTools(): Promise<ReadonlySet<string> | undefined> {
+  await filteredBackendTools();
+  return toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
 }
 
 function restrictRuntimeStatusResult(result: CallToolResult, exposed: ReadonlySet<string>): CallToolResult {
@@ -1433,7 +1453,11 @@ async function start() {
   const createProxyServer = async (servingContext?: McpRequestContext) => {
     // Relay the backend's server instructions (vault agent instructions
     // pointers, computed for this client's mode) to the stdio client.
-    const instructions = backend?.client.getInstructions();
+    let instructions = backend?.client.getInstructions();
+    if (instructions?.includes("obsidian_read_note")) {
+      const exposed = await currentRestrictedProxyTools();
+      if (exposed) instructions = projectVaultInstructionsText(instructions, exposed);
+    }
     const proxyServer = new Server(
       { name: `${packageName}-stdio-proxy`, version: packageVersion },
       {
@@ -1442,7 +1466,15 @@ async function start() {
       },
     );
     installLegacyToolCatalog(proxyServer);
-    const skills = await configuredSkillRegistry(externalRootsService, toolProfile, servingContext);
+    const skills = await configuredSkillRegistry(
+      externalRootsService, toolProfile, servingContext, async () => {
+        await filteredBackendTools();
+        return allowedToolNames && {
+          names: allowedToolNames,
+          requireInspectable: Boolean(toolAllowlist || backendEnforcesToolAllowlist),
+        };
+      },
+    );
     if (skills) installSkillsExtension(proxyServer, skills);
 
     proxyServer.setRequestHandler("tools/list", async (request) =>
@@ -1679,14 +1711,14 @@ async function start() {
           async (client) => {
             // Capture exposure from the same backend generation as this call,
             // even if another request reconnects while the response is pending.
-            const exposed = request.params.name === "obsidian_runtime_status" &&
-              (toolAllowlist || backendEnforcesToolAllowlist) ? allowedToolNames : undefined;
+            const exposed = toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
             const result = await (relaying
               ? client.callTool(params, { allowInputRequired: true })
               : client.callTool(params));
-            return exposed && !isInputRequiredResult(result)
-              ? restrictRuntimeStatusResult(result, exposed)
-              : result;
+            if (!exposed || isInputRequiredResult(result)) return result;
+            if (request.params.name === "obsidian_runtime_status") return restrictRuntimeStatusResult(result, exposed);
+            const role = vaultInstructionsToolRole(request.params.name);
+            return role && role.kind !== "read-proof" ? projectVaultInstructionsResult(result, exposed) : result;
           },
           { replayNetworkFailure: { toolName: request.params.name } },
         );
@@ -1708,6 +1740,7 @@ async function start() {
           } catch {
             return refuse("apply_confirmation_unavailable");
           }
+          if (!(await toolIsExposed(request.params.name))) return hiddenToolResult();
           result = await callBackend(
             relay.params(base, {
               inputResponses: { [APPLY_CONFIRMATION_INPUT_KEY]: answer },

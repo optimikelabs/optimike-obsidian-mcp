@@ -145,9 +145,22 @@ l’inventaire complet des outils enregistrés, puis applique sa propre liste au
 outils exposés par le backend. Un outil local absent du catalogue final renvoie
 `tool_not_exposed`. Un backend démarré par le proxy hérite de la variable.
 
-Avec une liste non vide, le guide de routage affiche les outils exposés et le
-statut du runtime limite ses recommandations au même catalogue. Choisissez des
-outils dont vous avez qualifié le comportement dans votre environnement d’exécution.
+Le proxy actualise le catalogue effectif avant de traiter un appel. Un
+enregistrement tardif peut donc changer les outils appelables sans
+actualisation côté client. Avec une liste non vide, les descriptions des
+outils et de leurs schémas, les consignes de connexion, le guide de routage,
+les recommandations du statut du runtime et les refus liés aux consignes
+de coffre ne citent que les outils du catalogue effectif. Si les consignes
+de coffre sont imposées et que leur outil de lecture est masqué, les
+écritures qui requièrent ces consignes ne peuvent pas être planifiées sur
+cette surface.
+
+En protocole moderne, le serveur ou le proxy masque une Skill entière si
+son texte ou ses métadonnées citent un outil Optimike connu hors du catalogue
+effectif. Avec une liste explicite, toutes les ressources de la Skill doivent
+aussi être vérifiables comme texte. Ces règles s’appliquent au listage, aux
+métadonnées et à la lecture des ressources. Choisissez des outils dont vous avez qualifié le
+comportement dans votre environnement d’exécution.
 
 ## Contrat serveur, optimisation client
 

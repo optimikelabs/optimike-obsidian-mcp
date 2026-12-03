@@ -4,6 +4,7 @@ import type {
   RegisteredTool,
   RequestTypeMap,
 } from "@modelcontextprotocol/server";
+import { projectToolDescriptions } from "./toolExposureGuidance.js";
 import { currentToolProfileContext } from "./toolProfileContext.js";
 import {
   parseToolProfileId,
@@ -16,10 +17,18 @@ import {
 // Restricted full-profile backends send the already-selected membership of
 // each profile. The proxy consumes it on the backend hop only.
 export const TOOL_ALLOWLIST_PROFILES_META = "optimike.net/toolAllowlistProfiles";
-const restrictedToolVisibility = new WeakMap<McpServer, () => ReadonlySet<string>>();
+const toolVisibility = new WeakMap<McpServer, {
+  exposedTools: () => ReadonlySet<string>;
+  restricted: boolean;
+}>();
+
+export function exposedToolNames(server: McpServer): ReadonlySet<string> | undefined {
+  return toolVisibility.get(server)?.exposedTools();
+}
 
 export function restrictedToolNames(server: McpServer): ReadonlySet<string> | undefined {
-  return restrictedToolVisibility.get(server)?.();
+  const visibility = toolVisibility.get(server);
+  return visibility?.restricted ? visibility.exposedTools() : undefined;
 }
 
 export function resolveToolProfile(raw?: string): ToolProfileId {
@@ -56,8 +65,6 @@ export function installToolProfileRegistrationGate(
   planningOnlyFamilies: readonly string[] = [],
 ): void {
   const allowlist = resolveToolAllowlist();
-  if (profile === "full" && !allowlist) return;
-
   let operonFilesystemReads = false;
   const handles = new Map<string, RegisteredTool>();
   const originalRegisterTool = server.registerTool.bind(server) as (
@@ -73,35 +80,38 @@ export function installToolProfileRegistrationGate(
       planningOnlyFamilies,
     });
 
-  if (allowlist) {
-    restrictedToolVisibility.set(server, () => new Set(
-      [...handles].filter(([, handle]) => handle.enabled).map(([name]) => name),
-    ));
+  const exposedTools = () => new Set(
+    [...handles].filter(([, handle]) => handle.enabled).map(([name]) => name),
+  );
+  toolVisibility.set(server, { exposedTools, restricted: Boolean(allowlist) });
 
-    if (profile === "full") {
-      const register = server.server.setRequestHandler.bind(server.server);
-      server.server.setRequestHandler = ((method: string, ...args: unknown[]) => {
-        if (method !== "tools/list") return Reflect.apply(register, undefined, [method, ...args]);
-        const handler = args[0] as (
-          request: RequestTypeMap["tools/list"],
-          context: unknown,
-        ) => ListToolsResult | Promise<ListToolsResult>;
-        return register("tools/list", async (request, context) => {
-          const result = await handler(request, context);
-          const listed = new Set(result.tools.map(({ name }) => name));
-          const memberships = Object.fromEntries(TOOL_PROFILE_IDS.map((id) => [
-            id, select(id).filter((name) => listed.has(name)),
-          ]));
-          return {
-            ...result,
-            _meta: { ...result._meta, [TOOL_ALLOWLIST_PROFILES_META]: memberships },
-          };
-        });
-      }) as typeof server.server.setRequestHandler;
-    }
+  if (allowlist) {
+    const register = server.server.setRequestHandler.bind(server.server);
+    server.server.setRequestHandler = ((method: string, ...args: unknown[]) => {
+      if (method !== "tools/list") return Reflect.apply(register, undefined, [method, ...args]);
+      const handler = args[0] as (
+        request: RequestTypeMap["tools/list"],
+        context: unknown,
+      ) => ListToolsResult | Promise<ListToolsResult>;
+      return register("tools/list", async (request, context) => {
+        const result = await handler(request, context);
+        const exposed = exposedTools();
+        const tools = result.tools.map((tool) => projectToolDescriptions(tool, exposed));
+        if (profile !== "full") return { ...result, tools };
+        const memberships = Object.fromEntries(TOOL_PROFILE_IDS.map((id) => [
+          id, select(id).filter((name) => exposed.has(name)),
+        ]));
+        return {
+          ...result,
+          tools,
+          _meta: { ...result._meta, [TOOL_ALLOWLIST_PROFILES_META]: memberships },
+        };
+      });
+    }) as typeof server.server.setRequestHandler;
   }
 
   const reconcile = () => {
+    if (profile === "full" && !allowlist) return;
     const allowed = new Set(select(profile));
 
     for (const [name, handle] of handles) {

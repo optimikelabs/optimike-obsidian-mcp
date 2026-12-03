@@ -153,8 +153,19 @@ own allowlist to the tools the backend exposes. Local proxy tools outside the
 resulting catalogue return `tool_not_exposed`. A backend started by the proxy
 inherits the setting.
 
-With a nonempty allowlist, the tool-routing resource lists the exposed tools and
-runtime status limits capability recommendations to that same catalogue.
+The proxy refreshes the effective catalogue before dispatching a call, so a
+late registration can change which tools are callable without a client
+refresh. With a nonempty allowlist, tool and schema descriptions, connection
+instructions, the tool-routing resource, runtime capability recommendations
+and vault-instruction refusals refer only to tools in the effective
+catalogue. With enforced vault instructions and the required reader hidden,
+writes that require those instructions cannot be planned on this surface.
+
+For modern Skills publication, the server or proxy withholds a whole Skill
+if its text or metadata names a known Optimike tool outside the effective
+catalogue. An explicit allowlist also requires all Skill resources to be
+inspectable as text. The same rules apply to listing, metadata lookup and
+resource reads.
 Choose names whose behavior you have qualified for your runtime.
 
 ## Server-owned, client-assisted

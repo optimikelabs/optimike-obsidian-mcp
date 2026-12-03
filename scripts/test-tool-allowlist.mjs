@@ -8,7 +8,13 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { fixture, token } from "./fixtures/mcp-2026/runtime.mjs";
+import { Client as ModernClient } from "@modelcontextprotocol/client";
+import { StdioClientTransport as ModernStdio } from "@modelcontextprotocol/client/stdio";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { ListSkillsClientResultSchema, GetSkillClientResultSchema } from "../dist/mcp-server/resources/skillsSchemas.js";
+import { TOOL_SURFACE_REGISTRY } from "../dist/mcp-server/toolSurfaceRegistry.js";
+import { installToolProfileRegistrationGate } from "../dist/mcp-server/toolProfileRuntime.js";
+import { fixture, token, raw, envelope, revision } from "./fixtures/mcp-2026/runtime.mjs";
 import { compileToolProfileNames } from "../dist/mcp-server/toolProfiles.js";
 
 const vault = path.join(isolatedStateDirectory, "vault");
@@ -25,10 +31,14 @@ const listRequest = {
 await mkdir(vault);
 await writeFile(path.join(vault, "Fixture.md"), noteContent, "utf8");
 
-async function withClient(profile, allowlist, run, { entry = entrypoint, env = {} } = {}) {
-  const client = new Client({ name: "tool-allowlist-test", version: "1" });
+async function withClient(profile, allowlist, run, { entry = entrypoint, env = {}, modern = false } = {}) {
+  const identity = { name: "tool-allowlist-test", version: "1" };
+  const client = modern
+    ? new ModernClient(identity, { versionNegotiation: { mode: { pin: revision } } })
+    : new Client(identity);
+  const Transport = modern ? ModernStdio : StdioClientTransport;
   try {
-    await client.connect(new StdioClientTransport({
+    await client.connect(new Transport({
       command: process.execPath,
       args: [entry],
       cwd: isolatedStateDirectory,
@@ -260,5 +270,270 @@ test("proxy-only allowlist constrains status recommendations from an unfiltered 
     });
   } finally {
     await runtime.close();
+  }
+});
+
+
+const knownNames = new Set(TOOL_SURFACE_REGISTRY.map(({ name }) => name));
+const govern = "obsidian_frontmatter_patch_plan";
+const governedRequest = {
+  name: govern,
+  arguments: { path: "Fixture.md", idempotencyKey: "fixture-only", operations: [{ op: "set", key: "test", value: 1 }] },
+};
+
+function assertExposedReferences(payload, exposed, label) {
+  const tokens = (JSON.stringify(payload) ?? "").match(/[A-Za-z0-9_]+/gu) ?? [];
+  const hidden = [...new Set(tokens.flatMap((token) => token.split("__"))
+    .filter((name) => knownNames.has(name) && !exposed.includes(name)))];
+  assert.deepEqual(hidden, [], label + " mentions tools outside the effective surface");
+}
+
+async function assertGuidanceSurface(client, exposed) {
+  const catalogue = await client.listTools();
+  assert.deepEqual(catalogue.tools.map(({ name }) => name).sort(), [...exposed].sort());
+  assertExposedReferences(catalogue.tools, exposed, "tool declarations");
+  assertExposedReferences(await client.getInstructions(), exposed, "connection instructions");
+  if (client.listResources) {
+    const { resources } = await client.listResources();
+    assertExposedReferences(resources, exposed, "resource catalogue");
+    for (const { uri } of resources) {
+      assertExposedReferences(await client.readResource({ uri }), exposed, uri);
+    }
+  }
+  if (exposed.includes(runtimeStatus.name)) {
+    assertExposedReferences(await client.callTool(runtimeStatus), exposed, "runtime status and manifest");
+  }
+}
+
+async function assertInstructionsRefusal(client) {
+  const result = await client.callTool(governedRequest);
+  assert.equal(result.isError, true);
+  const refusal = JSON.parse(result.content[0].text);
+  assert.equal(refusal.error.details.reasonCode, "vault_instructions_unread");
+  assert.match(refusal.error.message, /writes cannot be planned on this surface/iu);
+  assert.equal(refusal.vaultInstructions.nextActions, undefined);
+  assertExposedReferences(refusal, [govern], "vault instruction refusal and nextActions");
+}
+
+async function withMockRest(run) {
+  const rest = createServer((request, response) => {
+    if (request.url === "/") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({
+        service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "fixture", self: "fixture" },
+      }));
+    } else if (request.url === "/vault/AGENTS.md") {
+      response.setHeader("content-type", "text/markdown");
+      response.end("Synthetic vault instructions.\n");
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => rest.listen(0, "127.0.0.1", resolve));
+  try {
+    await run({
+      OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "synthetic-only",
+      OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
+      OBSIDIAN_STARTUP_BLOCKING: "true", OBSIDIAN_ENABLE_CACHE: "false", MCP_WRITE_MODE: "full",
+    });
+  } finally {
+    await new Promise((resolve) => rest.close(resolve));
+  }
+}
+
+function proxyEnv(runtime, bearer) {
+  return {
+    MCP_HTTP_HOST: "127.0.0.1", MCP_HTTP_PORT: new URL(runtime.base).port,
+    MCP_BACKEND_BEARER_TOKEN: bearer, MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true",
+    MCP_PROTOCOL_MODE: "dual",
+  };
+}
+
+function rawClient(runtime, bearer, route) {
+  async function request(method, params = {}) {
+    const { response, payload } = await raw(runtime.base, envelope(method, params), bearer, {}, route);
+    assert.equal(response.status, 200);
+    if (payload?.error) throw new Error(payload.error.message);
+    assert.ok(payload?.result, method);
+    return payload.result;
+  }
+  return {
+    request,
+    getInstructions: async () => (await request("server/discover")).instructions,
+    listTools: () => request("tools/list"),
+    listResources: () => request("resources/list"),
+    readResource: (params) => request("resources/read", params),
+    callTool: (params) => request("tools/call", params),
+  };
+}
+
+test("proxy rechecks the profile before a call after late canonical registration", async () => {
+  const direct = "obsidian_manage_frontmatter";
+  let registered = false;
+  let directRuns = 0;
+  const previous = process.env.MCP_TOOL_ALLOWLIST;
+  process.env.MCP_TOOL_ALLOWLIST = [direct, govern, runtimeStatus.name].join(",");
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "dynamic-tool-fixture", version: "1" });
+    installToolProfileRegistrationGate(server, "full");
+    const definition = { description: "Synthetic fixture", annotations: { readOnlyHint: true } };
+    const reply = (text) => ({ content: [{ type: "text", text }] });
+    server.registerTool(direct, definition, () => { directRuns++; return reply("direct callback ran"); });
+    server.registerTool(runtimeStatus.name, definition, () => reply("synthetic status"));
+    if (registered) {
+      for (const role of ["plan", "apply", "status", "recover"]) {
+        server.registerTool("obsidian_frontmatter_patch_" + role, definition, () => reply("canonical callback ran"));
+      }
+    }
+    return server;
+  });
+  const http = createServer(async (req, res) => {
+    if (req.url === "/healthz") {
+      return res.writeHead(200, { "content-type": "application/json" }).end('{"status":"ok"}');
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const input = new Request(`http://127.0.0.1:${http.address().port}${req.url}`, {
+      method: req.method, headers: req.headers,
+      ...(req.method === "POST" && { body: Buffer.concat(chunks) }),
+    });
+    const output = await handler.fetch(input);
+    res.writeHead(output.status, Object.fromEntries(output.headers));
+    res.end(Buffer.from(await output.arrayBuffer()));
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  try {
+    const runtime = { base: `http://127.0.0.1:${http.address().port}` };
+    for (const modern of [false, true]) {
+      registered = false;
+      await withClient("standard", process.env.MCP_TOOL_ALLOWLIST, async (client) => {
+        assert.deepEqual(await listNames(client), [direct, runtimeStatus.name]);
+        registered = true;
+        await assertProxyHidden(client, { name: direct, arguments: {} });
+        assert.equal(directRuns, 0);
+        assert.deepEqual(await listNames(client), [govern, runtimeStatus.name]);
+      }, { entry: proxyEntrypoint, env: proxyEnv(runtime), modern });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.MCP_TOOL_ALLOWLIST;
+    else process.env.MCP_TOOL_ALLOWLIST = previous;
+    await handler.close();
+    await new Promise((resolve) => http.close(resolve));
+  }
+});
+
+test("enforced vault instructions with a hidden reader give no unreachable actions", async () => {
+  await withMockRest(async (live) => {
+    const env = { ...live, MCP_VAULT_INSTRUCTIONS: "enforce", MCP_PROTOCOL_MODE: "dual" };
+    for (const modern of [false, true]) {
+      await withClient("standard", govern, async (client) => {
+        await assertGuidanceSurface(client, [govern]);
+        assert.match(client.getInstructions(), /writes cannot be planned on this surface/iu);
+        await assertInstructionsRefusal(client);
+      }, { env, modern });
+    }
+    for (const backendRestricted of [true, false]) {
+      const runtime = await fixture({ ...env, MCP_TOOL_ALLOWLIST: backendRestricted ? govern : "" });
+      try {
+        const bearer = await token("allowlist-instruction-fixture");
+        if (backendRestricted) {
+          for (const route of ["/mcp", "/mcp/standard", "/mcp/full"]) {
+            const client = rawClient(runtime, bearer, route);
+            await assertGuidanceSurface(client, [govern]);
+            assert.match(await client.getInstructions(), /writes cannot be planned on this surface/iu);
+            await assertInstructionsRefusal(client);
+            const legacy = new Client({ name: "allowlist-vault-http", version: "1" });
+            const transport = new StreamableHTTPClientTransport(new URL(runtime.base + route), {
+              requestInit: { headers: { Authorization: "Bearer " + bearer } },
+            });
+            try {
+              await legacy.connect(transport);
+              await assertGuidanceSurface(legacy, [govern]);
+              assert.match(legacy.getInstructions(), /writes cannot be planned on this surface/iu);
+              await assertInstructionsRefusal(legacy);
+            } finally {
+              await transport.terminateSession().catch(() => undefined);
+              await legacy.close();
+            }
+          }
+        }
+        for (const modern of [false, true]) {
+          await withClient("standard", backendRestricted ? undefined : govern, async (client) => {
+            assertExposedReferences(client.getInstructions(), [govern], "proxy connection instructions");
+            assert.match(client.getInstructions(), /writes cannot be planned on this surface/iu);
+            await assertInstructionsRefusal(client);
+          }, { entry: proxyEntrypoint, env: { ...proxyEnv(runtime, bearer), MCP_VAULT_INSTRUCTIONS: "enforce" }, modern });
+        }
+      } finally {
+        await runtime.close();
+      }
+    }
+  });
+});
+
+test("restricted Base and legacy compatibility descriptions mention only exposed tools", async () => {
+  await withMockRest(async (env) => {
+    await withClient("full", "bases_upsert_config,list_all_tasks", (client) =>
+      assertGuidanceSurface(client, ["bases_upsert_config", "list_all_tasks"]), { env });
+  });
+});
+
+test("the two-tool pilot exposes only compatible Skills and guidance", async () => {
+  const roots = path.join(isolatedStateDirectory, "skills-root");
+  const rootsFile = path.join(isolatedStateDirectory, "roots.json");
+  const skillsFile = path.join(isolatedStateDirectory, "skills.json");
+  const publications = [];
+  for (const [name, tool] of [["visible", allowedNames[0]], ["hidden", "obsidian_list_notes"], ["profile-hidden", "external_read"]]) {
+    const directory = path.join(roots, name);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Use ${tool} for the vault\n---\nCall ${tool}.\n`, "utf8");
+    publications.push({ rootId: "fixture", path: name, profiles: ["full", "standard"] });
+  }
+  await writeFile(rootsFile, JSON.stringify({
+    version: 1, roots: [{ id: "fixture", path: roots, capabilities: ["visible", "readable"] }],
+  }), "utf8");
+  await writeFile(skillsFile, JSON.stringify({ version: 1, skills: publications }), "utf8");
+  const env = { MCP_EXTERNAL_ROOTS_FILE: rootsFile, MCP_SKILLS_CONFIG_FILE: skillsFile, MCP_PROTOCOL_MODE: "dual" };
+  const skillUri = (name) => `skill://fixture/${name}/SKILL.md`;
+  const check = async (client) => {
+    await assertGuidanceSurface(client, allowedNames);
+    const request = (method, params, schema) => client instanceof ModernClient
+      ? client.request({ method, params }, schema)
+      : client.request(method, params);
+    const listed = await request("skills/list", {}, ListSkillsClientResultSchema);
+    assertExposedReferences(listed, allowedNames, "Skills catalogue");
+    assert.deepEqual(listed.skills.map(({ uri }) => uri), [skillUri("visible")]);
+    assertExposedReferences(await request("skills/get", { uri: skillUri("visible") }, GetSkillClientResultSchema), allowedNames, "Skill metadata");
+    assertExposedReferences(await client.readResource({ uri: skillUri("visible") }), allowedNames, "Skill document");
+    await assert.rejects(() => request("skills/get", { uri: skillUri("hidden") }, GetSkillClientResultSchema), /unavailable/iu);
+    await assert.rejects(() => client.readResource({ uri: skillUri("hidden") }), /unavailable/iu);
+  };
+  await withClient("full", allowedNames.join(","), check, { env, modern: true });
+  for (const backendRestricted of [true, false]) {
+    const runtime = await fixture({
+      ...env,
+      OBSIDIAN_ENABLE_CACHE: "false",
+      OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+      MCP_TOOL_ALLOWLIST: backendRestricted ? allowedNames.join(",") : "",
+    });
+    try {
+      const bearer = await token("allowlist-skill-fixture");
+      if (backendRestricted) {
+        for (const route of ["/mcp", "/mcp/standard", "/mcp/full"]) await check(rawClient(runtime, bearer, route));
+      } else {
+        const standard = rawClient(runtime, bearer, "/mcp/standard");
+        const exposed = await listNames(standard);
+        assert.ok(!exposed.includes("external_read"));
+        const listed = await standard.request("skills/list");
+        assertExposedReferences(listed, exposed, "unrestricted standard Skills");
+        assert.deepEqual(listed.skills.map(({ uri }) => uri), [skillUri("hidden"), skillUri("visible")]);
+      }
+      await withClient("full", backendRestricted ? undefined : allowedNames.join(","), check, {
+        entry: proxyEntrypoint, env: { ...env, ...proxyEnv(runtime, bearer) }, modern: true,
+      });
+    } finally {
+      await runtime.close();
+    }
   }
 });
