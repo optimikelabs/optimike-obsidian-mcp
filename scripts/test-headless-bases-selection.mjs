@@ -74,55 +74,67 @@ test("inFolder and its negation match the pinned native operator", async () => {
 test("saved filter lexing serves exact native rows or refuses", async t => {
   const capture = await fixture("bases-filter-lexing-1.15.1");
   const focused = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
-  const roots = new Map();
+  const cases = capture.cases.filter(({ id }) => !focused || focused.includes(id));
   const totals = new Map();
   const discrepancies = [];
-  for (const { id, vault: vaultId, filter, expected } of capture.cases) {
-    if (focused && !focused.includes(id)) continue;
-    const files = capture.vaults[vaultId];
-    const yaml = `filters: ${JSON.stringify(filter)}\nviews:\n  - type: table\n    name: Rows\n`;
-    const group = id.includes("/") ? id.split("/")[0] : "blockers";
-    if (!totals.has(group)) totals.set(group, { exact: 0, refused: 0, divergent: 0 });
-    const counts = totals.get(group);
-    let paths, total, page;
-    try {
-      // The pinned folder capture records predicate membership. On Windows,
-      // use the compiler for the colon-path cases, which cannot exist on disk.
-      if (vaultId === "pinned341" || process.platform === "win32" && vaultId.startsWith("bounds-")) {
-        const selection = compileHeadlessBaseSelection(yaml);
-        paths = Object.keys(files).filter(file => {
-          if (!file.includes(":")) return selection.matches(file);
-          assert.ok(vaultId.startsWith("bounds-") && selection.filterKeys.size === 0, id);
-          const parent = file.slice(0, file.lastIndexOf("/") + 1);
-          if (!selection.isOutsideRequiredFolders(parent)) {
-            refuseSelection("entry_identity");
+  let nextCase = 0;
+  async function replay() {
+    const vaults = new Map();
+    while (nextCase < cases.length) {
+      const { id, vault: vaultId, filter, expected } = cases[nextCase++];
+      const files = capture.vaults[vaultId];
+      const yaml = `filters: ${JSON.stringify(filter)}\nviews:\n  - type: table\n    name: Rows\n`;
+      const group = id.includes("/") ? id.split("/")[0] : "blockers";
+      if (!totals.has(group)) totals.set(group, { exact: 0, refused: 0, divergent: 0 });
+      const counts = totals.get(group);
+      let paths, total, page;
+      try {
+        // The pinned folder capture records predicate membership. On Windows,
+        // use the compiler for the colon-path cases, which cannot exist on disk.
+        if (vaultId === "pinned341" || process.platform === "win32" && vaultId.startsWith("bounds-")) {
+          const selection = compileHeadlessBaseSelection(yaml);
+          paths = Object.keys(files).filter(file => {
+            if (!file.includes(":")) return selection.matches(file);
+            assert.ok(vaultId.startsWith("bounds-") && selection.filterKeys.size === 0, id);
+            const parent = file.slice(0, file.lastIndexOf("/") + 1);
+            if (!selection.isOutsideRequiredFolders(parent)) {
+              refuseSelection("entry_identity");
+            }
+            return false;
+          });
+          if (vaultId !== "pinned341") paths.sort((a, b) => path.posix.basename(a).localeCompare(path.posix.basename(b), "en"));
+          total = paths.length;
+          page = 1;
+        } else {
+          if (!vaults.has(vaultId)) {
+            const root = await vault(t, files);
+            vaults.set(vaultId, { root, service: new HeadlessBaseSelectionService(root) });
           }
-          return false;
-        });
-        if (vaultId !== "pinned341") paths.sort((a, b) => path.posix.basename(a).localeCompare(path.posix.basename(b), "en"));
-        total = paths.length;
-        page = 1;
-      } else {
-        if (!roots.has(vaultId)) roots.set(vaultId, await vault(t, files));
-        const root = roots.get(vaultId);
-        await writeFile(path.join(root, "Selection.base"), yaml);
-        const result = await new HeadlessBaseSelectionService(root)
-          .queryBase("Selection.base", { evaluate: true, limit: 100, page: 1 });
-        paths = result.rows.map(row => row.file.path);
-        ({ total, page } = result);
+          const { root, service } = vaults.get(vaultId);
+          await writeFile(path.join(root, "Selection.base"), yaml);
+          const result = await service.queryBase("Selection.base", { evaluate: true, limit: 100, page: 1 });
+          paths = result.rows.map(row => row.file.path);
+          ({ total, page } = result);
+        }
+      } catch (error) {
+        if (!requiresDesktop(error) && error.details?.reasonCode !== "base_order_locale_unavailable") throw error;
+        counts.refused++;
+        continue;
       }
-    } catch (error) {
-      if (!requiresDesktop(error) && error.details?.reasonCode !== "base_order_locale_unavailable") throw error;
-      counts.refused++;
-      continue;
+      if (expected !== "invalid" && page === 1 && total === expected.length &&
+          JSON.stringify(paths) === JSON.stringify(expected)) {
+        counts.exact++;
+      } else {
+        counts.divergent++;
+        discrepancies.push({ id, filter, expected, paths, total, page });
+      }
     }
-    if (expected !== "invalid" && page === 1 && total === expected.length &&
-        JSON.stringify(paths) === JSON.stringify(expected)) {
-      counts.exact++;
-    } else {
-      counts.divergent++;
-      discrepancies.push({ id, filter, expected, paths, total, page });
-    }
+  }
+
+  // Overlap disk reads with independent vaults so no query races another
+  // worker writing Selection.base. Drain every worker before vault cleanup.
+  for (const worker of await Promise.allSettled(Array.from({ length: 4 }, replay))) {
+    if (worker.status === "rejected") throw worker.reason;
   }
   assert.ok(totals.size, "No captured probes were replayed");
   t.diagnostic(JSON.stringify(Object.fromEntries(totals)));
@@ -773,7 +785,7 @@ const call = async (client, args) => {
   return { isError: reply.isError, payload: JSON.parse(reply.content[0].text) };
 };
 
-test("the five runtime modes and every tool profile preserve the default Bases dispatch", async t => {
+test("the five runtime modes and every tool profile preserve the default Bases dispatch", { concurrency: 3 }, async t => {
   const sample = makeSample(Object.fromEntries(benchMarkers.map(file => [file, ""])), 0);
   const root = await vault(t, {
     "Pilot.base": 'filters:\n  and:\n    - \'file.ext == "md"\'\nviews:\n  - type: table\n    name: Pilot\n',
@@ -844,7 +856,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
 
   // The warm shared cache holds an excluded or stale inventory. These replies
   // must come from the disk read of the current request.
-  await t.test("the default route never serves a page the disk selector would not serve", async t => {
+  const diskSelection = () => t.test("the default route never serves a page the disk selector would not serve", async t => {
     const rankBase = 'filters: \'file.ext == "md"\'\nproperties:\n  note.rank: {}\nviews:\n  - type: table\n    name: Rows\n';
     const rankNote = rank => `---\nrank: ${rank}\n---\n`;
     const capture = await fixture("bases-query-markdown-1.15.1");
@@ -891,7 +903,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       }, captured);
     });
   });
-  await t.test("inFolder normalizes spaces before selecting rows in every headless route", async () => {
+  const folderSelection = () => t.test("inFolder normalizes spaces before selecting rows in every headless route", async () => {
     const folderRoot = await vault(t, { "Team A/A.md": "", "Team A/Z.MD": "", "Other.md": "" });
     for (const [mode, enabled] of [
       ["headless-readonly", false], ["headless-guarded", false],
@@ -910,7 +922,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       }, folderRoot);
     }
   });
-  await t.test("host judge Bases with compound stored expressions require Obsidian", async t => {
+  const compoundSelection = () => t.test("host judge Bases with compound stored expressions require Obsidian", async t => {
     const judgeRoot = await vault(t, { ...sample.files,
       "Combined.base": 'filters: \'note.judge_score > 1\'\nviews:\n  - type: table\n    name: Both\n    filters: \'note.judge_flag == true\'\n',
     });
@@ -920,86 +932,121 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       for (const { id, args } of requests) assert.deepEqual(page((await call(client, args)).payload), obsidianRefusal, id);
     }, judgeRoot);
   });
-  await run("headless-readonly", "full", false, async client => {
-    const refusal = async args => {
-      const { payload } = await call(client, args);
-      assert.equal(payload.error?.details.reasonCode, obsidianRequired, JSON.stringify(payload));
-      assert.equal(payload.rows, undefined);
-    };
-    await t.test("default view without an explicit view name", async () => {
-      const { payload } = await call(client, { base_id: "Empty.base" });
-      assert.deepEqual([payload.source, payload.total, payload.rows], ["filesystem-selection", 0, []]);
-    });
-    await t.test("validate nested request filter before refusing selection", async () => {
-      const { payload } = await call(client, { base_id: "Empty.base", filter: { not: { status: { unsupported: "open" } } } });
-      assert.equal(payload.error.code, "VALIDATION_ERROR");
-      assert.equal(payload.error.details.reasonCode, "base_query_invalid_filter");
-      assert.equal(payload.error.details.filterNode, "filter.not.property[0]");
-    });
-    await t.test("unknown view with evaluation disabled", () => refusal({ ...args, view: "Missing" }));
-    await t.test("empty view with evaluation disabled", async () => {
-      const { payload } = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: false });
-      assert.deepEqual([payload.total, payload.rows], [0, []]);
-    });
-    await t.test("a client filter cannot mask an unsupported stored view filter", () =>
-      refusal({ base_id: "ViewFilter.base", filter: { label: "open" }, evaluate: false }));
-    await t.test("Markdown-only base and client property filter", async () => {
-      const { payload } = await call(client, { base_id: "Pilot.base", filter: { label: "open" } });
-      assert.deepEqual(payload.rows?.map(row => row.file.path), ["A.md"]);
-    });
-    await t.test("an unevaluated listing omits formulas", async () => {
-      const { payload } = await call(client, { base_id: "Formula.base", evaluate: false });
-      assert.deepEqual(page(payload), [2, ["A.md", "B.md"]]);
-    });
-  });
-  for (const mode of ["headless-filesystem", "headless-guarded", "headless-readonly"]) {
-    await t.test("evaluated formulas require Obsidian in " + mode, () =>
-      run(mode, "full", mode !== "headless-readonly", async client => {
-        for (const evaluate of [true, undefined]) {
-          const reply = await call(client, { base_id: "Formula.base", evaluate });
-          assert.equal(reply.isError, true, JSON.stringify(reply.payload));
-          assert.deepEqual(page(reply.payload), obsidianRefusal);
-          assert.equal(reply.payload.error.details.feature, undefined);
-        }
-      }));
-  }
-  for (const profile of TOOL_PROFILE_IDS) {
-    await run("headless-readonly", profile, false, async (client, registered) => {
-      assert.equal(registered, profile !== "tasks", profile);
-      if (!registered) return;
-      const reply = await call(client, args);
-      assert.equal(reply.isError, false, profile);
-      assert.equal(reply.payload.source, "filesystem-selection", profile);
-      assert.equal(reply.payload.freshness, "local-disk", profile);
-      assert.deepEqual(page(reply.payload), [1, ["A.md"]], profile);
+
+  function checkEvaluatedFormulas(client, mode) {
+    return t.test("evaluated formulas require Obsidian in " + mode, async () => {
+      for (const evaluate of [true, undefined]) {
+        const reply = await call(client, { base_id: "Formula.base", evaluate });
+        assert.equal(reply.isError, true, JSON.stringify(reply.payload));
+        assert.deepEqual(page(reply.payload), obsidianRefusal);
+        assert.equal(reply.payload.error.details.feature, undefined);
+      }
     });
   }
-  for (const mode of ["live", "hybrid", "headless-guarded", "headless-filesystem"]) {
-    for (const enabled of [false, true]) {
-      await run(mode, "full", enabled, async (client, registered) => {
-        assert.equal(registered, true, mode);
-        const reply = await call(client, args);
-        const desktop = ["live", "hybrid"].includes(mode);
-        assert.equal(reply.isError, false, mode);
-        assert.equal(reply.payload.source, desktop ? "engine" : "filesystem-selection", mode);
-        assert.deepEqual(page(reply.payload), [1, [desktop ? "Desktop.md" : "A.md"]], mode);
+
+  async function checkProfile(client, registered, profile) {
+    assert.equal(registered, profile !== "tasks", profile);
+    if (!registered) return;
+    const reply = await call(client, args);
+    assert.equal(reply.isError, false, profile);
+    assert.equal(reply.payload.source, "filesystem-selection", profile);
+    assert.equal(reply.payload.freshness, "local-disk", profile);
+    assert.deepEqual(page(reply.payload), [1, ["A.md"]], profile);
+  }
+
+  function checkFullProfile() {
+    return run("headless-readonly", "full", false, async (client, registered) => {
+      const refusal = async args => {
+        const { payload } = await call(client, args);
+        assert.equal(payload.error?.details.reasonCode, obsidianRequired, JSON.stringify(payload));
+        assert.equal(payload.rows, undefined);
+      };
+      await t.test("default view without an explicit view name", async () => {
+        const { payload } = await call(client, { base_id: "Empty.base" });
+        assert.deepEqual([payload.source, payload.total, payload.rows], ["filesystem-selection", 0, []]);
       });
+      await t.test("validate nested request filter before refusing selection", async () => {
+        const { payload } = await call(client, { base_id: "Empty.base", filter: { not: { status: { unsupported: "open" } } } });
+        assert.equal(payload.error.code, "VALIDATION_ERROR");
+        assert.equal(payload.error.details.reasonCode, "base_query_invalid_filter");
+        assert.equal(payload.error.details.filterNode, "filter.not.property[0]");
+      });
+      await t.test("unknown view with evaluation disabled", () => refusal({ ...args, view: "Missing" }));
+      await t.test("empty view with evaluation disabled", async () => {
+        const { payload } = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: false });
+        assert.deepEqual([payload.total, payload.rows], [0, []]);
+      });
+      await t.test("a client filter cannot mask an unsupported stored view filter", () =>
+        refusal({ base_id: "ViewFilter.base", filter: { label: "open" }, evaluate: false }));
+      await t.test("Markdown-only base and client property filter", async () => {
+        const { payload } = await call(client, { base_id: "Pilot.base", filter: { label: "open" } });
+        assert.deepEqual(payload.rows?.map(row => row.file.path), ["A.md"]);
+      });
+      await t.test("an unevaluated listing omits formulas", async () => {
+        const { payload } = await call(client, { base_id: "Formula.base", evaluate: false });
+        assert.deepEqual(page(payload), [2, ["A.md", "B.md"]]);
+      });
+      await checkEvaluatedFormulas(client, "headless-readonly");
+      await checkProfile(client, registered, "full");
+    });
+  }
+
+  async function checkOtherProfiles() {
+    for (const profile of TOOL_PROFILE_IDS.filter(profile => profile !== "full")) {
+      await run("headless-readonly", profile, false, (client, registered) =>
+        checkProfile(client, registered, profile));
     }
   }
-  await run("headless-readonly", "full", true, async (client, registered) => {
-    assert.equal(registered, true);
-    const reply = await call(client, args);
-    assert.equal(reply.isError, false);
-    assert.equal(reply.payload.source, "filesystem-selection");
-    assert.equal(reply.payload.freshness, "local-disk");
-    assert.deepEqual(reply.payload.rows.map(row => row.file.path), ["A.md"]);
-    const empty = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: true });
-    assert.equal(empty.isError, false);
-    assert.equal(empty.payload.source, "filesystem-selection");
-    assert.equal(empty.payload.total, 0);
-    assert.deepEqual(empty.payload.rows, []);
-    const refusal = await call(client, { ...args, view: "wrong" });
-    assert.equal(refusal.isError, true);
-    assert.equal(refusal.payload.error.details.reasonCode, desktopRequired);
-  });
+
+  async function checkModes() {
+    for (const mode of ["live", "hybrid", "headless-guarded", "headless-filesystem"]) {
+      for (const enabled of [false, true]) {
+        await run(mode, "full", enabled, async (client, registered) => {
+          assert.equal(registered, true, mode);
+          const reply = await call(client, args);
+          const desktop = ["live", "hybrid"].includes(mode);
+          assert.equal(reply.isError, false, mode);
+          assert.equal(reply.payload.source, desktop ? "engine" : "filesystem-selection", mode);
+          assert.deepEqual(page(reply.payload), [1, [desktop ? "Desktop.md" : "A.md"]], mode);
+          if (enabled && (mode === "headless-guarded" || mode === "headless-filesystem")) {
+            await checkEvaluatedFormulas(client, mode);
+          }
+        });
+      }
+    }
+    await run("headless-readonly", "full", true, async (client, registered) => {
+      assert.equal(registered, true);
+      const reply = await call(client, args);
+      assert.equal(reply.isError, false);
+      assert.equal(reply.payload.source, "filesystem-selection");
+      assert.equal(reply.payload.freshness, "local-disk");
+      assert.deepEqual(reply.payload.rows.map(row => row.file.path), ["A.md"]);
+      const empty = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: true });
+      assert.equal(empty.isError, false);
+      assert.equal(empty.payload.source, "filesystem-selection");
+      assert.equal(empty.payload.total, 0);
+      assert.deepEqual(empty.payload.rows, []);
+      const refusal = await call(client, { ...args, view: "wrong" });
+      assert.equal(refusal.isError, true);
+      assert.equal(refusal.payload.error.details.reasonCode, desktopRequired);
+    });
+  }
+
+  // Each group owns its MCP clients and cache databases. Keep the fixture
+  // server alive until all groups have closed their clients, even on failure.
+  const checks = await Promise.allSettled([
+    (async () => {
+      await diskSelection();
+      await compoundSelection();
+      await checkFullProfile();
+    })(),
+    (async () => {
+      await folderSelection();
+      await checkOtherProfiles();
+    })(),
+    checkModes(),
+  ]);
+  for (const check of checks) {
+    if (check.status === "rejected") throw check.reason;
+  }
 });
