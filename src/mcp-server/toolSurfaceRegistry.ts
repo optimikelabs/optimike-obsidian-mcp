@@ -710,7 +710,7 @@ export function allowedInPublicationSession(entry: ToolSurfaceEntry | undefined,
   if (entry.lifecycleRole && publishingFamilies.includes(entry.family)) return true;
   if (entry.group === "external.move") return entry.name === "external_move_status";
   if (entry.annotationClass === "governed-plan") {
-    return ["note-create", "note-replace", "text-patch", "frontmatter-patch"].includes(entry.family);
+    return entry.family === "note-create";
   }
   return entry.annotationClass === "read-only" || entry.annotationClass === "read-only-open-world";
 }

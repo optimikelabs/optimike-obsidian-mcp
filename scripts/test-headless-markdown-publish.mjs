@@ -314,6 +314,11 @@ try {
           assert.ok(result.error && !exposed.has(name), name);
         }
       });
+      for (const kind of ["replace", "text", "frontmatter"]) await witness(kind + " plan", async () => {
+        const result = await plan(locked, kind, directory + "/Existing.md", key(kind));
+        assert.equal(result.body.error?.details?.reasonCode, "headless_publication_create_only");
+        assert.ok(result.error && !result.body.planRef && !exposed.has(tool[kind] + "_plan"));
+      });
       const invalid = "headless_markdown_invalid_path";
       const scopeRefusal = "headless_markdown_publish_path_forbidden";
       for (const [label, target, reason] of [
@@ -1314,11 +1319,11 @@ try {
         const search = kind === "create" ? "New note." : "Changed body.";
         const next = await call(live, "obsidian_text_patch_plan", { path: relative, idempotencyKey: edit,
           operations: [{ op: "replace_literal", search, replacement: "Edited later." }] });
-        assert.ok(!next.error, "V6g: a later edit is planned " + JSON.stringify(next.body));
         if (replaceable) {
+          assert.ok(!next.error, JSON.stringify(next.body));
           const applied = await call(live, "obsidian_text_patch_apply", { planRef: next.body.planRef, idempotencyKey: edit });
           assert.equal(applied.body.outcome, "committed", "V6g: a later edit is applied " + JSON.stringify(applied.body));
-        }
+        } else assert.equal(next.body.error?.details?.reasonCode, "headless_publication_create_only");
       } finally { await live.close(); }
       await rm(top, { recursive: true, force: true });
       record("quarantine V6g quarantine path over 260 characters " + kind, true, "committed, one link, editable");
