@@ -219,7 +219,7 @@ test("view limits and file predicates replay the Desktop base:query captures", a
     "prefix-non-string": "filter_expression", "negate-bare-comparison": "filter_expression",
     "negate-unknown-function": "tags", "negate-boolean-expression": "filter_expression",
     "property-dynamic": "file_name_semantics", "property-non-string": "filter_expression",
-    "property-spaced-key": "note_frontmatter", "property-explicit-list-empty": "note_frontmatter",
+    "property-explicit-list-empty": "note_frontmatter",
     "property-implicit-null": "note_frontmatter", "property-object": "note_frontmatter",
   };
   const observations = new Map(capture.nativeQueries.map(probe => [probe.id, probe]));
@@ -619,7 +619,15 @@ for (const [dir, expected, behavior] of [
       await writeFile(path.join(root, "A.md"), note);
       assert.deepEqual((await query(request)).rows.map(row => row.file.path), ["/B.md"]);
       await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\nmeta:\n  rank: 7"));
+      await assert.rejects(query(request), requiresCacheFallback);
+      await assert.rejects(new HeadlessBaseSelectionService(root).queryBase("Pilot.base", request), {
+        details: { reasonCode: desktopRequired, feature: "note_frontmatter" },
+      });
+      await writeFile(path.join(root, "A.md"), note.replace("title: Été", "client name: Été"));
       assert.deepEqual((await query(request)).rows.map(row => row.file.path), ["/B.md"]);
+      assert.deepEqual((await new HeadlessBaseSelectionService(root).queryBase("Pilot.base", request)).rows
+        .map(row => row.file.path), ["B.md"]);
+      await writeFile(path.join(root, "A.md"), note);
       assert.deepEqual((await query({ filter: { "note.title": "Été" } })).rows.map(row => row.file.path), ["/A.md"]);
       await assert.rejects(query({ filter: { "note.SCORE": 1 } }), requiresCacheFallback);
       await writeFile(path.join(root, "A.md"), note.replace("title: Été", "title: Été\ncafé: 7\nteam name: 7\nmeta:\n  rank: 7"));
@@ -632,6 +640,28 @@ for (const [dir, expected, behavior] of [
       files.splice(0, files.length, "Row10.md", "Row2.md");
       const listing = await query({ evaluate: false, limit: 1 });
       assert.deepEqual([listing.total, listing.rows[0].file.path], [2, "/Row2.md"]);
+
+      for (const [index, digits] of ["9".repeat(80), "1" + "0".repeat(80)].entries()) {
+        const long = "N" + digits + ".md";
+        await rename(path.join(root, files[index]), path.join(root, long));
+        files[index] = long;
+      }
+      const request = { evaluate: false, limit: 1 };
+      await assert.rejects(query(request), requiresCacheFallback);
+      await assert.rejects(new HeadlessBaseSelectionService(root).queryBase("Pilot.base", request), {
+        details: { reasonCode: desktopRequired, feature: "native_order_numeric_width" },
+      });
+
+      const alias = "Cafe\u0301\u00a0Note.md";
+      await rename(path.join(root, files[0]), path.join(root, alias));
+      files[0] = alias;
+      const scan = { filter: { type: "pilot" }, sort: [{ prop: "score", dir }], limit: 1 };
+      const { rows: [first] } = await query(scan);
+      assert.deepEqual([first.file, first.props["file.path"], first.props["file.name"]],
+        [{ path: "/Café Note.md", name: "Café Note" }, "/Café Note.md", "Café Note"]);
+      await writeFile(path.join(root, "Café Note.md"), pilotNote(-1));
+      files.push("Café Note.md");
+      await assert.rejects(query(scan), { details: { reasonCode: "path_normalization_collision" } });
     }
   });
 }
@@ -644,6 +674,11 @@ test("cache property scans refuse unresolvable request references and mixed type
     // Validation covers every branch even when an earlier predicate already matches.
     await assert.rejects(query({ filter: { or: [{ type: "pilot" }, { [prop]: 1 }] } }), requiresCacheFallback);
   }
+  await writeFile(path.join(root, "A.md"), pilotNote(1).replace("type: pilot", "type: false"));
+  await writeFile(path.join(root, "B.md"), pilotNote(9));
+  const request = { filter: { type: "pilot" }, sort: [{ prop: "score", dir: "desc" }], limit: 1 };
+  const result = await query(request);
+  assert.deepEqual([result.total, result.rows.map(row => row.file.path)], [1, ["/B.md"]]);
 });
 
 test("cache property pages agree with the strict selector or refuse (240 cases, seed 341)", async t => {

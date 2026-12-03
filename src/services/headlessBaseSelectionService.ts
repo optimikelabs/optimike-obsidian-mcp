@@ -173,8 +173,9 @@ export class HeadlessBaseSelectionService {
       return propertyKey(item.property);
     });
     const readsViewProperties = viewKeys.some(key => key !== undefined);
-    const needsFrontmatter = selection.filterKeys.size > 0 || readsViewProperties ||
-      [...keys.values()].some(key => key !== undefined);
+    const foldedKeys = new Set([...selection.filterKeys, ...viewKeys, ...keys.values()]
+      .flatMap(key => key === undefined ? [] : [key.toLowerCase()]));
+    const needsFrontmatter = foldedKeys.size > 0;
     const fileOnlyFilter = [...filterRefs].every(ref => fileProperties.has(ref));
     const observed = new Map<string, string>();
     let propertyBytes = 0;
@@ -220,7 +221,7 @@ export class HeadlessBaseSelectionService {
         if (propertyBytes > MAX_PROPERTY_BYTES) return requiresDesktop("property_scan_limit");
         observed.set(entry.diskPath, sha256(note.content));
         const parsed = readMarkdownFrontmatter(note.content);
-        proveBaseNoteProperties(note.content, parsed, () => requiresDesktop("note_frontmatter"));
+        proveBaseNoteProperties(note.content, parsed, () => requiresDesktop("note_frontmatter"), foldedKeys);
         frontmatter = parsed.frontmatter;
       }
       const readNativeProperty = (key: string) => {

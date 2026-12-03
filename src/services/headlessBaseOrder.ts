@@ -6,6 +6,9 @@ export type OrderedRow = BaseQueryRow & { sortValues: number[]; viewValues: unkn
 
 export const nativeFileSort = new Set(["file.name", "file.path"]);
 const ascii = /^[A-Za-z0-9._ /-]+$/u;
+// Utility order cases cover one and two digits; the captured Bridge listing
+// also covers three (the 507-row pagination fixture).
+const unqualifiedDigitRun = /[0-9]{4}/u;
 const options: Intl.CollatorOptions = { usage: "sort", sensitivity: "base", numeric: true };
 const referenceLocale = "en-US";
 // Obsidian 1.15.1's bundled Electron locale packs, including the reference locale.
@@ -67,6 +70,7 @@ export function establishNativeTieOrder(
     if (end > start + 1) {
       const group = rows.slice(start, end);
       if (group.some(row => !ascii.test(row.file.path))) return requiresDesktop("native_order_locale");
+      if (group.some(row => unqualifiedDigitRun.test(row.file.path))) return requiresDesktop("native_order_numeric_width");
       const locales = localeComparators();
       const comparePath = locales[0]!;
       group.sort((a, b) => comparePath(a.file.path, b.file.path));

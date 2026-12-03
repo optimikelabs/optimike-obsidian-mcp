@@ -7,7 +7,11 @@ import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBase
 import { establishNativeTieOrder, type OrderedRow } from "./headlessBaseOrder.js";
 import { compileTargetBase, type TargetExpression } from "./headlessTargetBaseCompiler.js";
 import { evaluateTargetRow } from "./headlessTargetBaseEvaluator.js";
-import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
+import {
+  findSiblingPathCollisions,
+  normalizeVaultPathIdentity,
+  PATH_NORMALIZATION_COLLISION,
+} from "./vaultPathIdentity.js";
 import { proveBaseNoteProperties, readMarkdownFrontmatter, resolveBaseNoteProperty } from "./readMarkdownFrontmatter.js";
 import { compileBaseQueryFilter } from "./baseQueryFilter.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
@@ -59,6 +63,17 @@ function normalizeBaseId(baseId: string): string {
   return baseId.replace(/\\/gu, "/").replace(/^\/+/u, "");
 }
 
+function assertUnambiguousPath(file: string, collisions: ReadonlySet<string>): void {
+  if (!collisions.size) return;
+  for (let prefix = file; prefix !== "."; prefix = path.posix.dirname(prefix)) {
+    if (collisions.has(prefix)) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The selected vault path identity is ambiguous.", {
+        reasonCode: PATH_NORMALIZATION_COLLISION,
+      });
+    }
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -90,8 +105,9 @@ function collectNoteComparisonKeys(expression: TargetExpression, keys: Set<strin
   return true;
 }
 
-type ProveStoredProperties = (foldedKeys: ReadonlySet<string>) => void;
-type CacheSelection = ((file: string, properties: Record<string, unknown>, prove: ProveStoredProperties) => boolean) & {
+type CacheSelection = ((file: string, properties: Record<string, unknown>) => boolean) & {
+  matchesFile?: (file: string) => boolean;
+  propertyKeys?: ReadonlySet<string>;
   viewSort?: StoredSort[];
 };
 
@@ -108,13 +124,10 @@ function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSele
           const sort = request.sort?.[i];
           return property !== sort?.prop || direction.toLowerCase() !== sort.dir;
         })) return requiresObsidian();
-    const storedKeys = new Set([...selection.filterKeys].map(key => key.toLowerCase()));
-    const matches: CacheSelection = (file, properties, prove) => {
-      if (!selection.matches(file)) return false;
-      if (!storedKeys.size) return true;
-      prove(storedKeys);
+    const matches: CacheSelection = (file, properties) => {
+      if (!selection.filterKeys.size) return true;
       try {
-        return selection.matchesProperties(normalizeVaultPathIdentity(file), {
+        return selection.matchesProperties(file, {
           has: key => Object.hasOwn(properties, key),
           read: key => {
             const names = Object.keys(properties).filter(name => name.toLowerCase() === key.toLowerCase());
@@ -127,6 +140,10 @@ function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSele
         throw error;
       }
     };
+    matches.matchesFile = selection.matches;
+    matches.propertyKeys = new Set([...selection.filterKeys, ...selection.properties
+      .filter(property => !property.startsWith("file."))
+      .map(property => property.replace(/^note\./u, ""))]);
     matches.viewSort = selection.viewSort;
     return matches;
   } catch (error) {
@@ -144,12 +161,13 @@ function cachedSelection(base: ParsedBase, request: BaseQueryRequest): CacheSele
       !isRecord(view) || Object.keys(view).some(key => !["name", "type", "filters"].includes(key))) {
     return requiresObsidian();
   }
-  return (file, properties, prove) => {
-    prove(storedKeys);
+  const matches: CacheSelection = (file, properties) => {
     const result = evaluateTargetRow(program, { file, properties }, requiresObsidian);
     if (result.status === "refused") return requiresObsidian();
     return result.status === "matched";
   };
+  matches.propertyKeys = storedKeys;
+  return matches;
 }
 
 export class LocalBasesService {
@@ -159,11 +177,17 @@ export class LocalBasesService {
 
   constructor(private readonly vaultCacheService: VaultCacheService) {}
 
-  private async listParsedBases(): Promise<ParsedBase[]> {
+  private async listParsedBases(collidingPaths?: Set<string>): Promise<ParsedBase[]> {
     await ensureCacheReady(this.vaultCacheService);
     const parsedBases: ParsedBase[] = [];
     const walk = async (directory: string): Promise<void> => {
       const entries = await readdir(directory, { withFileTypes: true });
+      if (collidingPaths) {
+        for (const name of findSiblingPathCollisions(entries.map(entry => entry.name))) {
+          const relative = path.relative(config.obsidianVaultPath!, path.join(directory, name));
+          collidingPaths.add(normalizeVaultPathIdentity(normalizeBaseId(relative)));
+        }
+      }
       for (const entry of entries) {
         const absolutePath = path.join(directory, entry.name);
         const relativePathForPolicy = normalizeVaultRelativePath(
@@ -205,9 +229,10 @@ export class LocalBasesService {
   private async getParsedBase(
     baseId: string,
     context: RequestContext,
+    collidingPaths?: Set<string>,
   ): Promise<ParsedBase> {
     const normalized = normalizeBaseId(baseId);
-    const bases = await this.listParsedBases();
+    const bases = await this.listParsedBases(collidingPaths);
     const base = bases.find(
       (candidate) =>
         candidate.id === normalized ||
@@ -306,16 +331,27 @@ export class LocalBasesService {
     if (filter.usesLiveCalls) return requiresObsidian();
     const filterKeys = new Map([...filter.references].map(ref => [ref, resolveBaseNoteProperty(ref) ?? requiresObsidian()]));
     const filterProperties = new Set(filterKeys.values());
+    // A literal in the property table uses strict equality for proven scalars.
+    // Groups and operators retain the existing column type checks.
+    const propertyTable: Record<string, unknown> = isRecord(request.filter) ? request.filter : {};
+    const literalEqualityKeys = new Set([...filterKeys].filter(([ref]) => {
+      const expected = propertyTable[ref];
+      return expected === null || typeof expected === "string" ||
+        typeof expected === "boolean" || typeof expected === "number";
+    }).map(([, key]) => key));
     const sort = (request.sort ?? []).map(({ prop, dir }) => ({
       key: resolveBaseNoteProperty(prop) ?? requiresObsidian(), dir,
     }));
     const requestKeys = new Set([...filterProperties, ...sort.map(({ key }) => key)]);
     const unknownKeys = new Set(requestKeys);
     const filterTypes = new Map<string, string>();
-    const base = await this.getParsedBase(baseId, context);
+    const collidingPaths = new Set<string>();
+    const base = await this.getParsedBase(baseId, context, collidingPaths);
+    assertUnambiguousPath(normalizeVaultPathIdentity(base.path), collidingPaths);
     const selected = cachedSelection(base, request);
     const viewSort = selected.viewSort ?? [];
     const viewSortKeys = sort.slice(0, viewSort.length).map(({ key }) => key);
+    const foldedKeys = new Set([...requestKeys, ...(selected.propertyKeys ?? [])].map(key => key.toLowerCase()));
     const root = await realpath(config.obsidianVaultPath!).catch(requiresObsidian);
     const settings = await readBaseExclusionSettings(root).catch(requiresObsidian);
     let isIgnored: ReturnType<typeof compileBaseExclusions>;
@@ -327,11 +363,21 @@ export class LocalBasesService {
     await ensureCacheReady(this.vaultCacheService);
     const filtered: OrderedRow[] = [];
     const nativeValues: number[][] = [];
-
-    for (const entry of this.vaultCacheService.getEntriesByPrefix()) {
+    const entries = this.vaultCacheService.getEntriesByPrefix();
+    for (const file of findSiblingPathCollisions(entries.map(entry => normalizeBaseId(entry.path)))) {
+      collidingPaths.add(normalizeVaultPathIdentity(file));
+    }
+    const candidates = [];
+    for (const entry of entries) {
       if (!entry.path.toLowerCase().endsWith(".md")) continue;
-      const file = normalizeBaseId(entry.path);
-      if (isIgnored(normalizeVaultPathIdentity(file))) continue;
+      const identity = normalizeVaultPathIdentity(normalizeBaseId(entry.path));
+      if (isIgnored(identity)) continue;
+      const inScope = selected.matchesFile?.(identity) !== false;
+      if (inScope) assertUnambiguousPath(identity, collidingPaths);
+      candidates.push({ entry, identity, inScope });
+    }
+
+    for (const { entry, identity, inScope } of candidates) {
       const cacheEntry = await this.vaultCacheService.getEntry(entry.path);
       if (!cacheEntry) return requiresObsidian();
       const parsed = readMarkdownFrontmatter(cacheEntry.content);
@@ -339,29 +385,25 @@ export class LocalBasesService {
       for (const key of unknownKeys) {
         if (Object.hasOwn(frontmatter, key)) unknownKeys.delete(key);
       }
+      if (!inScope) continue;
+      if (foldedKeys.size) proveBaseNoteProperties(cacheEntry.content, parsed, requiresObsidian, foldedKeys);
       const matchesRequest = () => filter.matches({ read: ref => frontmatter[filterKeys.get(ref)!] });
       try {
-        if (!selected(file, frontmatter, foldedKeys => {
-          const storedKeys = new Set(Object.keys(frontmatter).filter(key => foldedKeys.has(key.toLowerCase())));
-          proveBaseNoteProperties(cacheEntry.content, parsed, requiresObsidian, storedKeys);
-        })) continue;
+        if (!selected(identity, frontmatter)) continue;
       } catch (error) {
         if (!(error instanceof McpError) || error.details?.reasonCode !== "base_query_requires_obsidian" ||
             !filterProperties.size) throw error;
         // A proven request filter can discard a row even if a stored
         // comparison on that row would need the Desktop engine.
-        proveBaseNoteProperties(cacheEntry.content, parsed, requiresObsidian, filterProperties);
         for (const key of filterProperties) filterValueType(frontmatter[key]);
         if (!matchesRequest()) continue;
         throw error;
       }
-      if (requestKeys.size) proveBaseNoteProperties(cacheEntry.content, parsed, requiresObsidian, requestKeys);
-
       // Check every filter column even when a logical group could short-circuit.
       // An absent value is meaningful only once the column is known.
       for (const key of filterProperties) {
         const type = filterValueType(frontmatter[key]);
-        if (type === undefined) continue;
+        if (type === undefined || literalEqualityKeys.has(key)) continue;
         if (filterTypes.has(key) && filterTypes.get(key) !== type) return requiresObsidian();
         filterTypes.set(key, type);
       }
@@ -376,15 +418,16 @@ export class LocalBasesService {
         return requiresObsidian();
       }
 
-      const name = path.basename(entry.path, path.extname(entry.path));
+      const canonicalPath = "/" + identity;
+      const name = path.posix.basename(identity, path.posix.extname(identity));
       filtered.push({
         file: {
-          path: entry.path,
+          path: canonicalPath,
           name,
         },
         props: {
           ...frontmatter,
-          "file.path": entry.path,
+          "file.path": canonicalPath,
           "file.name": name,
           "file.ctime": entry.ctime,
           "file.mtime": entry.mtime,
