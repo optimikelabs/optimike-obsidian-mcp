@@ -27,6 +27,11 @@ const intentLate = `await pauseAt("after_exchange");
 // options.equivalent: why a survivor cannot change observable behaviour.
 const scope = operations + "headlessPublicationScope.js";
 const cases = [
+  ["moved-file-ignored", "status", publication, "if (chain && ownStage && current?.identity !== ownStage", "if (false && chain && ownStage && current?.identity !== ownStage", "moved-file"],
+  ["hold-unlocated-reservation", "status", publication, 'const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);',
+    'const result = reason === "publication_displacement_unresolved" ? { phase: "idle", operationId: row.id, reason } : settle(journal, row, "conflict", "unconfirmed", reason, actual);', "released-reservation"],
+  ["keep-stale-observation", "status", journal, "observed_path = ?, updated_at = ? WHERE operation_id = ? AND state = 'intent'", "observed_path = COALESCE(?, observed_path), updated_at = ? WHERE operation_id = ? AND state = 'intent'", "cleared-observation"],
+  ["omit-quarantine-location", "status", "docs/headless-server-profile.md", "private staging file’s sibling quarantine name", "quarantine name", "quarantine-docs"],
   ["cleanup-obligation-lost", "review", publication, "identity))\n            return false;", "identity) && false)\n            return false;", "cleanup-retry"],
   ["server-warning-dropped", "review", authority, 'if (incoming.kind === "publication-alert") {', 'if (incoming.kind === "publication-alert") { return;', "operator-alert"],
   ["hidden-location-skipped", "review", publication, "if (entry.isDirectory())", 'if (entry.isDirectory() && !entry.name.startsWith("."))', "displaced-location"],

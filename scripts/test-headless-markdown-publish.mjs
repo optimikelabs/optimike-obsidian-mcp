@@ -1861,6 +1861,10 @@ try {
     const guide = (await readFile(path.join(repository, "docs/headless-server-profile." + lang), "utf8")).replace(/\s+/gu, " ");
     if (section("quarantine-docs")) assert.doesNotMatch(guide, /\.optimike-<uuid>\.quarantine/u,
       "private creation example must not give the vault-local quarantine name");
+    if (section("quarantine-docs")) {
+      assert.match(guide, lang === "md" ? /private staging file’s sibling quarantine name/u : /quarantaine situé à côté du fichier temporaire privé/u);
+      assert.match(guide, lang === "md" ? /before the rename.{0,80}`\.tmp`/u : /avant le renommage.{0,80}`\.tmp`/u);
+    }
     if (section("window-docs")) {
       assert.match(guide, lang === "md" ? /last identity check and before the journal transaction.{0,80}`committed`/u :
         /dernier contrôle d’identité et avant la transaction du journal.{0,80}`committed`/u, "residual commit window");
@@ -1913,7 +1917,7 @@ try {
       record("operator receives server warning", true);
     } finally { await holder.close(); }
   }
-  if (section("cleanup-retry")) {
+  async function cleanupFixture() {
     await freshReceipt();
     const marker = path.join(scratch, "deny-cleanup");
     const preload = path.join(scratch, "cleanup-fault.mjs");
@@ -1926,6 +1930,66 @@ try {
     ].join("\n"));
     const options = { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1", TEST_DENY_CLEANUP: marker,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ") };
+    return { marker, options };
+  }
+  for (const scenario of ["moved-file", "released-reservation", "cleared-observation"]) {
+    if (!section(scenario)) continue;
+    const { marker, options } = await cleanupFixture();
+    const parent = "Allowed/" + scenario;
+    const src = parent + "/New.md";
+    const id = key(scenario);
+    await mkdir(path.join(vault, parent));
+    await writeFile(marker, "");
+    const first = await server(options), second = await server(options);
+    try {
+      const sealed = (await plan(first, "create", src, id)).body;
+      assert.equal((await apply(first, "create", sealed, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+      const privateName = path.resolve(vault, stageNameOf(src));
+      const inode = (await stat(privateName)).ino;
+      const filed = "Filed-" + scenario;
+      const external = path.join(scratch, scenario);
+      const movedFile = scenario === "moved-file";
+      if (movedFile) await rename(path.join(vault, src), path.join(vault, "Allowed/New.md"));
+      else {
+        await rename(path.join(vault, parent), path.join(vault, filed));
+        const located = (await status(first, "create", sealed)).body;
+        assert.equal(located.refusal.observedVaultPath.split(path.sep).join("/"), filed + "/New.md");
+        await rename(path.join(vault, filed), external);
+        if (scenario === "cleared-observation") {
+          const missing = (await status(second, "create", sealed)).body;
+          assert.equal(missing.refusal?.reasonCode, "publication_private_cleanup_pending");
+          assert.equal(missing.refusal.observedVaultPath, undefined);
+          assert.equal(intents(src)[0].observedVaultPath, undefined);
+        }
+      }
+      await rm(marker);
+      const replies = await Promise.all([status(first, "create", sealed), status(second, "create", sealed)]);
+      replies.push(await status(first, "create", sealed));
+      for (const { body } of replies) {
+        assert.equal(body.refusal?.reasonCode, movedFile ? "published_at_displaced_path" : "publication_displacement_unresolved");
+        if (movedFile) assert.equal(body.refusal.observedVaultPath.split(path.sep).join("/"), "Allowed/New.md");
+        if (scenario === "cleared-observation") assert.equal(body.refusal.observedVaultPath, undefined);
+      }
+      if (scenario === "cleared-observation") assert.equal(intents(src)[0].observedVaultPath, undefined);
+      const finalName = movedFile ? path.join(vault, "Allowed/New.md") : path.join(external, "New.md");
+      const info = await stat(finalName);
+      assert.equal(info.nlink, 1);
+      assert.equal(info.ino, inode);
+      assert.equal(sha(await readFile(finalName)), sealed.expectedContentSha256);
+      await assert.rejects(stat(privateName), { code: "ENOENT" });
+      const next = key("other");
+      const independent = (await plan(first, "create", parent + "-other.md", next)).body;
+      assert.equal((await apply(first, "create", independent, next)).body.outcome, "committed", "independent creation");
+      if (!movedFile) {
+        await rename(external, path.join(vault, filed));
+        const recovered = (await status(second, "create", sealed)).body;
+        assert.equal(recovered.refusal.observedVaultPath.split(path.sep).join("/"), filed + "/New.md");
+      }
+      record(scenario, true);
+    } finally { await first.close(); await second.close(); }
+  }
+  if (section("cleanup-retry")) {
+    const { marker, options } = await cleanupFixture();
     await writeFile(marker, "");
     const relative = "Allowed/Recover.md";
     const id = key("cleanup");
