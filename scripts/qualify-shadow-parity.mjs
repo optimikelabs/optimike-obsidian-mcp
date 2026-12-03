@@ -22,6 +22,7 @@ const workerScript = fileURLToPath(new URL("./test-support/shadow-calibration-wo
 const target = new Client({ name: "qualification", version: "1" });
 let runner;
 let journal;
+let logs;
 let reportCreated = false;
 const report = { status: "planned", plannedAt: new Date().toISOString(), budget: qualificationBudget, correct: {}, sampled: 0, misclassified: 0 };
 async function publish() {
@@ -45,9 +46,12 @@ async function run() {
   reportCreated = true;
   await mkdir(vault);
   await mkdir(state);
+  // The runtime accepts log directories only inside its package boundary.
+  await mkdir(path.join(project, "logs"), { recursive: true });
+  logs = await mkdtemp(path.join(project, "logs", "shadow-qualification-"));
   const fixture = { OBSIDIAN_RUNTIME_MODE: "headless-guarded", OBSIDIAN_VAULT: vault,
     MCP_SHADOW_TARGET_INITIAL_CACHE: "empty", MCP_SHADOW_TARGET_INITIAL_SNAPSHOT: "empty",
-    MCP_SHADOW_STATE_DIR: state, XDG_STATE_HOME: root, LOCALAPPDATA: root, LOGS_DIR: path.join(root, "logs"),
+    MCP_SHADOW_STATE_DIR: state, XDG_STATE_HOME: root, LOCALAPPDATA: root, LOGS_DIR: logs,
     OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "target.sqlite"),
     MCP_PROTOCOL_MODE: "legacy", MCP_TRANSPORT_TYPE: "stdio", TZ: "UTC" };
   // Never pick up the checkout dotenv or the operator's vault, credentials,
@@ -163,5 +167,6 @@ catch (error) {
   await target.close();
   await journal?.close();
   process.chdir(project);
+  if (logs) await rm(logs, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
 }
