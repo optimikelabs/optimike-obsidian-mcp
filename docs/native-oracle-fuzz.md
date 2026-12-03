@@ -38,3 +38,36 @@ node scripts/native-oracle/fuzz/mutate.mjs \
 The runner makes one targeted edit at a time to disposable copies of the compiled headless code. It compares the Desktop replay against the same unmodified builds. A mutant is killed if it adds or alters a difference, refusal or coverage result. A mutant that only removes a baseline difference is reported separately. Invalid edits, missing patch sites and runtime errors are reported outside the score. The score applies to the targeted edits and chosen seeds.
 
 CI builds the branch and replays the committed native captures for seeds 1729 and 2718. It checks the complete baseline reports and the generator/capture identity. CI does not start Desktop. A change in exposed headless surfaces or legitimate parity improvements changes the baseline. Review the differences before updating it. The pinned report digests apply to a case-sensitive Linux vault. A default case-insensitive Windows volume folds the synthetic Group and group directories together, so its inventory report has a different digest.
+
+## Upstream version tracking
+
+The daily workflow compares the official GitHub releases of Obsidian and
+Operon to the reviewed versions in `src/services/nativeOracleVersions.json`.
+A mismatch triggers the corpus on a dedicated Actions runner labeled
+`oracle-wsl-ext4`. It must run as an unprivileged x86-64 user in WSL2 on ext4,
+with Xvfb, xkbcomp, bubblewrap and dpkg-deb. Give it a dedicated checkout and
+keep real vaults off the runner. Obsidian and the plugins run without network
+access in the synthetic oracle. Scheduled workflows become active when they
+reach the default branch. An operator with a provisioned runner can also
+dispatch the workflow or run the same script directly from WSL.
+
+The comparison pairs candidate captures with prior captures of the same
+corpus and filesystem. It covers Bases rows, path identity, links, renames,
+the metadata seeds and Operon scheduling in UTC and Europe/Paris, including
+the review and generated seeds. It reports changed fields, including an
+unavailable native editor surface, and uploads public synthetic JSON only.
+Freshly generated Operon IDs and incidental filter insertion order are
+normalized. The report never admits a new version automatically. Promotion
+requires reviewing the new captures and updating the checked-in reference.
+The Bases Bridge version is observed from the loaded plugin, and the Bases
+results come from the native engine.
+
+Reproduce the historical comparison on WSL with:
+
+    node scripts/native-oracle/version-tracker.mjs --bases-only \
+      --before-app 1.8.10 --app-version 1.15.1 --out /tmp/oracle-historical
+
+The pair records a known change documented in the
+[Obsidian 1.9.0 release notes](https://obsidian.md/changelog/2025-05-21-desktop-v1.9.0/).
+On 1.8.10 the oracle sees no Bases view API. On 1.15.1 it observes all 22
+views in the same corpus. The offline test checks those two real captures.

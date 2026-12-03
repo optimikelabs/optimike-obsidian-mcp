@@ -261,6 +261,7 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  "headless_oracle_version_unverified",
   "path_normalization_collision",
   "headless_create_target_exists",
   "headless_plan_stale",
@@ -817,6 +818,8 @@ function safeLimitedLinkSources(source: Record<string, unknown>): LimitedLinkSou
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  if (reasonCode === "headless_oracle_version_unverified")
+    return "The declared vault versions are unverified by the native oracle. Inspect oracleVersions in obsidian_runtime_status.";
   if (
     code === BaseErrorCode.SERVICE_UNAVAILABLE &&
     reasonCode === "base_query_requires_obsidian"
