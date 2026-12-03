@@ -447,6 +447,17 @@ setting.
   fails to stop within 1.5 seconds is terminated. Idle workers release their
   caches after 10 seconds.
 
+### Freshness of `smart_semantic_search`
+
+In both `live` and `headless-readonly`, this tool ranks the vectors stored by Smart Connections. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.
+
+- `indexFreshness.latestVectorAt` is the latest recorded UTC vector timestamp in the loaded note index, including sections when requested. `storeModifiedAt` is the latest modification of the observed store files. A recent store write alone cannot establish that all vectors are current.
+- `indexFreshness.staleNotes` counts indexed files modified **more than one second** after their note vector. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the unfiltered count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it.
+- Every hit includes `vector_at`, `changed_since_vector` and `change_method`. Notes compare the current text's 32-bit hash to the vector's `read_hash`, falling back to comparable file and vector times. Current snippets whose note text differs from the indexed text carry `snippet_freshness: "current_text_changed_since_vector"`.
+- Sections compare the indexed or relocated lines. The independent `note_changed_since_vector`, `note_vector_at` and `note_change_method` describe the whole note. A section can still be verified after an edit elsewhere in the note.
+
+`freshness: "approximate"` identifies a dated observation. The short hash can collide and touching a file can advance its timestamp. Unknown timestamps or comparisons are `null`. A deleted file can still rank with `change_method: "missing"`. An empty index retains its error with `indexFreshness.freshness: "unavailable"`.
+
 ### Optional hybrid ranking
 
 Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search

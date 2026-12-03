@@ -495,6 +495,17 @@ option.
   il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
   son cache.
 
+### Fraîcheur de `smart_semantic_search`
+
+En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du magasin Smart Connections. Sans Desktop, l’encodeur de requête peut continuer à fonctionner tandis que les vecteurs des notes conservent leur ancienne valeur.
+
+- `indexFreshness.latestVectorAt` indique la date UTC du vecteur daté le plus récent parmi les notes de l’index chargé et les sections si elles sont demandées. `storeModifiedAt` est la dernière modification des fichiers du magasin pris en compte. Une écriture récente du magasin ne garantit pas la fraîcheur de toutes les notes.
+- `indexFreshness.staleNotes` compte les notes indexées dont le fichier dépasse de **plus d’une seconde** la date du vecteur. Le bloc donne le modèle, `indexedNotes`, la méthode et la fin du comptage (`countedAt`). Les fichiers manquants (`missingNotes`) et les comparaisons impossibles (`unknownNotes`) ont leurs propres compteurs. Le comptage porte sur l’index avant les filtres. Il est partagé jusqu’au prochain chargement ou rafraîchissement du cache. Avec un TTL nul, un rafraîchissement explicite ou un redémarrage renouvelle le comptage.
+- Chaque résultat indique `vector_at`, `changed_since_vector` et `change_method`. Pour une note, la comparaison porte sur le hash 32 bits du texte actuel et le `read_hash` du vecteur. À défaut, l’outil utilise la date du fichier quand elle est comparable. Un extrait actuel dont le texte diffère du texte indexé porte `snippet_freshness: "current_text_changed_since_vector"`.
+- Pour une section, le hash porte sur les lignes indexées ou retrouvées. `note_changed_since_vector`, `note_vector_at` et `note_change_method` décrivent séparément la note entière. Une section peut donc rester vérifiée après une modification ailleurs dans la note.
+
+La valeur `freshness: "approximate"` signale une observation datée. Le hash court peut avoir des collisions et le timestamp peut changer sans modification du texte. Une date ou une comparaison inconnue vaut `null`. Un fichier supprimé peut encore figurer au même rang avec `change_method: "missing"`. Un index vide conserve son erreur avec `indexFreshness.freshness: "unavailable"`.
+
 ### Classement hybride facultatif
 
 Activer `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` en plus de la recherche sur

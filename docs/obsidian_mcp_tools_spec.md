@@ -322,6 +322,21 @@ The former `smart_search` and `smart-search` aliases were physically removed in
 Semantic query execution still needs a reachable query embedder provider (Ollama, OpenAI-compatible, or the Smart Connections built-in model through the optional `@huggingface/transformers` package). The
 semantic manifest/vector metadata are cached locally for faster warm refreshes.
 
+Each search reports `indexFreshness`. On success, `freshness: "approximate"` accompanies
+`model`, `latestVectorAt`, `storeModifiedAt`, `indexedNotes`, `staleNotes`,
+`missingNotes`, `unknownNotes`, `countedAt` and `method: "mtime_gt_vector_at_plus_1s"`.
+These unfiltered counts are cached per loaded note snapshot. A blank query has
+`freshness: "not_queried"`; an error has `freshness: "unavailable"`.
+
+Each hit adds nullable `vector_at` (UTC ISO 8601), nullable `changed_since_vector`,
+and `change_method` (`read_hash`, `mtime_gt_vector_at_plus_1s`, `missing`, or
+`unavailable`). A changed note’s current snippet carries
+`snippet_freshness: "current_text_changed_since_vector"`. Section hits also report
+`note_vector_at`, `note_changed_since_vector` and `note_change_method` for their
+parent note. An inconclusive bounded section relocation yields a null change
+indicator. See the [headless profile](headless-server-profile.md#freshness-of-smart_semantic_search)
+for counting, timestamp fallbacks and hash limits.
+
 ## Bases
 
 - `bases_list`: list `.base` definitions via Bases Bridge REST or local fallback.

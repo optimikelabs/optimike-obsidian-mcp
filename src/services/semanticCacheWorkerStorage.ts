@@ -38,6 +38,7 @@ function writeCache<T>(
     // and before commit. Closing an uncommitted connection rolls it back.
     db.exec("BEGIN IMMEDIATE");
     if (!canWrite()) return null;
+    upgradeFreshnessColumns(db);
     const receipt = write(db);
     if (!canWrite()) return null;
     db.exec("COMMIT");
@@ -62,6 +63,16 @@ function configureWriter(
     db.exec(`PRAGMA journal_size_limit = ${Math.floor(walLimit)};`);
 }
 
+// Derived databases from earlier releases retain their tables. Upgrade under
+// the worker's writer lock; the new source signatures force a one-time refill.
+function upgradeFreshnessColumns(db: DatabaseSync): void {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('semantic_vectors') WHERE name = 'encoded_at'").get()) {
+    db.exec("ALTER TABLE semantic_vectors ADD COLUMN read_hash TEXT; ALTER TABLE semantic_vectors ADD COLUMN encoded_at INTEGER");
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('semantic_sections') WHERE name = 'encoded_at'").get())
+    db.exec("ALTER TABLE semantic_sections ADD COLUMN encoded_at INTEGER");
+}
+
 const legacyTables = {
   semantic_manifest:
     "singleton, smart_env_dir, source_signature, source_file_count, vector_count, dominant_model, dominant_dim, refreshed_at",
@@ -83,7 +94,11 @@ function copyLegacyTable(
   deadlineAt: number,
 ): boolean {
   if (Date.now() >= deadlineAt) return false;
-  const columns = legacyTables[table];
+  let columns: string = legacyTables[table];
+  if ((table === "semantic_vectors" || table === "semantic_sections") &&
+      source.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'encoded_at'").get(table)) {
+    columns += table === "semantic_vectors" ? ", read_hash, encoded_at" : ", encoded_at";
+  }
   const placeholders = columns
     .split(", ")
     .map(() => "?")
@@ -160,6 +175,7 @@ export function migrateLegacySemanticCache(
     if (Number(target.prepare("PRAGMA user_version").get()?.user_version) >= 1)
       return true;
     if (Date.now() >= job.deadlineAt) return false;
+    upgradeFreshnessColumns(target);
     if (existsSync(job.legacyDbPath)) {
       const source = new DatabaseSync(job.legacyDbPath, { readOnly: true });
       try {
@@ -213,9 +229,9 @@ export function persistNoteCache(
     db.prepare("DELETE FROM semantic_vectors").run();
     const insertStmt = db.prepare(`
         INSERT INTO semantic_vectors (
-          note_path, title, tags_json, model, dim, vec_json, source_id, updated_at
+          note_path, title, tags_json, model, dim, vec_json, source_id, updated_at, read_hash, encoded_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
     for (const item of items) {
@@ -228,6 +244,8 @@ export function persistNoteCache(
         encodeCachedVector(item.vec),
         item.id,
         refreshedAt,
+        item.readHash ?? null,
+        item.encodedAt ?? null,
       );
     }
 
@@ -276,8 +294,8 @@ export function persistSectionCache(
     db.prepare("DELETE FROM semantic_sections").run();
     db.prepare("DELETE FROM semantic_section_tags").run();
     const insertSection = db.prepare(`
-        INSERT INTO semantic_sections (ord, note_path, block_key, line_start, line_end, file_index, read_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO semantic_sections (ord, note_path, block_key, line_start, line_end, file_index, read_hash, encoded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
     refs.forEach((ref, index) =>
       insertSection.run(
@@ -288,6 +306,7 @@ export function persistSectionCache(
         ref.lineEnd,
         ref.fileIndex,
         ref.readHash,
+        ref.encodedAt ?? null,
       ),
     );
     const insertTags = db.prepare(
@@ -360,7 +379,7 @@ function readSectionRefs(
     const refs = (
       db
         .prepare(
-          `SELECT note_path, block_key, line_start, line_end, file_index, read_hash
+          `SELECT note_path, block_key, line_start, line_end, file_index, read_hash, encoded_at
              FROM semantic_sections ORDER BY ord ASC`,
         )
         .all() as Array<{
@@ -370,6 +389,7 @@ function readSectionRefs(
         line_end: number;
         file_index: number;
         read_hash: string;
+        encoded_at: number | null;
       }>
     ).map(
       (row): SmartBlockRef => ({
@@ -379,6 +399,7 @@ function readSectionRefs(
         lineEnd: row.line_end,
         fileIndex: row.file_index,
         readHash: row.read_hash,
+        encodedAt: row.encoded_at ?? undefined,
       }),
     );
     if (refs.length !== manifest.section_count)

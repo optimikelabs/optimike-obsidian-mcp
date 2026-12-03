@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
-import { appendFile, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
@@ -25,7 +25,7 @@ const http = createServer(async (req, res) => {
 await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
 Object.assign(process.env, {
   NODE_ENV: "test",
-  OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+  OBSIDIAN_RUNTIME_MODE: process.env.TEST_SEMANTIC_RUNTIME_MODE ?? "headless-readonly",
   OBSIDIAN_VAULT: root,
   SMART_ENV_DIR: source,
   OBSIDIAN_SHARED_CACHE_DB_PATH: dbPath,
@@ -62,6 +62,7 @@ const alpha = [
   "It spans two lines.",
 ].join("\n");
 const beta = ["# Beta", "Close, in another folder."].join("\n");
+const vectorTime = Date.UTC(2025, 0, 1);
 const span = (text, start, end) => text.split("\n").slice(start - 1, end).join("\n");
 const block = (text, start, end, fileIndex) => ({
   lines: [start, end],
@@ -71,6 +72,7 @@ const block = (text, start, end, fileIndex) => ({
       [fingerprint]: {
         file: fingerprint,
         file_i: fileIndex,
+        at: vectorTime + 500,
         read_hash: smartTextHash(span(text, start, end)),
       },
     },
@@ -82,7 +84,7 @@ const record = (notePath, text, fileIndex, tags, blocks_data) =>
     path: notePath,
     last_read: { hash: smartTextHash(text) },
     metadata: tags ? { tags } : {},
-    embedding: { default: { [fingerprint]: { file: fingerprint, file_i: fileIndex, read_hash: smartTextHash(text) } } },
+    embedding: { default: { [fingerprint]: { file: fingerprint, file_i: fileIndex, at: vectorTime, read_hash: smartTextHash(text) } } },
     blocks_data,
   });
 const floats = (rows) => {
@@ -98,6 +100,8 @@ await mkdir(path.join(source, "smart_sources"));
 await mkdir(path.join(source, "smart_blocks"));
 await writeFile(path.join(root, "Notes", "Alpha.md"), alpha, "utf8");
 await writeFile(path.join(root, "Other", "Beta.md"), beta, "utf8");
+for (const file of ["Notes/Alpha.md", "Other/Beta.md"])
+  await utimes(path.join(root, file), vectorTime / 1000, vectorTime / 1000);
 await writeFile(
   path.join(source, "smart_env.json"),
   JSON.stringify({ embedding_models: { default_model_key: "ollama#fixture" } }),
@@ -161,6 +165,25 @@ try {
   );
   assert.deepEqual([...cachedSections.vectors], [...firstSections.vectors]);
   fresh.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  // An existing dedicated cache from before the freshness columns must
+  // recover metadata from the store (including a block's independent time).
+  const upgradePath = path.join(root, "upgrade.sqlite");
+  await copyFile(fresh.dbPath, upgradePath + ".semantic.sqlite");
+  const upgrade = new SemanticCacheService(source, upgradePath, 0);
+  try {
+    upgrade.db.exec(`
+      ALTER TABLE semantic_vectors DROP COLUMN read_hash;
+      ALTER TABLE semantic_vectors DROP COLUMN encoded_at;
+      ALTER TABLE semantic_sections DROP COLUMN encoded_at;
+      UPDATE semantic_manifest SET source_signature = 'previous-reader';
+      UPDATE semantic_section_manifest SET source_signature = 'previous-reader';
+    `);
+    const upgraded = await upgrade.getSectionSnapshot();
+    assert.equal(upgraded.refs[0].encodedAt, vectorTime + 500);
+    assert.equal((await upgrade.getSnapshot()).items[0].readHash, smartTextHash(alpha));
+  } finally {
+    upgrade.db.close();
+  }
   const legacyPath = path.join(root, "legacy.sqlite");
   await copyFile(fresh.dbPath, legacyPath);
   const legacy = new DatabaseSync(legacyPath);
@@ -212,11 +235,12 @@ try {
 
   const notes = await search({});
   assert.equal(notes.isError, false);
-  assert.deepEqual(
-    Object.keys(notes.value.results[0]).sort(),
-    ["path", "score", "snippet", "title"],
-    "the default granularity keeps the note result shape",
-  );
+  assert.equal(notes.value.results[0].kind, undefined);
+  assert.equal(notes.value.results[0].vector_at, new Date(vectorTime).toISOString());
+  assert.equal(notes.value.results[0].changed_since_vector, false);
+  assert.equal(notes.value.results[0].change_method, "read_hash");
+  assert.equal(notes.value.indexFreshness.latestVectorAt, new Date(vectorTime).toISOString());
+  assert.equal(notes.value.indexFreshness.staleNotes, 0);
   assert.equal(notes.value.section_count, undefined);
 
   const sections = await search({ granularity: "sections" });
@@ -267,6 +291,17 @@ try {
       .sort((left, right) => right.score - left.score)
       .map((result) => [result.kind, result.score]),
   );
+  // Exact baseline from main, including float32 scores and the zero-score tie.
+  const baselineRanking = [
+    ["section", "Notes/Alpha.md", "#Alpha##Target", 1],
+    ["section", "Other/Beta.md", "#Beta", 0.800000011920929],
+    ["note", "Notes/Alpha.md", null, 0.6000000095367428],
+    ["note", "Other/Beta.md", null, 0],
+    ["section", "Notes/Alpha.md", "#Alpha", 0],
+  ];
+  const ranking = response => response.value.results.map(r => [r.kind, r.path, r.block_key ?? null, r.score]);
+  assert.deepEqual(ranking(both), baselineRanking);
+  assert.equal(both.value.indexFreshness.latestVectorAt, new Date(vectorTime + 500).toISOString());
   assert.ok(new Set(both.value.results.map((result) => result.kind)).size === 2);
 
   // Edited after indexing: a shifted section is found again; a rewritten one
@@ -276,11 +311,27 @@ try {
     alpha.replace("# Alpha\nIntro paragraph.", "# Alpha\nAdded.\nLines.\nIntro rewritten."),
     "utf8",
   );
+  const beforeRecount = await search({ with_snippets: false });
+  assert.equal(beforeRecount.value.indexFreshness.countedAt, notes.value.indexFreshness.countedAt);
+  assert.equal(beforeRecount.value.indexFreshness.staleNotes, 0);
+  assert.equal(beforeRecount.value.results[0].changed_since_vector, true);
+  assert.equal(beforeRecount.value.results[0].snippet, undefined);
+  getSemanticCacheService().forceRefresh();
+  const changedNote = await search({});
+  assert.equal(changedNote.value.indexFreshness?.staleNotes, 1, "one indexed file is newer than its vector");
+  assert.equal(changedNote.value.results[0].snippet_freshness, "current_text_changed_since_vector");
+  assert.match(changedNote.value.results[0].snippet, /Intro rewritten/);
+  assert.deepEqual(ranking(await search({ granularity: "both" })), baselineRanking);
   const edited = await search({ granularity: "sections", folders: ["Notes/"] });
   const moved = edited.value.results.find((result) => result.block_key === "#Alpha##Target");
   assert.deepEqual([moved.lines, moved.lines_verified], [[9, 11], true]);
+  assert.equal(moved.vector_at, new Date(vectorTime + 500).toISOString());
+  assert.equal(moved.changed_since_vector, false);
+  assert.equal(moved.note_changed_since_vector, true);
+  assert.equal(moved.note_change_method, "read_hash");
   assert.equal(moved.snippet, span(alpha, 7, 9));
   const rewritten = edited.value.results.find((result) => result.block_key === "#Alpha");
+  assert.equal(rewritten.changed_since_vector, true);
   assert.deepEqual(
     [rewritten.lines, rewritten.lines_verified, rewritten.snippet],
     [[4, 6], false, undefined],
@@ -291,6 +342,18 @@ try {
     [[9, 11], undefined],
     "lines are verified even without snippets",
   );
+
+  await rm(path.join(root, "Other", "Beta.md"));
+  getSemanticCacheService().forceRefresh();
+  const deleted = await search({ granularity: "both" });
+  assert.deepEqual(ranking(deleted), baselineRanking);
+  assert.equal(deleted.value.indexFreshness.staleNotes, 1);
+  assert.equal(deleted.value.indexFreshness.missingNotes, 1);
+  for (const hit of deleted.value.results.filter(r => r.path === "Other/Beta.md")) {
+    assert.equal(hit.changed_since_vector, null);
+    assert.equal(hit.change_method, "missing");
+    assert.equal(hit.snippet, undefined);
+  }
 
   // Once the TTL has elapsed, a block vector file rewritten without any source
   // record change (other size) is not served from the in-memory snapshot.
@@ -396,6 +459,14 @@ try {
   assert.equal(unavailable.value.error.details.reasonCode, "semantic_sections_unavailable");
   assert.equal(embedRequests, requestsBefore, "the query is not embedded for a refused section search");
   assert.equal((await search({})).isError, false);
+
+  await writeFile(path.join(source, "smart_sources", "smart_sources.ajson"), "");
+  getSemanticCacheService().forceRefresh();
+  const empty = await search({});
+  assert.equal(empty.isError, true);
+  assert.equal(empty.value.indexFreshness.freshness, "unavailable");
+  assert.equal(empty.value.error.details.reasonCode, "semantic_index_unavailable");
+  assert.equal((await search({ query: "  " })).value.indexFreshness.freshness, "not_queried");
 
   console.log(
     "PASS semantic section search: block selection, one cold read for both caches, persisted references, filters, merged ranking, line verification and relocation, relocation bounded by the note length, refresh on block file change, refusal without block vectors",
