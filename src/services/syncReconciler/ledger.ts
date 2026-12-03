@@ -578,6 +578,15 @@ export class SyncReconcilerLedger {
     return inTransaction ? advance() : this.transaction(advance);
   }
 
+  /**
+   * A process's first pass: a shared wall reading ahead of this process's wall clock (the clock moved back while no
+   * process ran) is brought back to it, so the next step of this process is not lost.
+   */
+  settleObservedWall(wallMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_meta SET value = ? WHERE key = 'observed_wall_ms' AND value > ?`)
+      .run(Math.floor(wallMs), Math.floor(wallMs));
+  }
+
   /** Advance the observed clock by an elapsed time already bounded by the caller. */
   advanceObserved(deltaMs: number): number {
     this.db.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_ms', ?)
