@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
-import { appendFile, copyFile, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, link, mkdir, mkdtemp, rm, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
@@ -38,6 +38,7 @@ Object.assign(process.env, {
 delete process.env.QUERY_EMBEDDER_MODEL;
 delete process.env.OLLAMA_BASE_URL;
 
+const { MAX_NOTE_BYTES } = await import("../dist/services/headlessVaultFilesystem.js");
 const { smartTextHash } = await import("../dist/services/smartEnvV3.js");
 const { SemanticCacheService, getSemanticCacheService } = await import(
   "../dist/services/semanticCache.js"
@@ -243,6 +244,53 @@ try {
   assert.equal(notes.value.indexFreshness.staleNotes, 0);
   assert.equal(notes.value.section_count, undefined);
 
+  const alphaFile = path.join(root, "Notes", "Alpha.md");
+  // The text changes while the legacy hash (the low byte of each UTF-16
+  // code unit) still matches. Neither the note nor the affected block is fresh.
+  const collision = alpha.replace("this paragraph", "thũs paragraph");
+  assert.notEqual(collision, alpha);
+  assert.equal(smartTextHash(collision), smartTextHash(alpha));
+  await writeFile(alphaFile, collision);
+  await utimes(alphaFile, vectorTime / 1000, vectorTime / 1000 + 2);
+  getSemanticCacheService().forceRefresh();
+  const collided = await search({ granularity: "both", folders: ["Notes/"] });
+  for (const hit of collided.value.results.filter(
+    (hit) => hit.kind === "note" || hit.block_key === "#Alpha##Target",
+  )) {
+    assert.equal(hit.changed_since_vector, null, "a newer file with a colliding hash is inconclusive");
+    assert.equal(hit.change_method, "read_hash_match_mtime_newer");
+    assert.match(hit.snippet, /thũs paragraph/);
+  }
+  assert.equal(collided.value.indexFreshness.staleNotes, 1);
+  assert.equal(collided.value.indexFreshness.staleNotesBasis, "mtime_lower_bound");
+  assert.ok(collided.value.timings_ms.index_freshness >= 0);
+
+  await truncate(alphaFile, MAX_NOTE_BYTES + 1);
+  const unread = await search({ granularity: "both", folders: ["Notes/"], with_snippets: false });
+  for (const hit of unread.value.results) {
+    assert.equal(hit.changed_since_vector, null);
+    assert.equal(hit.change_method, "unavailable");
+    assert.equal(hit.snippet, undefined);
+  }
+  assert.ok(unread.value.results.filter((hit) => hit.kind === "section")
+    .every((hit) => !hit.lines_verified));
+
+  await writeFile(alphaFile, alpha);
+  await utimes(alphaFile, vectorTime / 1000, vectorTime / 1000);
+  const hardTwin = path.join(root, "HardTwin.md");
+  await link(alphaFile, hardTwin);
+  const linked = await search({ granularity: "both", folders: ["Notes/"] });
+  for (const hit of linked.value.results) {
+    assert.equal(hit.changed_since_vector, null);
+    assert.equal(hit.change_method, "unavailable");
+    if (process.env.OBSIDIAN_RUNTIME_MODE === "live") assert.ok(hit.snippet);
+    else assert.equal(hit.snippet, undefined);
+  }
+  await rm(hardTwin);
+  getSemanticCacheService().forceRefresh();
+  const restored = await search({});
+
+
   const sections = await search({ granularity: "sections" });
   assert.equal(sections.isError, false);
   const [top, second] = sections.value.results;
@@ -314,7 +362,7 @@ try {
   // Preserving/restoring the indexed timestamp must not conceal a text edit.
   await utimes(path.join(root, "Notes", "Alpha.md"), vectorTime / 1000, vectorTime / 1000);
   const beforeRecount = await search({ with_snippets: false });
-  assert.equal(beforeRecount.value.indexFreshness.countedAt, notes.value.indexFreshness.countedAt);
+  assert.equal(beforeRecount.value.indexFreshness.countedAt, restored.value.indexFreshness.countedAt);
   assert.equal(beforeRecount.value.indexFreshness.staleNotes, 0);
   assert.equal(beforeRecount.value.results[0].changed_since_vector, true);
   assert.equal(beforeRecount.value.results[0].snippet, undefined);
@@ -331,7 +379,8 @@ try {
   const moved = edited.value.results.find((result) => result.block_key === "#Alpha##Target");
   assert.deepEqual([moved.lines, moved.lines_verified], [[9, 11], true]);
   assert.equal(moved.vector_at, new Date(vectorTime + 500).toISOString());
-  assert.equal(moved.changed_since_vector, false);
+  assert.equal(moved.changed_since_vector, null);
+  assert.equal(moved.change_method, "read_hash_match_mtime_newer");
   assert.equal(moved.note_changed_since_vector, true);
   assert.equal(moved.note_change_method, "read_hash");
   assert.equal(moved.snippet, span(alpha, 7, 9));
@@ -470,6 +519,7 @@ try {
   const empty = await search({});
   assert.equal(empty.isError, true);
   assert.equal(empty.value.indexFreshness.freshness, "unavailable");
+  assert.equal(empty.value.error.details.indexFreshness.status, "unavailable");
   assert.equal(empty.value.error.details.reasonCode, "semantic_index_unavailable");
   assert.equal((await search({ query: "  " })).value.indexFreshness.freshness, "not_queried");
 

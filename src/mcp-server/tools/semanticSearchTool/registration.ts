@@ -9,6 +9,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import path from "path";
+import { config } from "../../../config/index.js";
 import { type SmartVec } from "../../../services/smartEnv.js";
 import {
   getSemanticCacheService,
@@ -41,7 +42,7 @@ async function semanticStage<T>(
     );
   }
 }
-import { inspectIndex, isoTime, noteChange } from "./freshness.js";
+import { contentChange, inspectIndex, isoTime, noteChange } from "./freshness.js";
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { READ_ONLY_OPEN_WORLD_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
@@ -64,7 +65,13 @@ const In = z.object({
 
 const SECTION_SNIPPET_MAX_CHARS = 1200;
 
-const changeMethod = z.enum(["read_hash", "mtime_gt_vector_at_plus_1s", "missing", "unavailable"]);
+const changeMethod = z.enum([
+  "read_hash",
+  "read_hash_match_mtime_newer",
+  "mtime_gt_vector_at_plus_1s",
+  "missing",
+  "unavailable",
+]);
 const Out = z.object({
   indexFreshness: z.union([
     z.object({ freshness: z.literal("not_queried") }),
@@ -75,6 +82,7 @@ const Out = z.object({
       storeModifiedAt: z.string().nullable(),
       indexedNotes: z.number(),
       staleNotes: z.number(),
+      staleNotesBasis: z.literal("mtime_lower_bound"),
       missingNotes: z.number(),
       unknownNotes: z.number(),
       countedAt: z.string(),
@@ -101,6 +109,7 @@ const Out = z.object({
       filter: z.number().optional(),
       ranking: z.number().optional(),
       section_ranking: z.number().optional(),
+      index_freshness: z.number().optional(),
       snippets: z.number().optional(),
     })
     .optional(),
@@ -271,8 +280,8 @@ const SECTION_RELOCATION_MAX_LINES_HASHED = 200_000;
 
 /**
  * Where the embedded text of a section is in the note as it reads now. The
- * block hash covers its lines joined with "\n", so a match proves the text is
- * the one Smart Connections embedded. When an edit elsewhere shifted the
+ * block hash covers its lines joined with "\n". A matching span is a candidate
+ * for the location of the embedded text. When an edit elsewhere shifted the
  * section, the nearest identical span wins. Undefined means no match; null means the search budget was exhausted.
  */
 function locateSection(
@@ -369,7 +378,14 @@ function makeErrorResult(error: unknown, params: unknown) {
       {
         type: "text" as const,
         text: JSON.stringify(
-          { ...payload, indexFreshness: { freshness: "unavailable" } },
+          {
+            ...payload,
+            error: {
+              ...payload.error,
+              details: { ...payload.error.details, indexFreshness: { status: "unavailable" } },
+            },
+            indexFreshness: { freshness: "unavailable" },
+          },
           null,
           2,
         ),
@@ -559,14 +575,27 @@ async function performSearch(input: InType): Promise<OutType> {
     .slice(0, input.top_k);
 
   const results: OutType["results"] = [];
+  const freshnessStartedAt = nowMs();
+  const { files, sources, indexFreshness } = await inspectIndex(
+    snapshot, sections, OBSIDIAN_VAULT, config.obsidianRuntimeMode === "live",
+  );
+  timings.index_freshness = elapsedSince(freshnessStartedAt);
+
   const snippetsStartedAt = nowMs();
-  const { files, sources, indexFreshness } = await inspectIndex(snapshot, sections, OBSIDIAN_VAULT);
   const currentNotes = new Map<string, Awaited<ReturnType<typeof files.read>>>();
-  const paths = new Set(merged.map(entry => entry.kind === "note" ? entry.item.notePath : sections!.refs[entry.item]!.notePath));
-  const pendingPaths = paths.values();
+  const paths = new Map<string, boolean>();
+  for (const entry of merged) {
+    if (entry.kind === "section") paths.set(sections!.refs[entry.item]!.notePath, true);
+    else if (!paths.has(entry.item.notePath)) paths.set(entry.item.notePath, false);
+  }
+  const pendingPaths = paths.entries();
   async function readHits() {
-    for (const notePath of pendingPaths) {
-      currentNotes.set(notePath, await files.read(notePath, Boolean(sections) || input.with_snippets, Boolean(sources.get(notePath)?.readHash)));
+    for (const [notePath, hasSection] of pendingPaths) {
+      currentNotes.set(notePath, await files.read(notePath, {
+        needText: hasSection || input.with_snippets,
+        needHash: Boolean(sources.get(notePath)?.readHash),
+        withSnippets: input.with_snippets,
+      }));
     }
   }
   await Promise.all(Array.from({ length: Math.min(8, paths.size) }, readHits));
@@ -608,10 +637,11 @@ async function performSearch(input: InType): Promise<OutType> {
       lines: located ?? [ref.lineStart, ref.lineEnd],
       lines_verified: Boolean(located),
       vector_at: isoTime(ref.encodedAt),
-      ...(noteLines ? {
-        changed_since_vector: located === null ? null : !located,
-        change_method: "read_hash" as const,
-      } : noteChange(current, { encodedAt: ref.encodedAt })),
+      ...contentChange(
+        current,
+        ref.encodedAt,
+        noteLines ? (located === null ? null : Boolean(located)) : undefined,
+      ),
       note_vector_at: isoTime(parent?.encodedAt),
       note_changed_since_vector: parentChange.changed_since_vector,
       note_change_method: parentChange.change_method,

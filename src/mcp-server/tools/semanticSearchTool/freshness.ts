@@ -1,7 +1,7 @@
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { sameVersion } from "../../../services/headlessVaultFilesystem.js";
+import { MAX_NOTE_BYTES, sameVersion } from "../../../services/headlessVaultFilesystem.js";
 import type {
   SemanticCacheSnapshot,
   SemanticSectionSnapshot,
@@ -13,6 +13,7 @@ import { resolveNoteAbsolutePath } from "./resolvePath.js";
 type FileState = "missing" | "unavailable";
 type Observation =
   | { state: FileState }
+  | { state: "linked"; entry: string }
   | { state: "observed"; mtime: number; entry: string; version: BigIntStats };
 type CurrentNote = {
   state: FileState | "observed";
@@ -26,10 +27,45 @@ export const isoTime = (ms?: number) =>
 const mtimeMethod = "mtime_gt_vector_at_plus_1s" as const;
 const isNewer = (mtime: number, vectorAt: number) => mtime > vectorAt + 1000;
 
+const readFlags = constants.O_RDONLY | constants.O_NONBLOCK;
+
+function sameFileVersion(first: BigIntStats, second: BigIntStats): boolean {
+  return sameVersion(first, second) && first.birthtimeNs === second.birthtimeNs;
+}
+
+async function hasLinkedParent(entry: string, root: string): Promise<boolean> {
+  for (let parent = path.dirname(entry); parent !== root; parent = path.dirname(parent)) {
+    if ((await lstat(parent)).isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+async function readCompleteText(
+  handle: FileHandle,
+  size: bigint,
+  withSnippets: boolean,
+): Promise<string | undefined> {
+  if (withSnippets) return handle.readFile("utf8");
+  if (size > MAX_NOTE_BYTES) return undefined;
+  // Bound actual bytes read even when the file grows after stat.
+  const bytes = Buffer.allocUnsafe(Number(size));
+  let offset = 0;
+  while (offset < bytes.length) {
+    const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+    if (!bytesRead) return undefined;
+    offset += bytesRead;
+  }
+  return bytes.toString("utf8");
+}
+
+
 class IndexedFiles {
   private readonly root: Promise<string | undefined>;
 
-  constructor(private readonly vault: string) {
+  constructor(
+    private readonly vault: string,
+    private readonly allowLinkedSnippets: boolean,
+  ) {
     this.root = vault
       ? realpath(vault).catch(() => undefined)
       : Promise.resolve(undefined);
@@ -55,12 +91,20 @@ class IndexedFiles {
         realpath(entry),
         lstat(entry, { bigint: true }),
       ]);
-      if (
-        path.relative(entry, canonical) !== "" ||
-        !version.isFile() ||
-        version.nlink !== 1n
-      )
+      if (version.isSymbolicLink() || (version.isFile() && version.nlink > 1n))
+        return { state: "linked", entry };
+      if (!version.isFile() || version.nlink !== 1n)
         return { state: "unavailable" };
+      if (entry !== canonical) {
+        // An APFS case or Unicode spelling can differ even for the same file.
+        // Directory links still change the traversal, even if the inode matches.
+        if (await hasLinkedParent(entry, root)) return { state: "linked", entry };
+        const target = path.relative(root, canonical);
+        if (!target || target === ".." || target.startsWith(".." + path.sep) ||
+            path.isAbsolute(target) ||
+            !sameFileVersion(version, await lstat(canonical, { bigint: true })))
+          return { state: "unavailable" };
+      }
       return {
         state: "observed",
         mtime: Number(version.mtimeNs) / 1e6,
@@ -79,68 +123,106 @@ class IndexedFiles {
 
   async read(
     notePath: string,
-    needText: boolean,
-    needHash: boolean,
+    { needText, needHash, withSnippets }: {
+      needText: boolean;
+      needHash: boolean;
+      withSnippets: boolean;
+    },
   ): Promise<CurrentNote> {
     const obs = await this.observe(notePath);
-    if (obs.state !== "observed") return obs;
-    if (needText || needHash) {
-      try {
-        const { entry, version } = obs;
-        const handle = await open(
-          entry,
-          constants.O_RDONLY |
-            constants.O_NONBLOCK |
-            (constants.O_NOFOLLOW ?? 0),
-        );
+    if (obs.state === "linked") {
+      let text: string | undefined;
+      if (this.allowLinkedSnippets && needText) {
+        // Preserve the live snippet, while treating the vector comparison as
+        // unavailable for a linked path.
         try {
-          const [opened, canonical] = await Promise.all([
-            handle.stat({ bigint: true }),
-            realpath(entry),
-          ]);
-          if (
-            !sameVersion(version, opened) ||
-            path.relative(entry, canonical) !== ""
-          )
-            return { state: "unavailable" };
-          const text = await handle.readFile("utf8");
-          if (!sameVersion(opened, await handle.stat({ bigint: true })))
-            return { state: "unavailable" };
-          return {
-            state: obs.state,
-            mtime: obs.mtime,
-            text,
-            hash: needHash ? smartTextHash(text) : undefined,
-          };
-        } finally {
-          await handle.close();
+          const handle = await open(obs.entry, readFlags);
+          try {
+            const opened = await handle.stat({ bigint: true });
+            if (opened.isFile()) text = await readCompleteText(handle, opened.size, withSnippets);
+          } finally {
+            await handle.close();
+          }
+        } catch {
+          return { state: "unavailable" };
         }
-      } catch {
-        // A read failure cannot confirm content equality. The observed file
-        // timestamp is still available as a weaker, explicitly named signal.
       }
+      return { state: "unavailable", text };
     }
-    return { state: obs.state, mtime: obs.mtime };
+    if (obs.state !== "observed") return obs;
+    if (!needText && !needHash) return { state: obs.state, mtime: obs.mtime };
+    if (!withSnippets && obs.version.size > MAX_NOTE_BYTES) return { state: "unavailable" };
+
+    try {
+      const handle = await open(obs.entry, readFlags | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const [opened, before] = await Promise.all([
+          handle.stat({ bigint: true }),
+          this.observe(notePath),
+        ]);
+        if (before.state !== "observed" ||
+            !sameFileVersion(obs.version, opened) ||
+            !sameFileVersion(opened, before.version))
+          return { state: "unavailable" };
+        const text = await readCompleteText(handle, opened.size, withSnippets);
+        if (text === undefined) return { state: "unavailable" };
+        const [after, current] = await Promise.all([
+          handle.stat({ bigint: true }),
+          this.observe(notePath),
+        ]);
+        if (current.state !== "observed" ||
+            !sameFileVersion(opened, after) ||
+            !sameFileVersion(after, current.version))
+          return { state: "unavailable" };
+        return {
+          state: obs.state,
+          mtime: obs.mtime,
+          text,
+          hash: needHash ? smartTextHash(text) : undefined,
+        };
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      return { state: "unavailable" };
+    }
   }
+}
+
+export function contentChange(
+  current: CurrentNote,
+  vectorAt?: number,
+  hashMatches?: boolean | null,
+) {
+  if (current.state !== "observed")
+    return { changed_since_vector: null, change_method: current.state };
+  const newer =
+    vectorAt !== undefined && current.mtime !== undefined
+      ? isNewer(current.mtime, vectorAt)
+      : undefined;
+  if (hashMatches === true && newer)
+    return {
+      changed_since_vector: null,
+      change_method: "read_hash_match_mtime_newer" as const,
+    };
+  if (hashMatches !== undefined)
+    return {
+      changed_since_vector: hashMatches === null ? null : !hashMatches,
+      change_method: "read_hash" as const,
+    };
+  if (newer !== undefined)
+    return { changed_since_vector: newer ? true : null, change_method: mtimeMethod };
+  return { changed_since_vector: null, change_method: "unavailable" as const };
 }
 
 export function noteChange(
   current: CurrentNote,
   ref?: Pick<SmartVec, "readHash" | "encodedAt">,
 ) {
-  if (current.state !== "observed")
-    return { changed_since_vector: null, change_method: current.state };
-  if (ref?.readHash && current.hash !== undefined)
-    return {
-      changed_since_vector: current.hash !== ref.readHash,
-      change_method: "read_hash" as const,
-    };
-  if (ref?.encodedAt && current.mtime !== undefined)
-    return {
-      changed_since_vector: isNewer(current.mtime, ref.encodedAt),
-      change_method: mtimeMethod,
-    };
-  return { changed_since_vector: null, change_method: "unavailable" as const };
+  const match = ref?.readHash && current.hash !== undefined
+    ? current.hash === ref.readHash
+    : undefined;
+  return contentChange(current, ref?.encodedAt, match);
 }
 
 async function countNotes(
@@ -174,6 +256,7 @@ async function countNotes(
     counts: {
       indexedNotes: sources.size,
       staleNotes,
+      staleNotesBasis: "mtime_lower_bound" as const,
       missingNotes,
       unknownNotes,
       countedAt: new Date().toISOString(),
@@ -192,8 +275,9 @@ export async function inspectIndex(
   snapshot: SemanticCacheSnapshot,
   sections: SemanticSectionSnapshot | undefined,
   vault: string,
+  allowLinkedSnippets: boolean,
 ) {
-  const files = new IndexedFiles(vault);
+  const files = new IndexedFiles(vault, allowLinkedSnippets);
   let cached = noteCounts.get(snapshot);
   if (!cached || cached.vault !== vault) {
     cached = { vault, pending: countNotes(snapshot, files) };

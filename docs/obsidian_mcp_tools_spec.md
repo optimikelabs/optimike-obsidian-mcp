@@ -325,12 +325,14 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
 Each search reports `indexFreshness`. On success, `freshness: "approximate"` accompanies
 `model`, `latestVectorAt`, `storeModifiedAt`, `indexedNotes`, `staleNotes`,
 `missingNotes`, `unknownNotes`, `countedAt` and `method: "mtime_gt_vector_at_plus_1s"`.
+`staleNotesBasis: "mtime_lower_bound"` labels the timestamp-based lower bound.
 These unfiltered counts are cached per loaded note snapshot. A blank query has
-`freshness: "not_queried"`; an error has `freshness: "unavailable"`.
+`freshness: "not_queried"`. An error includes `error.details.indexFreshness.status:
+"unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
 
 Each hit adds nullable `vector_at` (UTC ISO 8601), nullable `changed_since_vector`,
-and `change_method` (`read_hash`, `mtime_gt_vector_at_plus_1s`, `missing`, or
-`unavailable`). A changed note’s current snippet carries
+and `change_method` (`read_hash`, `read_hash_match_mtime_newer`,
+`mtime_gt_vector_at_plus_1s`, `missing`, or `unavailable`). A changed note’s current snippet carries
 `snippet_freshness: "current_text_changed_since_vector"`. Section hits also report
 `note_vector_at`, `note_changed_since_vector` and `note_change_method` for their
 parent note. An inconclusive bounded section relocation yields a null change
