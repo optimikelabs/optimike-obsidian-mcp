@@ -826,10 +826,9 @@ après coup. Il n'applique jamais de réparation.
     exemplaire à cet endroit, le constat porte `reason: "reception_not_proven"`
     s'il manque des exemplaires. Même un nombre supérieur d'exemplaires laisse
     la réception non prouvée s'ils se suivent au même endroit et si la version
-    précédente de la personne n'en contenait aucun à cet endroit. À horodatage
-    égal, les insertions répétées peuvent être détectées même si les lignes
-    voisines restent les mêmes. Ajouter une ligne ou un exemplaire identique
-    à côté d'une ligne tout juste reçue peut encore déclencher une fausse alerte. Le contrôle couvre aussi une écriture restée non confirmée (le
+    précédente de la personne n'en contenait aucun à cet endroit. Dans la
+    fenêtre, la réception peut rester non prouvée même si les lignes voisines
+    sont inchangées. Le contrôle couvre aussi une écriture restée non confirmée (le
     constat la laisse non confirmée) ; une version précédente de la personne
     plus ancienne que l'historique lu (comparée aux
     octets que le serveur a synchronisés en dernier) ; une écriture dont Sync ne
@@ -1122,10 +1121,20 @@ l'historique Sync et sa propre copie.
   envoyer une fusion périmée qui perd la ligne d'une autre personne. La perte
   est prise pour un geste volontaire. Si la ligne perdue avait été écrite par
   le serveur, elle est signalée.
-- Un appareil hors ligne peut insérer la même ligne au même endroit que le
-  serveur et l'envoyer après la fenêtre de réception de 12 secondes. Si Sync
-  ne garde qu'un exemplaire, le contrôle considère que l'envoi tardif avait
-  reçu la ligne du serveur et la fusion peut passer sans alerte.
+- Un appareil qui n'a pas encore reçu la ligne du serveur peut insérer la
+  même ligne au même endroit et l'envoyer plus de 12 secondes après le serveur.
+  Cela peut arriver après une veille, quand Sync tourne en arrière-plan ou
+  quand il est lent. Le contrôle considère que l'envoi tardif avait reçu la
+  ligne. Un exemplaire fusionné peut donc passer sans alerte.
+- Si la version de la personne contient deux exemplaires identiques séparés
+  par une autre ligne au point d'insertion (`R / Note. / R`), le contrôle
+  reste silencieux. Les mêmes octets peuvent aussi venir d'une personne qui a
+  reçu la ligne du serveur, puis ajouté la ligne intermédiaire et un exemplaire.
+- Dans la fenêtre, copier une ligne juste à côté d'un exemplaire reçu peut
+  déclencher une fausse alerte, avec ou sans annotation distincte. Sans envoi
+  intermédiaire prouvant la réception, un banc synthétique a produit cinq
+  notifications pour 50 modifications dans chaque variante à 8 secondes,
+  et zéro à 30 secondes.
 - Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
   est indiscernable d'une perte par Sync.
 - Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre

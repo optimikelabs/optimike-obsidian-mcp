@@ -809,11 +809,9 @@ detects both cases after the fact. It never applies a repair.
     window after the server's (reception not proven) changed the neighbours of
     the server's line and added a copy there, the finding carries
     `reason: "reception_not_proven"` if some of the expected copies are missing.
-    Even a higher copy count leaves reception unproven when the copies form
-    a single run and the person's previous version held none there. When both
-    uploads have the same timestamp, a repeated insertion can be detected
-    even without a change to the neighbouring lines. Adding a line or an
-    identical copy next to a line just received can still produce a false alert. The check
+    A higher copy count can also leave reception unproven within the window,
+    even with the same neighbouring lines, when the copies form a single run
+    and the person's previous version held none there. The check
     also covers a write left unconfirmed (the alert leaves it unconfirmed); a
     person's previous version older than the history read (compared
     with the bytes the server last synced); a write whose upload Sync no longer
@@ -1074,10 +1072,20 @@ and its own copy:
 - A person's device offline longer than the window may upload a stale merge
   that drops another person's line. The drop is taken as deliberate. If the
   dropped line was written by the server, it is reported.
-- An offline device can insert the same line at the same place as the
-  server and upload after the 12-second reception window. If Sync keeps only
-  one of the identical copies, the later upload is treated as having received
-  the server's line and the collapsed insertion can go unreported.
+- A device that has yet to receive the server's line can insert the same line
+  in the same place and upload more than 12 seconds after the server's upload.
+  This can happen after sleep, while Sync runs in the background, or when it
+  is slow. The later upload is treated as having received the line, so a
+  collapsed copy can go unreported.
+- When the person's version contains two identical copies separated by another
+  line at the insertion site (`R / Note. / R`), this check stays quiet. The
+  same bytes can also come from someone who received the server's line and
+  then added the intervening line and one copy.
+- Within the window, copying a line directly next to a copy just received can
+  produce a false alert, with or without a separate annotation. In a
+  synthetic run with no intermediate upload to establish receipt, these two
+  variants each produced five notifications per 50 edits at 8 seconds and
+  zero at 30 seconds.
 - A device that deletes or retypes its own line. Inside the window, this is
   indistinguishable from Sync dropping it.
 - A deliberate deletion of a person's line within the window after receiving

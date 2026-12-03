@@ -1,5 +1,5 @@
 // Two identical insertions merged by Sync (a person typed the server's very line at the same place, Sync kept one copy)
-// are cited in every form (generator invariant I8): a write left unconfirmed, the person's previous version older than
+// are cited in these cases (generator invariant I8): a write left unconfirmed, the person's previous version older than
 // the history read, a purged history, a chain of writes. carried-304: a person who received the line through a later
 // server upload is not alerted (I7). Replayed through the generator's oracle in a child process; prints {id, violations}.
 import assert from "node:assert/strict";
@@ -14,20 +14,27 @@ const identicalInsertion = (copies, variation) => [
   { type: "preserve", device: "phone", simultaneous: true, typed: true, ...variation },
   { type: "receive" },
 ];
+const unconfirmed = identicalInsertion(2, { extra: 1, skewMs: 1, noAnnotation: true });
+unconfirmed[3] = { type: "failAfter", id: 1 };
 cases.push(
-  ["three-insertions", identicalInsertion(1, { extra: 1 })],
-  ["six-insertions", identicalInsertion(2, { extra: 1 })],
+  ["three-insertions", identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true })],
+  ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
+  ["unconfirmed-repeated-run", unconfirmed],
   ["late-upload", identicalInsertion(1, { late: true })],
 );
 for (const [id, events] of cases) {
   let receptionCitations = 0;
-  const { violations, checked, knownLimits } = await exercise(events, { inspect: ({ ledger }) => {
+  const { violations, checked, knownLimits } = await exercise(events, { inspect: ({ ledger, note }) => {
     receptionCitations = ledger.proposals({ state: "open" }).flatMap(p => p.findings)
       .filter(f => f.kind === "server_content_missing" && f.operationId === "1" &&
         f.severity === "alert" && f.reason === "reception_not_proven")
       .flatMap(f => f.missingLines).length;
+    if (id === "unconfirmed-repeated-run") {
+      assert.equal(ledger.writesFor(note).find(w => w.operationId === "1")?.unconfirmed, true, id);
+    }
   } });
-  if (id === "three-insertions" || id === "six-insertions") {
+  if (["three-insertions", "six-insertions", "unconfirmed-repeated-run"].includes(id)) {
+    assert.equal(checked.I8, 1, id);
     assert.equal(receptionCitations, events[0].copies, id);
   }
   if (id === "late-upload") {

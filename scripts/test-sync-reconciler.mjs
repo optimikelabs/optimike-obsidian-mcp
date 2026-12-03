@@ -519,14 +519,17 @@ const detect = (versions, ledger, extra = {}) => {
   // copies survive, split by the person's line.
   const split = race(B, B + R + "\n", B + R + "\nNote de k.\n" + R + "\n").findings.filter(f => f.kind === "server_content_missing");
   assert.deepEqual(split, []);
-  // At equal arrival times, a repeated insertion alone can collapse copies even without an annotation.
+  // A repeated run without an annotation is ambiguous through the inclusive reception window.
   for (const copies of [1, 2]) {
     const after = B + (R + "\n").repeat(copies);
     const head = B + (R + "\n").repeat(2 * copies);
-    const h = [version(K, T, B), version(SERVER, T + 31_000, after), version(K, T + 31_000, head)];
-    const findings = detect(h, [write("same-time", B, after, T + 30_000)]).detection.findings;
-    assert.equal(findings.filter(f => f.kind === "server_content_missing" && f.reason === "reception_not_proven")
-      .flatMap(f => f.missingLines).filter(line => line === R).length, copies);
+    for (const skewMs of [0, 1, 3_000, 12_000, 12_001]) {
+      const h = [version(K, T, B), version(SERVER, T + 31_000, after), version(K, T + 31_000 + skewMs, head)];
+      const findings = detect(h, [write("repeated-run", B, after, T + 30_000)]).detection.findings;
+      assert.equal(findings.filter(f => f.kind === "server_content_missing" && f.reason === "reception_not_proven")
+        .flatMap(f => f.missingLines).filter(line => line === R).length, skewMs <= 12_000 ? copies : 0,
+        `${copies} server copies, ${skewMs} ms`);
+    }
   }
   // Witnesses: the person received the server's version (outside the window) and edited elsewhere, or
   // added a line next to the server's: nothing is lost.
