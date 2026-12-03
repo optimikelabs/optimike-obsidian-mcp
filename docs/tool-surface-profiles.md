@@ -147,9 +147,15 @@ registered, selected by the current profile, and named in the list. With
 `tools/list` and direct `tools/call` requests for them are refused.
 
 Set the variable in the server process to restrict direct stdio and all HTTP
-profile routes. The stdio proxy also enforces its own allowlist when connected
-to an already-running backend. A backend started by the proxy inherits the
-setting. Choose names whose behavior you have qualified for your runtime.
+profile routes. When connecting to an already-running backend, the stdio proxy
+uses the profile selection from the full registered inventory, then applies its
+own allowlist to the tools the backend exposes. Local proxy tools outside the
+resulting catalogue return `tool_not_exposed`. A backend started by the proxy
+inherits the setting.
+
+With a nonempty allowlist, the tool-routing resource lists the exposed tools and
+runtime status limits capability recommendations to that same catalogue.
+Choose names whose behavior you have qualified for your runtime.
 
 ## Server-owned, client-assisted
 

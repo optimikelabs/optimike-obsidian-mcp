@@ -139,10 +139,15 @@ outils exclus disparaissent de `tools/list` et leurs appels directs via
 `tools/call` sont refusés.
 
 Définissez la variable dans le processus serveur pour restreindre le stdio
-direct et toutes les routes de profil HTTP. Le proxy stdio applique aussi sa
-propre liste lorsqu’il se connecte à un backend déjà démarré. Un backend
-démarré par le proxy hérite de cette variable. Choisissez des outils dont vous
-avez qualifié le comportement dans votre environnement d’exécution.
+direct et toutes les routes de profil HTTP. Lorsqu’il se connecte à un backend
+déjà démarré, le proxy stdio s’appuie sur le profil calculé à partir de
+l’inventaire complet des outils enregistrés, puis applique sa propre liste aux
+outils exposés par le backend. Un outil local absent du catalogue final renvoie
+`tool_not_exposed`. Un backend démarré par le proxy hérite de la variable.
+
+Avec une liste non vide, le guide de routage affiche les outils exposés et le
+statut du runtime limite ses recommandations au même catalogue. Choisissez des
+outils dont vous avez qualifié le comportement dans votre environnement d’exécution.
 
 ## Contrat serveur, optimisation client
 
