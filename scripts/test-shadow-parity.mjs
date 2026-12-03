@@ -243,8 +243,9 @@ test("inert across the five profiles and five modes without both opt-ins", async
   for (const [index, profile] of activeProfiles.entries()) {
     const run = await stdio(t, rest, { MCP_TOOL_PROFILE: profile });
     await run.call(read);
-    // Leave the live child time to start even a slow mirror after a dispatch.
-    if (index === 0) await delay(400);
+    // Leave the live child time to start even a slow mirror after a dispatch:
+    // a worker process can take seconds to boot on a loaded machine.
+    if (index === 0) await delay(3000);
     await noWork(run);
     await run.close();
   }
@@ -252,7 +253,7 @@ test("inert across the five profiles and five modes without both opt-ins", async
     const run = await stdio(t, rest, { OBSIDIAN_RUNTIME_MODE: mode, MCP_SHADOW_PARITY: "true",
       MCP_SHADOW_SAMPLE_RATE: mode === "live" ? undefined : "1" });
     await run.call(read);
-    if (mode === "live") await delay(400);
+    if (mode === "live") await delay(3000);
     await noWork(run);
     await run.close();
   }
