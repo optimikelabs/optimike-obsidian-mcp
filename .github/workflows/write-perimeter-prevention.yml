@@ -1,8 +1,10 @@
 name: Write perimeter prevention
 
 # Demonstration, not a product test: which mechanisms keep a headless note
-# creation inside the allowed directory when a concurrent process renames that
+# creation inside the allowed directory when a concurrent process changes that
 # directory. See docs/write-perimeter-prevention.md. Synthetic vaults only.
+# Outputs: the job summary and two artifacts (write-perimeter-linux,
+# write-perimeter-windows) holding the JSON results. Nothing else is published.
 on:
   pull_request:
     paths:
@@ -12,31 +14,42 @@ on:
   workflow_dispatch:
     inputs:
       count:
-        description: "Creations per scenario"
+        description: "Creations per scenario (integer from 1 to 20000)"
         default: "3000"
+        type: string
 
 permissions:
   contents: read
 
+# The input is passed as data (environment), never pasted into a command.
+env:
+  COUNT: ${{ inputs.count || '3000' }}
+
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Validate inputs
+        run: |
+          if ! [[ "$COUNT" =~ ^[1-9][0-9]{0,4}$ ]] || (( COUNT > 20000 )); then
+            echo "count must be an integer from 1 to 20000" >&2; exit 1
+          fi
       - name: Kernel and Docker
         run: uname -a && docker version --format '{{.Server.Version}}'
       - name: Races (host namespace and containers)
         env:
-          COUNT: ${{ inputs.count || '3000' }}
           RESULTS: ${{ runner.temp }}/results
         run: bash scripts/write-perimeter/run-linux.sh
       - name: Verdicts
         if: always()
-        run: node scripts/write-perimeter/verdict.mjs "${{ runner.temp }}/results" linux "$GITHUB_STEP_SUMMARY"
+        env:
+          RESULTS: ${{ runner.temp }}/results
+        run: node scripts/write-perimeter/verdict.mjs "$RESULTS" linux "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -45,19 +58,29 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Validate inputs
+        shell: bash
+        run: |
+          if ! [[ "$COUNT" =~ ^[1-9][0-9]{0,4}$ ]] || (( COUNT > 20000 )); then
+            echo "count must be an integer from 1 to 20000" >&2; exit 1
+          fi
       - name: Races (NTFS)
         shell: pwsh
-        run: ./scripts/write-perimeter/run-windows.ps1 -Count ${{ inputs.count || '3000' }} -Results "${{ runner.temp }}/results"
+        env:
+          RESULTS: ${{ runner.temp }}/results
+        run: ./scripts/write-perimeter/run-windows.ps1 -Count ([int]$env:COUNT) -Results $env:RESULTS
       - name: Verdicts
         if: always()
         shell: pwsh
-        run: node scripts/write-perimeter/verdict.mjs "${{ runner.temp }}/results" windows "$env:GITHUB_STEP_SUMMARY"
+        env:
+          RESULTS: ${{ runner.temp }}/results
+        run: node scripts/write-perimeter/verdict.mjs $env:RESULTS windows $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
