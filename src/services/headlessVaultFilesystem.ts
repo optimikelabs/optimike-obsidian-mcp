@@ -7,7 +7,9 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
-import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
+import {
+  createVaultExclusionMatcher, DEFAULT_VAULT_EXCLUDE_PATTERNS, isVaultPathExcluded,
+} from "./vaultExclusions.js";
 import {
   findSiblingPathCollisions,
   normalizeVaultPathIdentity,
@@ -17,7 +19,7 @@ import {
 export const MAX_NOTE_BYTES = 16 * 1024 * 1024;
 const MAX_BASE_BYTES = 256 * 1024;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
-type VaultFileKind = "note" | "base" | "baseFile";
+type VaultFileKind = "note" | "base" | "baseFile" | "folder";
 type CtimeObservation = {
   milliseconds: number;
   source: "filesystem-reported-birthtime" | "filesystem-change-time";
@@ -218,7 +220,8 @@ export type VaultFileObservation = VaultEntry & { version: BigIntStats };
 /**
  * Entries a direct listing may read, in one request, to find out whether
  * Desktop lists a folder below the requested depth. Every directory read
- * counts, the reads that resolve a folder from the vault root included.
+ * counts, the reads that resolve a folder from the vault root included. A
+ * folder is read whole before it counts, so the last read can pass the budget.
  */
 export const DIRECT_LISTING_PROBE_BUDGET = 65_536;
 
@@ -237,6 +240,9 @@ export type DesktopIndexEntry = "file" | "directory" | "beyond-file" | "absent" 
 export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
   private readonly exclusions: ReturnType<typeof createVaultExclusionMatcher>;
+  // Local REST lists the names the built-in exclusions match. A listing only
+  // withholds the patterns the user added, which can express a privacy need.
+  private readonly listingExclusions: ReturnType<typeof createVaultExclusionMatcher>;
 
   constructor(
     private readonly vault: string,
@@ -244,6 +250,9 @@ export class HeadlessVaultReader {
     private readonly observationTime?: () => number | undefined,
   ) {
     this.exclusions = createVaultExclusionMatcher(excludePatterns);
+    const defaults = DEFAULT_VAULT_EXCLUDE_PATTERNS.every((pattern, index) => excludePatterns[index] === pattern);
+    this.listingExclusions = createVaultExclusionMatcher(
+      defaults ? excludePatterns.slice(DEFAULT_VAULT_EXCLUDE_PATTERNS.length) : excludePatterns);
   }
 
   async isAvailable(): Promise<boolean> {
@@ -256,12 +265,12 @@ export class HeadlessVaultReader {
     }
   }
 
-  private visible(relative: string, directory: boolean): boolean {
+  private visible(relative: string, directory: boolean, exclusions = this.exclusions): boolean {
     if (!relative) return directory;
     if (relative.split("/").some(part => part.startsWith("."))) return false;
     const suffix = directory ? "/" : "";
-    return !isVaultPathExcluded(relative + suffix, this.exclusions) &&
-      !isVaultPathExcluded(normalizeVaultPathIdentity(relative) + suffix, this.exclusions);
+    return !isVaultPathExcluded(relative + suffix, exclusions) &&
+      !isVaultPathExcluded(normalizeVaultPathIdentity(relative) + suffix, exclusions);
   }
 
   // The cache compares the full path after an exact miss. Search all matching
@@ -356,7 +365,8 @@ export class HeadlessVaultReader {
     const allowed = kind === "base" ? relative.endsWith(".base")
       : kind === "baseFile" ? relative.toLowerCase().endsWith(".base")
       : relative.toLowerCase().endsWith(".md");
-    if (!this.visible(relative, directory) || (!directory && !allowed)) throw missing();
+    const exclusions = kind === "folder" ? this.listingExclusions : this.exclusions;
+    if (!this.visible(relative, directory, exclusions) || (!directory && !allowed)) throw missing();
     const root = await this.root();
     let entry = root;
     if (relative) {
@@ -369,7 +379,7 @@ export class HeadlessVaultReader {
       }
     }
     const diskPath = path.relative(root, entry).split(path.sep).join("/");
-    if (!this.visible(diskPath, directory)) throw missing();
+    if (!this.visible(diskPath, directory, exclusions)) throw missing();
     return { root, entry, diskPath };
   }
 
@@ -431,20 +441,18 @@ export class HeadlessVaultReader {
   }
 
   /**
-   * The entries of a folder, by the names Desktop's file index keys. `path` is
-   * the folder's own key. `unsupportedEntries` counts the entries Desktop can
-   * list that this reader cannot show exactly: symbolic links, names the reader
-   * refuses, and MCP exclusions. `onRead` receives the number of entries of
-   * each directory read, those that resolve the path from the vault root included.
+   * The entries of a folder, by the names Desktop's file index keys.
+   * `unsupportedEntries` counts the entries Desktop can list that this reader
+   * cannot show exactly: symbolic links, names the reader refuses, paths the
+   * user excluded and name collisions. `onRead` receives the number of entries of each
+   * directory read, those that resolve the path from the vault root included.
    */
   listDirectory(requested: string, onRead?: (entries: number) => void): Promise<{
-    path: string;
     entries: string[];
-    omittedAmbiguousEntries: number;
     unsupportedEntries: number;
   }> {
     return retryChangedEntry(async () => {
-      const { root, entry, diskPath } = await this.target(requested, true, "note", onRead);
+      const { root, entry, diskPath } = await this.target(requested, true, "folder", onRead);
       const before = await checkedStat(root, entry);
       if (!before.isDirectory()) throw missing();
       const children = await readdir(entry, { withFileTypes: true });
@@ -463,11 +471,9 @@ export class HeadlessVaultReader {
       }
       const listing = this.visibleChildren({ root, entry, diskPath }, children, "all");
       return {
-        path: normalizeVaultPathIdentity(diskPath),
         entries: listing.children.map(child =>
           normalizeVaultPathIdentity(path.basename(child.entry)) + (child.directory ? "/" : "")),
-        omittedAmbiguousEntries: listing.omittedAmbiguousEntries,
-        unsupportedEntries: listing.unsupportedEntries,
+        unsupportedEntries: listing.unsupportedEntries + listing.omittedAmbiguousEntries,
       };
     });
   }
@@ -509,7 +515,7 @@ export class HeadlessVaultReader {
   ) {
     const children: Array<VaultEntry & { directory: boolean }> = [];
     // Entries Desktop can list that this reader skips: names Desktop accepts
-    // but the reader refuses, symbolic links, and MCP exclusions.
+    // but the reader refuses, symbolic links, and excluded paths.
     let unsupportedEntries = 0;
     let omittedAmbiguousEntries = 0;
     const collisions = findSiblingPathCollisions(entries.map(child => child.name));
@@ -522,7 +528,7 @@ export class HeadlessVaultReader {
         continue;
       }
       if (!directory && !(child.isFile() && (files === "all" || /\.md$/iu.test(child.name)))) continue;
-      if (!this.visible(relative, directory)) {
+      if (!this.visible(relative, directory, files === "all" ? this.listingExclusions : this.exclusions)) {
         unsupportedEntries++;
         continue;
       }

@@ -22,7 +22,7 @@ try {
   const vault = path.join(scratch, "vault");
   await mkdir(vault);
   const heartbeat = path.join(scratch, "heartbeat.json");
-  // A direct listing refuses a scope that holds a link or an MCP exclusion:
+  // A direct listing refuses a scope that holds a link or a user exclusion:
   // those read fixtures live in their own folder, next to a plain file.
   for (const folder of ["Empty", "Project\u202fFolder", ".hidden", "Guarded/Excluded"]) {
     await mkdir(path.join(vault, folder), { recursive: true });
@@ -173,10 +173,12 @@ try {
     const list = await call(client, "obsidian_list_notes", listArgs);
     assert.equal(list.failed, false);
     assert.deepEqual(list.payload.headlessRead, responseFreshness);
-    assert.equal(list.payload.omittedAmbiguousEntries, 0);
+    assert.equal(list.payload.omittedAmbiguousEntries, undefined);
     assert.equal(list.payload.omittedUnsupportedEntries, undefined);
     // "Guarded" holds a file: Desktop lists it, whatever lies next to that file.
     assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Guarded/", "Project Folder/", longS, "Other.canvas", "Team Note.md"]);
+    const emptyRoot = await call(client, "obsidian_list_notes", { ...listArgs, dirPath: "" });
+    assert.deepEqual(emptyRoot.payload.entries, list.payload.entries, "the root is \"\" or \"/\"");
     // One level deeper, the scope holds an excluded folder and a link: refused.
     const nested = await call(client, "obsidian_list_notes", { ...listArgs, recursionDepth: 1 });
     assert.equal(nested.failed, true);
@@ -240,9 +242,10 @@ try {
     assert.equal(conflict.payload.error.code, "CONFLICT");
     assert.equal(conflict.payload.error.details.reasonCode, "path_normalization_collision");
     assert.ok(!JSON.stringify(conflict.payload).includes("fixture bytes"));
-    const partialList = await call(client, "obsidian_list_notes", listArgs);
-    assert.deepEqual(partialList.payload.entries.map(entry => entry.path), ["Guarded/", "Project Folder/", longS, "Other.canvas"]);
-    assert.equal(partialList.payload.omittedAmbiguousEntries, 2);
+    // Desktop indexes one of the two names: a listing that holds them is refused, not partial.
+    const collidingList = await call(client, "obsidian_list_notes", listArgs);
+    assert.equal(collidingList.failed, true, JSON.stringify(collidingList.payload));
+    assert.equal(collidingList.payload.error.details.reasonCode, "listing_requires_obsidian");
     assert.deepEqual(await readFile(physical), bytes);
     assert.equal(await readFile(colliding, "utf8"), "Distinct fixture bytes.");
 
@@ -328,9 +331,20 @@ try {
     "/vault/Parity/Assets/Deep/": ["Voice.m4a"],
     "/vault/Policy/": ["Excluded/", "private.log"],
     "/vault/Policy/Excluded/": ["Omitted.pdf"],
-    // Local REST trims the requested folder: " Space" lists "Space".
-    "/vault/Space/": ["Normal.pdf", "Status.md", ...(process.platform === "win32" ? [] : ["Status.md "])],
+    // The live client trims the requested folder: " Space" lists "Space".
+    "/vault/Space/": ["Child/", "Normal.pdf", "Status.md", ...(process.platform === "win32" ? [] : ["Status.md "])],
     "/vault/ Space/": ["Leading.pdf", "Status.md"],
+    "/vault/Space/Child/": ["Match.pdf"],
+    // The live route lists descendants from the raw request: "Space " + "Child/".
+    "/vault/Space /Child/": ["Other.pdf"],
+    // Desktop indexes a name once, whatever the number of disk spellings.
+    "/vault/Collision/": ["Caf\u00e9.md", "Ordinary.md", "Team Note.md"],
+    // Local REST lists the names matched by the built-in MCP exclusions.
+    "/vault/Defaults/": ["Screenshots 2026/", "build/", "tmp/", "Plain.md", "data.db", "run.log"],
+    "/vault/Defaults/build/": ["Out.pdf"],
+    "/vault/Defaults/tmp/": ["Scratch.md"],
+    "/vault/Defaults/Screenshots 2026/": ["Shot.png"],
+    "/vault/Caf\u00e9/": ["Menu.md"],
     // A link below the requested depth: Desktop lists "Sub" for its own file.
     "/vault/Nest/": ["Sub/"],
     "/vault/Nest/Sub/": ["File.pdf", "Link/"],
@@ -465,6 +479,30 @@ try {
   await symlink(outsideDir, path.join(vault, "Nest", "Sub", "Link"), dirLink);
   await mkdir(path.join(vault, "Budget"));
   await writeFile(path.join(vault, "Budget", "Plain.pdf"), "Synthetic file");
+  await mkdir(path.join(vault, "Space", "Child"));
+  await writeFile(path.join(vault, "Space", "Child", "Match.pdf"), "Synthetic file");
+  // Windows drops a trailing space from a folder name.
+  if (process.platform !== "win32") {
+    await mkdir(path.join(vault, "Space ", "Child"), { recursive: true });
+    await writeFile(path.join(vault, "Space ", "Child", "Other.pdf"), "Synthetic file");
+  }
+  const collision = path.join(vault, "Collision");
+  await mkdir(collision);
+  for (const name of ["Caf\u00e9.md", "Ordinary.md", "Team Note.md", "Team\u00a0Note.md"]) {
+    await writeFile(path.join(collision, name), "Synthetic note");
+  }
+  // NTFS and ext4 keep both normalizations; APFS refuses the second one.
+  const nfdCollision = await writeFile(path.join(collision, "Cafe\u0301.md"), "Synthetic note", { flag: "wx" })
+    .then(() => true, error => {
+      if (error.code === "EEXIST") return false;
+      throw error;
+    });
+  for (const file of ["build/Out.pdf", "tmp/Scratch.md", "Screenshots 2026/Shot.png", "Plain.md", "data.db", "run.log"]) {
+    await mkdir(path.dirname(path.join(vault, "Defaults", file)), { recursive: true });
+    await writeFile(path.join(vault, "Defaults", file), "Synthetic file");
+  }
+  await mkdir(path.join(vault, "Caf\u00e9"));
+  await writeFile(path.join(vault, "Caf\u00e9", "Menu.md"), "Synthetic note");
 
   // The stub supplies the Local REST 5.3.1 response shape, with cache values
   // written independently of the MCP parser and a file-derived directory inventory.
@@ -624,9 +662,8 @@ try {
           assert.equal(live.failed, false, JSON.stringify(live.payload));
           const disk = await call(direct, "obsidian_list_notes", request);
           assert.equal(disk.failed, false, JSON.stringify(disk.payload));
-          const { headlessRead, omittedAmbiguousEntries, ...payload } = disk.payload;
+          const { headlessRead, ...payload } = disk.payload;
           assert.equal(headlessRead.source, "filesystem-direct");
-          assert.equal(omittedAmbiguousEntries, 0);
           assert.deepEqual(payload, live.payload, JSON.stringify(request));
         }
         async function refusedListing(request) {
@@ -656,26 +693,49 @@ try {
           await compareListing({ dirPath: "Parity/Empty", recursionDepth: -1 });
         });
 
-        await test("filesystem listing looks up the folder Local REST lists", async () => {
-          // The same preparation as the live request: whitespace, slashes and dot segments.
+        await test("filesystem listing serves only Desktop's canonical folder keys", async () => {
+          // The canonical key, one trailing slash, and the root as "" or "/".
+          for (const dirPath of ["Space", "Space/"]) await compareListing({ dirPath, recursionDepth: 0 });
+          await compareListing({ dirPath: "Space", recursionDepth: 1, nameRegexFilter: "^Match", fileExtensionFilter: [".pdf"] });
+          await compareListing({ dirPath: "Caf\u00e9", recursionDepth: 0 });
+          // The live route lists "Space" and then, from the raw request, "Space /Child".
+          const raw = { dirPath: "Space ", recursionDepth: 1, nameRegexFilter: "^Match", fileExtensionFilter: [".pdf"] };
+          assert.equal((await call(desktop, "obsidian_list_notes", raw)).payload.totalEntries, 0);
+          await refusedListing(raw);
+          // Any other spelling is refused: whitespace, slashes, dot segments,
+          // another case or normalization, separators and control characters.
           for (const dirPath of [
-            " Space", "\tSpace", "\u00a0Space", "\ufeffSpace", " /Space", "Space ", "Space\t", "Space\n",
-            "Space/", "/Space", "./Space", "Space/.", "Space//", "Parity/../Space", "/ Space", "/ Space/",
+            "Space ", " Space", "\tSpace", "\u00a0Space", "\ufeffSpace", "Space\n", "/Space", "Space//",
+            "./Space", "Space/.", "Parity/../Space", "Parity/Assets/..", "../vault", "../Space",
+            "Cafe\u0301", "Case\\", "Space\\Child", "Project\u202fFolder", ".hidden", "Space.", "Nowhere ",
           ]) {
-            await compareListing({ dirPath, recursionDepth: 0 });
+            await refusedListing({ dirPath, recursionDepth: 0 });
           }
-          const trimmed = await call(direct, "obsidian_list_notes", { dirPath: " Space", recursionDepth: 0 });
-          assert.ok(trimmed.payload.entries.some(entry => entry.name === "Normal.pdf"), JSON.stringify(trimmed.payload));
-          await compareListing({ dirPath: "Parity/Assets/..", recursionDepth: -1 });
-          // Local REST finds only the exact key of Desktop's file index; "../" leaves the /vault/ route.
-          for (const dirPath of ["space", "Case\\", "../Space", "Nowhere"]) {
+          // Local REST finds only the exact key: another case or a missing folder is not found.
+          for (const dirPath of ["space", "Nowhere"]) {
             const disk = await call(direct, "obsidian_list_notes", { dirPath, recursionDepth: 0 });
             assert.equal(disk.payload.error?.code, "NOT_FOUND", dirPath);
           }
         });
 
+        await test("filesystem listing refuses a name collision in scope", async () => {
+          // Desktop lists Café.md once; the reader cannot tell which spelling it indexes.
+          await refusedListing({ dirPath: "Collision", recursionDepth: 0 });
+          await refusedListing({ dirPath: "Collision", recursionDepth: 0, nameRegexFilter: "^Caf" });
+          await refusedListing({ dirPath: "Collision", recursionDepth: 0, nameRegexFilter: "^Ordinary" });
+          assert.ok(nfdCollision || process.platform === "darwin", "only APFS refuses the NFD spelling");
+        });
+
+        await test("filesystem listing lists the built-in MCP exclusions as Local REST does", async () => {
+          for (const recursionDepth of [0, -1]) await compareListing({ dirPath: "Defaults", recursionDepth });
+          await compareListing({ dirPath: "Defaults/build", recursionDepth: 0 });
+          await compareListing({ dirPath: "Defaults", recursionDepth: -1, fileExtensionFilter: [".log", ".db"] });
+          // OBSIDIAN_VAULT_EXCLUDE_PATTERNS can express a privacy expectation: refused.
+          await refusedListing({ dirPath: "Policy/Excluded", recursionDepth: 0 });
+        });
+
         await test("filesystem listing refuses a scope it cannot show as Desktop does", async () => {
-          // Local REST lists the MCP exclusions; the direct reader refuses instead of omitting them.
+          // Local REST lists the user's exclusions; the direct reader refuses instead of omitting them.
           const policy = { dirPath: "Policy", recursionDepth: -1 };
           assert.equal((await call(desktop, "obsidian_list_notes", policy)).payload.totalEntries, 3);
           await refusedListing(policy);

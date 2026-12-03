@@ -206,13 +206,15 @@ without a file at any depth is omitted, even at depth zero. Direct listings
 apply the same rule. Dot-prefixed entries, including `.obsidian`, are hidden on
 both routes.
 
-A direct listing lists the folder Local REST would list. The requested path is
-prepared by the same code as the live request: surrounding whitespace and
-slashes are removed, and `.` and `..` segments are resolved, so `" Space"`
-lists `Space` and `Scope/.` lists `Scope`. The folder found on disk must have
-exactly that key in Desktop's file index (NFC, NBSP folded, exact case and
-separators). Otherwise the listing returns `NOT_FOUND` when Desktop's index
-holds no such path, and `listing_requires_obsidian` when it might.
+A direct listing is served only for a folder path written exactly as Desktop's
+file index keys it: no empty, `.` or `..` segment, no space or dot at the start
+or end of a segment, no control character, `:` or `\`, and the exact case and
+Unicode form of the folder (NFC, NBSP as a space). One trailing slash is
+accepted, and the root is `""` or `"/"`. Any other spelling, such as
+`" Space"`, `"Space "`, `"/Space"`, `"Scope/."` or `"../vault"`, returns
+`listing_requires_obsidian`: the live route lists descendants from the raw
+request, so only a canonical path lists the same folders on both routes. A
+canonical path absent from the disk returns `NOT_FOUND`, as on Desktop.
 
 The direct listing refuses the whole listing with `listing_requires_obsidian`,
 whatever the filters, when the requested scope, down to the requested depth,
@@ -220,29 +222,28 @@ holds an entry it cannot show as Desktop does:
 
 - a symbolic link or junction;
 - a name containing `:`, `\` or a control character;
-- a path covered by `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` or the built-in MCP
-  exclusions, which Local REST lists;
+- a path covered by a pattern added in `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`;
+- two names that differ only by case, NFC/NFD form or NBSP in one listed
+  folder: Desktop indexes one of them;
 - a folder, in the scope or just below it, in which the reader finds no file
-  at any depth but finds such entries or name collisions: Desktop may or may
-  not list it.
+  at any depth but finds such entries: Desktop may or may not list it.
 
-Links and such names are rare in ordinary vaults, so this refusal seldom
-applies to them. A folder or file matched by the MCP exclusions (`tmp`,
-`dist`, `build`, `*screenshots*`, `*.log` and the other built-in patterns) refuses
-any listing whose scope holds it: list a narrower folder, or use Desktop.
+Names matched by the built-in MCP exclusions (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` and the other default patterns)
+are listed, as Local REST lists them. A listing reads names only. The patterns
+the user adds keep the refusal, since they can express a privacy expectation.
+Dot-prefixed entries stay hidden on both routes.
 
 To decide whether Desktop lists a folder below the requested depth, the reader
-looks for a file under it. This check reads at most 65,536 directory entries
+looks for a file under it. This check has a budget of 65,536 directory entries
 per request. Every directory read counts, including the reads that resolve a
-folder from the vault root, and a folder is read whole: once the count passes
-the budget, the listing returns `listing_requires_obsidian`. Folders within the
-requested depth are listed rather than probed and do not count.
+folder from the vault root. A folder is read whole before its entries count, so
+the last read can pass the budget by the size of that folder; the listing then
+returns `listing_requires_obsidian`. Folders within the requested depth are
+listed rather than probed and do not count.
 
 Obsidian's **Excluded files** and **Show all file types** settings affect its UI
 and search features. Local REST does not apply those settings to its listing.
-`omittedAmbiguousEntries` counts entries omitted for normalization collisions
-across the directories listed, before response filters and pagination. A
-nonzero count marks the listing as partial.
 
 `obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
