@@ -1798,7 +1798,12 @@ try {
             const id = key("directory-move");
             const planned = await plan(holder, "create", relative, id);
             assert.ok(!planned.error, JSON.stringify(planned.body));
+            let privateStage;
             const reply = await paused(holder, "create", planned.body, id, point, async () => {
+              privateStage = await realpath(path.resolve(vault, stageNameOf(relative)));
+              assert.ok(privateStage.startsWith((await realpath(authorityDirectory)) + path.sep));
+              assert.ok(!privateStage.startsWith((await realpath(vault)) + path.sep));
+              assert.equal((await readFile(privateStage, "utf8")), "New note.\n");
               await rename(path.join(vault, source), path.join(vault, moved));
               await mkdir(path.join(vault, grant, "Inner"), { recursive: true });
               await writeFile(sentinel, "Replacement directory sentinel.");
@@ -1807,6 +1812,7 @@ try {
             assert.equal(reply.body.refusal?.reasonCode, reason, JSON.stringify(reply.body));
             const checked = await status(holder, "create", planned.body);
             assert.equal(checked.body.refusal?.reasonCode, reason);
+            await assert.rejects(lstat(privateStage), { code: "ENOENT" });
             assert.notEqual(checked.body.outcome, "committed");
             assert.equal(await bytes(relative), undefined);
             const originalSentinel = path.join(vault, moved, "Human.md");

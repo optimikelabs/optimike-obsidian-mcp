@@ -85,6 +85,13 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
   root: string, relative: string, identity?: string | null) {
   const actual = await displacedNote(root, path.basename(relative), identity).catch(() => undefined);
   const reason = actual ? "published_at_displaced_path" : DIRECTORY_CHANGED;
+  const image = journal.transaction(tx => tx.beforeWrite(row.id), true);
+  if (identity && image && PRIVATE_STAGE.test(image.stageName)) {
+    const privateStage = path.join(path.dirname(journal.recoveryPath()), image.stageName);
+    await removeVerified(privateStage, relative, identity, observed =>
+      observed.identity === identity && (observed.nlink === 2n || prefixOf(observed.bytes, image.after)),
+    "displaced_private_stage").catch(() => "kept");
+  }
   const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
   process.emitWarning("Verify the publication directory and the created note.", {
     code: reason, detail: row.id,
