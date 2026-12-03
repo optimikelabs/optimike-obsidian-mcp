@@ -212,6 +212,19 @@ pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
 and line endings, and refuse notes over 16 MiB or with multiple hard links.
+With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
+as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
+The match with Desktop covers the text. Other non-Markdown files are reported
+as not found, and the cache route keeps refusing `.base` files.
+Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
+Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
+does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
+birthtime, as Desktop reports it on the same disk, or the change time where the
+filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Windows, the reported birthtime is used even when it is the epoch itself.
+The cache route keeps reporting the change time. With
+`OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from
+the Frontmatter Date Manager property instead, in direct reads too (see below).
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an
@@ -355,17 +368,18 @@ SHA-256 through the text plan tool's `proposal` argument.
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
 verified filesystem statistics for `obsidian_read_note` in a `headless-*` mode.
-The default is `false`. A JSON read or a Markdown read with `includeStat: true`
-then verifies the cache-matched note against disk. If that observation fails,
+The default is `false`. A JSON read (cache route only) or a Markdown read with
+`includeStat: true` then verifies the cache-matched note against disk. If that observation fails,
 the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time. `statProvenance` identifies it as local-only because Sync replicas
+change time when the birthtime is zero, on Windows too: only direct reads trust
+a Windows epoch birthtime. `statProvenance` identifies it as local-only because Sync replicas
 can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
-with minute or second precision. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
+with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
 timezone to the same zone. Missing settings, disabled tracking, excluded
 notes and invalid or ambiguous dates produce `N/A` with a reason. The read
 policy refreshes after two seconds.
