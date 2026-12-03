@@ -439,8 +439,8 @@ try {
         const ambiguousMarkdown = path.join(vault, "Ambiguous Markdown.md");
         await writeFile(ambiguousMarkdown, "- [ ] [outer [inner #tag] label](target) {{operonId:: link001}}", "utf8");
         try {
-          const inventory = await read("list_tasks", { forceRefresh: true });
-          assert.equal(inventory.partial, true);
+          const inventory = await read("list_tasks", { forceRefresh: true }, true);
+          assert.equal(inventory.error?.details?.reasonCode, "operon_filesystem_cache_partial");
           const partialFilter = await read("query_saved_filter", { filterSetId: dueFilter.id }, true);
           assert.equal(partialFilter.error?.details?.reasonCode, "operon_filesystem_cache_partial");
         } finally {
