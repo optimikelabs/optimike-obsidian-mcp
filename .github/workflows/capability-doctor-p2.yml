@@ -54,7 +54,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:capability-doctor
       - run: node scripts/test-capability-doctor-doc-contract.mjs
       - run: npm run smoke:headless-status

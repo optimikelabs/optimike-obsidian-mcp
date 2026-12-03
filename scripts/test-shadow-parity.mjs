@@ -1394,13 +1394,24 @@ test("a coordinator that cannot record the campaign does not sample", { skip: pr
     assert.deepEqual(diagnostics, [{ diagnostic: "shadow-campaign-unavailable", coordinator: runner.coordinatorId }]);
     assert.equal(runner.reserve(list.name), false);
     assert.equal(runner.reserve(read.name), false);
-    assert.deepEqual(await runner.close(),
-      { diagnostic: "shadow-campaign-unavailable", coordinator: runner.coordinatorId, unmeasured: 2 });
+    const stuck = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+    assert.equal(stuck.reserve(list.name), false);
+    // A process that stops before the directory recovers stays invisible.
+    assert.deepEqual(await stuck.close(),
+      { diagnostic: "shadow-campaign-unavailable", coordinator: stuck.coordinatorId, unmeasured: 1 });
+    assert.deepEqual(await shadowReport(state), before);
+    // The directory recovers before the other process stops. It registers at
+    // close with the two calls it served unmeasured.
+    await chmod(state, 0o700);
+    assert.equal(await runner.close(), undefined);
+    assert.deepEqual(diagnostics.at(-1), { diagnostic: "shadow-late-registration", coordinator: runner.coordinatorId, unmeasured: 2 });
   } finally { await chmod(state, 0o700); }
-  // The earlier campaign is unchanged and names its own coordinators.
+  // The earlier campaign can no longer be published.
   const after = await shadowReport(state);
-  assert.deepEqual(after.campaign, before.campaign);
-  assert.deepEqual(after.campaign.coordinators.closedCleanly, [seeded.coordinatorId]);
+  assert.equal(before.campaign.publishable, true);
+  assert.deepEqual([after.campaign.id, after.campaign.publishable, after.campaign.unpublishableReasons, after.campaign.unregisteredCalls],
+    [before.campaign.id, false, ["unregistered-calls"], 2]);
+  assert.deepEqual(after.campaign.totals.delivered, before.campaign.totals.delivered);
 });
 
 test("a pause after delivery cancels the replay but keeps the response in the denominator", async t => {
@@ -1733,4 +1744,221 @@ test("stable target errors including NOT_FOUND are wrong on the sampled denomina
     assert.deepEqual([report.totals.sampled, report.totals.engine, report.totals.agreementLowerBound, report.publishable],
       [100, 50, 0.5, true]);
   }
+});
+
+// Campaign completeness. Each test below names one interleaving that once let
+// an incomplete campaign report itself as publishable.
+
+// Fail the creation of every temporary campaign file in `state` while
+// `blocked.code` is set: ENOSPC for a full disk, EACCES for a read-only
+// directory. Registration, counts and marks all start with such a file.
+function blockCampaignWrites(t, state) {
+  const fs = createRequire(import.meta.url)("node:fs");
+  const openSync = fs.openSync;
+  const blocked = { code: undefined };
+  t.mock.method(fs, "openSync", (file, ...rest) => {
+    if (blocked.code && typeof file === "string" && path.dirname(file) === state && path.basename(file).startsWith(".shadow-")) {
+      throw Object.assign(new Error("synthetic private filesystem detail"), { code: blocked.code });
+    }
+    return openSync(file, ...rest);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return blocked;
+}
+
+const registrationOf = async (state, runner) => (await readdir(state)).includes(`coordinator-${runner.coordinatorId}.json`);
+const settings = { sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 };
+
+test("campaign completeness: a process that served traffic before it could register blocks its campaign", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  // The campaign manifest exists before the disk fills up.
+  const seeded = new ShadowRunner(settings);
+  await seeded.close();
+  const blocked = blockCampaignWrites(t, state);
+  blocked.code = "ENOSPC";
+  const first = new ShadowRunner({ ...settings, registrationRetryMs: 20 });
+  t.after(() => first.close());
+  // Its response is served, but it cannot be measured.
+  assert.equal(first.reserve(list.name), false);
+  assert.equal(await registrationOf(state, first), false);
+  blocked.code = undefined;
+  // A second process delivers one response and closes cleanly.
+  const second = new ShadowRunner(settings);
+  assert.ok(second.reserve(list.name));
+  second.delivered({ ...job, tool: list.name });
+  await second.close();
+  // The first process registers on its own once the disk recovers, with the
+  // call it served unregistered, without waiting for its next call.
+  for (let i = 0; i < 200 && !(await registrationOf(state, first)); i++) await delay(10);
+  const running = (await shadowReport(state)).campaign;
+  // Before the fix: publishable with one delivery out of two served calls.
+  assert.equal(running.publishable, false);
+  assert.ok(running.unpublishableReasons.includes("unregistered-calls"));
+  assert.ok(await registrationOf(state, first), "the recovered process registers on its timer");
+  await first.close();
+  const campaign = (await shadowReport(state)).campaign;
+  assert.deepEqual([campaign.publishable, campaign.unpublishableReasons, campaign.unregisteredCalls], [false, ["unregistered-calls"], 1]);
+  assert.equal(campaign.totals.delivered, 1);
+});
+
+test("campaign completeness: a read-only directory on a used campaign cannot hide a served call", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const seeded = new ShadowRunner(settings);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(seeded.reserve(list.name));
+    seeded.delivered({ ...job, tool: list.name });
+    await seeded.waitForIdle();
+  }
+  await seeded.close();
+  assert.equal((await shadowReport(state)).campaign.publishable, true);
+  const blocked = blockCampaignWrites(t, state);
+  blocked.code = "EACCES";
+  // Nothing awaits between the recovery and the next call, so only that call
+  // can register this process, not its timer.
+  const late = new ShadowRunner({ ...settings, registrationRetryMs: 0 });
+  t.after(() => late.close());
+  assert.equal(late.reserve(list.name), false);
+  blocked.code = undefined;
+  // The next eligible call registers before it is served, then is sampled.
+  const sampled = late.reserve(list.name);
+  const registered = await registrationOf(state, late);
+  if (sampled) late.delivered({ ...job, tool: list.name });
+  await late.close();
+  const campaign = (await shadowReport(state)).campaign;
+  // Before the fix: publishable with two deliveries out of three served calls.
+  assert.deepEqual([campaign.publishable, campaign.unpublishableReasons, campaign.unregisteredCalls], [false, ["unregistered-calls"], 1]);
+  assert.deepEqual([sampled, registered, campaign.totals.delivered, campaign.totals.eligible], [true, true, 3, 3]);
+});
+
+test("campaign completeness: a report read while coordinators register and close is never a mixed instant", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const a = new ShadowRunner(settings);
+  assert.ok(a.reserve(list.name));
+  a.delivered({ ...job, tool: list.name });
+  await a.waitForIdle();
+  const fs = createRequire(import.meta.url)("node:fs/promises");
+  const readdirOriginal = fs.readdir;
+  let interleave;
+  t.mock.method(fs, "readdir", async (directory, ...rest) => {
+    const entries = await readdirOriginal(directory, ...rest);
+    const step = directory === state ? interleave : undefined;
+    interleave = undefined;
+    await step?.();
+    return entries;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  // The reader lists A. Before it reads A's counts, B registers and delivers
+  // a response and A closes. B stays open for the whole read.
+  let b;
+  interleave = async () => {
+    b = new ShadowRunner(settings);
+    assert.ok(b.reserve(list.name));
+    b.delivered({ ...job, tool: list.name });
+    await b.waitForIdle();
+    await a.close();
+  };
+  const mixed = (await shadowReport(state)).campaign;
+  t.after(() => b.close());
+  assert.deepEqual([mixed.publishable, mixed.unpublishableReasons], [false, ["unclosed-coordinators"]]);
+  assert.deepEqual([mixed.coordinators.registered.length, mixed.coordinators.closedCleanly, mixed.totals.delivered],
+    [2, [a.coordinatorId], 2]);
+  await b.close();
+  const closed = (await shadowReport(state)).campaign;
+  assert.deepEqual([closed.publishable, closed.totals.delivered, closed.coordinators.closedCleanly.length], [true, 2, 2]);
+  // A campaign that changes on every pass is reported, but not as publishable.
+  let churn = 0;
+  t.mock.restoreAll();
+  t.mock.method(fs, "readdir", async (directory, ...rest) => {
+    const entries = await readdirOriginal(directory, ...rest);
+    if (directory === state) {
+      churn++;
+      await new ShadowRunner(settings).close();
+    }
+    return entries;
+  });
+  syncBuiltinESMExports();
+  const unstable = (await shadowReport(state)).campaign;
+  assert.ok(churn > 2);
+  assert.deepEqual([unstable.publishable, unstable.unpublishableReasons], [false, ["unstable-read"]]);
+});
+
+// A real OS pipe whose reader has not read yet: a named pipe on Windows and a
+// Unix socket elsewhere. Writes to it complete asynchronously on every
+// platform, so a large response waits for `drain`. A child's stdout pipe is
+// written synchronously on Windows and Linux, so it cannot show this wait.
+async function unreadPipe(t) {
+  const { createServer: createPipeServer, connect } = await import("node:net");
+  const name = process.platform === "win32"
+    ? `\\\\.\\pipe\\optimike-shadow-drain-${randomUUID()}`
+    : path.join(await temporary(t, "shadow-drain-"), "pipe");
+  const server = createPipeServer();
+  server.listen(name);
+  await once(server, "listening");
+  const reader = once(server, "connection");
+  const writer = connect(name);
+  await once(writer, "connect");
+  const [socket] = await reader;
+  socket.pause();
+  t.after(() => { writer.destroy(); socket.destroy(); server.close(); });
+  return { writer, socket };
+}
+
+test("campaign completeness: a stdio response waiting for drain at close stays delivered", async t => {
+  const { ShadowRunner, state } = await runnerFixture(t);
+  const { StdioServerTransport } = await import("@modelcontextprotocol/server/stdio");
+  const { installShadowTransport } = await import("../dist/mcp-server/transports/shadowTransport.js");
+  const { PassThrough } = await import("node:stream");
+  const { writer, socket } = await unreadPipe(t);
+  const input = new PassThrough();
+  const lane = new ShadowRunner(settings);
+  const transport = new StdioServerTransport(input, writer);
+  const request = Promise.withResolvers();
+  transport.onmessage = message => request.resolve(message);
+  installShadowTransport(transport, lane);
+  await transport.start();
+  input.write(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: list.name, arguments: {} } }) + "\n");
+  const message = await request.promise;
+  const text = "x".repeat(8 << 20);
+  const sending = transport.send({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text }] } });
+  assert.equal(writer.writableNeedDrain, true, "the response waits for drain");
+  // The server closes before the client reads.
+  await lane.close();
+  socket.resume();
+  let received = "";
+  for await (const chunk of socket) {
+    received += chunk;
+    if (received.endsWith("\n")) break;
+  }
+  await sending;
+  await transport.close();
+  const response = JSON.parse(received);
+  assert.deepEqual([response.id, response.result.content[0].text.length], [7, text.length]);
+  const campaign = (await shadowReport(state)).campaign;
+  assert.deepEqual([campaign.totals.eligible, campaign.totals.delivered, campaign.totals.sampled], [1, 1, 1]);
+  assert.deepEqual(campaign.totals.otherInconclusiveReasons, { lostOnShutdown: 1 });
+  assert.equal(campaign.publishable, true);
+});
+
+test("campaign completeness: a response handed over during or after close is counted or blocks publication", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const closing = new ShadowRunner(settings);
+  assert.ok(closing.reserve(list.name));
+  const closed = closing.close();
+  // Close has started but has not sealed the counts yet.
+  closing.delivered({ ...job, tool: list.name });
+  await closed;
+  let campaign = (await shadowReport(state)).campaign;
+  assert.deepEqual([campaign.totals.eligible, campaign.totals.delivered, campaign.totals.sampled], [1, 1, 1]);
+  assert.deepEqual(campaign.totals.otherInconclusiveReasons, { lostOnShutdown: 1 });
+  assert.equal(campaign.publishable, true);
+  // A response handed over after the closed counts are sealed leaves a mark.
+  const sealed = new ShadowRunner(settings);
+  assert.ok(sealed.reserve(list.name));
+  await sealed.close();
+  assert.equal((await shadowReport(state)).campaign.publishable, true);
+  sealed.delivered({ ...job, tool: list.name });
+  campaign = (await shadowReport(state)).campaign;
+  assert.deepEqual([campaign.publishable, campaign.unpublishableReasons, campaign.lateDeliveries], [false, ["late-deliveries"], 1]);
 });

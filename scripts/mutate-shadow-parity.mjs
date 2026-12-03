@@ -32,7 +32,8 @@ const singleMutations = [
   ["stable target errors escape attribution", compare, 'const revision = await attributeDifference(job, live, live, root);', 'const revision = { comparable: false, reason: "headless-error" };', "stable target errors"],
   ["foreign or orphan coordinator accepted", journal, 'throw new Error("Shadow coordinator from another campaign.");', "continue;", "a truncated or foreign campaign"],
   ["counts without a registration accepted", journal, 'throw new Error("Unregistered shadow coordinator counts.");', "continue;", "a truncated or foreign campaign"],
-  ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],
+  ["queued samples discarded on close", runner, "this.stopped = true;\n        clearInterval(this.registrationTimer);",
+    "this.stopped = true; this.queue.length = 0;\n        clearInterval(this.registrationTimer);", "clean close preserves"],
   ["shutdown deadline ignored", runner, "this.settings.closeBudgetMs ?? 1500", "60_000", "bounds a stalled"],
   ["abandoned samples unreported", runner, 'this.campaign.other(job.tool, "lostOnShutdown");', "", "bounds a stalled"],
   ["setup loss hidden", runner, 'this.campaign.detail(job.tool, "setup")', 'undefined', "setup failure survives"],
@@ -103,8 +104,7 @@ const singleMutations = [
   ["save failures do not block publication", campaign, '...(saveFailures ? ["save-failures"] : []),', "", "save failure is recorded at close"],
   ["uncounted deliveries do not block publication", campaign, '...(uncountedDeliveries ? ["uncounted-deliveries"] : []),', "",
     "a coordinator whose deliveries"],
-  ["an unregistered coordinator samples", runner, "if (!this.directory) {\n            this.unmeasured++;", "if (false) {\n            this.unmeasured++;",
-    "cannot record the campaign"],
+  ["an unregistered coordinator samples", runner, "if (!this.directory && (", "if (false && (", "cannot record the campaign"],
   ["a clean close is not recorded", runner, "this.campaign.snapshot(true)", "this.campaign.snapshot(false)", "clean close preserves"],
   ["off-page search fields left out", compare, "const copy = structuredClone(data);",
     'const copy = structuredClone(data); if (tool === "obsidian_global_search") { delete copy.nextPage; delete copy.alsoFoundInFiles; delete copy.alsoFoundInFilesTotal; }',
@@ -164,6 +164,25 @@ const singleMutations = [
     "the first MCP text block compares exact decimals"],
   ["Bases use the display spelling for file stats", compare, "target = await resolveUniqueVaultDiskPath(root, relative);",
     "target = path.join(root, relative);", "Bases attribute differences using the unique physical spelling"],
+
+  // Campaign completeness: every served call and every handed-over response.
+  ["calls served before registration dropped", journal, "...(unmeasuredBeforeRegistration > 0 && { unmeasuredBeforeRegistration }),", "",
+    "campaign completeness: a (process that served|read-only)"],
+  ["unregistered calls do not block publication", campaign, '...(unregisteredCalls ? ["unregistered-calls"] : []),', "",
+    "campaign completeness: a (process that served|read-only)"],
+  ["an eligible call does not retry registration", runner, "|| !this.register())) {", "|| true)) {", "cannot hide a served call"],
+  ["registration never retried on a timer", runner, "else\n                this.register();", "else\n                undefined;",
+    "before it could register"],
+  ["report read in a single pass", journal, "if (current.fingerprint === previous.fingerprint)", "if (true)", "never a mixed instant"],
+  ["an unstable read is publishable", campaign, '...(stable ? [] : ["unstable-read"]),', "", "never a mixed instant"],
+  ["a response counted only after drain", transport, 'if ("result" in message)\n                    lane.delivered({ ...job, live: message.result });\n                else\n                    lane.cancel(job.tool);',
+    'void sending.then(() => "result" in message ? lane.delivered({ ...job, live: message.result }) : lane.cancel(job.tool), () => lane.cancel(job.tool));',
+    "waiting for drain"],
+  ["a delivery during close is dropped", runner, "if (this.sealed)\n            return this.lateDelivery(job.tool);", "if (this.stopped)\n            return;",
+    "during or after close"],
+  ["a delivery after the seal leaves no mark", runner, "if (this.sealed)\n            return this.lateDelivery(job.tool);", "if (this.sealed)\n            return;",
+    "during or after close"],
+  ["late deliveries do not block publication", campaign, '...(lateDeliveries ? ["late-deliveries"] : []),', "", "during or after close"],
 ];
 const cases = singleMutations.map(([description, file, from, to, target]) => [description, target, [[file, from, to]]]);
 // The coordinator registers on its first save instead of before sampling.
@@ -175,7 +194,7 @@ cases.push(["registration deferred to the first save", "registers its campaign b
 ]]);
 // A pause returns before the delivery is counted, as before registration.
 cases.push(["a pause erases a delivered response", "a pause after delivery cancels the replay", [
-  [runner, "this.campaign.deliver(job.tool);\n        this.countsChanged = true;\n        this.queue.push", "this.countsChanged = true;\n        this.queue.push"],
+  [runner, "this.campaign.deliver(job.tool);\n        this.countsChanged = true;\n        if (this.stopped) {", "this.countsChanged = true;\n        if (this.stopped) {"],
   [runner, 'conclude(() => this.campaign.other(job.tool, "paused"));', "conclude(() => undefined);"],
   [runner, "if (await paused())\n                return;\n            if (this.stopped)\n                return this.recordShutdownLoss(job, directory);\n            const authenticate",
     "if (await paused())\n                return;\n            this.campaign.deliver(job.tool);\n            if (this.stopped)\n                return this.recordShutdownLoss(job, directory);\n            const authenticate"],

@@ -719,8 +719,18 @@ son propre enregistrement `coordinator-<id>.json`. Les deux fichiers sont
 coordinateur qui ne peut pas les écrire, par exemple dans un dossier en lecture
 seule, n’échantillonne rien. Il affiche `shadow-campaign-unavailable` avec son
 identifiant sur stderr au démarrage, puis de nouveau à l’arrêt avec le nombre
-d’appels non mesurés. Le rapport existant décrit alors toujours sa propre
-campagne. Chaque coordinateur enregistré remplace son fichier de compteurs
+d’appels non mesurés. Il compte chaque appel éligible qu’il sert et retente
+son enregistrement avant le suivant (au plus une fois par seconde), chaque
+seconde en arrière-plan et à l’arrêt. Son premier enregistrement réussi
+inscrit ces appels dans `unmeasuredBeforeRegistration` et affiche
+`shadow-late-registration` : la campagne qu’il rejoint ne peut plus être
+publiée. Limite : un processus qui n’arrive jamais à écrire dans le dossier
+avant de s’arrêter n’y laisse aucune trace. Ses appels manquent au rapport.
+Ils ne comptent jamais comme des accords, mais la campagne peut encore
+paraître complète. Son stderr en est alors la seule trace. Il en va de même
+pour une réponse remise après l’enregistrement des compteurs finaux quand sa
+marque de livraison tardive ne peut pas être écrite (`shadow-save-failure`,
+étape `late-delivery`). Chaque coordinateur enregistré remplace son fichier de compteurs
 `coordinator-<id>.counts.json` après chaque changement et le marque fermé lors
 d’un arrêt propre. Les compteurs survivent à la rotation du journal détaillé.
 Lire `campaign.id`, `campaign.startedAt` et `campaign.coordinators`, qui liste
@@ -746,8 +756,16 @@ Publier seulement si le rapport indique `campaign.publishable: true`. Il faut
 que chaque coordinateur enregistré se soit arrêté proprement, qu’aucune
 sauvegarde n’ait échoué et que `sampled` égale `delivered` pour chaque
 coordinateur. `campaign.unpublishableReasons` nomme chaque condition manquante :
-`no-coordinators`, `unclosed-coordinators`, `save-failures` ou
-`uncounted-deliveries`. Un coordinateur s’enregistre avant de pouvoir
+`no-coordinators`, `unclosed-coordinators`, `save-failures`,
+`uncounted-deliveries`, `unregistered-calls` (un processus a servi des appels
+éligibles avant de pouvoir s’enregistrer), `late-deliveries` (une réponse a
+été remise au transport après l’enregistrement des compteurs finaux de son
+coordinateur) ou `unstable-read` (les fichiers de campagne changeaient encore
+pendant la lecture du rapport). Une réponse compte comme livrée dès sa remise
+au transport, même si l’écriture attend encore que le client lise : un arrêt à
+ce moment ne peut pas la faire disparaître. Le rapport relit les fichiers de
+campagne jusqu’à obtenir deux passes identiques ; il ne combine donc jamais
+des coordinateurs et des compteurs d’instants différents. Un coordinateur s’enregistre avant de pouvoir
 échantillonner : un coordinateur actif rend donc le rapport provisoire dès son
 démarrage, avant même son premier échantillon. Un coordinateur tué ou privé
 d’alimentation ne s’arrête jamais proprement, et sa campagne reste non

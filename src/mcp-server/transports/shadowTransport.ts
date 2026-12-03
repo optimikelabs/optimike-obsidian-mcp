@@ -140,16 +140,16 @@ export function installShadowTransport(
       if ("id" in message && message.id !== undefined) cancel(message.id);
       throw error;
     }
+    // The response is handed over once send returns: its bytes are queued on
+    // the stream even when the write waits for `drain`, and the client can
+    // read them after the server closes. Count it now, not when the write
+    // completes, so a close during `drain` cannot drop it from the campaign.
     if ("id" in message && message.id !== undefined && ("result" in message || "error" in message)) {
       const job = pending.get(message.id);
       if (job) {
         pending.delete(message.id);
-        void sending.then(
-          () => "result" in message
-            ? lane.delivered({ ...job, live: message.result })
-            : lane.cancel(job.tool),
-          () => lane.cancel(job.tool),
-        );
+        if ("result" in message) lane.delivered({ ...job, live: message.result });
+        else lane.cancel(job.tool);
       }
     }
     return sending;

@@ -81,6 +81,7 @@ function shadowDirectorySync(forbidden: string[]) {
 const campaignFile = "campaign.json";
 const registrationName = /^coordinator-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/u;
 const countsName = /^coordinator-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.counts\.json$/u;
+const lateName = /^coordinator-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.late-[0-9a-f-]{36}\.json$/u;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const isTime = (value: unknown) => typeof value === "string" && value.length <= 32 && Number.isFinite(Date.parse(value));
 const coordinatorCountsFile = (coordinatorId: string) => "coordinator-" + coordinatorId + ".counts.json";
@@ -140,8 +141,10 @@ function readCampaignManifestSync(directory: string) {
 
 // Join the campaign of this state directory, or start one, and durably record
 // this coordinator before it samples anything. Any failure leaves the
-// coordinator unregistered: it must not sample.
-export function registerShadowCoordinator(coordinatorId: string, forbidden: string[]) {
+// coordinator unregistered: it must not sample. A coordinator that served
+// eligible traffic before it could register says so in its registration, so
+// the campaign it joins can never become publishable.
+export function registerShadowCoordinator(coordinatorId: string, forbidden: string[], unmeasuredBeforeRegistration = 0) {
   const directory = shadowDirectorySync(forbidden);
   let manifest = readCampaignManifestSync(directory);
   if (!manifest) {
@@ -151,11 +154,22 @@ export function registerShadowCoordinator(coordinatorId: string, forbidden: stri
   }
   const registration: CoordinatorRegistration = {
     version: 1, campaignId: manifest.campaignId, coordinatorId, startedAt: new Date().toISOString(),
+    ...(unmeasuredBeforeRegistration > 0 && { unmeasuredBeforeRegistration }),
   };
   if (!publishDurableSync(directory, "coordinator-" + coordinatorId + ".json", JSON.stringify(registration))) {
     throw new Error("Shadow coordinator already registered.");
   }
   return { directory, campaignId: manifest.campaignId };
+}
+
+// Record, synchronously and without replacing any file, that a response was
+// handed to a transport after this coordinator sealed its final counts. Each
+// mark makes the campaign unpublishable.
+export function recordLateDelivery(directory: string,
+  registration: Pick<CoordinatorRegistration, "campaignId" | "coordinatorId">, tool: string) {
+  const mark = { version: 1, ...registration, tool, at: new Date().toISOString() };
+  const name = "coordinator-" + registration.coordinatorId + ".late-" + randomUUID() + ".json";
+  if (!publishDurableSync(directory, name, JSON.stringify(mark))) throw new Error("Shadow late delivery mark collision.");
 }
 
 // Replace this coordinator's cumulative counts with a flushed, complete file.
@@ -364,50 +378,12 @@ export async function shadowReport(directory: string) {
     }
   }
   lag.sort((a, b) => a - b);
-  const entries = await readdir(directory).catch(error => {
-    if (absent(error)) return [] as string[];
-    throw error;
-  });
-  const readState = async (name: string) => {
-    const file = path.join(directory, name);
-    // A manifest or registration is linked from its temporary name before that
-    // name is removed, so a reader can see two links. It must still be a small
-    // regular file.
-    const info = await lstat(file);
-    if (!info.isFile() || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
-    return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
-  };
-  const registrations = new Map<string, CoordinatorRegistration>();
-  const counts = new Map<string, CoordinatorCounts>();
-  let manifest: CampaignManifest | undefined;
-  for (const name of entries) {
-    if (name === campaignFile) manifest = campaignManifest(await readState(name));
-    const registered = registrationName.exec(name)?.[1];
-    if (registered) {
-      const data = await readState(name);
-      if (data.version !== 1 || data.coordinatorId !== registered || typeof data.campaignId !== "string" || !isTime(data.startedAt)) {
-        throw new Error("Invalid shadow coordinator registration.");
-      }
-      registrations.set(registered, data as CoordinatorRegistration);
-    }
-    const counted = countsName.exec(name)?.[1];
-    if (counted) {
-      const data = await readState(name);
-      if (data.version !== 1 || data.coordinatorId !== counted || !data.tools || typeof data.tools !== "object" ||
-          (data.closedAt !== undefined && !isTime(data.closedAt))) throw new Error("Invalid shadow coordinator counts.");
-      counts.set(counted, data as CoordinatorCounts);
-    }
-  }
-  // Every coordinator file must belong to this directory's campaign.
-  for (const entry of [...registrations.values(), ...counts.values()]) {
-    if (!manifest || entry.campaignId !== manifest.campaignId) throw new Error("Shadow coordinator from another campaign.");
-  }
-  for (const id of counts.keys()) if (!registrations.has(id)) throw new Error("Unregistered shadow coordinator counts.");
+  const state = await readCampaignSnapshot(directory);
   return {
     // Directories without a manifest predate campaign registration. Their
     // eligible traffic is unknown.
-    campaign: manifest ? campaignReport(manifest, [...registrations].map(([id, registration]) =>
-      ({ registration, counts: counts.get(id) }))) : null,
+    campaign: state.manifest ? campaignReport(state.manifest, [...state.registrations].map(([id, registration]) =>
+      ({ registration, counts: state.counts.get(id), lateDeliveries: state.late.get(id) ?? 0 })), state.stable) : null,
     diagnosticScope: "retained-journal",
     tools: Object.fromEntries([...shadowTools].map(tool => {
       const counts = tools.get(tool) ?? { samples: 0, comparable: 0, agreements: 0 };
@@ -428,4 +404,92 @@ export async function shadowReport(directory: string) {
       max: lag.at(-1) ?? null,
     },
   };
+}
+
+type CampaignState = {
+  manifest?: CampaignManifest;
+  registrations: Map<string, CoordinatorRegistration>;
+  counts: Map<string, CoordinatorCounts>;
+  late: Map<string, number>;
+  // Every campaign file name and its exact text, in name order.
+  fingerprint: string;
+};
+
+// One pass over the campaign files: the directory listing, then each file.
+async function readCampaignState(directory: string): Promise<CampaignState> {
+  const entries = (await readdir(directory).catch(error => {
+    if (absent(error)) return [] as string[];
+    throw error;
+  })).sort();
+  const texts: string[] = [];
+  const readState = async (name: string) => {
+    const file = path.join(directory, name);
+    // A manifest or registration is linked from its temporary name before that
+    // name is removed, so a reader can see two links. It must still be a small
+    // regular file.
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
+    const text = await readFile(file, "utf8");
+    texts.push(name, text);
+    return JSON.parse(text) as Record<string, unknown>;
+  };
+  const registrations = new Map<string, CoordinatorRegistration>();
+  const counts = new Map<string, CoordinatorCounts>();
+  const late = new Map<string, number>();
+  let manifest: CampaignManifest | undefined;
+  for (const name of entries) {
+    if (name === campaignFile) manifest = campaignManifest(await readState(name));
+    const registered = registrationName.exec(name)?.[1];
+    if (registered) {
+      const data = await readState(name);
+      const unmeasured = data.unmeasuredBeforeRegistration;
+      if (data.version !== 1 || data.coordinatorId !== registered || typeof data.campaignId !== "string" || !isTime(data.startedAt) ||
+          (unmeasured !== undefined && !(Number.isSafeInteger(unmeasured) && (unmeasured as number) > 0))) {
+        throw new Error("Invalid shadow coordinator registration.");
+      }
+      registrations.set(registered, data as CoordinatorRegistration);
+    }
+    const counted = countsName.exec(name)?.[1];
+    if (counted) {
+      const data = await readState(name);
+      if (data.version !== 1 || data.coordinatorId !== counted || !data.tools || typeof data.tools !== "object" ||
+          (data.closedAt !== undefined && !isTime(data.closedAt))) throw new Error("Invalid shadow coordinator counts.");
+      counts.set(counted, data as CoordinatorCounts);
+    }
+    const marked = lateName.exec(name)?.[1];
+    if (marked) {
+      const data = await readState(name);
+      if (data.version !== 1 || data.coordinatorId !== marked || typeof data.campaignId !== "string") {
+        throw new Error("Invalid shadow late delivery mark.");
+      }
+      late.set(marked, (late.get(marked) ?? 0) + 1);
+    }
+  }
+  // Every coordinator file must belong to this directory's campaign.
+  for (const entry of [...registrations.values(), ...counts.values()]) {
+    if (!manifest || entry.campaignId !== manifest.campaignId) throw new Error("Shadow coordinator from another campaign.");
+  }
+  for (const id of counts.keys()) if (!registrations.has(id)) throw new Error("Unregistered shadow coordinator counts.");
+  for (const id of late.keys()) if (!registrations.has(id)) throw new Error("Unregistered shadow late delivery mark.");
+  return { manifest, registrations, counts, late, fingerprint: JSON.stringify(texts) };
+}
+
+// Coordinators register, save and close while a report is read. The listing
+// and the file reads of one pass do not happen at one instant, so a single
+// pass can combine a coordinator that closed during the read with a listing
+// taken before another coordinator registered. Campaign files only grow: names
+// are added, never removed, and every counts file carries a sequence that
+// increases on each save. Two consecutive passes with the same names and texts
+// therefore prove that nothing changed between the end of the first pass and
+// the start of the second, so the first pass is the campaign at one instant.
+// A campaign that keeps changing is reported, never as publishable.
+const campaignSnapshotAttempts = 8;
+async function readCampaignSnapshot(directory: string) {
+  let previous = await readCampaignState(directory);
+  for (let attempt = 1; attempt < campaignSnapshotAttempts; attempt++) {
+    const current = await readCampaignState(directory);
+    if (current.fingerprint === previous.fingerprint) return { ...previous, stable: true };
+    previous = current;
+  }
+  return { ...previous, stable: false };
 }

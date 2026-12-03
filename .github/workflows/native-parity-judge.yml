@@ -55,8 +55,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: node --test scripts/native-oracle/host-judge/*.test.mjs
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - name: Compare compiled Operon reads with captured task and filter results
         run: |
