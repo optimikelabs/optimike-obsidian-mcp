@@ -7,6 +7,7 @@ import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
 import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
+import { requireTargetBaseExecution } from "./headlessTargetBaseCompiler.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
 import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
 import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
@@ -104,7 +105,7 @@ type ViewRow = OrderedRow & { read: (ref: string) => unknown };
 export class HeadlessBaseSelectionService {
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 
-  constructor(private readonly vault: string) {}
+  constructor(private readonly vault: string, readonly targetCompiler = false) {}
 
   private async inventory(root: string) {
     const paths = new Map<string, InventoryEntry>();
@@ -171,6 +172,7 @@ export class HeadlessBaseSelectionService {
     if (!definition || definition.excluded || definition.colonFileParent !== undefined) return requiresDesktop("base_identity");
     const reader = new HeadlessVaultReader(root);
     const before = await reader.readBase(definition.diskPath);
+    if (this.targetCompiler) return requireTargetBaseExecution(before.content, request);
     const selection = compileHeadlessBaseSelection(before.content, request.view, Boolean(request.evaluate));
     const { viewLimit } = selection;
     for (const entry of entries.values()) {

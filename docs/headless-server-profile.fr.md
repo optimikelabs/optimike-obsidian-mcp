@@ -74,6 +74,50 @@ Une réponse acceptée indique `source: filesystem-selection`,
 observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
 
+### Compilateur expérimental de configurations ciblées
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` active la compilation en
+`headless-readonly` et prend la priorité sur la sélection stricte des Bases.
+Cette option est désactivée par défaut. Cette étape ne renvoie aucune ligne.
+Une configuration admise renvoie `target_execution_unavailable` tant que
+l'exécution publique n'est pas activée.
+
+Le compilateur relève les dépendances des filtres globaux et de la vue choisie,
+des colonnes, tris, regroupements, propriétés configurées et formules renvoyées.
+Il exige `evaluate:true` et refuse les filtres et tris ajoutés par la requête.
+Les refus indiquent la position de la construction et, selon le cas, la
+position dans l'expression. Ils omettent l'expression et le nom de la vue.
+Une dépendance inconditionnelle à `file.ctime` ou `file.mtime` renvoie
+`file_date_provenance` à la compilation. Dans une branche de résultat de
+`if`, l'évaluateur refuse seulement si cette branche lit la date du fichier.
+Le refus d'une ligne invalide toute la vue. Une clé de tri absente de
+l'ordre des colonnes est relevée comme inactive.
+
+
+L'évaluateur ciblé fonctionne en interne pour les filtres par ligne et les
+formules calculées. Les requêtes publiques renvoient toujours un refus à
+cette étape. L'ordre, la pagination, la projection des résultats et la
+confirmation du snapshot restent nécessaires pour servir des lignes.
+L'évaluateur suit le contrat `base:query` du Bridge. L'ancienne API
+BasesView reste hors périmètre. Un contrôle natif dédié confirme qu'un
+tri masqué sur `file.mtime` est ignoré sur les deux pages du Bridge.
+Les dépendances actives aux dates et les dates utilisées par une formule
+restent bloquées. Les clés de `columnSize` sont relevées pour l'affichage.
+
+Les dates de formule acceptent les jours calendaires ISO validés. Les
+propriétés de note admettent aussi les dates-heures ISO locales avec un
+fuseau explicite Paris ou Los Angeles, lorsque l’heure locale correspond à un seul instant. Les
+valeurs avec décalage restent refusées. Les chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
+L'égalité des liens exige une cible prouvée dans le même inventaire
+Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
+les suffixes ambigus et les contextes de formule non prouvés sont refusés.
+Un alias d'affichage conserve l'identité de la cible.
+La recherche `contains` dans le texte ignore la casse pour les caractères
+qualifiés, et la recherche dans une liste la respecte. Les comparaisons
+entre chaînes gardent l'ordre textuel. Une valeur vide reste vide pendant
+l'évaluation et devient `null` à la sortie du Bridge.
+
+
 ## Liens filesystem facultatifs
 
 Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`
@@ -555,6 +599,9 @@ disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
 `ranked`. Configurer `SMART_ENV_GENERATION_POINTER`,
 `SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
 [producteur d’index sémantique](semantic-index-producer.fr.md).
+
+La recherche sur cache partagé, y compris en mode hybride sans API, refuse `mode: ranked`
+avec `headless_search_ranked_unavailable`. Le mode exact sert les résultats lexicaux. Une lecture disque demandée avec `freshRead: true` exige la recherche directe et renvoie sinon `headless_search_fresh_read_unavailable`.
 
 Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
 vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100

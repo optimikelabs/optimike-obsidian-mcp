@@ -66,6 +66,47 @@ Successful responses report `source: filesystem-selection`,
 disk observation and upstream Sync freshness remains unknown. The setting is
 off by default and has no effect in the other runtime modes.
 
+### Experimental targeted configuration compiler
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` opts into compilation in
+`headless-readonly` and takes precedence over strict Bases selection. It is
+off by default. This stage never serves rows. An admitted configuration
+returns `target_execution_unavailable` until public evaluation is enabled.
+
+The compiler maps dependencies in global and selected view filters, stored
+columns, sorts, grouping, configured properties and all emitted formulas.
+It requires `evaluate:true` and refuses additional request filters and sorts.
+Refusals identify the rejected construction using a structural position and,
+where applicable, an expression offset. They omit the expression and view name.
+An unconditional `file.ctime` or `file.mtime` dependency returns
+`file_date_provenance` at compilation. Inside an `if` result branch, the
+evaluator refuses only if that branch reads the file date. A row refusal
+invalidates the entire view. A stored sort key absent from the view's
+order is recorded as inactive.
+
+
+The targeted evaluator is available internally for row filters and computed
+formulas. Public requests still receive a refusal at this stage. Ordering,
+pagination, result projection and snapshot confirmation are required before
+public execution. The evaluator uses the Bridge's `base:query` contract.
+The older BasesView API is outside its scope. A dedicated native control
+confirmed that a hidden `file.mtime` sort is ignored across both Bridge pages.
+Visible timestamp dependencies and timestamp dependencies of formulas remain
+blocked. `columnSize` keys are mapped as display-only.
+
+Formula dates accept validated ISO calendar days. Note properties also
+admit ISO local date-times with explicit Paris or Los Angeles timezone
+context when the local time maps to exactly one instant. Offset-bearing values remain
+unqualified. Clock-dependent strings
+such as `now` and `today` are refused. Link equality uses a proven target
+from the same complete Markdown inventory. Missing targets, aliases as
+targets, ambiguous suffixes and unproven formula link contexts are refused.
+An alias used only as a display label does not change target identity.
+Text `contains` ignores case for qualified characters, while list membership
+is case sensitive. String comparisons keep text ordering. An empty value
+stays empty during evaluation and renders as `null` at the Bridge boundary.
+
+
 ## Optional filesystem links
 
 Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the
@@ -501,6 +542,9 @@ Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
 query encoder as described in [Semantic index producer](semantic-index-producer.md).
+
+Shared-cache search, including hybrid mode without the API, refuses `mode: ranked`
+with `headless_search_ranked_unavailable`. Use exact mode for lexical results. A disk read requested with `freshRead: true` requires direct filesystem search and otherwise returns `headless_search_fresh_read_unavailable`.
 
 Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
 using reciprocal rank fusion, then paginates at most 100 results. On hybrid
