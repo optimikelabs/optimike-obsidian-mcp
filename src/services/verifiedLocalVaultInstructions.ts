@@ -5,7 +5,7 @@ import path from "node:path";
 import { sameVersion } from "./headlessVaultFilesystem.js";
 import { inspectInstructionsRoot, instructionsRootProof, samePathSpelling } from "./vaultInstructionsRoot.js";
 import {
-  InstructionProbeLimiter, normalizeVaultPath, VAULT_INSTRUCTIONS_LIMITS,
+  InstructionProbeLimiter, normalizeVaultPath, untilAborted, VAULT_INSTRUCTIONS_LIMITS,
   VaultInstructionsUnavailableError, type InstructionReadOptions, type VaultInstructionsSource,
 } from "./vaultInstructions.js";
 
@@ -14,6 +14,7 @@ type Lease = {
   clientPort?: number;
   serverPort?: number;
   connected(): boolean;
+  onClose(callback: () => void): void;
   close(): void;
 };
 type BoundRoot = { path: string; stat: BigIntStats; lease: Lease };
@@ -95,11 +96,13 @@ async function readBoundFile(root: BoundRoot, requested: string, options?: Instr
   }
 }
 
-/** REST stays authoritative during the single, independently timed handshake. */
+const retryDelaysMs = [1_000, 2_000, 5_000, 15_000] as const;
+
 export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
   private bound?: BoundRoot;
   private pending?: Promise<void>;
-  private retryAfter = 0;
+  private retryTimer?: NodeJS.Timeout;
+  private retryStep = 0;
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -114,12 +117,21 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
   }
 
   prepare(): Promise<void> {
-    if (this.kind === "filesystem" || this.lifetime.signal.aborted) return Promise.resolve();
-    if (!this.pending && Date.now() >= this.retryAfter) {
-      this.pending = this.bind().catch(() => { this.retryAfter = Date.now() + 15_000; })
-        .finally(() => { this.pending = undefined; });
-    }
-    return this.pending ?? Promise.resolve();
+    if (this.pending) return this.pending;
+    if (this.bound || this.retryTimer || this.lifetime.signal.aborted) return Promise.resolve();
+    this.pending = this.bind().catch(() => this.scheduleRetry())
+      .finally(() => { this.pending = undefined; });
+    return this.pending;
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer || this.lifetime.signal.aborted) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      void this.prepare();
+    }, retryDelaysMs[this.retryStep]);
+    this.retryTimer.unref();
+    this.retryStep = Math.min(this.retryStep + 1, retryDelaysMs.length - 1);
   }
 
   private async bind() {
@@ -137,7 +149,14 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
       signal.throwIfAborted();
       const expected = instructionsRootProof(challenge, root, stat, lease.clientPort, lease.serverPort);
       if (lease.proof !== expected || !lease.connected()) unavailable();
-      this.bound = { path: root, stat, lease };
+      const bound = { path: root, stat, lease };
+      this.bound = bound;
+      this.retryStep = 0;
+      lease.onClose(() => {
+        if (this.bound !== bound) return;
+        this.bound = undefined;
+        this.scheduleRetry();
+      });
       lease = undefined; // Ownership passes to the source until the stream closes.
     } finally {
       clearTimeout(deadline);
@@ -146,12 +165,13 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
     }
   }
 
-  snapshot() {
-    const root = this.bound;
-    if (!root?.lease.connected()) {
-      void this.prepare();
-      return this.rest;
+  async snapshot(signal?: AbortSignal) {
+    // All evaluations share the attempt. One caller's deadline only ends its wait.
+    if (this.pending) {
+      await untilAborted(this.pending, signal ?? AbortSignal.timeout(VAULT_INSTRUCTIONS_LIMITS.evaluationTimeoutMs));
     }
+    const root = this.bound;
+    if (!root?.lease.connected()) return this.rest;
     return {
       confirm: () => { if (!root.lease.connected()) unavailable(); },
       async read(requested: string, options?: InstructionReadOptions) {
@@ -166,11 +186,12 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
     };
   }
 
-  read(requested: string, options?: InstructionReadOptions) {
-    return this.snapshot().read(requested, options);
+  async read(requested: string, options?: InstructionReadOptions) {
+    return (await this.snapshot(options?.signal)).read(requested, options);
   }
 
   close() {
+    clearTimeout(this.retryTimer);
     this.lifetime.abort();
     this.bound?.lease.close();
     this.bound = undefined;

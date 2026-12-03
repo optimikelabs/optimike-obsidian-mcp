@@ -30,7 +30,9 @@ On the backend, set `OBSIDIAN_VAULT` to the canonical absolute path of the vault
 
 The backend sends a random challenge to the Bridge’s authenticated status route. Both processes hash the challenge, hostname, OS account (including groups on POSIX), canonical path, directory device, inode and birth time, and the connection’s ports. A copy with an identical root `AGENTS.md` has a different directory identity. The response keeps the connection open. Unloading the Bridge or closing the connection revokes the proof.
 
-Checks continue over REST during the initial handshake (up to 15 seconds), with an older Bridge, or when the identities differ. After a failure a later check can retry after 15 seconds. Once the root is verified, each probe reads the disk afresh. The limits below, the reader ledger and plan seals still apply. A symlink or junction in the path, a file with multiple hard links, a replaced root, an access error or an incomplete read makes the check unavailable. In this case `enforce` refuses the write and `advise` reports `verified: false`. The handshake creates no marker file.
+The backend starts one challenge at startup. Each attempt has a 15-second deadline. When the lease closes, it requests a fresh proof automatically. After a lost lease or a failed attempt, the delays are 1, 2, 5 and then 15 seconds, capped at 15 seconds until a new lease succeeds. Only one attempt runs at a time, and a live lease sends no further challenges. A check that encounters a pending attempt waits within its own 5-second evaluation budget. If the proof succeeds, the check uses disk. If the proof fails, it uses REST for the remaining time. Between attempts, checks use REST immediately. Each check uses one authority throughout.
+
+Once the root is verified, each probe reads the disk afresh. The limits below, the reader ledger and plan seals still apply. A symlink or junction in the path, a file with multiple hard links, a replaced root, an access error or an incomplete read makes the check unavailable. In this case `enforce` refuses the write and `advise` reports `verified: false`. The handshake creates no marker file.
 
 ### Modes
 

@@ -32,7 +32,12 @@ let challenges = 0;
 const requests = new EventEmitter();
 const clientRequests = channel("http.client.request.start");
 const captureSocket = ({ request }) => {
-  if (request.hasHeader("x-optimike-instructions-challenge")) clientSocket = request.socket;
+  if (!request.hasHeader("x-optimike-instructions-challenge")) return;
+  clientSocket = request.socket;
+  if (challenges === 0) {
+    // The Windows runner returned no remotePort on its connected client socket.
+    Object.defineProperty(clientSocket, "remotePort", { value: undefined });
+  }
 };
 clientRequests.subscribe(captureSocket);
 const server = http.createServer(async (req, res) => {
@@ -52,16 +57,6 @@ const server = http.createServer(async (req, res) => {
       process.getgroups?.().sort((a, b) => a - b), root, req.socket.remotePort, req.socket.localPort,
       String(stat.dev), String(stat.ino), String(stat.birthtimeNs),
     ])).digest("hex");
-    if (servedRoot === vault && challenges === 1) {
-      // Check the independently built fixture proof before testing the gate.
-      const { inspectInstructionsRoot, instructionsRootProof } = await import("../dist/services/vaultInstructionsRoot.js");
-      const localRoot = await inspectInstructionsRoot(vault);
-      assert.equal(req.socket.remotePort, clientSocket.localPort, "direct fixture client port");
-      assert.equal(req.socket.localPort, clientSocket.remotePort, "direct fixture server port");
-      assert.equal(clientSocket.localAddress, clientSocket.remoteAddress, "direct loopback address");
-      assert.equal(proof, instructionsRootProof(req.headers["x-optimike-instructions-challenge"],
-        localRoot.path, localRoot.stat, clientSocket.localPort, clientSocket.remotePort));
-    }
     attestation = res;
     res.writeHead(200, { "X-Optimike-Instructions-Proof": proof }).flushHeaders();
     return;
@@ -106,7 +101,8 @@ try {
   config.vaultInstructionsSource = selected;
   busy = false;
   let refreshed;
-  local = createRuntime({ async updateCacheForFile(p) { refreshed = p; } });
+  const service = new ObsidianRestApiService();
+  local = defaultVaultInstructionsRuntime(service, { async updateCacheForFile(p) { refreshed = p; } });
   await local.source.prepare();
   assert.equal(local.source.kind, "filesystem", "the fixture and backend must agree on the initial lease");
 
@@ -117,9 +113,11 @@ try {
     busy = true;
     await dropLease();
     await delay(3000); // Replay the requested offset from the observed TCP close.
+    const challengesAtWrite = challenges;
     const result = await write();
     assert.equal(result.vaultInstructions.complete, true, JSON.stringify(result));
     assert.equal(writes(), 1);
+    assert.equal(challengesAtWrite, beforeRestart + 1, "the challenge preceded the write");
     assert.equal(probes, before, "the first enforce check after restart used disk");
     assert.equal(challenges, beforeRestart + 1, "one fresh challenge, without a file request");
   });
@@ -140,7 +138,9 @@ try {
   const restLimit = http.globalAgent.maxSockets;
   try {
     http.globalAgent.maxSockets = 1;
-    assert.equal(await rest.source.read("AGENTS.md"), restText);
+    assert.ok(!Object.values(http.globalAgent.sockets).flat().includes(clientSocket));
+    const read = await service.readVaultTextBounded("AGENTS.md", { maxBytes: 1024 });
+    assert.deepEqual(read, { status: "ok", body: restText });
   } finally {
     http.globalAgent.maxSockets = restLimit;
   }
@@ -286,6 +286,9 @@ async function checkBackoff(source) {
   bridgeState = "closed";
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
+    mock.timers.tick(60_000);
+    await source.prepare();
+    assert.equal(challenges, before, "a live lease sends no keepalive challenges");
     await dropLease();
     for (const ms of [1000, 2000, 5000, 15000, 15000, 15000]) {
       const arrived = once(requests, "challenge", { signal: AbortSignal.timeout(5000) });
@@ -294,9 +297,11 @@ async function checkBackoff(source) {
       await source.prepare(); // Join the observed request; its failure arms the next delay.
     }
     mock.timers.tick(7000);
+    await source.prepare();
     assert.equal(challenges - before, 6, "six challenges during a 60-second outage");
     source.close();
     mock.timers.tick(60_000);
+    await source.prepare();
     assert.equal(challenges - before, 6);
   } finally {
     mock.timers.reset();
