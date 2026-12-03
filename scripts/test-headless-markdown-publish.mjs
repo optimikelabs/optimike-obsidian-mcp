@@ -1410,17 +1410,19 @@ try {
       const holder = await pausing("remove_before_unlink");
       try {
         const planned = await plan(holder, "create", relative, idempotencyKey);
-        let renamed = false;
+        let renamed = false, quarantine;
         const result = await paused(holder, "create", planned.body, idempotencyKey, "remove_before_unlink", async () => {
-          try { await renameOnto(quarantineOf(stageNameOf(relative)), foreign); renamed = true; } catch { /* The name is held. */ }
+          quarantine = quarantineOf(stageNameOf(relative));
+          try { await renameOnto(quarantine, foreign); renamed = true; } catch { /* The name is held. */ }
         });
         assert.equal(renamed, process.platform !== "win32", "V6b: the rename onto a held name is refused on Windows only");
         if (renamed) {
           assert.notEqual(result.body.outcome, "committed", "V6b " + JSON.stringify(result.body));
           assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", "V6b " + JSON.stringify(result.body));
         } else assert.equal(result.body.outcome, "committed", "V6b " + JSON.stringify(result.body));
-        const survivors = await holding(foreign);
+        const survivors = renamed ? await holding(foreign) : [quarantine + ".foreign"];
         assert.equal(survivors.length, 1, "V6b: the foreign file survives");
+        assert.equal((await bytes(survivors[0])).toString(), foreign);
         await rm(path.join(vault, survivors[0]));
         await clearLeftovers();
         record("quarantine V6b foreign file renamed onto the quarantine name before the removal create", true,
