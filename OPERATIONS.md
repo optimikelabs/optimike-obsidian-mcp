@@ -943,11 +943,14 @@ detects both cases after the fact. It never applies a repair.
     belongs to an episode that holds its start, and every deadline counts
     from that start. An alert that reopens less than 30 observed minutes
     after it closed stays in its episode. A new alert of the note that shares
-    the operation or some of the lines of an alert open, closed less than 30
-    observed minutes ago, or first seen in the same check, joins that alert's
-    episode (a part of the lines restored, other citations). After a closure of 30 observed minutes or
-    more, or after a person deleted the alert note, a new episode waits its
-    own delay. The note says which note, what disappeared, since when, and how to recover;
+    the operation or a cited line (lost or revived) with an alert open, or
+    closed less than 30 observed minutes ago, joins that alert's episode (a
+    part of the lines restored, other citations, a server line more while Sync
+    is late). New alerts of one check that share the operation or a line form
+    one group, whatever their order, and join the earliest such episode.
+    After a closure of 30 observed minutes or more, or after a person deleted
+    the alert note, a new episode waits its own delay. The note says which
+    note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
     `"closed"`), `note.operationId` and `note.receipt: "governed"` in the MCP
     tool are the receipt of that governed write: this is what "delivered" means
@@ -1132,7 +1135,9 @@ Known behaviours to expect:
   surveillance ends only when both the wall clock and the observed time have
   reached its end. The observed time is the elapsed time the reconciler saw pass
   on both its monotonic and wall clocks, at most an hour per pass, kept across
-  restarts (downtime is not counted), and at least the window itself must have
+  restarts (downtime is not counted), counted once when several server
+  processes share the ledger (a pass adds at most the wall time since any of
+  them last advanced it), and at least the window itself must have
   been observed. A clock jump either way therefore never ends a surveillance
   sooner: at worst it lasts longer. Sync stamps its versions with its own clock,
   on arrival: every time compared with a version (history read, upload proof,

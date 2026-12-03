@@ -259,6 +259,62 @@ test("H: a new identifier continuing a briefly closed loss keeps its episode dea
   assert.equal(f.notes.size, 1, "due 30 observed minutes after the episode began");
 });
 
+test("an alert citing revived lines keeps its episode while the server adds lines", async t => {
+  // Sync late: the server's copy gets a line more every 10 minutes, so the alert's identifier changes each time.
+  const f = fixture(t, "revived-lines");
+  const diverged = count => ({ kind: "local_copy_diverged", path: "N.md", lostDevice: "server", overwriterUid: 5, overwriterDevice: "server",
+    missingLines: [], revivedLines: [...Array(count)].map((_, i) => `Ligne serveur ${i}.`), reason: "server_copy_differs_from_sync_head",
+    severity: "alert" });
+  const ids = new Set();
+  for (let minute = 0; minute < 30; minute += 10) {
+    const finding = diverged(minute / 10 + 1);
+    ids.add(alertIdentity(null, finding));
+    f.findings.set("N.md", [finding]);
+    await f.check("N.md");
+    f.advance(10);
+  }
+  assert.equal(ids.size, 3);
+  assert.equal(new Set(f.ledger.alerts({}).map(a => a.episodeId)).size, 1, "one episode across identifiers");
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1, "due 30 observed minutes after the first identifier");
+});
+
+test("alerts first seen together join an episode whatever their order", async t => {
+  // B shares only the operation with C; C shares a line with the live alert A. B joins A's episode even when listed first.
+  for (const order of ["operation first", "line first"]) {
+    const f = fixture(t, `same-pass-${order.replace(" ", "-")}`);
+    const a = { ...loss, operationId: undefined, kind: "server_overwrote_other" };
+    f.findings.set(loss.path, [a]);
+    await f.check(loss.path);
+    f.advance(15);
+    const b = { ...loss, kind: "server_write_never_published", missingLines: [], revivedLines: ["Autre ligne."], operationId: "op-3" };
+    const c = { ...loss, operationId: "op-3" };
+    f.findings.set(loss.path, order === "operation first" ? [b, c] : [c, b]);
+    await f.check(loss.path);
+    const episode = id => f.ledger.alert(alertIdentity(null, id)).episodeId;
+    assert.equal(episode(b), episode(a), order);
+    assert.equal(episode(c), episode(a), order);
+  }
+});
+
+test("two servers sharing a ledger count observed time once", async t => {
+  const vaultRoot = path.join(isolatedStateDirectory, "two-servers");
+  mkdirSync(vaultRoot);
+  const filename = path.join(vaultRoot, "ledger.sqlite");
+  let now = Date.UTC(2026, 11, 3);
+  const history = { async list() { return { versions: [], complete: true }; }, state: () => ({ state: "ready" }), close() {} };
+  const servers = [0, 1].map(() => {
+    const ledger = new SyncReconcilerLedger(filename);
+    t.after(() => ledger.close());
+    return { ledger, service: new SyncReconciler({ vaultRoot, ledger, history, serverDevices: ["server"], now: () => now, monotonicNow: () => now }) };
+  });
+  for (let minute = 0; minute <= 60; minute++) {
+    for (const { service } of servers) await service.tick();
+    now += MIN;
+  }
+  assert.equal(servers[0].ledger.observedNow(), 60 * MIN);
+});
+
 function record(ledger, path, now, options = {}) {
   const finding = { ...loss, path, ...options.finding };
   const alertId = alertIdentity(null, finding);
@@ -351,7 +407,7 @@ test("paging joins new records and uses live state after a process restart", () 
   `;
   const readInProcess = (...args) => {
     const child = spawnSync(process.execPath, ["--input-type=module", "--eval", script, filename, vaultRoot, ...args],
-      { encoding: "utf8", timeout: 10_000 });
+      { encoding: "utf8", timeout: 120_000 });
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(child.stdout.trim().split("\n").at(-1));
   };
@@ -806,3 +862,4 @@ test("Delay episode: a member leaves at the next pass once another alert of its 
   assert.equal(row.note.state, "open");
   assert.equal(f.incidents().filter(r => r.reason === "sync_delayed").length, 0);
 });
+

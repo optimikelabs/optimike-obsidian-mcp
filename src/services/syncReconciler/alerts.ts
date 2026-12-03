@@ -115,6 +115,13 @@ export function canGroupSyncDelay(finding: Finding): boolean {
       (finding.kind === "server_content_missing" && finding.certainty === "intent_unknown"));
 }
 
+/** Two alerts of a note continue one loss when they share the governed operation or a cited line, lost or revived. */
+export function alertsLinked(a: Finding, b: Finding): boolean {
+  if (a.operationId && a.operationId === b.operationId) return true;
+  const lines = new Set([...a.missingLines, ...a.revivedLines]);
+  return [...b.missingLines, ...b.revivedLines].some(line => lines.has(line));
+}
+
 /** A failed history read with no cited lines or operation belongs to the vault's incident. */
 export function groupedInIncident(finding: Finding): boolean {
   return finding.kind === "check_unverified" && finding.checkFailure === "history" &&

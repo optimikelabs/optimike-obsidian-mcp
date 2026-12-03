@@ -4,12 +4,12 @@
 // - the observed clock: per pass, the smaller of the wall and monotonic elapsed times, at most one hour, nothing
 //   across a restart (the documented rule, replayed from the fixture's own clocks);
 // - the episodes: an alert that reopens less than 30 observed minutes after it closed continues its episode; a new
-//   identifier on the note sharing the operation or a cited line of an alert open, closed less than 30 minutes ago,
-//   or first seen in the same pass, joins that alert's episode (the earliest); otherwise a new episode starts at this
-//   pass;
+//   identifiers on the note seen in one pass and linked to each other (the operation, or a cited line, lost or revived)
+//   form one group, whatever their order; the group joins the earliest episode of an alert open, or closed less than
+//   30 minutes ago, linked to one of them; otherwise a new episode starts at this pass;
 // - membership: a failed history read with no lines or operation joins the history incident; a never-published write,
-//   or a missing-content alert of unknown intent, whose cited occurrences are all still on the server's disk joins
-//   the Sync delay incident while its episode is younger than six hours and no alert of the episode has a note;
+//   or a missing-content alert of unknown intent, whose lost lines are all still on the server's disk, joins the Sync
+//   delay incident while its episode is younger than six hours and no alert of the episode has a note;
 // - deadlines: an individual alert's note at its episode's start plus 30 minutes; the history incident's note 30
 //   minutes after its own episode began; the Sync delay incident's note once a member's episode lasted 30 minutes;
 //   incidents reopen within 30 minutes like alerts. A written note's state follows its alert in the same pass.
@@ -27,8 +27,10 @@ function present(disk, lines) {
 }
 const historyMember = f => f.kind === "check_unverified" && f.checkFailure === "history" &&
   !f.missingLines.length && !f.revivedLines.length && !f.operationId;
-const delayKind = f => f.missingLines.length > 0 && f.revivedLines.length === 0 &&
-  (f.kind === "server_write_never_published" || (f.kind === "server_content_missing" && f.certainty === "intent_unknown"));
+const delayLines = f => f.missingLines.length > 0 && f.revivedLines.length === 0 &&
+  (f.kind === "server_write_never_published" || (f.kind === "server_content_missing" && f.certainty === "intent_unknown")) ? f.missingLines : [];
+const cited = f => [...f.missingLines, ...f.revivedLines];
+const linked = (f, g) => Boolean(f.operationId && f.operationId === g.operationId) || cited(f).some(l => cited(g).includes(l));
 
 export function alertOracle({ enabled }) {
   let observed = 0, last = null, pass = 0, minute = 0;
@@ -77,22 +79,35 @@ export function alertOracle({ enabled }) {
         if (a.open && row?.state !== "open") { a.open = false; a.closedAt = observed; }
       }
       const live = [...alerts.entries()].filter(([, a]) => a.open || observed - a.closedAt < GRACE);
+      const fresh = [];
       for (const row of rows) {
         if (row.path === "" || row.state !== "open") continue;
-        let a = alerts.get(row.alertId);
+        const a = alerts.get(row.alertId);
         if (a?.open) { a.finding = row.finding; continue; }
-        let episode = a && observed - a.closedAt < GRACE ? a.episode : undefined;
-        if (episode === undefined) {
-          const lines = new Set(row.finding.missingLines);
-          const joined = live.filter(([id, c]) => id !== row.alertId && c.path === row.path &&
-            ((row.finding.operationId && c.finding.operationId === row.finding.operationId) || c.finding.missingLines.some(l => lines.has(l))))
-            .map(([, c]) => c.episode).sort((x, y) => episodes[x].start - episodes[y].start || x - y);
-          episode = joined.length ? joined[0] : episodes.push({ start: observed, delay: false, delivered: false }) - 1;
+        if (a && observed - a.closedAt < GRACE) { Object.assign(a, { finding: row.finding, open: true, closedAt: null }); continue; }
+        fresh.push(row);
+      }
+      // The fresh identifiers, grouped by links among themselves (transitively), each group in one episode.
+      const groupOf = fresh.map((_, i) => i);
+      for (let changed = true; changed;) {
+        changed = false;
+        for (let i = 0; i < fresh.length; i++) for (let j = 0; j < fresh.length; j++) {
+          if (fresh[i].path === fresh[j].path && groupOf[j] > groupOf[i] && linked(fresh[i].finding, fresh[j].finding)) {
+            groupOf[j] = groupOf[i]; changed = true;
+          }
         }
-        if (!a) alerts.set(row.alertId, a = { path: row.path, note: null });
-        Object.assign(a, { finding: row.finding, open: true, closedAt: null, episode });
-        // Alerts first seen in the same pass that share an operation or a line share the episode.
-        if (!live.some(([id]) => id === row.alertId)) live.push([row.alertId, a]);
+      }
+      for (const g of new Set(groupOf)) {
+        const members = fresh.filter((_, i) => groupOf[i] === g);
+        const ids = new Set(members.map(m => m.alertId));
+        const joined = live.filter(([id, c]) => !ids.has(id) && c.path === members[0].path && members.some(m => linked(m.finding, c.finding)))
+          .map(([, c]) => c.episode).sort((x, y) => episodes[x].start - episodes[y].start || x - y);
+        const episode = joined.length ? joined[0] : episodes.push({ start: observed, delay: false, delivered: false }) - 1;
+        for (const m of members) {
+          let a = alerts.get(m.alertId);
+          if (!a) alerts.set(m.alertId, a = { path: m.path, note: null });
+          Object.assign(a, { finding: m.finding, open: true, closedAt: null, episode });
+        }
       }
       // Membership, from the disk and the model's own episodes.
       const members = { history_unreachable: [], sync_delayed: [] }, individual = [];
@@ -100,7 +115,7 @@ export function alertOracle({ enabled }) {
         if (!a.open) continue;
         const e = episodes[a.episode];
         if (historyMember(a.finding)) members.history_unreachable.push(id);
-        else if (delayKind(a.finding) && present(disk, a.finding.missingLines) === true && !a.note && !e.delivered &&
+        else if (delayLines(a.finding).length && present(disk, delayLines(a.finding)) === true && !a.note && !e.delivered &&
           observed - e.start < DELAY_LIMIT) { members.sync_delayed.push(id); e.delay = true; }
         else individual.push(id);
       }
