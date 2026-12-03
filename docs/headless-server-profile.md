@@ -402,10 +402,15 @@ makes the hold fail. On Linux a read lease, which the kernel refuses while any
 process holds the file open for writing, detects such a writer the same way; a
 process that opens the file for writing during the lease waits, and the last
 step sees that it waits and keeps the file. In both cases, and on any error
-during a removal (access refused, read-only folder, I/O), the file stays in
-quarantine and the publication stays unsettled (`outcome_unknown`): the next
-status tries again and judges the file by the same rules, so a file a writer
-changed is kept and reported. The kernel grants the lease only to the owner of
+while moving a file into quarantine or removing it (access refused, read-only
+folder or filesystem, busy, no space, I/O), the file stays under its name or in
+quarantine and the publication stays unsettled: `outcome_unknown` with
+`headless_transient_filesystem_error`, on apply as on status. The next status
+tries again and judges the file by the same rules, so a file a writer changed
+is kept and reported. One classification serves every removal path: only a
+change seen on the names (another file under the quarantine name, a name that
+changed during the checked move, a file gone from its name) settles a file as
+not ours. The kernel grants the lease only to the owner of
 the file or to a process with `CAP_LEASE`; otherwise the removal goes on
 without writer detection, with no error. Run the server under the same uid as
 the owner of the notes, or grant `CAP_LEASE` (Docker: `--cap-add LEASE`; a
@@ -415,17 +420,30 @@ publication is enabled (`available: false` with a reason when the server does
 not own the vault root and lacks `CAP_LEASE`); a note owned by another uid
 than the vault root also lacks detection. Linux has no
 call that removes a name only if it still designates a given file, so the last
-identity check and the removal run back to back, synchronously: a file renamed
-onto the quarantine name between those two calls is the window left there:
-both calls together took a median of about 30 microseconds on ext4, and up to
-a few hundred. A process that watches the folder and renames its own file onto
-the quarantine name as soon as it appears lost it in 0 of 80, then 2 of 80,
-local runs on ext4 (the second on a loaded machine), 0 of 20 on tmpfs, and 1 of
-5 on a loaded CI runner, where the worker can be descheduled between the two
-calls. Such a loss is never reported
-as `committed`. Closing it would need a primitive Linux lacks: an unlink
-always goes by name and needs write access to the folder, so another process of
-the same user can always rename a file onto that name in between. A file that no longer matches is moved back to its name when
+identity check and the removal run back to back, synchronously. A file renamed
+onto the quarantine name between those two calls is removed in place of ours:
+Linux offers no way to prevent it, since an unlink always goes by name and
+needs write access to the folder, so another process of the same user can
+always rename a file onto that name in between. The worker detects it instead.
+It arms an inotify watch on the folder before the last check and reads it right
+after the unlink; the kernel queues the event inside the rename itself. The
+removal counts only when the one change to that name is the unlink; any other
+change to it (a rename onto it, a creation), a moved or removed folder, or a
+dropped event means the unlink may have removed another file. The publication
+then settles as a `conflict` with `removal_raced_external_change`, never
+`committed`, whether the removal ran on apply or on status. The file our
+publication wrote is in place; the foreign file may be lost. A rename that lands
+just after the unlink is reported the same way, without loss. Checking the
+link count of our own file instead would not see it: the foreign rename drops
+that link exactly as the unlink would. `obsidian_runtime_status` reports the
+mechanism under `headlessMarkdownPlans.removalRaceDetection`
+(`windows_exclusive_hold`, `linux_inotify`, or `available: false` with a reason).
+inotify sees only the changes made through this kernel, not those another
+machine makes on a network filesystem; macOS, and Linux without the FFI runtime,
+have no detection, and such a loss there can still be reported as `committed`.
+A watch that cannot be armed (for example when the inotify instance limit is
+reached) is an error like any other: `outcome_unknown` with
+`headless_transient_filesystem_error`, and status retries. A file that no longer matches is moved back to its name when
 that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
 that cannot be moved is kept. Status also judges a file left under the

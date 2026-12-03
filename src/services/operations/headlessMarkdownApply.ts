@@ -1,5 +1,5 @@
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
-import { SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
+import { HEADLESS_TRANSIENT_FILESYSTEM_ERROR, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
@@ -30,7 +30,11 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       outcome.proof));
   }
-  if (outcome.status === plan.status) return plan;
+  if (outcome.status === plan.status) {
+    // Still unknown after a cleanup error: the returned copy names it; nothing is persisted.
+    return outcome.status === "outcome_unknown" && outcome.reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR
+      ? { ...plan, failure: outcome.reason } : plan;
+  }
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], outcome.status, outcome.reason,
     plan.status === "applying" ? plan.executionOwner?.attemptId : undefined));
 }
@@ -70,6 +74,14 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
       reasonCode: SYNC_RUNNING_RETRY,
       message: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment, without a new plan or validation.",
       mutationMayHaveApplied: false,
+      retryable: true,
+    };
+  }
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) {
+    return {
+      reasonCode: HEADLESS_TRANSIENT_FILESYSTEM_ERROR,
+      message: "A filesystem error (access, or a reader that does not share deletion) interrupted the cleanup. No other writer is involved. The operation stays open: send recover, or status, again once the error is gone.",
+      mutationMayHaveApplied: true,
       retryable: true,
     };
   }

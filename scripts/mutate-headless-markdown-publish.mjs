@@ -204,6 +204,10 @@ const cases = [
     "quarantine", { posix: true }],
   ["readonly-attribute-dropped", "review-7", exchange, "const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2 | 0x10,", "const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2,",
     "quarantine", { windows: true }],
+  ["race-watch-ignored", "review-8", publication,
+    "        if (watched && !watched.removedOnly(path.basename(file)))\n            return \"raced\";\n", "", "quarantine", { posix: true }],
+  ["move-errors-settle-as-kept", "review-8", publication, "    throw transientError(error);\n}", "    return \"kept\";\n}",
+    "quarantine", { posix: true }],
   ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 

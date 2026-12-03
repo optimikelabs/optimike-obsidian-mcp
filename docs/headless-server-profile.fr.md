@@ -440,11 +440,17 @@ lecture seule compris. Un processus qui tenait déjà le fichier ouvert en
 refuse tant qu'un processus tient le fichier ouvert en écriture, détecte cet
 écrivain de la même façon ; un processus qui ouvre le fichier en écriture
 pendant le bail attend, et la dernière étape voit qu'il attend et garde le
-fichier. Dans ces deux cas, et pour toute erreur pendant une suppression (accès
-refusé, dossier en lecture seule, erreur d'entrée-sortie), le fichier reste en
-quarantaine et la publication reste non réglée (`outcome_unknown`) : le statut
-suivant réessaie et juge le fichier avec les mêmes règles, si bien qu'un fichier
-modifié par un écrivain est gardé et signalé. Le noyau n'accorde le bail qu'au
+fichier. Dans ces deux cas, et pour toute erreur pendant le passage d'un fichier
+en quarantaine ou sa suppression (accès refusé, dossier ou système de fichiers
+en lecture seule, fichier occupé, disque plein, erreur d'entrée-sortie), le
+fichier reste sous son nom ou en quarantaine et la publication reste non réglée :
+`outcome_unknown` avec `headless_transient_filesystem_error`, à l'application
+comme au statut. Le statut suivant réessaie et juge le fichier avec les mêmes
+règles, si bien qu'un fichier modifié par un écrivain est gardé et signalé. Un
+seul classement sert à tous les chemins de suppression : seul un changement vu
+sur les noms (un autre fichier sous le nom de quarantaine, un nom changé pendant
+le déplacement contrôlé, un fichier disparu de son nom) fait juger qu'un fichier
+n'est pas le nôtre. Le noyau n'accorde le bail qu'au
 propriétaire du fichier ou à un processus qui a `CAP_LEASE` ; sinon, la
 suppression continue sans détection d'écrivain, et sans erreur. Lancez le
 serveur sous le même uid que le propriétaire des notes, ou accordez-lui
@@ -458,17 +464,31 @@ appel qui supprime un nom
 seulement s'il désigne encore un fichier donné : le dernier contrôle
 d'identité et la suppression s'enchaînent donc sans attente, en appels
 synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels
-reste la seule fenêtre de ce côté : les deux appels ont pris ensemble environ
-30 microsecondes en médiane sur ext4, et jusqu'à quelques centaines. Un
-processus qui surveille le dossier et renomme son propre fichier sur le nom de
-quarantaine dès qu'il apparaît l'a perdu 0 fois sur 80, puis 2 fois sur 80, en
-local sur ext4 (la seconde fois sur une machine chargée), 0 fois sur 20 sur
-tmpfs, et 1 fois sur 5 sur une machine d'intégration chargée, où le processus
-peut être suspendu entre les deux appels. Une telle perte n'est
-jamais annoncée `committed`. La fermer demanderait une primitive que Linux
-n'offre pas : une suppression passe toujours par le nom et exige le droit
-d'écrire dans le dossier, si bien qu'un autre processus du même utilisateur
-peut toujours renommer un fichier sur ce nom entre les deux. Un fichier qui ne
+est supprimé à la place du nôtre : Linux n'offre aucun moyen de l'empêcher,
+car une suppression passe toujours par le nom et exige le droit d'écrire dans
+le dossier, si bien qu'un autre processus du même utilisateur peut toujours
+renommer un fichier sur ce nom entre les deux. Le processus le détecte à la
+place. Il arme une surveillance inotify du dossier avant le dernier contrôle et
+la lit juste après la suppression ; le noyau met l'événement en file pendant le
+renommage lui-même. La suppression ne compte que si le seul changement de ce nom
+est la suppression ; tout autre changement de ce nom (un renommage dessus, une
+création), un dossier déplacé ou supprimé, ou un événement perdu signifie que la
+suppression a pu toucher un autre fichier. La publication se règle alors en
+`conflict` avec `removal_raced_external_change`, jamais en `committed`, que la
+suppression ait eu lieu à l'application ou au statut. Le fichier écrit par notre
+publication est en place ; le fichier étranger peut être perdu. Un renommage
+arrivé juste après la suppression est signalé de la même façon, sans perte.
+Contrôler le nombre de liens de notre propre fichier ne le verrait pas : le
+renommage étranger retire ce lien exactement comme la suppression.
+`obsidian_runtime_status` indique le mécanisme sous
+`headlessMarkdownPlans.removalRaceDetection` (`windows_exclusive_hold`,
+`linux_inotify`, ou `available: false` avec un motif). inotify ne voit que les
+changements faits par ce noyau, pas ceux qu'une autre machine fait sur un
+système de fichiers réseau ; macOS, et Linux sans le runtime FFI, n'ont pas de
+détection, et une telle perte peut alors encore être annoncée `committed`. Une
+surveillance impossible à armer (par exemple quand la limite d'instances inotify
+est atteinte) est une erreur comme une autre : `outcome_unknown` avec
+`headless_transient_filesystem_error`, et le statut réessaie. Un fichier qui ne
 correspond plus est remis sous son nom si ce nom est libre, ou laissé sous le
 nom de quarantaine, et signalé par `displaced_external_change` ; une telle
 publication n'est jamais `committed`. Un fichier impossible à déplacer est

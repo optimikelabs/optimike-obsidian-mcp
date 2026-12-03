@@ -131,7 +131,10 @@ function stageNameOf(relative) {
 let authority;
 function intents(relative) {
   authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
-  return readHeadlessPublicationIntents(authority).filter(row => relative === undefined || row.path === relative);
+  // Every page: long race campaigns record more than one page of intents.
+  const rows = [];
+  for (let page; (page = readHeadlessPublicationIntents(authority, rows.at(-1)?.rank ?? 0)).length;) rows.push(...page);
+  return rows.filter(row => relative === undefined || row.path === relative);
 }
 
 async function bytes(relative) {
@@ -1284,7 +1287,8 @@ try {
     // Windows holds the name: nothing may be lost. Linux has no call that
     // unlinks a name only if it still designates a file: a rename landing
     // between the last synchronous check and the unlink is the documented
-    // window left. It is counted, and such a loss is never `committed`.
+    // window left. It is counted. The creation stops before publishing here,
+    // so W1 and LIVE below check the same race on publications that complete.
     {
       let lost = 0, fired = 0, lostCommitted = 0;
       for (let trial = 0; trial < raceTrials; trial++) {
@@ -1502,6 +1506,141 @@ try {
       assert.equal((await holding(late)).length, 1, "V7p: the late writer's bytes survive");
       await clearLeftovers();
       record("quarantine V7p writer opening during the removal on the publishing path replace", true, "bytes kept, not committed");
+    }
+    // Whether removals see a rename onto the removed name in the last step:
+    // Windows holds the name, Linux watches the folder (native runtime).
+    const raceDetection = (await import(pathToFileURL(path.join(repository, "dist/services/operations/filesystemAtomicExchange.js")).href))
+      .removalRaceDetection?.() ?? { available: process.platform === "win32" || (process.platform === "linux" && replaceable) };
+    // W1: a foreign file renamed onto the quarantine name inside the last step,
+    // between the last identity check and the removal, on a publication that
+    // completes. A test seam renames it there, as a racing process could.
+    // Windows holds the name and refuses the rename: committed, nothing lost.
+    // On Linux the unlink removes the foreign file; the folder watch sees the
+    // rename, so the publication is never committed and names the reason.
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      await freshReceipt();
+      const content = `Foreign file renamed in the removal window ${kind}.\n`;
+      const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+      await writeFile(spare, content);
+      const relative = kind === "create" ? `Allowed/W1-${++sequence}.md` : await newNote("W1");
+      const idempotencyKey = key("w1");
+      const live = await server({ OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+      let result;
+      try {
+        const planned = await plan(live, kind, relative, idempotencyKey);
+        result = await apply(live, kind, planned.body, idempotencyKey);
+      } finally { await live.close(); }
+      const survivors = (await holding(content)).length;
+      if (process.platform === "win32") {
+        assert.equal(result.body.outcome, "committed", "W1 " + kind + " " + JSON.stringify(result.body));
+        assert.equal(survivors, 1, "W1: the rename onto a held name is refused and the foreign file survives");
+      } else if (raceDetection.available) {
+        assert.notEqual(result.body.outcome, "committed", "W1 " + kind + " " + JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, "removal_raced_external_change", "W1 " + kind + " " + JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.mutationMayHaveApplied, true, "W1 " + kind);
+      } else if (!survivors) {
+        assert.notEqual(result.body.outcome, "committed", "W1 without race detection " + kind + " " + JSON.stringify(result.body));
+      }
+      await rm(spare, { force: true });
+      await clearLeftovers();
+      record("quarantine W1 rename inside the removal window " + kind, true,
+        `${result.body.outcome}/${result.body.refusal?.reasonCode ?? ""}, foreign ${survivors ? "kept" : "removed"}`);
+    }
+    // LIVE: the V6c watcher race on a publication that completes in the same
+    // apply. Whatever the timing, a lost foreign file is never committed;
+    // Windows loses nothing.
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      let lost = 0, fired = 0, lostCommitted = 0, committed = 0;
+      const live = await server();
+      try {
+        for (let trial = 0; trial < raceTrials; trial++) {
+          await freshReceipt();
+          const content = `Foreign live ${kind} ${trial}\n`;
+          // Microseconds before the rename: the later ones land inside the last step on a loaded host.
+          const spin = [0, 300, 1600, 2000, 2500][trial % 5];
+          const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+          await writeFile(spare, content);
+          const relative = kind === "create" ? `Allowed/L-${++sequence}.md` : await newNote("L");
+          const idempotencyKey = key("live");
+          const planned = await plan(live, kind, relative, idempotencyKey);
+          let done = false;
+          const watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+            if (done || !String(name).endsWith(".quarantine")) return;
+            done = true;
+            const end = process.hrtime.bigint() + BigInt(spin * 1000);
+            while (process.hrtime.bigint() < end) { /* spin */ }
+            try { renameSync(spare, path.join(vault, "Allowed", String(name))); fired++; } catch { /* Held or gone. */ }
+          });
+          const result = await apply(live, kind, planned.body, idempotencyKey);
+          watcher.close();
+          if (result.body.outcome === "committed") committed++;
+          if (!(await holding(content)).length) {
+            lost++;
+            if (result.body.outcome === "committed") lostCommitted++;
+          }
+          await rm(spare, { force: true });
+          await clearLeftovers();
+        }
+      } finally { await live.close(); }
+      if (process.platform === "win32" || raceDetection.available) {
+        assert.equal(lostCommitted, 0, `LIVE ${kind}: a lost foreign file was reported committed (${lostCommitted}/${lost} lost)`);
+      }
+      if (process.platform === "win32") assert.equal(lost, 0, `LIVE ${kind}: foreign files lost ${lost}/${raceTrials}`);
+      record("quarantine LIVE watcher race on a completing publication " + kind, true,
+        `${raceTrials} trials, ${lost} lost, ${lostCommitted} lost and committed, ${committed} committed, ${fired} renames fired`);
+    }
+    // N5b: N5 with the stop one step earlier: the stage still holds its name when
+    // the recovery meets the read-only folder, so the error hits the move into
+    // quarantine. It is an error, not a change: the publication stays open
+    // with the reason named, and the next recovery finishes it.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const folder = `Allowed/N5b-${++sequence}`;
+      await mkdir(path.join(vault, folder));
+      const { relative, planned } = await stopOnly("create", "after_exchange", "N5b", folder);
+      let first, second;
+      await chmod(path.join(vault, folder), 0o555);
+      try {
+        const resumed = await server();
+        try { first = await settled(resumed, "create", planned, 5_000); } finally { await resumed.close(); }
+      } finally { await chmod(path.join(vault, folder), 0o755); }
+      // outcome_unknown is a terminal phase of the contract that names status as its next action.
+      assert.equal(first.nextAction, "status", "N5b first " + JSON.stringify(first));
+      assert.equal(first.outcome, "outcome_unknown", "N5b first " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "N5b first " + JSON.stringify(first));
+      const resumed = await server();
+      try { second = await settled(resumed, "create", planned); } finally { await resumed.close(); }
+      assert.equal(second.outcome, "committed", "N5b second " + JSON.stringify(second));
+      assert.equal((await lstat(path.join(vault, relative))).nlink, 1, "N5b: the note keeps a single link");
+      assert.deepEqual(await stages(), [], "N5b: nothing left");
+      await rm(path.join(vault, folder), { recursive: true, force: true });
+      record("quarantine N5b error moving the stage into quarantine during a recovery, retried create", true,
+        `${first.outcome}/${first.refusal?.reasonCode}, then committed`);
+    }
+    // N5c: the same read-only folder on the publishing path, paused just
+    // before the move into quarantine: outcome_unknown named, then committed.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      await freshReceipt();
+      const folder = `Allowed/N5c-${++sequence}`;
+      await mkdir(path.join(vault, folder));
+      const relative = `${folder}/N5c.md`;
+      const idempotencyKey = key("n5c");
+      const holder = await pausing("publish_before_clear");
+      let result, later;
+      try {
+        const planned = await plan(holder, "create", relative, idempotencyKey);
+        result = await paused(holder, "create", planned.body, idempotencyKey, "publish_before_clear",
+          () => chmod(path.join(vault, folder), 0o555));
+        await chmod(path.join(vault, folder), 0o755);
+        later = await settled(holder, "create", planned.body);
+      } finally { await chmod(path.join(vault, folder), 0o755).catch(() => {}); await holder.close(); }
+      assert.equal(result.body.outcome, "outcome_unknown", "N5c apply " + JSON.stringify(result.body));
+      assert.equal(result.body.refusal?.reasonCode, "headless_transient_filesystem_error", "N5c apply " + JSON.stringify(result.body));
+      assert.equal(later.outcome, "committed", "N5c later " + JSON.stringify(later));
+      assert.equal((await lstat(path.join(vault, relative))).nlink, 1, "N5c: the note keeps a single link");
+      assert.deepEqual(await stages(), [], "N5c: nothing left");
+      await rm(path.join(vault, folder), { recursive: true, force: true });
+      record("quarantine N5c error moving into quarantine on the publishing path, retried create", true,
+        `${result.body.outcome}/${result.body.refusal?.reasonCode}, then committed`);
     }
     if (replaceable) {
       // Q3b: a stop while the displaced original is in quarantine, nothing changed: committed, nothing left.

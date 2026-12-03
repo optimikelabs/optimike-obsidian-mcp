@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { constants } from "node:os";
+import { constants, endianness } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -208,6 +208,94 @@ export function nativeWriterLease(): ((fd: number) => WriterLease | undefined) |
   return writerLease ?? undefined;
 }
 
+/** A watch on one folder, armed before the last check of a removal and read
+ * right after the unlink. */
+export type RemovalWatch = { removedOnly(name: string): boolean; close(): void };
+let removalWatch: ((directory: string) => RemovalWatch) | null | undefined;
+
+// inotify constants (Linux).
+const IN_NONBLOCK = 0o4000, IN_CLOEXEC = 0o2000000, IN_ONLYDIR = 0x01000000;
+const IN_MOVED_FROM = 0x40, IN_MOVED_TO = 0x80, IN_CREATE = 0x100, IN_DELETE = 0x200, IN_DELETE_SELF = 0x400, IN_MOVE_SELF = 0x800;
+const IN_UNMOUNT = 0x2000, IN_Q_OVERFLOW = 0x4000, IN_IGNORED = 0x8000;
+const WATCH_MASK = IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR;
+const WATCH_LOST = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_Q_OVERFLOW | IN_IGNORED;
+
+/**
+ * Linux only. Linux has no call that unlinks a name only if it still
+ * designates a given file, and a rename onto that name between the last check
+ * and the unlink cannot be seen on the removed file itself: the rename drops
+ * the file's link exactly as the unlink would. The folder can see it. The
+ * kernel queues an inotify event inside the call that changes a name, so a
+ * watch armed before the last check and read right after the unlink holds
+ * every change made to the name in between. `removedOnly(name)` is true only
+ * when the one change to `name` is a single deletion (the unlink), and the
+ * folder itself was neither moved nor removed, and no event was dropped. Any
+ * other event on `name` (a rename onto it, a creation, a move away) means the
+ * unlink may have removed another file. inotify sees changes made through
+ * this kernel only: not those of another machine on a network filesystem.
+ * Throws `EWATCH` when the watch cannot be armed.
+ */
+export function nativeRemovalWatch(): ((directory: string) => RemovalWatch) | undefined {
+  if (removalWatch !== undefined) return removalWatch ?? undefined;
+  removalWatch = null;
+  if (process.platform !== "linux") return undefined;
+  try {
+    const koffi: NativeFfi = createRequire(import.meta.url)("koffi");
+    const libc = koffi.load(null);
+    const init = libc.func("int inotify_init1(int flags)");
+    const add = libc.func("int inotify_add_watch(int fd, str path, uint32_t mask)");
+    const read = libc.func("long read(int fd, void *buf, unsigned long count)");
+    const close = libc.func("int close(int fd)");
+    const errno = constants.errno;
+    const little = endianness() === "LE";
+    removalWatch = directory => {
+      const fd = init(IN_NONBLOCK | IN_CLOEXEC);
+      if (fd < 0) throw codedError("EWATCH", `The removal watch cannot be created (errno ${koffi.errno()}).`);
+      if (add(fd, directory, WATCH_MASK) < 0) {
+        const error = koffi.errno();
+        close(fd);
+        throw codedError("EWATCH", `The removal watch cannot be armed (errno ${error}).`);
+      }
+      let open = true;
+      return {
+        removedOnly(name) {
+          const buffer = Buffer.alloc(64 * 1024);
+          const word = (offset: number) => little ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
+          let deletions = 0;
+          for (;;) {
+            const count = Number(read(fd, buffer, buffer.length));
+            if (count < 0) {
+              const error = koffi.errno();
+              if (error === errno.EINTR) continue;
+              if (error === errno.EAGAIN) break;
+              return false;
+            }
+            if (count === 0) break;
+            // struct inotify_event: int wd; uint32 mask; uint32 cookie; uint32 len; char name[len].
+            for (let offset = 0; offset + 16 <= count;) {
+              const mask = word(offset + 4);
+              const length = word(offset + 12);
+              const raw = buffer.subarray(offset + 16, offset + 16 + length);
+              const end = raw.indexOf(0);
+              const entry = raw.subarray(0, end < 0 ? raw.length : end).toString("utf8");
+              offset += 16 + length;
+              if (mask & WATCH_LOST) return false;
+              if (entry !== name) continue;
+              if (mask & IN_DELETE) deletions++;
+              else return false;
+            }
+          }
+          return deletions === 1;
+        },
+        close() { if (open) { open = false; close(fd); } },
+      };
+    };
+  } catch {
+    // Missing addon or symbol: no race detection.
+  }
+  return removalWatch ?? undefined;
+}
+
 /** Linux `CAP_LEASE` (capability 28) in the effective set of this process. */
 function hasLeaseCapability() {
   try {
@@ -236,4 +324,23 @@ export function removalWriterDetection(root: string): { available: boolean; mech
     return { available: true, mechanism: "linux_read_lease" };
   }
   return { available: false, mechanism: "linux_read_lease", reason: "server_does_not_own_vault_files_and_lacks_cap_lease" };
+}
+
+/**
+ * How a removal sees a file renamed onto the removed name between its last
+ * check and the removal, for the runtime diagnostics. Windows holds the name,
+ * so no such rename can land; Linux watches the folder with inotify and never
+ * reports such a removal as committed. Without either, the window stays open
+ * and undetected.
+ */
+export function removalRaceDetection(): { available: boolean; mechanism: string; reason?: string } {
+  if (process.platform === "win32") {
+    return nativeRemovalPin()
+      ? { available: true, mechanism: "windows_exclusive_hold" }
+      : { available: false, mechanism: "none", reason: "native_runtime_unavailable" };
+  }
+  if (process.platform !== "linux") return { available: false, mechanism: "none", reason: "platform_without_inotify" };
+  return nativeRemovalWatch()
+    ? { available: true, mechanism: "linux_inotify" }
+    : { available: false, mechanism: "none", reason: "native_runtime_unavailable" };
 }

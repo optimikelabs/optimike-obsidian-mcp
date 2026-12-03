@@ -17,7 +17,7 @@ import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathI
 import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { publicationPlanDigest, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
+import { HEADLESS_TRANSIENT_FILESYSTEM_ERROR, publicationPlanDigest, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
 import { headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
@@ -398,7 +398,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       return { status: error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "rejected",
         reason, mutationMayHaveApplied: false };
     }
-    if (row.phase === "applying") return { status: "outcome_unknown", reason: "publication_unverified" };
+    // Still reserved: a cleanup error names itself; anything else is unverified.
+    if (row.phase === "applying") {
+      return { status: "outcome_unknown", reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? reason : "publication_unverified" };
+    }
     return this.outcome({ operationId: row.id, phase: row.phase as FilesystemWriteResult["phase"], reason: row.reason });
   }
 
@@ -417,7 +420,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       return this.outcome(await this.authority.lock.run({
         kind: "reconcile-publication", operationId: this.publicationId(plan), abandonUnstarted,
       }));
-    } catch { return { status: "pending" }; }
+    } catch (error) {
+      // A cleanup error leaves the publication open and names itself.
+      return error instanceof McpError && error.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR
+        ? { status: "outcome_unknown", reason: HEADLESS_TRANSIENT_FILESYSTEM_ERROR } : { status: "pending" };
+    }
   }
 
   async inspect(relative: string) {
