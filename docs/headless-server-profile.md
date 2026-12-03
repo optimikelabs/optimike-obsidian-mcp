@@ -640,14 +640,32 @@ by only one engine count as differences, including authority, capabilities,
 binding fingerprints, revision tokens, paths and creation dates. This describes
 a bounded replay of a public response.
 
-The calibration test verifies that `scanStartedAt` in search and
-`provenance.observedAt` in note reads vary between fresh filesystem reads of
-an unchanged vault. Comparison treats two valid timestamps as equivalent for
-these reads. It compares timestamp presence, type and reported freshness.
-Note tags are collected as a set. Comparison ignores their
-order for string arrays while preserving types, membership and multiplicity.
-JSON object property order and properties omitted on the wire do not affect
-agreement. The tests mutate each concrete served leaf in both directions.
+Fresh filesystem searches and note reads produce independent `scanStartedAt`
+and `provenance.observedAt` timestamps. Each must be an integer millisecond
+timestamp inside its own observed call window, from request dispatch to
+response delivery. The endpoints are inclusive at the host clock's millisecond
+resolution. No extra clock skew is allowed because both reads run on the same
+host. An absent, malformed or out-of-window observation cannot establish an
+agreement under this rule.
+
+A forced filesystem Operon list with a ready, complete cache has four
+calibrated observations. `lastRefreshCompletedAt` and `lastRefreshAt` must be
+in the call window and in that order. `snapshotAt` must be the canonical UTC
+timestamp for `lastRefreshAt`. The duration `snapshotAgeMs` must be a
+nonnegative integer, and adding it to the snapshot timestamp must yield a time
+inside that same call window. These checks cover the refresh and the moment
+from which the producer measures age.
+
+Note tags are collected as a set. Comparison ignores their order for string
+arrays while preserving types, membership and multiplicity. JSON object key
+order and properties omitted on the wire do not affect agreement. Numbers in
+the primary JSON text are compared as exact decimals, so `1.5` and `1.50`
+agree while a number that merely rounds to the same binary float differs.
+The structured value is compared as decoded by the MCP transport. The
+comparison detects differences in subsequent blocks. The same contradictory
+second block on both sides can still agree. Internal tool semantics are
+outside this differential measurement. The tests mutate each concrete served
+leaf in both directions.
 
 Search results, Base rows and Operon tasks are matched row by row to report
 missing, extra, changed or reordered rows. `obsidian_list_notes` and

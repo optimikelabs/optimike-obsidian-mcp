@@ -8,6 +8,7 @@ export type ShadowJob = {
   tool: string;
   args: Record<string, unknown>;
   live: unknown;
+  startedAt?: number;
   deliveredAt?: number;
   sameVault?: boolean;
 };

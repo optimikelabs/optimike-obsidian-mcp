@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import type { RevisionIssue, ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
 
 export type Data = Record<string, unknown>;
@@ -46,13 +47,29 @@ function freshFilesystemRead(data: Data): boolean {
   return read.source === "filesystem-direct" && read.freshness === "local-disk";
 }
 
-// Independent fresh reads stamp their own observations of the same state.
-function compareObservationTime(a: Data, b: Data, key: "scanStartedAt" | "observedAt") {
-  const valid = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-  if (valid(a[key]) && valid(b[key])) {
-    delete a[key];
-    delete b[key];
-  }
+type ObservationWindow = { start?: number; end?: number };
+type ObservationWindows = { live: ObservationWindow; disk: ObservationWindow };
+
+function epochMilliseconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000;
+}
+
+function withinObservation(value: unknown, { start, end }: ObservationWindow): value is number {
+  // Both workers use the same host clock. Inclusive endpoints account for
+  // Date.now() rounding within a millisecond without admitting earlier reads.
+  return epochMilliseconds(value) && epochMilliseconds(start) && epochMilliseconds(end) &&
+    value >= start && value <= end;
+}
+
+const operonClocks = ["snapshotAt", "snapshotAgeMs", "lastRefreshAt", "lastRefreshCompletedAt"] as const;
+
+function operonClockValid(data: Data, window: ObservationWindow, spellings: NumberSpellings) {
+  const { snapshotAt, snapshotAgeMs: age, lastRefreshAt: refresh, lastRefreshCompletedAt: completed } = data;
+  if (!withinObservation(refresh, window) || !withinObservation(completed, window) ||
+      completed > refresh || typeof snapshotAt !== "string" || snapshotAt !== new Date(refresh).toISOString() ||
+      typeof age !== "number" || !Number.isSafeInteger(age) || age < 0 ||
+      !withinObservation(refresh + age, window)) return false;
+  return operonClocks.every(key => !spellings.get(data)?.has(key));
 }
 
 type Row = { id: string; path?: string; digest: string };
@@ -84,6 +101,45 @@ const rowLists: Record<string, { field: string; row: (entry: unknown) => Row }> 
   operon_query_saved_filter: { field: "tasks", row: taskRow },
 };
 
+type NumberSpellings = WeakMap<object, Map<string, string>>;
+const parseWithSource = JSON.parse as (text: string, reviver: (
+  this: object, key: string, value: unknown, context?: { source?: string },
+) => unknown) => unknown;
+
+// Canonicalize decimal spellings without passing the coefficient or exponent
+// through binary floating point. Trailing zeroes and exponent notation can
+// describe the same decimal.
+function decimal(source: string): string {
+  const [mantissa, exponent = "0"] = source.toLowerCase().split("e");
+  const negative = mantissa.startsWith("-");
+  const [integer, fraction = ""] = (negative ? mantissa.slice(1) : mantissa).split(".");
+  const digits = (integer + fraction).replace(/^0+/u, "");
+  if (!digits) return "0";
+  const coefficient = digits.replace(/0+$/u, "");
+  const scale = BigInt(exponent) + BigInt(digits.length - coefficient.length - fraction.length);
+  return (negative ? "-" : "") + coefficient + "e" + scale;
+}
+
+function precisionDifferences(data: Data, spellings: NumberSpellings) {
+  const differences: Record<string, string> = {};
+  function visit(value: unknown, path: string[]) {
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value)) {
+      const location = [...path, key];
+      const source = spellings.get(value)?.get(key);
+      if (source !== undefined) {
+        const exact = decimal(source);
+        if (!Number.isFinite(child) || exact !== decimal(String(child))) {
+          differences[JSON.stringify(location)] = exact;
+        }
+      }
+      visit(child, location);
+    }
+  }
+  visit(data, []);
+  return differences;
+}
+
 export function parseToolResult(result: unknown) {
   const { content, structuredContent, ...envelope } = object(result);
   const [first, ...rest] = array(content);
@@ -92,22 +148,76 @@ export function parseToolResult(result: unknown) {
   // the same value, and its presence remains visible in the envelope.
   const wire = { ...envelope, content: [block, ...rest],
     ...(structuredContent !== undefined && { structuredContent: true }) };
+  const spellings: NumberSpellings = new WeakMap();
   try {
-    const parsed: unknown = typeof text === "string" ? JSON.parse(text) : null;
+    let hasAlternateNumbers = false;
+    const parsed = typeof text === "string" ? parseWithSource(text, function (key, value, context) {
+      if (typeof value !== "number") return value;
+      const source = context?.source;
+      if (source === undefined) throw new Error("JSON number source is unavailable");
+      if (source !== String(value)) {
+        const local = spellings.get(this) ?? new Map<string, string>();
+        local.set(key, source);
+        spellings.set(this, local);
+        hasAlternateNumbers = true;
+      }
+      return value;
+    }) : null;
     const data = object(parsed);
+    const precision = hasAlternateNumbers ? precisionDifferences(data, spellings) : {};
     return {
-      data, wire,
+      data, wire, precision, spellings,
       error: envelope.isError === true || parsed !== data || data.ok === false || data.success === false,
-      consistent: structuredContent === undefined || fingerprint(structuredContent) === fingerprint(data),
+      consistent: structuredContent === undefined ||
+        (Object.keys(precision).length === 0 && fingerprint(structuredContent) === fingerprint(data)),
     };
-  } catch { return { data: {}, wire, error: true, consistent: false }; }
+  } catch { return { data: {}, wire, precision: {}, spellings, error: true, consistent: false }; }
 }
 
 export function compareToolResults(
   tool: string, live: ReturnType<typeof parseToolResult>, disk: ReturnType<typeof parseToolResult>, args: Data,
+  windows?: ObservationWindows,
 ) {
-  const envelopeDiff = !live.consistent || !disk.consistent || fingerprint(live.wire) !== fingerprint(disk.wire);
-  return compareShadow(tool, live.data, disk.data, args, envelopeDiff);
+  let a = live.data;
+  let b = disk.data;
+  let envelopeDiff = !live.consistent || !disk.consistent || fingerprint(live.wire) !== fingerprint(disk.wire) ||
+    fingerprint(live.precision) !== fingerprint(disk.precision);
+  if (windows) {
+    const sides = [[live, windows.live], [disk, windows.disk]] as const;
+    if (tool === "obsidian_global_search" && [a, b].every(freshFilesystemRead)) {
+      if (sides.every(([reply, window]) => withinObservation(reply.data.scanStartedAt, window) &&
+        !reply.spellings.get(reply.data)?.has("scanStartedAt"))) {
+        const { scanStartedAt: left, ...normalizedLive } = a;
+        const { scanStartedAt: right, ...normalizedDisk } = b;
+        [a, b] = [normalizedLive, normalizedDisk];
+      } else envelopeDiff = true;
+    }
+    if (tool === "obsidian_read_note" && [a, b].every(data =>
+      freshFilesystemRead(data) && object(data.provenance).source === "filesystem")) {
+      if (sides.every(([reply, window]) => {
+        const provenance = object(reply.data.provenance);
+        return withinObservation(provenance.observedAt, window) && !reply.spellings.get(provenance)?.has("observedAt");
+      })) {
+        const { observedAt: left, ...liveProvenance } = object(a.provenance);
+        const { observedAt: right, ...diskProvenance } = object(b.provenance);
+        a = { ...a, provenance: liveProvenance };
+        b = { ...b, provenance: diskProvenance };
+      } else envelopeDiff = true;
+    }
+    if (tool === "operon_list_tasks" && args.forceRefresh === true && [a, b].every(data =>
+      data.source === "filesystem" && data.stale === false && data.partial === false &&
+      data.freshness === "observed" && data.cacheStatus === "ready")) {
+      if (sides.every(([reply, window]) => operonClockValid(reply.data, window, reply.spellings))) {
+        a = { ...a };
+        b = { ...b };
+        for (const field of operonClocks) {
+          delete a[field];
+          delete b[field];
+        }
+      } else envelopeDiff = true;
+    }
+  }
+  return compareShadow(tool, a, b, args, envelopeDiff);
 }
 
 export function compareShadow(
@@ -115,13 +225,6 @@ export function compareShadow(
 ): { categories: ShadowCategory[]; paths: string[]; comparable?: false } {
   const a = served(tool, live);
   const b = served(tool, disk);
-  if (tool === "obsidian_global_search" && [a, b].every(freshFilesystemRead)) {
-    compareObservationTime(a, b, "scanStartedAt");
-  }
-  if (tool === "obsidian_read_note" && [a, b].every(data =>
-    freshFilesystemRead(data) && object(data.provenance).source === "filesystem")) {
-    compareObservationTime(object(a.provenance), object(b.provenance), "observedAt");
-  }
   const list = rowLists[tool];
   const compareRows = list && Array.isArray(a[list.field]) && Array.isArray(b[list.field]);
   const rowsOf = (data: Data) => {
@@ -209,25 +312,33 @@ Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionI
     if (typeof file !== "string" || !file) { issue ??= "missing-path"; continue; }
     if (!relativePath(file)) { issue ??= "unsafe-path"; continue; }
     let current = root;
-    const parts = file.replace(/^\//u, "").split("/");
+    const relative = file.replace(/^\//u, "");
     try {
-      for (const part of parts.slice(0, -1)) {
-        current = path.join(current, part);
-        if (directories.has(current)) continue;
-        const info = await lstat(current);
-        if (!info.isDirectory()) { issue ??= "unsafe-path"; break; }
-        directories.add(current);
+      let target: string;
+      if (job.tool === "bases_query") {
+        target = await resolveUniqueVaultDiskPath(root, relative);
+      } else {
+        const parts = relative.split("/");
+        for (const part of parts.slice(0, -1)) {
+          current = path.join(current, part);
+          if (directories.has(current)) continue;
+          const info = await lstat(current);
+          if (!info.isDirectory()) { issue ??= "unsafe-path"; break; }
+          directories.add(current);
+        }
+        if (current !== root && !directories.has(current)) continue;
+        target = path.join(current, parts.at(-1)!);
       }
-      if (current !== root && !directories.has(current)) continue;
-      const info = await lstat(path.join(current, parts.at(-1)!));
+      const info = await lstat(target);
       if (!info.isFile() || info.nlink !== 1) { issue ??= "unsafe-path"; continue; }
       if (liveFiles.has(file) && info.mtimeMs > job.deliveredAt) return temporal;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" ||
+          (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) {
         if (liveFiles.has(file)) return temporal;
         continue; // Only the replay claims this nonexistent file.
       }
-      issue ??= "stat-error";
+      issue ??= error instanceof McpError ? "unsafe-path" : "stat-error";
     }
   }
   if (!files.size || issue) return unknown(issue ?? "missing-path");

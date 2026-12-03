@@ -745,6 +745,26 @@ test("public response witness: contradictory structured content", () => {
   assert.deepEqual(check(contradictory, contradictory), ["value"]);
 });
 
+test("the first MCP text block compares exact decimals", () => {
+  const numeric = number => parseToolResult({
+    content: [{ type: "text", text: '{"content":{"content":"note","frontmatter":{"serial":' + number + '}}}' }],
+  });
+  const check = (a, b) => compareToolResults(read.name, numeric(a), numeric(b), read.arguments).categories;
+  for (const [a, b] of [["1.5", "1.50"], ["15e-1", "1.5"], ["1.50000000000000010", "15.000000000000001e-1"]]) {
+    assert.deepEqual(check(a, b), ["agreement"]);
+  }
+  for (const [a, b] of [["1.5000000000000001", "1.5"], ["9007199254740993", "9007199254740992"],
+    ["1e-500", "0"], ["1e400", "2e400"]]) {
+    assert.deepEqual(check(a, b), ["value"]);
+    assert.deepEqual(check(b, a), ["value"]);
+  }
+  const roundedStructured = parseToolResult({
+    content: [{ type: "text", text: '{"content":{"content":"note","frontmatter":{"serial":1.5000000000000001}}}' }],
+    structuredContent: { content: { content: "note", frontmatter: { serial: 1.5 } } },
+  });
+  assert.equal(roundedStructured.consistent, false);
+});
+
 test("note tags preserve string membership and multiplicity", () => {
   const note = tags => ({ content: { content: markdown, tags } });
   const hotCold = note(["hot", "cold"]);
@@ -933,7 +953,9 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   const delivered = Date.now() - 10_000;
   const changed = new Date(delivered + 3_000);
   await utimes(file, changed, changed);
-  t.mock.method(Date, "now", () => delivered);
+  const wallNow = Date.now.bind(Date);
+  let deliveryClock = delivered;
+  t.mock.method(Date, "now", () => deliveryClock);
   const rest = await bench(t);
   const desktop = await stdio(t, rest);
   const jsonRead = { ...read, arguments: { ...read.arguments, format: "json" } };
@@ -947,7 +969,11 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   assert.equal(runner.reserve(job.tool), true);
   assert.equal(runner.reserve(job.tool), false); // capacity miss
   const filesystem = await filesystemStdio(t, rest, vault);
-  runner.delivered({ ...job, live: (await filesystem.call(read)).message.result }); // exact
+  const startedAt = wallNow();
+  const live = (await filesystem.call(read)).message.result;
+  deliveryClock = wallNow();
+  runner.delivered({ ...job, live, startedAt }); // exact
+  deliveryClock = delivered;
   await runner.waitForIdle();
   await writeFile(file, different);
   rest.setContent(different);
@@ -1243,6 +1269,29 @@ test("search pagination differences are attributed using verified disk spellings
   assert.equal((await attributeDifference(searchJob, unrelated, unrelated, vault)).reason, "temporal");
 });
 
+test("Bases attribute differences using the unique physical spelling", async t => {
+  const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
+  const { vault, job } = await runnerFixture(t);
+  const old = new Date(Date.now() - 10_000);
+  const physical = path.join(vault, "Folder\u202fOne");
+  await mkdir(physical);
+  for (const file of [path.join(vault, base), path.join(physical, "Note\u00a0One.md")]) {
+    await writeFile(file, "fixture");
+    await utimes(file, old, old);
+  }
+  const live = { rows: [{ file: { path: "Folder One/Note One.md" }, props: { rank: 1 } }] };
+  const disk = { rows: [{ file: live.rows[0].file, props: { rank: 2 } }] };
+  const check = () => attributeDifference({
+    ...job, tool: query.name, args: query.arguments, sameVault: true, deliveredAt: old.getTime() + 2_000,
+  }, live, disk, vault);
+  assert.deepEqual(await check(), { sameRevision: true });
+  await writeFile(path.join(physical, "Note One.md"), "alias");
+  assert.deepEqual(await check(), { comparable: false, reason: "unknown-revision", revisionIssue: "unsafe-path" });
+  await rm(path.join(physical, "Note One.md"));
+  await utimes(path.join(physical, "Note\u00a0One.md"), new Date(), new Date());
+  assert.deepEqual(await check(), { comparable: false, reason: "temporal" });
+});
+
 test("two hundred search results including one hundred invented paths count as engine", async t => {
   const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
   const { vault, job } = await runnerFixture(t);
@@ -1519,7 +1568,8 @@ test("a coordinator whose deliveries exceed its sampled counts, or a campaign wi
 
 test("fresh filesystem reads calibrate their independent clocks", { skip: !native }, async t => {
   const rest = await bench(t);
-  const clock = "data:text/javascript," + encodeURIComponent("let now = Date.now(); Date.now = () => ++now;");
+  const epoch = Date.now();
+  const clock = "data:text/javascript," + encodeURIComponent(`let now = ${epoch}; Date.now = () => ++now;`);
   const filesystem = await filesystemStdio(t, rest, rest.vault, { NODE_OPTIONS: "--import=" + clock });
   const unchanged = await tree(rest.vault);
   const calls = [
@@ -1536,22 +1586,67 @@ test("fresh filesystem reads calibrate their independent clocks", { skip: !nativ
     assert.equal(a.error || b.error, false);
     const readTime = data => at.reduce((value, key) => value[key], data);
     const [firstTime, secondTime] = [a, b].map(result => readTime(result.data));
-    assert.ok(firstTime > 0 && firstTime < secondTime,
-      `${params.name} must stamp each observation`);
-    const check = (a, b) => compareToolResults(params.name, a, b, params.arguments).categories;
+    assert.ok(firstTime >= epoch && firstTime < secondTime, `${params.name} must stamp each observation`);
+    const window = time => ({ start: time, end: time });
+    const check = (left, right) => compareToolResults(params.name, left, right, params.arguments, {
+      live: window(firstTime), disk: window(secondTime),
+    }).categories;
     assert.deepEqual(check(a, b), ["agreement"]);
+    assert.deepEqual(compareToolResults(params.name, a, b, params.arguments).categories, ["value"]);
     const cached = ({ data }) => parseToolResult(response({
       ...data, headlessRead: { ...data.headlessRead, freshness: "cached" },
     }));
     assert.deepEqual(check(cached(a), cached(b)), ["value"]);
-    for (const value of [undefined, 0, null, Number.MAX_SAFE_INTEGER + 1, String(firstTime)]) {
+    for (const value of [undefined, 0, null, Number.MAX_SAFE_INTEGER, Math.floor(firstTime / 1000),
+      firstTime - 1, secondTime, new Date(firstTime).toISOString()]) {
       const wrong = structuredClone(a.data);
       const parent = at.slice(0, -1).reduce((data, key) => data[key], wrong);
       parent[at.at(-1)] = value;
-      assert.deepEqual(check(parseToolResult(response(wrong)), a), ["value"]);
+      assert.deepEqual(check(parseToolResult(response(wrong)), b), ["value"]);
     }
+    const nonIntegerFormat = { ...first, content: [{ ...first.content[0],
+      text: first.content[0].text.replace(String(firstTime), String(firstTime) + ".0"),
+    }] };
+    assert.deepEqual(check(parseToolResult(nonIntegerFormat), b), ["value"]);
   }
   assert.deepEqual(await tree(rest.vault), unchanged);
+});
+
+test("forced Operon list reads calibrate coherent clocks", { skip: !native }, async t => {
+  const fixture = await shapesBench(t);
+  const epoch = Date.now();
+  // Increasing ticks make the elapsed duration vary as well as the timestamps.
+  const clock = "data:text/javascript," + encodeURIComponent(`let now = ${epoch}, calls = 0; Date.now = () => now += ++calls;`);
+  const filesystem = await filesystemStdio(t, fixture, fixture.vault, {
+    OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_HEADLESS_OPERON_READS: "true",
+    NODE_OPTIONS: "--import=" + clock,
+  });
+  const before = await tree(fixture.vault);
+  const args = { forceRefresh: true };
+  const params = { ...tasks, arguments: args };
+  const replies = [];
+  for (let id = 1; id <= 3; id++) replies.push(parseToolResult((await filesystem.call(params, id)).message.result));
+  const [a, b, c] = replies;
+  for (const item of replies) {
+    assert.equal(item.error, false, JSON.stringify(item.data));
+    assert.ok(item.data.tasks.length > 0);
+    assert.deepEqual(item.data.tasks, a.data.tasks);
+  }
+  const clockFields = ["snapshotAt", "snapshotAgeMs", "lastRefreshAt", "lastRefreshCompletedAt"];
+  for (const field of clockFields) assert.ok(new Set(replies.map(item => item.data[field])).size > 1, field);
+  const window = data => ({ start: data.lastRefreshCompletedAt, end: data.lastRefreshAt + data.snapshotAgeMs });
+  const check = (left, right, input = args) => compareToolResults(tasks.name, left, right, input, {
+    live: window(a.data), disk: window(b.data),
+  }).categories;
+  assert.deepEqual(check(a, b), ["agreement"]);
+  assert.deepEqual(check(a, c, {}), ["value"]);
+  for (const wrong of [
+    { snapshotAt: a.data.snapshotAt.replace("Z", "+00:00") }, { snapshotAt: b.data.snapshotAt },
+    { snapshotAgeMs: -1 }, { snapshotAgeMs: a.data.snapshotAgeMs + 1 },
+    { lastRefreshAt: 1 }, { lastRefreshCompletedAt: a.data.lastRefreshAt + 1 },
+    { lastRefreshCompletedAt: undefined }, { freshness: "uncertain" },
+  ]) assert.deepEqual(check(parseToolResult(response({ ...a.data, ...wrong })), b), ["value"]);
+  assert.deepEqual(await tree(fixture.vault), before);
 });
 
 test("fifty missing results in one hundred searches count as fifty disagreements", { skip: !native }, async t => {
@@ -1561,14 +1656,16 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   t.after(() => runner.close());
   const filesystem = await filesystemStdio(t, rest);
   const params = { ...search, arguments: { ...search.arguments, pageSize: 2, freshRead: true } };
-  const first = (await filesystem.call(params)).message.result;
-  const a = parseToolResult(first);
-  assert.equal(a.error, false);
-  const invented = structuredClone(first);
-  invented.content[0].text = JSON.stringify({ ...a.data, results: [{ path: note }], totalFilesFound: 1 });
   for (let i = 0; i < 100; i++) {
+    const startedAt = Date.now();
+    const live = (await filesystem.call(params, i + 1)).message.result;
+    if (i % 2) {
+      const a = parseToolResult(live);
+      assert.equal(a.error, false);
+      live.content[0].text = JSON.stringify({ ...a.data, results: [{ path: note }], totalFilesFound: 1 });
+    }
     assert.ok(runner.reserve(search.name));
-    runner.delivered({ tool: search.name, args: params.arguments, live: i % 2 ? invented : first });
+    runner.delivered({ tool: search.name, args: params.arguments, live, startedAt });
     await runner.waitForIdle();
   }
   const { totals } = (await shadowReport(state)).campaign;
