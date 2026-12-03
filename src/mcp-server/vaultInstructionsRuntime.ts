@@ -5,12 +5,14 @@ import { OperonService } from "../services/operon/service.js";
 import {
   filesystemInstructionsSource,
   InstructionProbeLimiter,
+  probeInstructionFiles,
   restInstructionsSource,
   VAULT_INSTRUCTIONS_LIMITS,
   VaultInstructionsReadLedger,
   VaultInstructionsUnavailableError,
   type VaultInstructionsSource,
 } from "../services/vaultInstructions.js";
+import { VerifiedLocalVaultInstructions } from "../services/verifiedLocalVaultInstructions.js";
 import { VaultInstructionsSealJournal } from "../services/vaultInstructionsSeal.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { logger, requestContextService } from "../utils/index.js";
@@ -18,6 +20,7 @@ import type { VaultInstructionsRuntime } from "./vaultInstructionsGate.js";
 
 let runtime: VaultInstructionsRuntime | undefined;
 let runtimeKey: unknown;
+let verifiedLocal: VerifiedLocalVaultInstructions | undefined;
 
 /**
  * One process-wide runtime per backend: every MCP session of this process
@@ -29,6 +32,9 @@ export function defaultVaultInstructionsRuntime(
 ): VaultInstructionsRuntime | undefined {
   const key = obsidianService ?? vaultCacheService ?? "none";
   if (runtime && runtimeKey === key) return runtime;
+  verifiedLocal?.close();
+  verifiedLocal = undefined;
+  const limiter = new InstructionProbeLimiter(VAULT_INSTRUCTIONS_LIMITS.globalConcurrency);
   const context = requestContextService.createRequestContext({
     operation: "vaultInstructionsRuntime",
   });
@@ -54,6 +60,19 @@ export function defaultVaultInstructionsRuntime(
       },
       (error) => error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND,
     );
+    if (config.vaultInstructionsSource === "verified-local" && config.obsidianVaultPath) {
+      const local = new VerifiedLocalVaultInstructions(config.obsidianVaultPath, source,
+        (challenge, signal) => obsidianService.attestInstructionsRoot(challenge, signal), limiter);
+      source = verifiedLocal = local;
+      void local.prepare();
+      if (vaultCacheService) {
+        refresh = async (vaultPath) => {
+          if (local.kind !== "filesystem") return;
+          await probeInstructionFiles(local, [vaultPath], { limiter });
+          if (local.kind === "filesystem") await vaultCacheService.updateCacheForFile(vaultPath, context);
+        };
+      }
+    }
   } else if (config.obsidianVaultPath) {
     source = filesystemInstructionsSource(config.obsidianVaultPath);
     if (vaultCacheService) {
@@ -78,7 +97,7 @@ export function defaultVaultInstructionsRuntime(
     },
     source,
     ledger: new VaultInstructionsReadLedger(),
-    probeLimiter: new InstructionProbeLimiter(VAULT_INSTRUCTIONS_LIMITS.globalConcurrency),
+    probeLimiter: limiter,
     seals: () => {
       if (seals || sealsFailed) return seals;
       try {

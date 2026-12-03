@@ -19,9 +19,24 @@ Ce que le serveur prouve, c’est que l’agent a reçu les consignes applicable
 | `MCP_VAULT_INSTRUCTIONS` | `off`, `advise`, `enforce` | `advise` | Mode de ce serveur, ou de ce client quand il est défini sur un proxy stdio. |
 | `MCP_VAULT_INSTRUCTIONS_MIN` | `off`, `advise`, `enforce` | `off` | Minimum administratif. Aucun client ne peut choisir un mode plus bas. |
 | `MCP_VAULT_INSTRUCTIONS_FILES` | 1 à 8 noms de fichiers, séparés par des virgules | `AGENTS.md` | Noms des fichiers d’instructions, par exemple `AGENTS.md,CLAUDE.md`. Noms simples de fichiers Markdown (terminés par `.md`, l’agent les lit avec `obsidian_read_note`), sans dossier ; gardés tels qu’ils sont écrits, et leurs deux formes Unicode (NFC, NFD) sont cherchées. |
+| `MCP_VAULT_INSTRUCTIONS_SOURCE` | `rest`, `verified-local` | `rest` | Source des vérifications sur un backend relié à Obsidian. Le réglage se fait sur ce backend. |
 | `MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH` | chemin absolu | dossier d’état local de la machine | Journal SQLite des scellés de plans. Donner un chemin absolu hors de tout coffre synchronisé : le serveur ne le vérifie pas à votre place. |
 
 Une valeur invalide arrête le serveur au démarrage, sans recopier la valeur.
+
+### Vérifier les instructions sur le disque local
+
+Sur le backend, définir `OBSIDIAN_VAULT` sur le chemin absolu canonique du coffre ouvert dans Obsidian, puis `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Le serveur MCP et le plugin Desktop **Optimike Atomic Write Bridge** doivent tous deux prendre en charge la preuve de racine et communiquer directement sur la même machine. Aucune autorisation d’écriture du Bridge n’est nécessaire.
+
+Dans `OBSIDIAN_BASE_URL`, utiliser une adresse de boucle locale numérique qui correspond à celle du serveur Local REST API. Si le serveur écoute uniquement en IPv4, utiliser `127.0.0.1` avec le protocole et le port configurés. Sous Windows, la résolution de `localhost` peut entraîner deux tentatives de connexion et empêcher la vérification de l’extrémité distante.
+
+Le backend envoie un défi aléatoire sur la route de statut authentifiée du Bridge. Les deux processus calculent une empreinte à partir du défi, de l’hôte, du compte système (avec ses groupes sur POSIX), du chemin canonique, du périphérique, de l’inode, de la date de création du répertoire et des ports de la connexion. Un dossier copié avec le même `AGENTS.md` a une autre identité. La réponse garde la connexion ouverte. Le déchargement du Bridge ou la fermeture de cette connexion révoque la preuve.
+
+Le backend envoie un défi au démarrage. Chaque tentative a un délai maximal de 15 secondes. Après une coupure ou un échec, il réessaie au bout de 1, 2, 5 puis 15 secondes. Si un bail a tenu au moins 30 secondes, sa fermeture ramène le délai à 1 seconde. Il y a au plus un défi en cours et aucun nouveau défi tant que le bail reste ouvert.
+
+Une vérification peut avancer une tentative programmée une fois par intervalle de reprise. Elle attend la tentative commune dans son budget total de 5 secondes. Si la preuve aboutit, elle lit le disque. Si la preuve échoue ou si la tentative ne peut pas encore être avancée, elle utilise REST pendant le temps restant. Tous les fichiers d’une même vérification proviennent de la même source. Le backend consigne une cause courte en cas d’échec de la liaison, au plus une fois toutes les 10 minutes par cause.
+
+Une fois la racine confirmée, chaque sonde relit le disque. Les limites ci-dessous, le registre du lecteur et les scellés restent les mêmes. Un lien symbolique ou une jonction dans la chaîne, un fichier à plusieurs liens physiques, une racine remplacée, une erreur d’accès ou une lecture incomplète rendent la vérification indisponible. `enforce` refuse alors l’écriture et `advise` signale `verified: false`. Aucun fichier témoin n’est créé.
 
 ### Modes
 
@@ -83,7 +98,7 @@ Le serveur ne parcourt jamais le coffre : chaque contrôle sonde seulement les d
 
 ## Preuve de lecture
 
-L’agent lit un fichier d’instructions avec `obsidian_read_note`, au chemin exact listé. Le serveur enregistre alors, pour ce lecteur, le SHA-256 du contenu servi (fins de ligne normalisées), après l’avoir comparé à la copie qui fait foi (Local REST API en mode live, lue en texte brut quel que soit son type de contenu ; fichier sur disque en headless). Les résultats de recherche et les extraits sémantiques ne comptent jamais.
+L’agent lit un fichier d’instructions avec `obsidian_read_note`, au chemin exact listé. Le serveur enregistre alors, pour ce lecteur, le SHA-256 du contenu servi (fins de ligne normalisées), après l’avoir comparé à la copie qui fait foi (Local REST API par défaut en mode live, en texte brut quel que soit son type de contenu, ou le disque en headless et en mode live avec preuve de racine). Les résultats de recherche et les extraits sémantiques ne comptent jamais.
 
 Un fichier modifié après la lecture est signalé `changed` et doit être relu. La preuve montre seulement que le contenu a été servi à ce lecteur.
 
@@ -99,7 +114,7 @@ Les preuves vivent en mémoire (bornées, 24 heures d’inactivité) et disparai
 
 Un fichier d’instructions est un contenu du coffre servi tel quel à l’agent. Le serveur ne l’exécute pas et ne l’interprète pas, et une règle locale n’acquiert aucune autorité sur les instructions de l’utilisateur ou de l’hôte. Qui peut écrire un `AGENTS.md` dans le coffre peut placer du texte devant tout agent qui écrit en dessous, comme avec n’importe quelle note : traiter les fichiers d’instructions comme le reste du contenu du coffre.
 
-En mode headless, un fichier d’instructions qui est un lien symbolique, ou qui se résout hors du coffre (par une jonction, par exemple), compte comme absent : des règles centralisées par lien symbolique ne sont pas servies. Copier le fichier à la place. En mode live, Local REST API décide de la résolution des liens ; ce comportement n’a pas été qualifié.
+En mode headless, un fichier d’instructions qui est un lien symbolique, ou qui se résout hors du coffre (par une jonction, par exemple), compte comme absent : des règles centralisées par lien symbolique ne sont pas servies. Copier le fichier à la place. Avec la source REST, Local REST API décide de la résolution des liens ; ce comportement n’a pas été qualifié.
 
 ## Scellés de plans
 
