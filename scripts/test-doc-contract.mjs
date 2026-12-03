@@ -425,6 +425,13 @@ for (const pair of bilingualPairs) {
   for (const file of pair) await access(path.join(root, file));
 }
 
+for (const [guide, location] of [
+  ["docs/headless-server-profile.md", /private staging file’s sibling quarantine name/u],
+  ["docs/headless-server-profile.fr.md", /quarantaine situé à côté du fichier temporaire privé/u],
+]) {
+  assert.match((await text(guide)).replace(/\s+/gu, " "), location, guide + " must locate the private quarantine name");
+}
+
 const governedNoteContract = await text("docs/governed-note-replacement.md");
 const governedNoteContractFr = await text(
   "docs/governed-note-replacement.fr.md",
