@@ -526,7 +526,14 @@ try {
           assert.equal(result.body.refusal.mutationMayHaveApplied, false);
           assert.equal(await bytes(relative), undefined);
           assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
-          assert.deepEqual(await stages(), []);
+          const remaining = await stages();
+          assert.equal(remaining.length, 1, "preserve exactly the unattributed private stage");
+          const retained = await realpath(path.resolve(vault, remaining[0]));
+          assert.ok(retained.startsWith(await realpath(authorityDirectory) + path.sep));
+          assert.equal((await stat(retained)).size, 0);
+          assert.equal((await stat(retained)).nlink, 1);
+          await rm(retained); // fixture teardown
+          record("unattributed empty private stage preserved", true);
         } finally { await blind.close(); }
       }
       // With the default protected keys as the date fields, a creation publishes
