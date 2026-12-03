@@ -15,9 +15,9 @@ export function requiresDesktop(feature: string): never {
 // The native formula parser rejects line separators inside its quoted strings.
 const quote = String.raw`"[^"\\\u0000-\u001f\u2028\u2029]*"`;
 const fileMethod = new RegExp(String.raw`^file\.(inFolder|path\.startsWith|hasProperty)\((${quote})\)$`, "u");
-const compare = new RegExp(String.raw`^file\.(path|ext)\s*(==|!=)\s*(${quote})$`, "u");
+const compare = new RegExp(String.raw`^file\.(path|ext) *(==|!=) *(${quote})$`, "u");
 const literal = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|${quote})`;
-const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*)\s*(==|!=|<=|>=|<|>)\s*(${literal})$`, "u");
+const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*) *(==|!=|<=|>=|<|>) *(${literal})$`, "u");
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const everyRow: Predicate = () => true;
@@ -27,9 +27,32 @@ const displayKeys = new Set(["columns", "indentProperties", "rowHeight", "image"
   "imageFit", "cardSize", "bullets", "default", "options", "markers", "separator", "summaries"]);
 const propertyDisplayKeys = new Set(["displayName", "name", "label", "kind", "key", "type", "valueType"]);
 const reservedIdentifiers = new Set(["note", "file", "formula", "this", "true", "false", "null", "and", "or", "not"]);
-// Keep whitespace the formula lexer cannot skip visible to the syntax checks.
-const trimFilterExpression = (value: string) => value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "");
-const unsupportedComparisonWhitespace = /[^\S \t\r\n]/u;
+// The parser treats these lowercase tokens as literals after note. as well.
+const literalIdentifiers = new Set(["true", "false", "null"]);
+// Obsidian 1.15.1 skips ASCII space, tab, LF and CR between formula tokens.
+const filterToken = new RegExp(String.raw`(${quote})|([ \t\r\n]+)|(&&)|[^"\p{Z}\p{Cc}\p{Cf}]`, "guy");
+const trimFilterExpression = (value: string) => value.replace(/^ +| +$/gu, "");
+
+function lexFilter(value: string): string[] {
+  let end = 0;
+  let expression = "";
+  const operands: string[] = [];
+  for (const token of value.matchAll(filterToken)) {
+    if (token[3]) {
+      operands.push(trimFilterExpression(expression));
+      expression = "";
+    } else {
+      expression += token[2] ? " " : token[0];
+    }
+    end = token.index + token[0].length;
+  }
+  // An unmatched character is outside the supported lexical subset. Quoted
+  // tokens keep their original spelling for the individual predicate semantics.
+  if (end !== value.length) return unsupportedExpression(value);
+  operands.push(trimFilterExpression(expression));
+  return operands;
+}
+
 const checkLiteral = (value: string) => {
   if (value !== value.normalize("NFC")) requiresDesktop("non_nfc_path_literal");
 };
@@ -37,11 +60,11 @@ const checkLiteral = (value: string) => {
 function unsupportedExpression(expression: string): never {
   if (/\bfile\.name\b/u.test(expression)) requiresDesktop("file_name_semantics");
   if (/\bformula\./u.test(expression)) requiresDesktop("formula_reference");
-  if (/\b(?:date|today|now|duration)\s*\(/u.test(expression)) requiresDesktop("date_expression");
-  if (/\b(?:hasLink|linksTo|link)\s*\(|\bfile\.(?:links|backlinks)\b/u.test(expression)) requiresDesktop("link_context");
-  if (/\bhasTag\s*\(|\btags\b/u.test(expression)) requiresDesktop("tags");
+  if (/\b(?:date|today|now|duration) *\(/u.test(expression)) requiresDesktop("date_expression");
+  if (/\b(?:hasLink|linksTo|link) *\(|\bfile\.(?:links|backlinks)\b/u.test(expression)) requiresDesktop("link_context");
+  if (/\bhasTag *\(|\btags\b/u.test(expression)) requiresDesktop("tags");
   if (/\bthis\./u.test(expression)) requiresDesktop("contextual_reference");
-  if (/\b(?:contains|list)\s*\(/u.test(expression)) requiresDesktop("list_expression");
+  if (/\b(?:contains|list) *\(/u.test(expression)) requiresDesktop("list_expression");
   if (/\bnote\./u.test(expression)) requiresDesktop("note_property_expression");
   requiresDesktop("filter_expression");
 }
@@ -55,6 +78,20 @@ function combine(operator: "and" | "or" | "not", predicates: Predicate[]): Predi
       else if (operator === "and" ? !result : result) return operator === "or";
     }
     return unresolved ? undefined : operator !== "or";
+  };
+}
+
+function proveConjunction(predicates: Predicate[]): Predicate {
+  return (note, properties) => {
+    let unresolved = false;
+    let matches = true;
+    // A false operand cannot mask an unproven operand.
+    for (const predicate of predicates) {
+      const result = predicate(note, properties);
+      if (result === undefined) unresolved = true;
+      else if (!result) matches = false;
+    }
+    return unresolved ? undefined : matches;
   };
 }
 
@@ -106,104 +143,115 @@ function validFolderArgument(value: string): boolean {
   return value !== "" && value.split("/").every(part => part && !part.startsWith(".") && !/[:\\]/u.test(part));
 }
 
-function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
-  depth = 0, requiredFolders?: Set<string>): Predicate {
+function compileExpression(operands: readonly string[], budget: { nodes: number }, keys: Set<string>,
+  depth: number, requiredFolders?: Set<string>, insideNegation = false): Predicate {
   checkFilterBudget(budget, depth);
-  if (typeof value === "string" && value.length <= 1024) {
-    const expression = trimFilterExpression(value);
-    if (expression.startsWith("!")) {
-      const operand = trimFilterExpression(expression.slice(1));
-      const wrapped = operand.startsWith("(") && operand.endsWith(")");
-      // An unwrapped comparison does not have the same precedence as !(a == b).
-      if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand)) {
-        return unsupportedExpression(expression);
-      }
-      return combine("not", [compile(wrapped ? operand.slice(1, -1) : operand, budget, keys, depth + 1)]);
+  const expression = operands.join("&&");
+  if (expression.startsWith("!")) {
+    const operand = trimFilterExpression(operands[0]!.slice(1));
+    const last = operands.length - 1;
+    const wrapped = operand.startsWith("(") && operands[last]!.endsWith(")");
+    // An unwrapped comparison does not have the same precedence as !(a == b).
+    if (!wrapped && !operand.startsWith("!") && (last !== 0 || !fileMethod.test(operand))) {
+      return unsupportedExpression(expression);
     }
-    const method = fileMethod.exec(expression);
-    if (method) {
-      const argument = JSON.parse(method[2]!) as string;
-      if (method[1] === "inFolder") {
-        // Desktop normalizes inFolder arguments before testing the canonical path.
-        // Leave slash aliases and other ambiguous folder syntax to Desktop.
-        if (!validFolderArgument(argument)) return requiresDesktop("folder_argument");
-        const prefix = normalizeVaultPathIdentity(argument) + "/";
-        requiredFolders?.add(prefix.toLowerCase());
-        return note => note.startsWith(prefix);
-      }
-      checkLiteral(argument);
-      if (method[1] === "hasProperty") {
-        keys.add(argument);
-        return (_note, properties) => properties?.has(argument);
-      }
-      const directory = argument.slice(0, Math.max(0, argument.lastIndexOf("/")));
-      if (validFolderArgument(directory)) requiredFolders?.add(normalizeVaultPathIdentity(directory + "/").toLowerCase());
-      return note => note.startsWith(argument);
+    const inner = [operand, ...operands.slice(1)];
+    if (wrapped) {
+      inner[0] = trimFilterExpression(inner[0]!.slice(1));
+      inner[last] = trimFilterExpression(inner[last]!.slice(0, -1));
     }
-    const comparison = compare.exec(expression);
-    if (comparison) {
-      const [, field, operator, raw] = comparison;
-      const expected = JSON.parse(raw!) as string;
-      checkLiteral(expected);
-      return note => {
-        const extension = path.posix.extname(note);
-        const actual = field === "path" ? note : extension.slice(1).toLowerCase();
-        return operator === "==" ? actual === expected : actual !== expected;
-      };
+    return combine("not", [compileExpression(inner, budget, keys, depth + 1, undefined, true)]);
+  }
+  if (operands.length > 1) {
+    // The supported inline form is a flat chain of complete note comparisons.
+    if (!operands.every(operand => propertyComparison.test(operand))) return unsupportedExpression(expression);
+    return proveConjunction(operands.map(operand =>
+      compileExpression([operand], budget, keys, depth + 1, undefined, insideNegation)));
+  }
+  const method = fileMethod.exec(expression);
+  if (method) {
+    const argument = JSON.parse(method[2]!) as string;
+    if (method[1] === "inFolder") {
+      // Desktop normalizes inFolder arguments before testing the canonical path.
+      // Leave slash aliases and other ambiguous folder syntax to Desktop.
+      if (!validFolderArgument(argument)) return requiresDesktop("folder_argument");
+      const prefix = normalizeVaultPathIdentity(argument) + "/";
+      requiredFolders?.add(prefix.toLowerCase());
+      return note => note.startsWith(prefix);
     }
-    if (expression.includes("&&")) {
-      // Only a flat sequence of complete comparisons has proven precedence here.
-      const operands = expression.split("&&").map(trimFilterExpression);
-      if (operands.every(operand => propertyComparison.test(operand))) {
-        if (unsupportedComparisonWhitespace.test(value)) return unsupportedExpression(expression);
-        return combine("and", operands.map(operand => compile(operand, budget, keys, depth + 1)));
-      }
+    checkLiteral(argument);
+    if (method[1] === "hasProperty") {
+      keys.add(argument);
+      return (_note, properties) => properties?.has(argument);
     }
-    const property = propertyComparison.exec(expression);
-    if (property) {
-      const [, prefix, key, operator, raw] = property;
-      const lower = key!.toLowerCase();
-      // These tokens are parsed as literals even after note., not as property names.
-      if (["true", "false", "null"].includes(key!) || (!prefix && reservedIdentifiers.has(lower)) ||
-          lower === "tags" || lower === "position" || Object.hasOwn(Object.prototype, key!)) {
-        return unsupportedExpression(expression);
-      }
-      const expected = JSON.parse(raw!) as string | number | boolean | null;
-      if (operator !== "==" && operator !== "!=") {
-        if (unsupportedComparisonWhitespace.test(value)) return unsupportedExpression(expression);
-        if (typeof expected !== "number") return requiresDesktop("note_comparison_literal");
-        keys.add(key!);
-        return (_note, properties) => {
-          if (!properties) return undefined;
-          const actual = properties.read(key!);
-          // Desktop may coerce text, lists or dates in an ordered comparison.
-          if (typeof actual !== "number" || !Number.isFinite(actual)) {
-            return requiresDesktop("note_comparison_type");
-          }
-          switch (operator) {
-            case "<": return actual < expected;
-            case "<=": return actual <= expected;
-            case ">": return actual > expected;
-            default: return actual >= expected;
-          }
-        };
-      }
-      if (typeof expected === "string" && !comparableString(expected)) return requiresDesktop("note_comparison_literal");
+    const directory = argument.slice(0, Math.max(0, argument.lastIndexOf("/")));
+    if (validFolderArgument(directory)) requiredFolders?.add(normalizeVaultPathIdentity(directory + "/").toLowerCase());
+    return note => note.startsWith(argument);
+  }
+  const comparison = compare.exec(expression);
+  if (comparison) {
+    const [, field, operator, raw] = comparison;
+    const expected = JSON.parse(raw!) as string;
+    checkLiteral(expected);
+    return note => {
+      const extension = path.posix.extname(note);
+      const actual = field === "path" ? note : extension.slice(1).toLowerCase();
+      return operator === "==" ? actual === expected : actual !== expected;
+    };
+  }
+  const property = propertyComparison.exec(expression);
+  if (property) {
+    const [, prefix, key, operator, raw] = property;
+    const lower = key!.toLowerCase();
+    if (literalIdentifiers.has(key!) || (!prefix && reservedIdentifiers.has(lower)) ||
+        lower === "tags" || lower === "position" || Object.hasOwn(Object.prototype, key!)) {
+      return unsupportedExpression(expression);
+    }
+    const expected = JSON.parse(raw!) as string | number | boolean | null;
+    if (operator !== "==" && operator !== "!=") {
+      if (typeof expected !== "number") return requiresDesktop("note_comparison_literal");
       keys.add(key!);
       return (_note, properties) => {
         if (!properties) return undefined;
         const actual = properties.read(key!);
-        validateComparisonValue(actual);
-        return looseEquals(actual, expected) === (operator === "==");
+        // Missing values are unordered. Desktop can invert an ordered
+        // comparison under !, so only prove absence in positive predicates.
+        if (actual === undefined && !insideNegation) return false;
+        if (typeof actual !== "number" || !Number.isFinite(actual)) {
+          return requiresDesktop("note_comparison_type");
+        }
+        switch (operator) {
+          case "<": return actual < expected;
+          case "<=": return actual <= expected;
+          case ">": return actual > expected;
+          default: return actual >= expected;
+        }
       };
     }
-    return unsupportedExpression(expression);
+    if (typeof expected === "string" && !comparableString(expected)) return requiresDesktop("note_comparison_literal");
+    keys.add(key!);
+    return (_note, properties) => {
+      if (!properties) return undefined;
+      const actual = properties.read(key!);
+      validateComparisonValue(actual);
+      return looseEquals(actual, expected) === (operator === "==");
+    };
   }
+  return unsupportedExpression(expression);
+}
+
+function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
+  depth = 0, requiredFolders?: Set<string>, insideNegation = false): Predicate {
+  if (typeof value === "string" && value.length <= 1024) {
+    return compileExpression(lexFilter(value), budget, keys, depth, requiredFolders, insideNegation);
+  }
+  checkFilterBudget(budget, depth);
   const { operator, parts } = filterGroup(value);
   if (!parts.length || operator === "not" && parts.length !== 1) return requiresDesktop("filter_shape");
   // Check all branches before evaluating any row.
-  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1,
-    operator === "and" ? requiredFolders : undefined)));
+  const predicates = parts.map(part => compile(part, budget, keys, depth + 1,
+    operator === "and" ? requiredFolders : undefined, insideNegation || operator === "not"));
+  return operator === "and" ? proveConjunction(predicates) : combine(operator, predicates);
 }
 
 function validStoredOrder(value: unknown): value is string[] {
