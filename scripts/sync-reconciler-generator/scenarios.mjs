@@ -79,6 +79,13 @@ export function generate(seed) {
     episode.simultaneous = true;
     if (draw(2)) episode.typed = true;
   }
+  if (episode.type === "preserve" && episode.typed) {
+    if (draw(4) === 0) episode.extra = 1 + draw(2);
+    if (draw(4) === 0) episode.late = true;
+    if (draw(4) === 0) episode.move = true;
+    if (draw(4) === 0) events.unshift({ type: "seedLine", id: 1 + draw(3) });
+  }
+  for (const e of events) if (e.type === "purge" && draw(3) === 0) e.keep = 2;
   events.push({ type: "online" });
   return events;
 }
@@ -89,7 +96,7 @@ export function valid(events) {
   let pending = null, remote = false, delivered = false, jumped = false;
   const writes = new Map();
   for (const e of events) {
-    if (["plan", "publish", "confirm", "failBefore", "failAfter", "send", "die"].includes(e.type)
+    if (["plan", "publish", "confirm", "failBefore", "failAfter", "send", "die", "seedLine"].includes(e.type)
         && (!Number.isInteger(e.id) || e.id < 1 || e.id > 3)) return false;
     switch (e.type) {
       case "plan":
@@ -114,6 +121,9 @@ export function valid(events) {
       case "send":
         if (!["published", "confirm", "failAfter"].includes(writes.get(e.id)) || remote) return false;
         break;
+      case "seedLine":
+        if (remote || writes.size) return false;
+        break;
       case "deviceEdit": case "deviceRestore":
         if (remote || !["tablet", "phone"].includes(e.device) || typeof e.received !== "boolean") return false;
         if (e.type === "deviceRestore" && (!Number.isInteger(e.pick) || e.pick < 0 || e.pick > 3)) return false;
@@ -128,6 +138,9 @@ export function valid(events) {
         if (remote || !["tablet", "phone"].includes(e.device)) return false;
         if (e.simultaneous !== undefined && e.simultaneous !== true) return false;
         if (e.typed !== undefined && (e.typed !== true || !e.simultaneous)) return false;
+        if (e.extra !== undefined && (e.type !== "preserve" || !e.typed || ![1, 2].includes(e.extra))) return false;
+        if (e.late !== undefined && (e.late !== true || !e.typed)) return false;
+        if (e.move !== undefined && (e.move !== true || e.type !== "preserve")) return false;
         remote = true;
         break;
       case "receive":
@@ -146,7 +159,10 @@ export function valid(events) {
         if (!jumped) return false;
         jumped = false;
         break;
-      case "lock": case "purge": case "offline": case "online": case "restart": case "sameBytes": case "reorder":
+      case "purge":
+        if (e.keep !== undefined && ![1, 2].includes(e.keep)) return false;
+        break;
+      case "lock": case "offline": case "online": case "restart": case "sameBytes": case "reorder":
         break;
       default: return false;
     }
@@ -183,6 +199,11 @@ export async function reduce(events, reproduces) {
       if (e.type === "suspend") for (const minutes of SUSPEND_MINUTES) if (minutes < e.minutes) simpler.push({ ...e, minutes });
       if (e.type === "jump" && e.down > 1) simpler.push({ ...e, down: 1 });
       if (e.type === "plan" && e.copies > 1) simpler.push({ ...e, copies: 1 });
+      if (e.extra > 1) simpler.push({ ...e, extra: 1 });
+      if (e.extra) { const { extra: _, ...oneInsertion } = e; simpler.push(oneInsertion); }
+      if (e.late) { const { late: _, ...onTime } = e; simpler.push(onTime); }
+      if (e.move) { const { move: _, ...inPlace } = e; simpler.push(inPlace); }
+      if (e.keep > 1) simpler.push({ ...e, keep: 1 });
       if (e.typed) { const { typed: _t, ...untyped } = e; simpler.push(untyped); }
       if (e.simultaneous && !e.typed) { const { simultaneous: _s, ...apart } = e; simpler.push(apart); }
       for (const s of simpler) {

@@ -71,18 +71,22 @@ budget reaches them; their shapes follow production.
   last governed text is not cited by an alert. Checked when the person keeps
   the note (`preserve`), the writes are plain appends (no target, revert or
   restoration), and the person did not type that line too (I8).
-- **I8** A person whose version arrives at the moment of the server's last
-  upload, and who typed the server's very line at the same place, gets an
-  alert citing it: Sync's merge kept one copy of two identical insertions
-  (the contract of cases N1 to N8), in every form: a write left unconfirmed,
-  the person's previous version older than the history read, a purged
-  history, a chain of writes.
+- **I8** When Sync collapses identical insertions, the alert must cite at least
+  the number of copies lost, in `server_content_missing` findings of the
+  operations that inserted the line. This includes chains, unconfirmed writes,
+  and histories that no longer show the person's previous version or the
+  original upload. A miss when the person's upload arrives outside the
+  reception window is recorded as `late_identical_insertion` in the replay's
+  `knownLimits` and in the run summary.
 
-The dimension `simultaneous` (family `ST`) makes the person's version arrive
-at the very moment of the server's last upload: same timestamp (Sync stamps
-versions on arrival), order by UID only. The person cannot have received that
-upload, so they edit the version before it; with `typed`, they also inserted
-the server's very lines at the same place.
+The dimension `simultaneous` (family `ST`) makes both uploads arrive in the
+same instant, ordered by UID. The pending server upload only becomes visible
+to the poller when the person's version arrives. The person edits the version
+before the server's upload. With `typed`, the person independently inserts the
+same lines and Sync retains the person's copies. `extra` repeats that insertion,
+and `late` instead uploads that edit after the reception window. Other variations
+move the first line to the end (`move`), retain the last `keep` versions on a
+purge, or start with a line the person already wrote (`seedLine`).
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it
