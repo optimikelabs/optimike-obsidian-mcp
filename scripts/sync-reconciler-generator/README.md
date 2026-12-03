@@ -91,7 +91,10 @@ same lines and Sync retains the person's copies. `extra` repeats that insertion,
 the edit after the reception window. Other variations move the first line to
 the end (`move`), retain the last `keep` versions on a purge, or start with a
 line the person already wrote (`seedLine`). A quarter of seeds target the
-collision directly. The rest combine it with the other faults.
+collision directly. The rest combine it with the other faults. A move that
+takes the stale base's only line from before the inserted run to after it can
+remove the evidence that the insertions share a place. A miss there is recorded
+as `identical_insertion_place_moved`.
 
 For a non-tied arrival with one write and intact history, the summary counts
 scenarios and qualifying `reception_not_proven` findings by publication state
