@@ -374,7 +374,8 @@ the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time. `statProvenance` identifies it as local-only because Sync replicas
+change time when the birthtime is zero, on Windows too: only direct reads trust
+a Windows epoch birthtime. `statProvenance` identifies it as local-only because Sync replicas
 can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property

@@ -17,14 +17,17 @@ import {
 export const MAX_NOTE_BYTES = 16 * 1024 * 1024;
 const MAX_BASE_BYTES = 256 * 1024;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
+type CtimeObservation = {
+  milliseconds: number;
+  source: "filesystem-reported-birthtime" | "filesystem-change-time";
+};
 type FileSnapshot = {
   path: string;
   content: string;
   ctime: number;
-  ctimeObservation: {
-    milliseconds: number;
-    source: "filesystem-reported-birthtime" | "filesystem-change-time";
-  };
+  ctimeObservation: CtimeObservation;
+  // Direct reads answer as Desktop does, which trusts the Windows epoch birthtime.
+  directCtimeObservation: CtimeObservation;
   mtime: number;
   size: number;
   observedAt?: number;
@@ -153,21 +156,25 @@ function noteSnapshot(
       reasonCode: "headless_note_unsupported_encoding",
     });
   }
-  // Windows always reports a creation time, the epoch included; elsewhere a
-  // zero birthtime means the filesystem keeps none.
-  const hasBirthtime = after.birthtimeNs > 0n || process.platform === "win32";
-  const observedCtimeNs = hasBirthtime ? after.birthtimeNs : after.ctimeNs;
-  // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
-  const observedCtimeMs = Number(observedCtimeNs / 1_000_000_000n) * 1_000 +
-    Number(observedCtimeNs % 1_000_000_000n) / 1_000_000;
+  const observe = (useBirthtime: boolean): CtimeObservation => {
+    const ns = useBirthtime ? after.birthtimeNs : after.ctimeNs;
+    // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
+    const ms = Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000;
+    return {
+      milliseconds: Math.round(ms),
+      source: useBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
+    };
+  };
+  // A zero birthtime means the filesystem keeps none. Windows always reports a
+  // creation time, the epoch included: only direct reads trust that epoch, the
+  // other routes keep their earlier answer.
+  const reported = after.birthtimeNs > 0n;
   return {
     path: "/" + diskPath,
     content,
     ctime: Math.round(Number(after.ctimeNs) / 1e6),
-    ctimeObservation: {
-      milliseconds: Math.round(observedCtimeMs),
-      source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
-    },
+    ctimeObservation: observe(reported),
+    directCtimeObservation: observe(reported || process.platform === "win32"),
     mtime: Math.round(Number(after.mtimeNs) / 1e6),
     size: Number(after.size),
   };

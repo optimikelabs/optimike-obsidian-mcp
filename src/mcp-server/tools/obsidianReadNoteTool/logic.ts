@@ -272,10 +272,11 @@ export const processObsidianReadNote = async (
     // Only direct reads serve it; the cache route keeps refusing it.
     const file = await (direct && requestedPath.trim().toLowerCase().endsWith(".base")
       ? reader.readBaseFile(requestedPath) : reader.readNote(requestedPath));
-    const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
     // Direct reads report the birthtime, as Desktop does; the cache route keeps
     // its earlier answer, the last change.
-    const ctime = observation?.milliseconds ?? (direct ? file.ctimeObservation.milliseconds : file.ctime);
+    const created = direct ? file.directCtimeObservation : file.ctimeObservation;
+    const observation = needsVerifiedStat ? created : undefined;
+    const ctime = observation?.milliseconds ?? (direct ? created.milliseconds : file.ctime);
     const entry = { ...file, ctime };
     const response = await formatLocalRead(file.path, entry, observation?.source);
     return {

@@ -141,7 +141,9 @@ try {
     const ms = ns => Math.round(Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000);
     const created = ms(hasBirthtime ? originalStat.birthtimeNs : originalStat.ctimeNs);
     assert.equal(read.payload.stats.createdTime, formatVaultTimestamp(created));
-    assert.equal(read.payload.stats.modifiedTime, formatVaultTimestamp(ms(originalStat.mtimeNs)));
+    // The reader converts the modification time as before, through a float.
+    assert.equal(read.payload.stats.modifiedTime,
+      formatVaultTimestamp(Math.round(Number(originalStat.mtimeNs) / 1e6)));
     if (hasBirthtime) {
       assert.notEqual(read.payload.stats.createdTime, formatVaultTimestamp(ms(originalStat.ctimeNs)),
         "the fixture separates the birthtime from the last change");
@@ -309,7 +311,8 @@ try {
     const expected = [];
     for (const { filePath, createdTime, creationSource } of cases) {
       const disk = await fs.stat(path.join(vault, filePath));
-      const hasBirthtime = disk.birthtimeMs > 0;
+      // Direct reads trust a Windows birthtime, the epoch included.
+      const hasBirthtime = disk.birthtimeMs > 0 || process.platform === "win32";
       const statProvenance = {
         source: "filesystem",
         ctime: {

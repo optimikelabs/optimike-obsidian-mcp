@@ -411,7 +411,9 @@ la note trouvée dans le cache. Si la vérification échoue, le service renvoie 
 
 `stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
 `content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime
-en repli. `statProvenance` indique que cette valeur est locale, car deux
+en repli quand la date de naissance vaut zéro, Windows compris : seule la
+lecture directe garde une naissance Windows à l'origine des temps.
+`statProvenance` indique que cette valeur est locale, car deux
 répliques Sync peuvent avoir des dates de naissance différentes.
 
 `stats.createdTime` utilise une propriété de création admissible de
