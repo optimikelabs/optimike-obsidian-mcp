@@ -2447,3 +2447,6 @@ test("a missing quiet-state reply still releases a deletion at the durable two-m
     }
   } finally { await worker.terminate(); }
 });
+
+// CI runs this file, so the independent Markdown judge runs with it.
+require("./markdown-judge.test.cjs");
