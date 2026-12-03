@@ -147,6 +147,27 @@ if (modes.includes(mode)) {
     });
   });
 } else {
+  test("filesystem creation-time observation handles birthtimes around the epoch", async t => {
+    const { observeFileCtimes } = await import("../dist/services/headlessVaultFilesystem.js");
+    const birthtime = milliseconds => ({ milliseconds, source: "filesystem-reported-birthtime" });
+    const change = { milliseconds: initialTime, source: "filesystem-change-time" };
+    const cases = [
+      ["linux", -86_400_000_000_000n, birthtime(-86_400_000), change],
+      ["linux", 0n, change, change],
+      ["linux", 86_400_000_000_000n, birthtime(86_400_000), birthtime(86_400_000)],
+      ["win32", -86_400_000_000_000n, birthtime(-86_400_000), change],
+      ["win32", 0n, birthtime(0), change],
+      ["win32", 86_400_000_000_000n, birthtime(86_400_000), birthtime(86_400_000)],
+      ["darwin", -86_400_000_000_000n, change, change],
+    ];
+    for (const [platform, birthtimeNs, directCtimeObservation, ctimeObservation] of cases) {
+      await t.test(`${platform} birthtime ${birthtimeNs} ns`, () => {
+        const stats = { birthtimeNs, ctimeNs: BigInt(initialTime) * 1_000_000n };
+        assert.deepEqual(observeFileCtimes(stats, platform), { ctimeObservation, directCtimeObservation });
+      });
+    }
+  });
+
   test("the opt-in is absent in five profiles and ignored by live and hybrid", async () => {
     const runProfile = promisify(execFile);
     const env = { ...process.env };
