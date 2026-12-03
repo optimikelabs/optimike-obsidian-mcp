@@ -29,12 +29,19 @@ recevoir à la place le refus propre au sélecteur,
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
 d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
-`file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples
-d’égalité et d’inégalité sur des propriétés. Le test de présence respecte la
-casse de la clé, même si sa valeur est vide ou nulle et que le frontmatter est
-pris en charge. Les filtres acceptent les groupes `and`, `or` et `not` à un
-seul opérande. L’opérateur `!` peut nier directement un appel de fichier pris
-en charge, ou une expression prise en charge entre parenthèses. Les filtres de
+`file.hasProperty("…")` avec un argument littéral, ainsi que les comparaisons
+simples de propriétés. Les opérateurs `<`, `<=`, `>` et `>=` comparent un
+littéral numérique à un nombre fini. Une propriété absente ne satisfait
+aucune comparaison ordonnée positive. Sous une négation, cette absence exige
+Desktop, tout comme les types de valeurs que le sélecteur ne peut pas vérifier.
+Le test de présence respecte la casse de la clé,
+même si sa valeur est vide ou nulle et que le frontmatter est pris en charge.
+Les filtres acceptent les groupes `and`, `or` et `not` à un seul opérande.
+Une expression `&&` sans groupement peut enchaîner des comparaisons simples
+sur les propriétés des notes. Avec `&&` ou `and` en YAML, le sélecteur doit
+vérifier chaque opérande, même si l’un d’eux est faux. L’opérateur `!`
+peut nier directement un appel de fichier pris en charge, ou une expression
+prise en charge entre parenthèses. Les filtres de
 requête peuvent utiliser les tables de propriétés JSON du Bridge sur les champs
 de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
 impliquant des dates ou des liens exigent Desktop.

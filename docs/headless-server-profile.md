@@ -25,11 +25,17 @@ refusal, `base_row_selection_requires_desktop`, instead.
 
 The disk selector supports table views, path and extension comparisons,
 `file.inFolder()`, literal `file.path.startsWith("…")` and
-`file.hasProperty("…")`, and simple saved property equality and inequality.
+`file.hasProperty("…")`, and simple saved property comparisons. Ordered
+comparisons (`<`, `<=`, `>`, `>=`) use numeric literals and finite numeric
+property values. A missing property never matches a positive ordered comparison.
+Missing properties under negation and other unproven value types require Desktop.
 Property presence uses the exact key, including when its value is empty or null
 and the frontmatter is supported. Filter groups support `and`, `or` and
-single-operand `not`. Unary `!` can negate a supported file call directly,
-or a supported expression in parentheses. Request filters can use the Bridge's
+single-operand `not`. A flat `&&` expression can join simple note property
+comparisons. For both `&&` and YAML `and`, the selector must prove every
+operand, even when another operand is false. Unary `!` can negate a
+supported file call directly, or a supported expression in parentheses.
+Request filters can use the Bridge's
 JSON property tables on supported file values and a restricted subset of YAML
 frontmatter. Dates and links in saved comparisons require Desktop.
 

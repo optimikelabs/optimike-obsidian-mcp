@@ -17,7 +17,7 @@ const quote = String.raw`"[^"\\\u0000-\u001f\u2028\u2029]*"`;
 const fileMethod = new RegExp(String.raw`^file\.(inFolder|path\.startsWith|hasProperty)\((${quote})\)$`, "u");
 const compare = new RegExp(String.raw`^file\.(path|ext) *(==|!=) *(${quote})$`, "u");
 const literal = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|${quote})`;
-const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*) *(==|!=) *(${literal})$`, "u");
+const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*) *(==|!=|<=|>=|<|>) *(${literal})$`, "u");
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const everyRow: Predicate = () => true;
@@ -30,20 +30,27 @@ const reservedIdentifiers = new Set(["note", "file", "formula", "this", "true", 
 // The parser treats these lowercase tokens as literals after note. as well.
 const literalIdentifiers = new Set(["true", "false", "null"]);
 // Obsidian 1.15.1 skips ASCII space, tab, LF and CR between formula tokens.
-const filterToken = new RegExp(String.raw`(${quote})|([ \t\r\n]+)|[^"\p{Z}\p{Cc}\p{Cf}]`, "guy");
+const filterToken = new RegExp(String.raw`(${quote})|([ \t\r\n]+)|(&&)|[^"\p{Z}\p{Cc}\p{Cf}]`, "guy");
 const trimFilterExpression = (value: string) => value.replace(/^ +| +$/gu, "");
 
-function lexFilter(value: string): string {
+function lexFilter(value: string): string[] {
   let end = 0;
   let expression = "";
+  const operands: string[] = [];
   for (const token of value.matchAll(filterToken)) {
-    expression += token[2] ? " " : token[0];
+    if (token[3]) {
+      operands.push(trimFilterExpression(expression));
+      expression = "";
+    } else {
+      expression += token[2] ? " " : token[0];
+    }
     end = token.index + token[0].length;
   }
   // An unmatched character is outside the supported lexical subset. Quoted
   // tokens keep their original spelling for the individual predicate semantics.
   if (end !== value.length) return unsupportedExpression(value);
-  return trimFilterExpression(expression);
+  operands.push(trimFilterExpression(expression));
+  return operands;
 }
 
 const checkLiteral = (value: string) => {
@@ -71,6 +78,20 @@ function combine(operator: "and" | "or" | "not", predicates: Predicate[]): Predi
       else if (operator === "and" ? !result : result) return operator === "or";
     }
     return unresolved ? undefined : operator !== "or";
+  };
+}
+
+function proveConjunction(predicates: Predicate[]): Predicate {
+  return (note, properties) => {
+    let unresolved = false;
+    let matches = true;
+    // A false operand cannot mask an unproven operand.
+    for (const predicate of predicates) {
+      const result = predicate(note, properties);
+      if (result === undefined) unresolved = true;
+      else if (!result) matches = false;
+    }
+    return unresolved ? undefined : matches;
   };
 }
 
@@ -122,18 +143,30 @@ function validFolderArgument(value: string): boolean {
   return value !== "" && value.split("/").every(part => part && !part.startsWith(".") && !/[:\\]/u.test(part));
 }
 
-function compileExpression(expression: string, budget: { nodes: number }, keys: Set<string>,
-  depth: number, requiredFolders?: Set<string>): Predicate {
+function compileExpression(operands: readonly string[], budget: { nodes: number }, keys: Set<string>,
+  depth: number, requiredFolders?: Set<string>, insideNegation = false): Predicate {
   checkFilterBudget(budget, depth);
+  const expression = operands.join("&&");
   if (expression.startsWith("!")) {
-    const operand = trimFilterExpression(expression.slice(1));
-    const wrapped = operand.startsWith("(") && operand.endsWith(")");
+    const operand = trimFilterExpression(operands[0]!.slice(1));
+    const last = operands.length - 1;
+    const wrapped = operand.startsWith("(") && operands[last]!.endsWith(")");
     // An unwrapped comparison does not have the same precedence as !(a == b).
-    if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand)) {
+    if (!wrapped && !operand.startsWith("!") && (last !== 0 || !fileMethod.test(operand))) {
       return unsupportedExpression(expression);
     }
-    return combine("not", [compileExpression(wrapped ? trimFilterExpression(operand.slice(1, -1)) : operand,
-      budget, keys, depth + 1)]);
+    const inner = [operand, ...operands.slice(1)];
+    if (wrapped) {
+      inner[0] = trimFilterExpression(inner[0]!.slice(1));
+      inner[last] = trimFilterExpression(inner[last]!.slice(0, -1));
+    }
+    return combine("not", [compileExpression(inner, budget, keys, depth + 1, undefined, true)]);
+  }
+  if (operands.length > 1) {
+    // The supported inline form is a flat chain of complete note comparisons.
+    if (!operands.every(operand => propertyComparison.test(operand))) return unsupportedExpression(expression);
+    return proveConjunction(operands.map(operand =>
+      compileExpression([operand], budget, keys, depth + 1, undefined, insideNegation)));
   }
   const method = fileMethod.exec(expression);
   if (method) {
@@ -175,6 +208,26 @@ function compileExpression(expression: string, budget: { nodes: number }, keys: 
       return unsupportedExpression(expression);
     }
     const expected = JSON.parse(raw!) as string | number | boolean | null;
+    if (operator !== "==" && operator !== "!=") {
+      if (typeof expected !== "number") return requiresDesktop("note_comparison_literal");
+      keys.add(key!);
+      return (_note, properties) => {
+        if (!properties) return undefined;
+        const actual = properties.read(key!);
+        // Missing values are unordered. Desktop can invert an ordered
+        // comparison under !, so only prove absence in positive predicates.
+        if (actual === undefined && !insideNegation) return false;
+        if (typeof actual !== "number" || !Number.isFinite(actual)) {
+          return requiresDesktop("note_comparison_type");
+        }
+        switch (operator) {
+          case "<": return actual < expected;
+          case "<=": return actual <= expected;
+          case ">": return actual > expected;
+          default: return actual >= expected;
+        }
+      };
+    }
     if (typeof expected === "string" && !comparableString(expected)) return requiresDesktop("note_comparison_literal");
     keys.add(key!);
     return (_note, properties) => {
@@ -188,16 +241,17 @@ function compileExpression(expression: string, budget: { nodes: number }, keys: 
 }
 
 function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
-  depth = 0, requiredFolders?: Set<string>): Predicate {
+  depth = 0, requiredFolders?: Set<string>, insideNegation = false): Predicate {
   if (typeof value === "string" && value.length <= 1024) {
-    return compileExpression(lexFilter(value), budget, keys, depth, requiredFolders);
+    return compileExpression(lexFilter(value), budget, keys, depth, requiredFolders, insideNegation);
   }
   checkFilterBudget(budget, depth);
   const { operator, parts } = filterGroup(value);
   if (!parts.length || operator === "not" && parts.length !== 1) return requiresDesktop("filter_shape");
   // Check all branches before evaluating any row.
-  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1,
-    operator === "and" ? requiredFolders : undefined)));
+  const predicates = parts.map(part => compile(part, budget, keys, depth + 1,
+    operator === "and" ? requiredFolders : undefined, insideNegation || operator === "not"));
+  return operator === "and" ? proveConjunction(predicates) : combine(operator, predicates);
 }
 
 function validStoredOrder(value: unknown): value is string[] {
