@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { alertsLinked, type AlertGrouping, type AlertNoteState, type AlertRow, type AlertState } from "./alerts.js";
+import { alertsLinked, citedLines, type AlertGrouping, type AlertNoteState, type AlertRow, type AlertState, type KnownDisappearance } from "./alerts.js";
 import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
 
 /**
@@ -266,21 +266,22 @@ export class SyncReconcilerLedger {
   /**
    * The alerts a note has now (from its open proposal). A new identifier is inserted open; a closed one seen again is
    * reopened (one revision more); an open alert of the note no longer seen is closed. Deadlines follow the alert's
-   * episode, never its identifier (see `episodeFor`). Returns the identifiers opened.
+   * episode, never its identifier (see `assignEpisodes`); a disappearance (grouping 5) has its own episode, kept while it
+   * is open or reopens within 30 observed minutes. Returns the identifiers opened.
    */
-  syncAlerts(notePath: string, alerts: { alertId: string; finding: Finding; grouped?: boolean }[], nowMs: number): string[] {
+  syncAlerts(notePath: string, alerts: { alertId: string; finding: AlertRow["finding"]; grouping: AlertGrouping }[], nowMs: number): string[] {
     const opened: string[] = [];
     this.transaction(() => {
       const observed = this.observedNow();
       const keepIds = new Set(alerts.map(a => a.alertId));
       const rows = new Map(alerts.map(({ alertId }) => [alertId, this.db.prepare(`SELECT state, note_state, closed_observed_ms,
         grouping, episode_id FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId)]));
-      const episodes = this.assignEpisodes(notePath, alerts, rows, observed);
-      for (const { alertId, finding, grouped } of alerts) {
+      const episodes = this.assignEpisodes(notePath, alerts.filter(a => a.grouping !== 5), rows, observed);
+      for (const a of alerts) if (a.grouping === 5) episodes.set(a.alertId, this.ownEpisode(a.alertId, rows.get(a.alertId), observed));
+      for (const { alertId, finding, grouping } of alerts) {
         const row = rows.get(alertId);
         const episode = episodes.get(alertId)!;
         const start = this.episodeStart(episode);
-        const grouping = grouped ? 1 : 0;
         if (row && row.grouping !== grouping) {
           this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = ?,
             finding_json = CASE WHEN note_attempts = 0 THEN ? ELSE finding_json END WHERE alert_id = ?`)
@@ -303,6 +304,11 @@ export class SyncReconcilerLedger {
         } else if (Number(row.episode_id) !== episode) {
           this.db.prepare(`UPDATE sync_reconciler_alerts SET episode_id = ?, opened_observed_ms = ? WHERE alert_id = ?`).run(episode, start, alertId);
         }
+        // A disappearance not yet noted takes the lines found lost with its own (its note is rendered from this finding).
+        if (row && grouping === 5) {
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND note_attempts = 0 AND note_state = 'none'`)
+            .run(JSON.stringify(finding), alertId);
+        }
       }
       for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
         if (keepIds.has(String(row.alert_id))) continue;
@@ -311,6 +317,33 @@ export class SyncReconcilerLedger {
       }
     });
     return opened;
+  }
+
+  /** A disappearance's own episode: kept while it is open or closed less than 30 observed minutes ago, else a new one. */
+  private ownEpisode(alertId: string, row: Record<string, unknown> | undefined, observed: number): number {
+    if (row && (row.state === "open" || (row.note_state !== "gone" && row.closed_observed_ms !== null && row.closed_observed_ms !== undefined &&
+      observed - Number(row.closed_observed_ms) < ALERT_EPISODE_GRACE_MS))) {
+      return row.episode_id === null || row.episode_id === undefined ? this.attachEpisode(alertId) : Number(row.episode_id);
+    }
+    return this.newEpisode(observed);
+  }
+
+  /**
+   * The note's disappearances a pass may keep or reopen: open ones, and ones closed less than 30 observed minutes ago
+   * (not after a person deleted the note). An open alert of an earlier build that cites lines (one row per finding) is
+   * one too: its note covers those lines and stays until they are back.
+   */
+  knownDisappearances(notePath: string): KnownDisappearance[] {
+    const observed = this.observedNow();
+    return this.db.prepare(`SELECT alert_id, finding_json, state, note_attempts, note_state FROM sync_reconciler_alerts WHERE path = ? AND grouping IN (0, 5)
+        AND (state = 'open' OR (note_state != 'gone' AND closed_observed_ms > ?)) ORDER BY created_seq, alert_id`)
+      .all(notePath, observed - ALERT_EPISODE_GRACE_MS)
+      .map(row => {
+        const finding = JSON.parse(String(row.finding_json)) as AlertRow["finding"];
+        return { alertId: String(row.alert_id), finding, lines: citedLines(finding), open: row.state === "open",
+          noted: Number(row.note_attempts) > 0 || row.note_state !== "none" };
+      })
+      .filter(d => d.lines.length > 0);
   }
 
   /**
@@ -323,7 +356,7 @@ export class SyncReconcilerLedger {
     }
     return this.db.prepare(`SELECT a.alert_id, a.finding_json, a.episode_id, e.started_observed_ms FROM sync_reconciler_alerts a
         JOIN sync_reconciler_alert_episodes e ON e.episode_id = a.episode_id
-        WHERE a.path = ? AND (a.state = 'open' OR (a.note_state != 'gone' AND a.closed_observed_ms > ?))`)
+        WHERE a.path = ? AND a.grouping != 5 AND (a.state = 'open' OR (a.note_state != 'gone' AND a.closed_observed_ms > ?))`)
       .all(notePath, observed - ALERT_EPISODE_GRACE_MS)
       .map(row => ({ alertId: String(row.alert_id), finding: JSON.parse(String(row.finding_json)) as Finding,
         episode: Number(row.episode_id), start: Number(row.started_observed_ms) }));

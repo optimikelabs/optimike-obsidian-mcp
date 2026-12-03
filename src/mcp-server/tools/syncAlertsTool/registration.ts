@@ -86,6 +86,8 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     // Grouped: a failed history read with no cited lines or operation; the incident note covers it.
     ...(alert.grouping === 1 ? { groupedIn: alert.state === "open" ? incident : null } : {}),
     kind: alert.kind,
+    // A disappearance cited by several kinds of alert: one identifier, one note, every kind listed.
+    ...(alert.finding.constats ? { constats: alert.finding.constats } : {}),
     ...(alert.finding.reason ? { reason: alert.finding.reason } : {}),
     ...(alert.finding.certainty ? { certainty: alert.finding.certainty } : {}),
     missingLines: alert.finding.missingLines.slice(lineStart, lineEnd),

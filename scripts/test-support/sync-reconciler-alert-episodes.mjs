@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/client";
@@ -16,7 +16,7 @@ process.env.OPTIMIKE_VAULT_TIMEZONE = "UTC";
 
 const { SyncReconciler } = await import("../../dist/services/syncReconciler/reconciler.js");
 const { SyncReconcilerLedger } = await import("../../dist/services/syncReconciler/ledger.js");
-const { alertIdentity, groupedInIncident } = await import("../../dist/services/syncReconciler/alerts.js");
+const { alertIdentity, citedLines, disappearanceIdentity, groupedInIncident } = await import("../../dist/services/syncReconciler/alerts.js");
 const { setActiveSyncReconciler } = await import("../../dist/services/syncReconciler/registry.js");
 const { registerSyncAlertsTool, syncAlertsView } = await import("../../dist/mcp-server/tools/syncAlertsTool/registration.js");
 
@@ -28,6 +28,8 @@ const loss = {
   kind: "server_content_missing", path: "Note.md", operationId: "op-1",
   missingLines: ["Ligne perdue."], revivedLines: [], severity: "alert",
 };
+/** The identifier of the disappearance a finding citing lines opens when first recorded. */
+const lossId = finding => disappearanceIdentity(null, finding.path, citedLines(finding));
 
 function fixture(t, name) {
   const vaultRoot = path.join(isolatedStateDirectory, name);
@@ -74,7 +76,9 @@ function fixture(t, name) {
     ledger.advanceObserved(minutes * MIN);
   };
   const incidents = () => syncAlertsView(service, { state: "open" }).alerts.filter(a => a.scope === "vault");
-  return { ledger, service, notes, failed, findings, detectionFailed, check, advance, incidents, now: () => now };
+  // The server's copy of a note: an alert citing lines closes only once they are back in it.
+  const disk = (note, lines) => writeFileSync(path.join(vaultRoot, note), lines.map(line => `${line}\n`).join(""));
+  return { ledger, service, notes, failed, findings, detectionFailed, check, advance, incidents, disk, now: () => now };
 }
 
 test("F: every 35-minute outage on the same note produces an incident", async t => {
@@ -133,7 +137,7 @@ test("G: only access failures join an incident, even on a note already unverifie
   assert.match(f.notes.get(incident.note.path), /\[\[Grosse\]\]/u);
   assert.match(f.notes.get(incident.note.path), /\[\[Note\]\]/u);
   assert.ok(!f.notes.get(incident.note.path).includes(loss.missingLines[0]));
-  assert.equal(f.ledger.alert(alertIdentity(null, loss)).state, "open");
+  assert.equal(f.ledger.alert(lossId(loss)).state, "open");
   f.failed.clear();
   await f.check(big.path);
   await f.check(loss.path);
@@ -149,16 +153,19 @@ test("G: only access failures join an incident, even on a note already unverifie
 
 test("H: a briefly closed, unwritten loss is due in its original episode", async t => {
   const f = fixture(t, "flapping");
-  const id = alertIdentity(null, loss);
+  const id = lossId(loss);
   f.findings.set(loss.path, [loss]);
   await f.check(loss.path);
   f.advance(25);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 0);
   f.findings.delete(loss.path);
+  f.disk(loss.path, loss.missingLines);
   await f.check(loss.path);
+  assert.equal(f.ledger.alert(id).state, "closed", "closed once the line is back");
   f.advance(1);
   f.findings.set(loss.path, [loss]);
+  f.disk(loss.path, []);
   await f.check(loss.path);
   f.advance(4);
   await f.service.deliverAlerts();
@@ -166,23 +173,42 @@ test("H: a briefly closed, unwritten loss is due in its original episode", async
   assert.equal(f.notes.size, 1);
 });
 
-test("a replacement with changed citations inherits the earlier deadline and keeps a distinct identifier", async t => {
-  const f = fixture(t, "replacement");
-  const original = { ...loss, kind: "local_copy_diverged", lostUid: 5, missingLines: ["Common.", "First."] };
-  const sameLines = { ...original, lostUid: 6, missingLines: [...original.missingLines].reverse() };
-  const replacement = { ...sameLines, missingLines: ["Common.", "Second."] };
-  const id = alertIdentity(null, original);
-  assert.equal(alertIdentity(null, sameLines), id);
-  assert.notEqual(alertIdentity(null, replacement), id);
+test("one disappearance seen in stages keeps its identifier and its deadline until its note is written", async t => {
+  // D3/D5: the identifier follows the note and the lines first found lost, not the alert that cites them (kind, lost
+  // version, overwriting version). Lines cited with them before the note is written join it; after, they are another
+  // disappearance, with its own identifier, delay and note.
+  const f = fixture(t, "stages");
+  const original = { ...loss, kind: "server_overwrote_server", operationId: undefined, lostUid: 5, overwriterUid: 6, missingLines: ["Common.", "First."] };
+  const otherHead = { ...original, overwriterUid: 7, missingLines: [...original.missingLines].reverse() };
+  const otherKind = { ...original, kind: "other_overwrote_server", overwriterUid: 8, missingLines: ["Common.", "Second."] };
+  const id = lossId(original);
+  assert.notEqual(alertIdentity(null, otherHead), alertIdentity(null, original), "the per-alert identifier follows the Sync head");
 
   f.findings.set(loss.path, [original]);
   await f.check(loss.path);
-  f.advance(35);
-  f.findings.set(loss.path, [replacement]);
+  f.advance(10);
+  f.findings.set(loss.path, [otherHead, otherKind]);
   await f.check(loss.path);
+  assert.deepEqual(f.ledger.alerts({}).map(a => a.alertId), [id], "one disappearance, whatever head or kind cites it");
+  f.advance(25);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1, "due 30 observed minutes after the disappearance began");
+  const [content] = f.notes.values();
+  for (const line of ["Common.", "First.", "Second."]) assert.ok(content.includes(line), line);
+  assert.match(content, /plusieurs constats : other_overwrote_server, server_overwrote_server/u);
+
+  const later = { ...otherKind, overwriterUid: 9, missingLines: ["Common.", "Third."] };
+  f.findings.set(loss.path, [otherKind, later]);
+  await f.check(loss.path);
+  const fresh = f.ledger.alerts({}).find(a => a.alertId !== id);
+  assert.equal(fresh?.alertId, disappearanceIdentity(null, loss.path, ["Third."]), "a line lost after the note is a new disappearance");
+  f.advance(29);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 1);
-  assert.ok([...f.notes.values()][0].includes("Second."));
+  f.advance(1);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 2, "its own note, after its own delay");
+  assert.equal(f.ledger.alert(id).state, "open");
 });
 
 test("H: a 30-minute closure starts a fresh episode", async t => {
@@ -191,9 +217,11 @@ test("H: a 30-minute closure starts a fresh episode", async t => {
   await f.check(loss.path);
   f.advance(25);
   f.findings.delete(loss.path);
+  f.disk(loss.path, loss.missingLines);
   await f.check(loss.path);
   f.advance(30, 1);
   f.findings.set(loss.path, [loss]);
+  f.disk(loss.path, []);
   await f.check(loss.path);
   f.advance(29);
   await f.service.deliverAlerts();
@@ -235,21 +263,23 @@ for (const gap of [1, 30]) {
   });
 }
 
-test("H: a new identifier continuing a briefly closed loss keeps its episode deadline", async t => {
+test("H: part of a disappearance lost again within 30 minutes reopens it with its identifier and deadline", async t => {
   const f = fixture(t, "continued-after-closure");
   const original = { ...loss, missingLines: ["Ligne perdue.", "Autre ligne."] };
+  const id = lossId(original);
   f.findings.set(loss.path, [original]);
   await f.check(loss.path);
   f.advance(20);
   f.findings.delete(loss.path);
+  f.disk(loss.path, original.missingLines);
   await f.check(loss.path);
+  assert.equal(f.ledger.alert(id).state, "closed");
   f.advance(5);
-  // The same write's loss comes back with other citations: a new identifier, the same episode.
+  // One of its lines is lost again: the same disappearance, not a new identifier.
   f.findings.set(loss.path, [loss]);
+  f.disk(loss.path, ["Autre ligne."]);
   await f.check(loss.path);
-  const replacement = f.ledger.alert(alertIdentity(null, loss));
-  assert.notEqual(replacement.alertId, alertIdentity(null, original));
-  assert.equal(replacement.episodeId, f.ledger.alert(alertIdentity(null, original)).episodeId);
+  assert.deepEqual(f.ledger.alerts({}).map(a => [a.alertId, a.state]), [[id, "open"]]);
   f.advance(4);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 0);
@@ -258,8 +288,32 @@ test("H: a new identifier continuing a briefly closed loss keeps its episode dea
   assert.equal(f.notes.size, 1, "due 30 observed minutes after the episode began");
 });
 
-test("an alert citing revived lines keeps its episode while the server adds lines", async t => {
-  // Sync late: the server's copy gets a line more every 10 minutes, so the alert's identifier changes each time.
+test("D7: a partial return keeps the disappearance open; it closes once all its content is back", async t => {
+  const f = fixture(t, "partial-return");
+  const lost = { ...loss, missingLines: ["Un.", "Deux."] };
+  const id = lossId(lost);
+  f.findings.set(loss.path, [lost]);
+  f.disk(loss.path, []);
+  await f.check(loss.path);
+  f.advance(31);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1);
+  // "Un." is back; the detector no longer cites anything (the head holds the restore), "Deux." still missing.
+  f.findings.delete(loss.path);
+  f.disk(loss.path, ["Un."]);
+  for (let pass = 0; pass < 3; pass++) { f.advance(10); await f.check(loss.path); await f.service.deliverAlerts(); }
+  assert.equal(f.ledger.alert(id).state, "open", "a partial return leaves it open");
+  assert.equal(f.notes.size, 1, "and opens no second note");
+  f.disk(loss.path, ["Un.", "Deux."]);
+  await f.check(loss.path);
+  await f.service.deliverAlerts();
+  assert.equal(f.ledger.alert(id).state, "closed", "closed when the whole content is back");
+  assert.equal(f.notes.size, 1);
+});
+
+test("an alert citing revived lines keeps its disappearance while the server adds lines", async t => {
+  // Sync late: the server's copy gets a line more every 10 minutes; each alert has another per-alert identifier, the
+  // disappearance keeps the first one and takes the new lines until its note is written.
   const f = fixture(t, "revived-lines");
   const diverged = count => ({ kind: "local_copy_diverged", path: "N.md", lostDevice: "server", overwriterUid: 5, overwriterDevice: "server",
     missingLines: [], revivedLines: [...Array(count)].map((_, i) => `Ligne serveur ${i}.`), reason: "server_copy_differs_from_sync_head",
@@ -273,13 +327,13 @@ test("an alert citing revived lines keeps its episode while the server adds line
     f.advance(10);
   }
   assert.equal(ids.size, 3);
-  assert.equal(new Set(f.ledger.alerts({}).map(a => a.episodeId)).size, 1, "one episode across identifiers");
+  assert.deepEqual(f.ledger.alerts({}).map(a => [a.alertId, a.finding.revivedLines.length]), [[lossId(diverged(1)), 3]], "one disappearance");
   await f.service.deliverAlerts();
-  assert.equal(f.notes.size, 1, "due 30 observed minutes after the first identifier");
+  assert.equal(f.notes.size, 1, "due 30 observed minutes after the first alert");
 });
 
-test("alerts first seen together join an episode whatever their order", async t => {
-  // B shares only the operation with C; C shares a line with the live alert A. B joins A's episode even when listed first.
+test("alerts first seen together join a disappearance whatever their order", async t => {
+  // B shares only the operation with C; C shares a line with the open disappearance of A. B joins it even when listed first.
   for (const order of ["operation first", "line first"]) {
     const f = fixture(t, `same-pass-${order.replace(" ", "-")}`);
     const a = { ...loss, operationId: undefined, kind: "server_overwrote_other" };
@@ -290,9 +344,7 @@ test("alerts first seen together join an episode whatever their order", async t 
     const c = { ...loss, operationId: "op-3" };
     f.findings.set(loss.path, order === "operation first" ? [b, c] : [c, b]);
     await f.check(loss.path);
-    const episode = id => f.ledger.alert(alertIdentity(null, id)).episodeId;
-    assert.equal(episode(b), episode(a), order);
-    assert.equal(episode(c), episode(a), order);
+    assert.deepEqual(f.ledger.alerts({}).map(row => [row.alertId, citedLines(row.finding).sort()]), [[lossId(a), ["Autre ligne.", "Ligne perdue."]]], order);
   }
 });
 
@@ -337,7 +389,7 @@ test("a restart after the wall clock moved back keeps counting observed time", a
 function record(ledger, path, now, options = {}) {
   const finding = { ...loss, path, ...options.finding };
   const alertId = alertIdentity(null, finding);
-  ledger.syncAlerts(path, [{ alertId, finding, grouped: options.grouped }], now);
+  ledger.syncAlerts(path, [{ alertId, finding, grouping: options.grouping ?? (options.grouped ? 1 : 0) }], now);
   return alertId;
 }
 

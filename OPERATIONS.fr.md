@@ -926,16 +926,27 @@ après coup. Il n'applique jamais de réparation.
   même. L'épisode se clôt perte par perte : une occurrence rétablie puis
   reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
 - **Alertes et notes d'alerte.** Chaque constat qui n'est pas un récapitulatif
-  est une alerte, avec un identifiant stable (`sra-` et 24 chiffres
-  hexadécimaux) dérivé de ce qui la définit dans le coffre : le chemin de la
-  note, le type, l'opération gouvernée, les lignes citées, et pour un
-  écrasement les deux versions Sync (les autres constats citent la dernière
-  version, qui change à chaque envoi : elle n'entre pas). Aucune orthographe du
-  chemin du coffre n'y entre : un lien, une autre casse de la lettre de lecteur
-  ou un coffre déplacé donnent le même identifiant. Renommer la note surveillée
-  donne de nouvelles alertes (son chemin fait partie de leur définition). La
-  même alerte revue (redémarrage, nouvel essai, second passage) garde son
-  identifiant et ne devient jamais une seconde alerte. Trois mots, trois états :
+  est une alerte. Une alerte qui cite des lignes appartient à une
+  **disparition** : le contenu d'une note trouvé perdu ensemble (les lignes
+  qu'une alerte cite, ou que citent les alertes d'une même écriture gouvernée,
+  dans un contrôle). Un ordre des lignes perdu compte comme une disparition.
+  Une disparition a un identifiant stable (`sra-` et 24 chiffres
+  hexadécimaux) dérivé du chemin de la note et des lignes qu'elle contenait à
+  son premier enregistrement, jamais du type d'alerte, des versions Sync ni de
+  ce qui manque encore plus tard : plusieurs types d'alerte qui citent ses
+  lignes, ou un écrasement dont la dernière version Sync change, gardent cet
+  identifiant et donnent une seule note. Tant que sa note n'est pas écrite, les
+  lignes trouvées perdues avec les siennes la rejoignent : un même retrait vu
+  en plusieurs fois reste une seule note. Une ligne perdue après l'écriture de
+  la note est une nouvelle disparition, avec sa propre note. Une alerte qui ne
+  cite aucune ligne (un contrôle non vérifié, par exemple) a son propre
+  identifiant, dérivé du chemin de la note, du type et de l'opération
+  gouvernée. Aucune orthographe du chemin du coffre n'entre dans un
+  identifiant : un lien, une autre casse de la lettre de lecteur ou un coffre
+  déplacé donnent le même identifiant. Renommer la note surveillée donne de
+  nouvelles alertes (son chemin fait partie de leur définition). La même alerte
+  revue (redémarrage, nouvel essai, second passage) garde son identifiant et ne
+  devient jamais une seconde alerte. Trois mots, trois états :
   - **enregistrée** : l'alerte est dans le registre et consultable aussitôt par
     l'outil MCP `obsidian_sync_alerts` (alertes ouvertes par défaut, closes
     avec `state: "closed"` ou `"all"`), avec son identifiant. Une page contient
@@ -967,18 +978,15 @@ après coup. Il n'applique jamais de réparation.
     `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` (30 par défaut, en temps
     observé : l'arrêt du serveur ne compte pas) est écrite dans une note,
     `<dossier>/<identifiant>.md`, en français, par le chemin gouverné (création
-    exclusive indexée par l'identifiant, avec son plan et son reçu). C'est
-    l'épisode, pas l'identifiant, qui fixe le délai. Chaque alerte appartient
-    à un épisode qui porte son début, et toutes les échéances se comptent
-    depuis ce début. Une alerte qui se rouvre moins de 30 minutes observées
-    après sa fermeture reste dans son épisode. Une nouvelle alerte de la note
-    qui partage l'opération ou une ligne citée (perdue ou revenue) avec une
-    alerte ouverte, ou fermée depuis moins de 30 minutes observées, rejoint
-    l'épisode de cette alerte (une partie des lignes remise, d'autres
-    citations, une ligne de plus sur le serveur pendant un retard de Sync).
-    Les nouvelles alertes d'un même contrôle qui partagent l'opération ou une
-    ligne forment un seul groupe, quel que soit leur ordre, et rejoignent le
-    plus ancien de ces épisodes. Après une
+    exclusive indexée par l'identifiant, avec son plan et son reçu). Chaque
+    alerte appartient à un épisode qui porte son début, et toutes les
+    échéances se comptent depuis ce début. Une disparition est son propre
+    épisode : il commence à son premier enregistrement et garde ce début tant
+    qu'elle reste ouverte, et quand elle se rouvre moins de 30 minutes
+    observées après sa fermeture (des lignes d'elle seule perdues de nouveau).
+    Une alerte sans ligne citée rejoint l'épisode d'une alerte de la note qui
+    partage son opération, ouverte ou fermée depuis moins de 30 minutes
+    observées, et garde son début quand elle se rouvre dans ce délai. Après une
     fermeture d'au moins 30 minutes observées, ou après qu'une personne a
     supprimé la note d'alerte, un nouvel épisode attend son propre délai.
     La note dit quelle note, ce qui a disparu, depuis quand, et comment
@@ -989,9 +997,12 @@ après coup. Il n'applique jamais de réparation.
     (`note.receipt: "existing"` : une note déjà présente portait cet
     identifiant, d'une tentative antérieure dont le reçu s'est perdu). Rien ne
     dit si quelqu'un l'a lue ;
-  - **traitée** : l'alerte se ferme quand un contrôle suivant trouve la note
-    entière (quelqu'un a remis les lignes, ou appliqué la réparation à la main).
-    Sa note reçoit alors un patch de frontmatter gouverné
+  - **traitée** : une disparition ne se ferme que quand tout son contenu est
+    revenu : plus aucune alerte de la note ne cite ses lignes, et chacune de
+    ses lignes perdues est de nouveau dans la copie du serveur (ou une écriture
+    gouvernée du serveur l'a retirée elle-même). Un retour partiel la laisse
+    ouverte, avec la même note. Une alerte sans ligne citée se ferme quand un
+    contrôle suivant ne la trouve plus. Sa note reçoit alors un patch de frontmatter gouverné
     (`sync_alert_state: closed`, `sync_alert_closed_at`) qui ne change que ces
     clés : les modifications d'une personne dans la note d'alerte sont gardées.
     Supprimer la note d'alerte vaut aussi traitement : elle n'est pas réécrite,
@@ -1023,8 +1034,8 @@ après coup. Il n'applique jamais de réparation.
   retour de l'accès. Un incident qui se rouvre moins de 30 minutes observées
   après sa fermeture garde son identifiant, sa note et son échéance ; après
   une fermeture plus longue, un nouvel incident attend son propre délai. Les
-  historiques incomplets ou trop volumineux et les pertes qui citent des
-  lignes ont leurs propres notes. `/statusz` donne `openAlerts`,
+  historiques incomplets ou trop volumineux et les disparitions ont leurs
+  propres notes. `/statusz` donne `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

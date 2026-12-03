@@ -901,16 +901,25 @@ detects both cases after the fact. It never applies a repair.
   later loss notifies again, even the same day. The episode is closed per
   loss: an occurrence restored then lost again notifies again while another
   loss stays open.
-- **Alerts and alert notes.** Each finding that is not a digest is an alert,
-  with a stable identifier (`sra-` and 24 hex digits) derived from what defines
-  it in the vault: the note's path, the kind, the governed operation, the
-  lines it cites, and for an overwrite the two Sync versions (other findings
-  cite the current head, which moves with every upload, so it stays out). No
-  spelling of the vault's path enters it: a link, another drive-letter case or
-  a moved vault give the same identifier. Renaming the watched note gives new
-  alerts (the path is part of what defines them). The same alert seen again (a
-  restart, a retry, a second pass) keeps its identifier and is never a second
-  alert. Three words, three states:
+- **Alerts and alert notes.** Each finding that is not a digest is an alert.
+  An alert that cites lines belongs to a **disappearance**: content of one
+  note found lost together (the lines one alert cites, or the alerts of one
+  governed write cite, in one check). A lost line order counts as a
+  disappearance. A disappearance has one stable identifier (`sra-` and 24 hex
+  digits) derived from the note's path and the lines it held when first
+  recorded, never from the kind of alert, the Sync versions or what is still
+  missing later: several kinds of alert citing its lines, or an overwrite whose
+  Sync head moves, keep that identifier and give one note. Until its note is
+  written, lines found lost together with its own join it, so one removal seen
+  in stages stays one note. A line lost after the note is written is a new
+  disappearance with its own note. An alert that cites no line (an unverified
+  check, for example) has its own identifier, derived from the note's path,
+  the kind and the governed operation. No spelling of the vault's path enters
+  an identifier: a link, another drive-letter case or a moved vault give the
+  same identifier. Renaming the watched note gives new alerts (the path is part
+  of what defines them). The same alert seen again (a restart, a retry, a
+  second pass) keeps its identifier and is never a second alert. Three words,
+  three states:
   - **recorded**: the alert is in the ledger and readable at once through the
     MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
     `state: "closed"` or `"all"`), with its identifier. Each list page holds up
@@ -939,15 +948,14 @@ detects both cases after the fact. It never applies a repair.
     (30 by default, observed time: the server's downtime is not counted) is
     written as one note, `<folder>/<identifier>.md`, in French, through the
     governed path (exclusive creation keyed by the identifier, with its plan and
-    receipt). The episode, not the identifier, sets the delay. Each alert
-    belongs to an episode that holds its start, and every deadline counts
-    from that start. An alert that reopens less than 30 observed minutes
-    after it closed stays in its episode. A new alert of the note that shares
-    the operation or a cited line (lost or revived) with an alert open, or
-    closed less than 30 observed minutes ago, joins that alert's episode (a
-    part of the lines restored, other citations, a server line more while Sync
-    is late). New alerts of one check that share the operation or a line form
-    one group, whatever their order, and join the earliest such episode. After a closure of 30 observed minutes or
+    receipt). Each alert belongs to an episode that holds its start, and
+    every deadline counts from that start. A disappearance is its own episode:
+    it starts when the disappearance is first recorded and keeps that start
+    while it stays open, and when it reopens less than 30 observed minutes
+    after it closed (lines of it alone lost again). An alert without cited
+    lines joins the episode of an alert of the note that shares its operation,
+    open or closed less than 30 observed minutes ago, and keeps its start when
+    it reopens within that time. After a closure of 30 observed minutes or
     more, or after a person deleted the alert note, a new episode waits its
     own delay. The note says which note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
@@ -956,8 +964,11 @@ detects both cases after the fact. It never applies a repair.
     here (`note.receipt: "existing"`: a note already there bore this
     identifier, an earlier attempt whose receipt was lost). Nothing tells
     whether a person read it;
-  - **handled**: the alert closes when a later check finds the note whole (a
-    person restored the lines, or the repair was applied by hand). Its note is
+  - **handled**: a disappearance closes only when all its content is back: no
+    alert of the note cites its lines any more, and each of its lost lines is
+    back in the server's copy (or a governed write of the server removed it
+    itself). A partial return leaves it open, with the same note. An alert
+    without cited lines closes when a later check no longer finds it. Its note is
     then patched (`sync_alert_state: closed`, `sync_alert_closed_at`) by a
     governed frontmatter patch that changes only these keys: a person's edits
     of the alert note are kept. Deleting the alert note also counts as handled:
@@ -987,7 +998,7 @@ detects both cases after the fact. It never applies a repair.
   when history access returns. An incident that reopens less than 30 observed
   minutes after it closed keeps its identifier, its note and its deadline;
   after a longer closure, a new incident waits its own delay. Incomplete or
-  oversized histories and losses with cited lines have individual notes.
+  oversized histories and disappearances have individual notes.
   `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without

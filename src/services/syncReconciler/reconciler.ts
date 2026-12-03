@@ -3,12 +3,14 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
 import { readdirSync } from "node:fs";
-import { alertFindings, alertIdentity, alertNotePath, groupedInIncident, incidentIdentity, isAlertNoteName, isAlertNoteWrite, renderAlertNote,
-  type AlertNoteWriter, type AlertRow, type AlertState } from "./alerts.js";
+import { alertFindings, alertIdentity, alertNotePath, citedLines, disappearances, groupedInIncident, incidentIdentity, isAlertNoteName,
+  isAlertNoteWrite, renderAlertNote, type AlertGrouping, type AlertNoteWriter, type AlertRow, type AlertState, type LostCitation } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
-import { SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
+import { counts } from "./merge3.js";
+import { normalizeText } from "./serverContent.js";
+import { LEDGER_TEXT_LIMIT, SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
 
 export type SyncReconcilerOptions = {
   vaultRoot: string;
@@ -201,21 +203,64 @@ export class SyncReconciler {
   }
 
   /**
-   * The alerts of a note follow its open proposal and the most recent check failure. A failed history read with no
-   * lines or operation is grouped into the vault's incident.
+   * The alerts of a note follow its open proposal and the most recent check failure. An alert that cites lines belongs
+   * to the disappearance of those lines (`disappearances`: one identifier and one note per disappearance, whatever the
+   * kinds of alert, the Sync versions or the part of the lines still missing). An alert that cites no line has its own
+   * identifier; a failed history read with no operation is grouped into the vault's incident.
    */
-  private refreshAlerts(notePath: string, now: number, failedCheck?: Finding): void {
+  private async refreshAlerts(notePath: string, now: number, failedCheck?: Finding): Promise<void> {
     const open = this.options.ledger.openProposal(notePath);
     const findings = open?.findings ?? [];
     // An already unverified proposal is kept on failure. Keep its findings and reflect the current failed check.
     const current = failedCheck ? [...findings.filter(f => !f.checkFailure), failedCheck] : findings;
-    const byId = new Map<string, Finding>();
+    const rows = new Map<string, { alertId: string; finding: AlertRow["finding"]; grouping: AlertGrouping }>();
+    const lost: LostCitation[] = [];
     for (const finding of alertFindings(current)) {
+      const lines = citedLines(finding);
+      if (lines.length) { lost.push({ finding, lines }); continue; }
       const alertId = alertIdentity(this.vaultKey, finding);
-      if (!byId.has(alertId)) byId.set(alertId, finding);
+      if (!rows.has(alertId)) rows.set(alertId, { alertId, finding, grouping: groupedInIncident(finding) ? 1 : 0 });
     }
-    this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => ({ alertId, finding, grouped: groupedInIncident(finding) })), now);
+    const cited = new Set(lost.flatMap(c => c.lines));
+    const known = this.options.ledger.knownDisappearances(notePath);
+    // Content is back only once the server's copy holds it too (a copy that cannot be read proves nothing), unless a
+    // governed write of the server removed the line itself.
+    const local = known.length ? await this.localAlertLines(notePath) : undefined;
+    const removed = this.governedRemovals(notePath);
+    const established = (line: string) => (local?.has(line) ?? false) || removed.has(line);
+    for (const d of disappearances(this.vaultKey, notePath, known, lost, cited, established)) {
+      rows.set(d.alertId, { alertId: d.alertId, finding: d.finding, grouping: 5 });
+    }
+    this.options.ledger.syncAlerts(notePath, [...rows.values()], now);
     this.options.ledger.syncIncident(now, (startedAtMs, collision) => incidentIdentity(this.vaultKey, startedAtMs, collision));
+  }
+
+  /** The lines of the server's copy with their counts; empty for a missing file, undefined when it cannot be read. */
+  private async localAlertLines(notePath: string): Promise<Map<string, number> | undefined> {
+    const file = path.join(this.options.vaultRoot, notePath);
+    try {
+      if ((await stat(file)).size > LEDGER_TEXT_LIMIT) return undefined;
+      const bytes = await readFile(file);
+      const text = bytes.toString("utf8");
+      if (!Buffer.from(text, "utf8").equals(bytes)) return undefined;
+      const lines = normalizeText(text).split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      return counts(lines);
+    } catch (error) {
+      // A missing file proves absence. A file we cannot read never proves presence or loss.
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Map() : undefined;
+    }
+  }
+
+  /** Lines a governed write of the note removed itself (its result holds fewer than the bytes it started from). */
+  private governedRemovals(notePath: string): Set<string> {
+    const removed = new Set<string>();
+    for (const write of this.options.ledger.writesFor(notePath)) {
+      if (write.beforeText === null || write.afterText === null) continue;
+      const after = counts(normalizeText(write.afterText).split("\n"));
+      for (const [line, n] of counts(normalizeText(write.beforeText).split("\n"))) if ((after.get(line) ?? 0) < n) removed.add(line);
+    }
+    return removed;
   }
 
   /**
@@ -406,7 +451,7 @@ export class SyncReconciler {
             // At the bound, a write whose upload Sync never showed is abandoned: that is notified, with its lines.
             if (final.awaitingUpload?.length) {
               this.abandonWithoutUpload(row.path, final.awaitingUpload, now);
-              this.refreshAlerts(row.path, now);
+              await this.refreshAlerts(row.path, now);
             }
             this.options.ledger.unwatch(row.path);
           }
@@ -542,7 +587,7 @@ export class SyncReconciler {
   /** Run detection for one path, record its proposal and operation states, then its alerts. */
   async check(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
     const outcome = await this.checkPath(row, stamp);
-    this.refreshAlerts(row.path, this.now(), outcome.findings.find(f => f.checkFailure));
+    await this.refreshAlerts(row.path, this.now(), outcome.findings.find(f => f.checkFailure));
     return { ...outcome, findings: publicFindings(outcome.findings) };
   }
 

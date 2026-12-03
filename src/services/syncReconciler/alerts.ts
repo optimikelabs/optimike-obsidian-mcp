@@ -15,16 +15,22 @@ export type AlertState = "open" | "closed";
 /** What the alert note says now: never written, written open, written closed, or removed by a person. */
 export type AlertNoteState = "none" | "open" | "closed" | "gone";
 
-/** 0: an alert with its own note. 1: grouped into the vault's incident note. 2: the incident itself. */
-export type AlertGrouping = 0 | 1 | 2;
+/**
+ * 0: an alert with its own note (it cites no line). 1: grouped into the vault's incident note. 2: the incident itself.
+ * 5: a disappearance, with its own note (see `disappearances`).
+ */
+export type AlertGrouping = 0 | 1 | 2 | 5;
 
 export type AlertRow = {
   alertId: string;
   /** The note the alert is about ("" for an incident, which concerns the vault). */
   path: string;
   kind: Finding["kind"];
-  /** The finding as first recorded: the note is rendered from it, so a retry renders the very same bytes. */
-  finding: Finding & { affected?: string[] };
+  /**
+   * The finding as first recorded: the note is rendered from it, so a retry renders the very same bytes. For a
+   * disappearance, `constats` lists the kinds of alert that cited its lines when it was recorded.
+   */
+  finding: Finding & { affected?: string[]; constats?: Finding["kind"][] };
   state: AlertState;
   /** Each change of state adds one; the note follows the revisions. */
   revision: number;
@@ -118,6 +124,127 @@ export function groupedInIncident(finding: Finding): boolean {
     finding.missingLines.length === 0 && finding.revivedLines.length === 0 && !finding.operationId;
 }
 
+/** The lines an alert cites, lost or revived, each once, in the order it cites them. */
+export function citedLines(finding: Finding): string[] {
+  return [...new Set([...finding.missingLines, ...finding.revivedLines])];
+}
+
+/** Identifier of a disappearance: the note's identity and the lines it holds as first recorded, nothing else. */
+export function disappearanceIdentity(scope: string | null, notePath: string, lines: readonly string[]): string {
+  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), note: normalizeVaultPathIdentity(notePath),
+    disappearance: [...new Set(lines)].sort() })).slice(0, 24);
+}
+
+/**
+ * A disappearance of the note a pass may keep (open) or reopen (closed less than 30 observed minutes ago); `noted` once
+ * its note was attempted.
+ */
+export type KnownDisappearance = { alertId: string; finding: AlertRow["finding"]; lines: string[]; open: boolean; noted: boolean };
+/** Lost lines an alert of this pass cites. */
+export type LostCitation = { finding: Finding; lines: string[] };
+export type Disappearance = { alertId: string; finding: AlertRow["finding"]; lines: string[]; members: LostCitation[] };
+
+/** The kind a new disappearance's note leads with when several alerts cite its lines (the most specific first). */
+const KIND_ORDER: Finding["kind"][] = ["server_content_missing", "other_overwrote_server", "server_overwrote_server", "deleted_after_server_write",
+  "server_overwrote_other", "other_overwrote_other", "server_write_never_published", "conflict_copy_overwritten", "conflict_copy_pending",
+  "overlapping_edit", "deleted_note_restored", "local_copy_diverged", "check_unverified"];
+const kindRank = (kind: Finding["kind"]) => (KIND_ORDER.indexOf(kind) + KIND_ORDER.length + 1) % (KIND_ORDER.length + 1);
+
+/**
+ * Rule of identity of a disappearance, the only place it is decided. A disappearance is the content of one note found
+ * lost together: lost lines cited together by one alert, or by alerts of the same write, in one pass (transitively). Its
+ * identifier comes
+ * from the note's identity and its lines when first recorded (`disappearanceIdentity`), never from the kind of alert,
+ * a Sync version or the lines still missing later. Every later alert citing one of its lines belongs to it (another
+ * kind, another overwriting version, part of the lines restored); until its note is written, lines cited together with
+ * its own join it (one removal seen in stages stays one note); after, they are a new disappearance with its own note.
+ * It stays open while an alert of the note (`cited`: every line the note's alerts cite in this pass) cites one of its
+ * lines, or while one of its lost lines is not `established` (back on the server's copy, unless the server's own
+ * writes removed it): it closes only when all its content is back. A disappearance closed less than 30 observed
+ * minutes ago reopens when lines of it alone are lost again. One disappearance, one identifier, one note.
+ */
+export function disappearances(scope: string | null, notePath: string, known: readonly KnownDisappearance[],
+  lost: readonly LostCitation[], cited: ReadonlySet<string>, established: (line: string) => boolean): Disappearance[] {
+  const kept: KnownDisappearance[] = [];
+  const held = new Set<string>();
+  for (const d of known) {
+    const own = new Set(d.lines);
+    const keep = d.open
+      ? d.lines.some(line => cited.has(line)) || d.finding.missingLines.some(line => !established(line))
+      : lost.some(c => c.lines.some(line => own.has(line)) && c.lines.every(line => own.has(line)));
+    if (!keep) continue;
+    kept.push(d);
+    for (const line of d.lines) held.add(line);
+  }
+  // Lines no disappearance holds, joined when one alert cites them together; a kept open disappearance whose note was
+  // never attempted joins its group and takes its lines.
+  const parent = new Map<string, string>();
+  for (const c of lost) for (const line of c.lines) if (!held.has(line)) parent.set("l:" + line, "l:" + line);
+  const absorbing = kept.filter(d => d.open && !d.noted);
+  for (const d of absorbing) parent.set("d:" + d.alertId, "d:" + d.alertId);
+  const root = (node: string): string => parent.get(node) === node ? node : root(parent.get(node)!);
+  const rank = (node: string) => node.startsWith("d:") ? absorbing.findIndex(d => "d:" + d.alertId === node) : absorbing.length;
+  const operations = [...new Set(lost.map(c => c.finding.operationId).filter(op => op !== undefined))];
+  const together = [...lost.map(c => c.lines), ...operations.map(op => lost.filter(c => c.finding.operationId === op).flatMap(c => c.lines))];
+  for (const lines of together) {
+    const nodes = [...lines.filter(line => !held.has(line)).map(line => "l:" + line),
+      ...absorbing.filter(d => d.lines.some(line => lines.includes(line))).map(d => "d:" + d.alertId)];
+    for (const node of nodes.slice(1)) {
+      // The oldest disappearance stays the root of its group.
+      const [a, b] = [root(node), root(nodes[0])].sort((x, y) => rank(x) - rank(y));
+      if (a !== b) parent.set(b, a);
+    }
+  }
+  const extra = new Map<string, string[]>();
+  for (const node of parent.keys()) {
+    if (!node.startsWith("l:")) continue;
+    const r = root(node);
+    extra.set(r, [...(extra.get(r) ?? []), node.slice(2)]);
+  }
+  const membersOf = (lines: readonly string[]) => lost.filter(c => c.lines.some(line => lines.includes(line)));
+  const result: Disappearance[] = kept.map(d => {
+    const added = extra.get("d:" + d.alertId) ?? [];
+    extra.delete("d:" + d.alertId);
+    const lines = [...d.lines, ...added];
+    const members = membersOf(lines);
+    return { alertId: d.alertId, lines, members, finding: added.length ? extendedFinding(d.finding, added, members) : d.finding };
+  });
+  for (const [r, lines] of extra) {
+    if (r.startsWith("d:")) continue;
+    const members = membersOf(lines);
+    result.push({ alertId: disappearanceIdentity(scope, notePath, lines), finding: disappearanceFinding(notePath, lines, members), lines, members });
+  }
+  return result;
+}
+
+/** How many times the alerts of a disappearance cite a line at most, as lost or revived. */
+function multiplicity(members: readonly LostCitation[], pick: (f: Finding) => string[], line: string): number {
+  return Math.max(0, ...members.map(m => pick(m.finding).filter(l => l === line).length));
+}
+
+/** A disappearance not yet noted, with lines cited together with its own: its facts stay, the lines are added. */
+function extendedFinding(finding: AlertRow["finding"], added: string[], members: LostCitation[]): AlertRow["finding"] {
+  const missing = added.filter(line => multiplicity(members, f => f.missingLines, line) > 0);
+  const revived = added.filter(line => !missing.includes(line));
+  const constats = [...new Set([...(finding.constats ?? [finding.kind]), ...members.map(m => m.finding.kind)])].sort((a, b) => kindRank(a) - kindRank(b));
+  return {
+    ...finding,
+    missingLines: [...finding.missingLines, ...missing.flatMap(line => Array<string>(multiplicity(members, f => f.missingLines, line)).fill(line))],
+    revivedLines: [...finding.revivedLines, ...revived.flatMap(line => Array<string>(multiplicity(members, f => f.revivedLines, line)).fill(line))],
+    ...(constats.length > 1 ? { constats } : {}),
+  };
+}
+
+/** What a new disappearance's note says: the leading alert's facts, restricted to the disappearance's lines. */
+function disappearanceFinding(notePath: string, lines: string[], members: LostCitation[]): AlertRow["finding"] {
+  const lead = [...members].sort((a, b) => kindRank(a.finding.kind) - kindRank(b.finding.kind))[0].finding;
+  const missingLines = lines.flatMap(line => Array<string>(multiplicity(members, f => f.missingLines, line)).fill(line));
+  const revivedLines = lines.filter(line => !missingLines.includes(line)).flatMap(line => Array<string>(multiplicity(members, f => f.revivedLines, line)).fill(line));
+  const constats = [...new Set(members.map(m => m.finding.kind))].sort((a, b) => kindRank(a) - kindRank(b));
+  const { missingLines: _m, revivedLines: _r, checkFailure: _c, ...facts } = lead;
+  return { ...facts, path: notePath, missingLines, revivedLines, ...(constats.length > 1 ? { constats } : {}) };
+}
+
 function folderOf(folder: string): string {
   return folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
 }
@@ -187,6 +314,7 @@ export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind
     `Alerte Sync sur [[${link(alert.path)}]] (\`${alert.path.replace(/`/gu, "'")}\`).`,
     "",
     MEANING[alert.kind] ?? `Constat : ${alert.kind}.`,
+    ...(f.constats && f.constats.length > 1 ? ["", `Une même disparition, citée par plusieurs constats : ${f.constats.join(", ")}.`] : []),
     "",
     "## Depuis quand",
     "",
@@ -206,7 +334,7 @@ export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind
     f.lostUid !== undefined
       ? `- La version perdue est aussi dans l'historique des versions Sync de la note (version ${f.lostUid}).`
       : "- Les versions antérieures sont dans l'historique des versions Sync de la note et dans la récupération de fichiers.",
-    "- Quand la note est de nouveau entière, le contrôle suivant ferme cette alerte : son état passe à « closed » ici.",
+    "- Quand tout ce contenu est de nouveau dans la note, le contrôle suivant ferme cette alerte : son état passe à « closed » ici. Un retour partiel la laisse ouverte.",
     "- Supprimer cette note vaut traitement : elle n'est pas réécrite, sauf si la perte revient plus tard.",
     "",
   );
