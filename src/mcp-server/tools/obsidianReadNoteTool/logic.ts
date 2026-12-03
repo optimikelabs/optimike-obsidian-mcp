@@ -267,9 +267,11 @@ export const processObsidianReadNote = async (
     return formatLocalRead(matchedPath, observation ?? cacheEntry, observation?.ctimeSource);
   };
 
-  const readFromDisk = async (reader: HeadlessVaultReader, requestedPath: string) => {
+  const readFromDisk = async (reader: HeadlessVaultReader, requestedPath: string, basesFiles = false) => {
     // Desktop serves a Bases file as its text; the note reader only accepts Markdown.
-    const file = await (requestedPath.endsWith(".base") ? reader.readBase(requestedPath) : reader.readNote(requestedPath));
+    // Only direct reads serve it; the cache route keeps refusing it.
+    const file = await (basesFiles && /\.base$/iu.test(requestedPath.trim())
+      ? reader.readBaseFile(requestedPath) : reader.readNote(requestedPath));
     const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
     const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
     const response = await formatLocalRead(file.path, entry, observation?.source);
@@ -291,7 +293,7 @@ export const processObsidianReadNote = async (
   try {
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
-      const response = await readFromDisk(directReader, originalFilePath);
+      const response = await readFromDisk(directReader, originalFilePath, true);
       const sync = readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync();
       return { ...response, headlessRead: directVaultFreshness(sync) };
     }

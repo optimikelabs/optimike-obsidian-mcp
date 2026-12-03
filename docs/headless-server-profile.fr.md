@@ -231,9 +231,13 @@ dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 
 La lecture accepte le Markdown UTF-8 sans octet NUL et conserve le BOM UTF-8
 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
-qui ont plusieurs liens physiques. `obsidian_read_note` renvoie aussi le texte
-d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio. Les autres fichiers non
-Markdown sont signalés comme introuvables. Les fichiers à liens multiples peuvent apparaître dans les
+qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
+renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
+la même recherche insensible à la casse que pour les notes. La correspondance
+avec Desktop porte sur le texte ; le format JSON reste une projection locale,
+sans listes de liens. Les autres fichiers non Markdown sont signalés comme
+introuvables, et la route du cache continue de refuser les fichiers `.base`.
+Les fichiers à liens multiples peuvent apparaître dans les
 listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
 renvoie un conflit si le changement persiste. Un fichier partiellement écrit
 peut sembler stable si l'écriture marque une pause. Les listes récursives

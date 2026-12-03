@@ -27,7 +27,8 @@ try {
   await writeFile(path.join(vault, "Excluded", "Excluded.md"), "Excluded fixture.");
   await writeFile(path.join(vault, "Other.canvas"), "{}");
   const baseBytes = Buffer.from("filters:\r\n  and:\r\n    - file.hasTag(\"été\")\r\nviews:\r\n  - type: table\r\n    name: Tableau\r\n", "utf8");
-  await writeFile(path.join(vault, "Project Folder", "Tasks.base"), baseBytes);
+  await writeFile(path.join(vault, "Project\u202fFolder", "Tasks.base"), baseBytes);
+  await writeFile(path.join(vault, "Project\u202fFolder", "Upper.BASE"), baseBytes);
   await writeFile(path.join(scratch, "Elsewhere.md"), "Outside fixture.");
   await symlink(scratch, path.join(vault, "Alias"), process.platform === "win32" ? "junction" : "dir");
 
@@ -86,6 +87,8 @@ try {
     assert.equal(list.failed, true, "unset opt-in must keep the existing cache-only list path");
     assert.equal(read.payload.error.code, "SERVICE_UNAVAILABLE");
     assert.equal(list.payload.error.code, "SERVICE_UNAVAILABLE");
+    const base = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Tasks.base" });
+    assert.equal(base.payload.error?.code, "SERVICE_UNAVAILABLE", "the cache route keeps refusing Bases files");
     return (await client.listTools()).tools.map(tool => tool.name).sort();
   });
 
@@ -148,6 +151,13 @@ try {
     assert.equal(base.payload.content, baseBytes.toString("utf8"));
     assert.equal(base.payload.sha256, createHash("sha256").update(baseBytes).digest("hex"));
     assert.deepEqual(base.payload.headlessRead, responseFreshness);
+    // Same lookup as a note: another letter case finds the unique match.
+    const otherCase = await call(client, "obsidian_read_note", { filePath: "project folder/tasks.base" });
+    assert.equal(otherCase.failed, false, JSON.stringify(otherCase.payload));
+    assert.equal(otherCase.payload.content, baseBytes.toString("utf8"));
+    const upper = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Upper.BASE" });
+    assert.equal(upper.failed, false, JSON.stringify(upper.payload));
+    assert.equal(upper.payload.content, baseBytes.toString("utf8"));
     const missingBase = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Missing.base" });
     assert.equal(missingBase.failed, true);
     assert.equal(missingBase.payload.error.code, "NOT_FOUND");

@@ -243,10 +243,13 @@ export class HeadlessVaultReader {
     return resolveUniqueVaultDiskPath(root, match);
   }
 
-  private async target(requested: string, directory: boolean, base = false) {
+  // "base" keeps the exact spelling the Bases selector reads from its inventory.
+  // "baseFile" is a note read of a Bases file: like a note, any letter case of
+  // the extension and a unique case-insensitive match are accepted.
+  private async target(requested: string, directory: boolean, kind: "note" | "base" | "baseFile" = "note") {
     const relative = relativeVaultPath(requested);
-    if (!this.visible(relative, directory) ||
-        (!directory && !(base ? relative.endsWith(".base") : /\.md$/iu.test(relative)))) throw missing();
+    const extension = kind === "base" ? /\.base$/u : kind === "baseFile" ? /\.base$/iu : /\.md$/iu;
+    if (!this.visible(relative, directory) || (!directory && !extension.test(relative))) throw missing();
     const root = await (this.canonicalRoot ??= realpath(this.vault).then(root => {
       // Resolve an alias again on the next read, since it can be retargeted.
       if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;
@@ -261,7 +264,7 @@ export class HeadlessVaultReader {
         entry = await observe(() => resolveUniqueVaultDiskPath(root, relative));
         if (!directory && !(await checkedStat(root, entry)).isFile()) throw missing();
       } catch (error) {
-        if (directory || base || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+        if (directory || kind === "base" || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
         entry = await this.caseInsensitiveNote(root, relative);
       }
     }
@@ -275,13 +278,18 @@ export class HeadlessVaultReader {
   }
 
   readBase(requested: string): Promise<FileSnapshot> {
-    return retryChangedEntry(() => this.readSnapshot(requested, true));
+    return retryChangedEntry(() => this.readSnapshot(requested, "base"));
   }
 
-  private async readSnapshot(requested: string, base = false): Promise<FileSnapshot> {
-    const { root, entry, diskPath } = await this.target(requested, false, base);
+  /** A Bases file read as a note: same text and lookup rules as Desktop's note read. */
+  readBaseFile(requested: string): Promise<FileSnapshot> {
+    return retryChangedEntry(() => this.readSnapshot(requested, "baseFile"));
+  }
+
+  private async readSnapshot(requested: string, kind: "note" | "base" | "baseFile" = "note"): Promise<FileSnapshot> {
+    const { root, entry, diskPath } = await this.target(requested, false, kind);
     const version = await checkedStat(root, entry);
-    return this.readObservation({ root, entry, diskPath, version }, true, base ? MAX_BASE_BYTES : MAX_NOTE_BYTES);
+    return this.readObservation({ root, entry, diskPath, version }, true, kind === "note" ? MAX_NOTE_BYTES : MAX_BASE_BYTES);
   }
 
   // The bulk caller checks path membership for the whole inventory again after
