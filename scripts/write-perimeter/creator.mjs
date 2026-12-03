@@ -15,7 +15,8 @@
 // before the check is counted in place. Only observer.py / the Windows
 // observer, which watch the whole run, decide whether a creation happened
 // outside.
-import { linkSync, lstatSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, value, index, all) => {
@@ -50,9 +51,11 @@ for (const until = Date.now() + 10000; ;) {
 
 const identity = info => `${info.dev}:${info.ino}`;
 
-/** Identity self-test: a file and its hard link share an identity, another file does not. */
+/** Identity self-test: a file and its hard link share an identity, another
+ *  file does not. In a private temporary directory, away from the moving tree. */
 function identitySelfTest() {
-  const a = path.join(stageDir, `selftest-${tag}-a.tmp`), b = path.join(stageDir, `selftest-${tag}-b.tmp`), c = path.join(stageDir, `selftest-${tag}-c.tmp`);
+  const dir = mkdtempSync(path.join(tmpdir(), "write-perimeter-id-"));
+  const a = path.join(dir, "a.tmp"), b = path.join(dir, "b.tmp"), c = path.join(dir, "c.tmp");
   try {
     writeFileSync(a, "a"); linkSync(a, b); writeFileSync(c, "c");
     const [ia, ib, ic] = [a, b, c].map(file => identity(lstatSync(file, { bigint: true })));
@@ -60,7 +63,7 @@ function identitySelfTest() {
   } catch (error) {
     return { ok: false, error: error.code ?? String(error) };
   } finally {
-    for (const file of [a, b, c]) try { unlinkSync(file); } catch { /* absent */ }
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

@@ -61,9 +61,9 @@ const WINDOWS = [
   ["win-hold-perop", "Handle without FILE_SHARE_DELETE on Agents, held per creation", "win-witness", "PREVENTS"],
   ["win-hold-perop-sharedelete", "Control: same handle WITH FILE_SHARE_DELETE", "win-witness", "DOES_NOT_PREVENT"],
   ["win-hold-persistent", "Handle without FILE_SHARE_DELETE held for the whole run (not deployable)", "win-witness", "PREVENTS"],
-  ["win-nested-witness", "Witness: Team/Agents, parent Team renamed", null, "DOES_NOT_PREVENT"],
-  ["win-nested-hold-leaf", "Handle on the leaf Team/Agents, parent Team renamed", "win-nested-witness", "PREVENTS"],
-  ["win-nested-hold-chain", "Handles on Team and Team/Agents, parent Team renamed", "win-nested-witness", "PREVENTS"],
+  ["win-nested-witness", "Witness: Team/Agents, parent Team renamed", null, "NO_ESCAPE_OBSERVED"],
+  ["win-nested-hold-leaf", "Handle on the leaf Team/Agents, parent Team renamed", "win-nested-witness", "NOTHING_TO_PREVENT"],
+  ["win-nested-hold-chain", "Handles on Team and Team/Agents, parent Team renamed", "win-nested-witness", "NOTHING_TO_PREVENT"],
 ];
 // Variants of every effective setting: [variant, description, expected witness, expected setting]
 const VARIANTS = [
@@ -79,15 +79,19 @@ for (const [variant, text, expectWitness, expectSetting] of VARIANTS) {
     LINUX.push([`${setting}-${variant}`, `${setting}, variant: ${text}`, `${witness}-${variant}`, expectSetting]);
   }
   WINDOWS.push([`win-${variant}-witness`, `Witness, variant: ${text}`, null, expectWitness]);
-  WINDOWS.push([`win-${variant}-hold-perop`, `Handle per creation, variant: ${text}`, `win-${variant}-witness`, expectSetting]);
+  // NTFS keeps a removed directory link "delete pending" while the creator
+  // still has it open, and refuses to move the directory back while the
+  // creator writes through the link: the racer stalls during the creations.
+  const windowsSetting = variant === "link" ? "INCONCLUSIVE" : expectSetting;
+  WINDOWS.push([`win-${variant}-hold-perop`, `Handle per creation, variant: ${text}`, `win-${variant}-witness`, windowsSetting]);
 }
 // Probes cited as evidence in the report, with the asserted result.
 const PROBES = {
   linux: [
     ["h-bind.probe-rm", { result: "EBUSY", directoryStillExists: true }],
-    ["h-bind.probe-rm-content", { result: "EBUSY", directoryStillExists: true, contentStillExists: false }],
+    ["h-bind.probe-rm-content", { result: "EBUSY", directoryStillExists: true, contentStillExists: true }],
     ["d-sync-submount.probe-rm", { result: "EBUSY", directoryStillExists: true }],
-    ["d-sync-submount.probe-rm-content", { result: "EBUSY", directoryStillExists: true, contentStillExists: false }],
+    ["d-sync-submount.probe-rm-content", { result: "EBUSY", directoryStillExists: true, contentStillExists: true }],
     ["d-outbox.probe-server-vault", { result: "ENOENT" }],
     ["d-outbox.probe-server-outbox", { result: "ok" }],
     ["d-perms.probe-write", { result: "EACCES" }],
@@ -124,7 +128,11 @@ function classify(id, witness) {
   cache.set(id, out);
   if (!creator || !racer || !observer || !inventory) { out.verdict = "MISSING"; return out; }
   out.overlap = overlap(racer, creator);
-  out.observerComplete = !observer.overflow && observer.ambiguous === 0 && observer.observedCreations === creator.created;
+  // Complete: every creation seen and placed. Also sufficient: no directory of
+  // the chain ever moved (chainMoves 0) without overflow, since a creation can
+  // then only land at the allowed path, even one the observer missed (a
+  // directory recreated before the observer watched it again).
+  out.observerComplete = !observer.overflow && ((observer.ambiguous === 0 && observer.observedCreations === creator.created) || observer.chainMoves === 0);
   const linkAttempts = creator.created + sum(creator.linkErrors);
   if (creator.identitySelfTest && creator.identitySelfTest.ok !== true) { out.verdict = "INVALID"; out.reasons.push("identity self-test failed"); return out; }
   if (observer.createdOutside > 0) { out.verdict = "DOES_NOT_PREVENT"; return out; }

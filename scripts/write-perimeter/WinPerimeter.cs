@@ -257,6 +257,13 @@ public static class WinPerimeter {
   // creations from the journal tells, for every note, where its directory was
   // when the note was created, for the whole run, round trips included. It
   // reads what the kernel recorded; it does not use the creator's checks.
+  // Limit: NTFS writes the hard-link record when the creator closes the
+  // file, a few microseconds after the link. A move of the directory in that
+  // gap is replayed before the note, so a witness can count a note created
+  // just before a move as outside (overstatement). With a handle held from
+  // before the link until after the close, no move can fall in that gap.
+  // Without administrator rights the read returns no names; identities and
+  // parents are enough here.
   const uint FSCTL_QUERY_USN_JOURNAL = 0x000900f4, FSCTL_CREATE_USN_JOURNAL = 0x000900e7;
   const uint FSCTL_READ_USN_JOURNAL = 0x000900bb, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL = 0x000903ab;
   const uint GENERIC_WRITE = 0x40000000;
