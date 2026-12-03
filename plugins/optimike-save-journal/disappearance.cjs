@@ -92,7 +92,9 @@ function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
   };
   const old = yield* common(before, after);
   const next = yield* common(after, before);
-  if (includeNewOccurrences && next.length > old.length) return true;
+  // Removing an occurrence cannot create an order, but it can remove the
+  // last occurrence of a saved order that the previous head still held.
+  if (includeNewOccurrences && next.length !== old.length) return true;
   const [shorter, longer] = old.length <= next.length ? [old, next] : [next, old];
   let matched = 0;
   for (let i = 0; i < longer.length && matched < shorter.length; i++) {
@@ -102,7 +104,11 @@ function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
   return matched !== shorter.length;
 }
 
-function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
+// An ATX heading that occurs once in the saved version and once in the
+// compared version marks the same section in both.
+const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+
+function* repeatedPair(previous, saved, before, after, savedLines, priorLines, headLines) {
   const shared = [];
   const repeated = [];
   const versions = [previous, saved, before, after];
@@ -137,21 +143,72 @@ function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
     }
     return matched === pattern.length;
   }
+  const count = position => Array.isArray(position) ? position.length : 1;
+  function rank(position, value) {
+    // Number of occurrences before value, by binary search.
+    if (!Array.isArray(position)) return position < value ? 1 : 0;
+    let lo = 0, hi = position.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (position[mid] < value) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function sameOrder(many, once) {
+    // With one occurrence of a line in both versions, its pair sequence is
+    // the other line's occurrences before and after it. Either sequence
+    // contains the other exactly when both counts allow it.
+    if (!Number.isInteger(once.positions[0]) || !Number.isInteger(once.positions[1])) return false;
+    const before0 = rank(many.positions[0], once.positions[0]);
+    const before1 = rank(many.positions[1], once.positions[1]);
+    const after0 = count(many.positions[0]) - before0;
+    const after1 = count(many.positions[1]) - before1;
+    return (before1 >= before0 && after1 >= after0) || (before0 >= before1 && after0 >= after1);
+  }
   const first = position => Array.isArray(position) ? position[0] : position;
   const last = position => Array.isArray(position) ? position.at(-1) : position;
-  function* intactSpan(a, b) {
-    // A copy must start at the first affected occurrence. Compare through
-    // the last saved occurrence of either line, including intervening lines.
-    // Edits elsewhere in the note do not affect this witness.
+  const targets = [null, null, { positions: before, lines: priorLines }, { positions: after, lines: headLines }];
+  const anchors = new Map();
+  function* anchor(savedIndex, step, version) {
+    // The nearest heading outside the saved span, if it is unique in both
+    // versions. Without one the search covers the whole note.
+    const key = savedIndex + ":" + step + ":" + version;
+    if (anchors.has(key)) return anchors.get(key);
+    const { positions } = targets[version];
+    let found = step < 0 ? -1 : targets[version].lines.length;
+    for (let i = savedIndex + step; i >= 0 && i < savedLines.length; i += step) {
+      if ((++work & 2047) === 0) yield;
+      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+      const line = savedLines[i];
+      if (!HEADING.test(line)) continue;
+      if (Number.isInteger(saved.get(line)) && Number.isInteger(positions.get(line))) {
+        found = positions.get(line);
+        break;
+      }
+    }
+    anchors.set(key, found);
+    return found;
+  }
+  function* intactSpan(a, b, version) {
+    // The saved span must start at the first occurrence of either line in
+    // the same section, and run through the last saved occurrence of either
+    // line, including intervening lines. Stable headings bound the section,
+    // so a copy in another section cannot stand in for the saved block.
+    const target = targets[version].lines;
     const savedStart = Math.min(first(a.positions[1]), first(b.positions[1]));
     const savedEnd = Math.max(last(a.positions[1]), last(b.positions[1]));
-    const headStart = Math.min(first(a.positions[3]), first(b.positions[3]));
+    const low = yield* anchor(savedStart, -1, version);
+    const high = yield* anchor(savedEnd, 1, version);
+    if (high <= low) return false;
+    const after = position => (Array.isArray(position) ? position : [position]).find(index => index > low) ?? Infinity;
+    const start = Math.min(after(a.positions[version]), after(b.positions[version]));
     const length = savedEnd - savedStart + 1;
-    if (headStart + length > headLines.length) return false;
+    if (start + length > high) return false;
     for (let i = 0; i < length; i++) {
       if ((++work & 2047) === 0) yield;
       if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
-      if (savedLines[savedStart + i] !== headLines[headStart + i]) return false;
+      if (savedLines[savedStart + i] !== target[start + i]) return false;
     }
     return true;
   }
@@ -161,19 +218,44 @@ function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
     if ((++work & 2047) === 0) yield;
     if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
     if (a === b || (b.repeated && a.rank > b.rank)) continue;
-    const old = yield* pair(a.positions[0], b.positions[0]);
-    const kept = yield* pair(a.positions[1], b.positions[1]);
-    if ((yield* contains(kept, old)) || (yield* contains(old, kept))) continue;
-    const prior = yield* pair(a.positions[2], b.positions[2]);
-    if (!(yield* contains(prior, kept)) || (yield* contains(prior, old))) continue;
-    const head = yield* pair(a.positions[3], b.positions[3]);
-    if (!(yield* contains(head, old))) continue;
-    const changed = old.findIndex((value, i) => value !== kept[i]);
-    const lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
-    if (!(yield* contains(head, kept))) return { lines };
+    // Skip pairs whose order the save kept without merging their positions.
+    if (sameOrder(a, b) || sameOrder(b, a)) continue;
+    // If one line occurs once in every version, each sequence is the count
+    // of the other line before and after it, so no merge is needed.
+    const once = [b, a].find(row => row.positions.every(Number.isInteger));
+    const many = once === b ? a : b;
+    const sequence = function* (version) {
+      if (!once) return yield* pair(a.positions[version], b.positions[version]);
+      const before = rank(many.positions[version], once.positions[version]);
+      return { before, after: count(many.positions[version]) - before };
+    };
+    const fits = function* (sequence, pattern) {
+      if (once) return sequence.before >= pattern.before && sequence.after >= pattern.after;
+      return yield* contains(sequence, pattern);
+    };
+    const old = yield* sequence(0);
+    const kept = yield* sequence(1);
+    if ((yield* fits(kept, old)) || (yield* fits(old, kept))) continue;
+    const prior = yield* sequence(2);
+    if (!(yield* fits(prior, kept))) continue;
+    const head = yield* sequence(3);
+    if (!(yield* fits(head, old))) continue;
+    let lines;
+    if (once) lines = kept.before < old.before ? [once.line, many.line] : [many.line, once.line];
+    else {
+      const changed = old.findIndex((value, i) => value !== kept[i]);
+      lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
+    }
+    // The previous head still held the saved order, possibly beside a copy
+    // in the old order. This write leaves only the old order.
+    if (!(yield* fits(head, kept))) return { lines };
     // Both histories fit. Prefer a confirmed loss if another pair proves it.
     const repeatsContent = [a, b].some(row => row.line && Array.isArray(row.positions[3]));
-    if (repeatsContent && !(yield* intactSpan(a, b))) ambiguous ??= { lines, ambiguous: true };
+    if (!repeatsContent || (yield* intactSpan(a, b, 3))) continue;
+    // If the previous head already fit both orders, report only the write
+    // that broke a saved span still intact in that head.
+    if ((yield* fits(prior, old)) && !(yield* intactSpan(a, b, 2))) continue;
+    ambiguous ??= { lines, ambiguous: true };
   }
   return ambiguous ?? null;
 }
@@ -330,7 +412,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     if (!(yield* orderMayBeAffected(previousOrder, savedOrder))) return null;
     const positions = [previousOrder, savedOrder, context.before, context.after].map(version => version.positions);
     const lines = yield* reversedPair(...positions, context.before.lines.length);
-    return lines ? { lines } : yield* repeatedPair(...positions, savedOrder.lines, context.after.lines);
+    return lines ? { lines } : yield* repeatedPair(...positions, savedOrder.lines, context.before.lines, context.after.lines);
   }
 
   for (const observed of externalHistory ? entries : [...entries].reverse()) {

@@ -1622,7 +1622,7 @@ test("a pending late-retention check survives reopen and a restored effect can b
 });
 
 test("a later write leaves persistent evidence for a lost or ambiguous saved order", async t => {
-  const cases = [
+  await orderCases(t, [
     ["exact E1 replay with an unrelated addition", "A\nB\n", "B\nA\n", "A\nB\nExternal line.\n", "reordered"],
     ["extra occurrence fits both orders", "A\nB\n", "B\nA\n", "A\nB\nA\nExternal line.\n", "orderAmbiguous"],
     ["repeated lines fit both orders", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
@@ -1653,7 +1653,34 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
       "Early paragraph.\n\n", "\nEarly paragraph.\n",
       "\nA phone added this paragraph.\nEarly paragraph.\n\n"],
     ["extra occurrence preserves only the saved order", "A\nB\n", "B\nA\n", "B\nA\nA\nExternal line.\n"],
-  ];
+  ]);
+});
+
+test("a copy in another section does not stand in for the saved section", async t => {
+  await orderCases(t, [
+    ["a copy in an earlier section does not stand in for the saved section",
+      "# Archive\n# Work\nA\nB\n", "# Archive\n# Work\nB\nA\n", "# Archive\nB\nA\n# Work\nA\nB\n", "orderAmbiguous"],
+    ["a copy with a new line in an earlier section does not stand in for the saved section",
+      "# Archive\n# Work\nA\nB\n", "# Archive\n# Work\nB\nNew\nA\n", "# Archive\nB\nNew\nA\n# Work\nA\nB\n",
+      "orderAmbiguous"],
+    ["a copy in a later section does not stand in for the saved section",
+      "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nA\nB\n# Archive\nB\nA\n", "orderAmbiguous"],
+    ["mixed line endings do not hide a copy in an earlier section",
+      "# Archive\r\n# Work\nA\rB\n", "# Archive\r\n# Work\nB\nA\r", "# Archive\r\nB\nA\r# Work\nA\rB\n", "orderAmbiguous"],
+  ]);
+});
+
+test("a saved section stays quiet beside old copies outside it", async t => {
+  await orderCases(t, [
+    ["the saved section survives an old copy in a later section",
+      "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nB\nA\n# Archive\nA\nB\n"],
+    ["the saved section survives a conflict copy after it",
+      "# Archive\n## Work\nA\nB\n# Annex\n", "# Archive\n## Work\nB\nA\n# Annex\n",
+      "# Archive\n## Work\nB\nA\nA\nB\n# Annex\n"],
+  ]);
+});
+
+async function orderCases(t, cases) {
   for (const [label, before, saved, after, component] of cases) await t.test(label, t => {
     const path = "Order.md";
     const opts = { ...fixture(t), now: () => start, monotonicNow: () => 0,
@@ -1681,6 +1708,51 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
       }
     } finally { reader.close(); }
   });
+}
+
+test("removing the last saved copy after a quiet conflict copy reports the lost order once", async t => {
+  for (const [label, last] of [["old order only", "A\nB\n"], ["old order and an addition", "A\nB\nZ\n"]]) {
+    await t.test(label, t => {
+      const { open, put, save } = disappearanceFixture(t);
+      const journal = open();
+      put(journal, "A\nB\n");
+      const saved = save(journal, "B\nA\n");
+      put(journal, "B\nA\nA\nB\n");
+      assert.deepEqual(journal.checkDisappearances(), [], "the saved block is intact before the copy");
+      const removal = put(journal, last);
+      const alerts = journal.checkDisappearances();
+      assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.reordered]),
+        [[saved.seq, removal.seq, ["B", "A"]]]);
+      journal.markNotified(alerts);
+      put(journal, last + "Later edit\n");
+      assert.deepEqual(journal.checkDisappearances(), [], "the loss is reported only at the write that caused it");
+    });
+  }
+});
+
+test("a quiet conflict copy stays quiet through later unrelated writes", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "m: 1\n# Work\nA\nB\n");
+  save(journal, "m: 1\n# Work\nB\nA\n");
+  put(journal, "m: 1\n# Work\nB\nA\nA\nB\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  put(journal, "m: 2\n# Work\nB\nA\nA\nB\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("an uncertain saved order is reported at the write that made it uncertain, not again later", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "m: 1\n# Work\nA\nB\n");
+  const saved = save(journal, "m: 1\n# Work\nB\nA\n");
+  const copy = put(journal, "m: 1\n# Work\nA\nB\nB\nA\n");
+  const alerts = journal.checkDisappearances();
+  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]), [[saved.seq, copy.seq, ["B", "A"]]]);
+  journal.markNotified(alerts);
+  // This write also adds an occurrence, so the order comparison runs again.
+  put(journal, "m: 2\n# Work\nA\nB\nB\nA\nA\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
 });
 
 test("retaining one moved pair does not hide a different lost pair", t => {
@@ -1845,6 +1917,22 @@ test("a repeated line added to a large note with no saved reordering stays silen
   save(journal, common + "One addition\n");
   put(journal, common + "One addition\nEntry 0\n");
   assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("adding or removing one of many empty lines after a reordering save stays within the comparison budget", async t => {
+  const tasks = Array.from({ length: 4000 }, (_, n) => `- [ ] task ${n}\n\n`);
+  const moved = [...tasks];
+  [moved[2000], moved[2001]] = [moved[2001], moved[2000]];
+  for (const [label, after] of [["removal", moved.join("").replace("\n\n", "\n")], ["addition", "\n" + moved.join("")]]) {
+    await t.test(label, t => {
+      const { open, put, save } = disappearanceFixture(t);
+      const journal = open();
+      put(journal, tasks.join(""));
+      save(journal, moved.join(""));
+      put(journal, after);
+      assert.deepEqual(journal.checkDisappearances(), []);
+    });
+  }
 });
 
 test("an edited line has no exact identity to connect its earlier move to a later reversal", t => {
