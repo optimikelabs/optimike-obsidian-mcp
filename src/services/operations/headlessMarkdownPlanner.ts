@@ -41,7 +41,7 @@ export type HeadlessPublicationOutcome =
   | { status: "pending" }
   | { status: "outcome_unknown"; reason: string }
   | { status: "retry"; reason: string }
-  | { status: "conflict" | "rejected" | "failed"; reason: string; mutationMayHaveApplied: boolean };
+  | { status: "conflict" | "rejected" | "failed"; reason: string; mutationMayHaveApplied: boolean; observedVaultPath?: string };
 
 type PlanBasis = { path: string; identity: string; sha256: string | null };
 export type HeadlessMarkdownSeal = {
@@ -370,7 +370,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;
     const reason = result.reason ?? "publication_not_started";
     if (publication === "unconfirmed" || publication === "intent" || publication === "published") {
-      return { status: "failed", reason: publication === "published" ? "publication_unconfirmed" : reason, mutationMayHaveApplied: true };
+      const observedVaultPath = reason === "published_at_displaced_path" ? new HeadlessOperationJournal(this.authority)
+        .transaction(tx => tx.publication(result.operationId)?.observedVaultPath) : undefined;
+      return { status: "failed", ...(observedVaultPath && { observedVaultPath }), reason: publication === "published" ? "publication_unconfirmed" : reason, mutationMayHaveApplied: true };
     }
     return { status: result.phase === "conflict" ? "conflict" : "rejected", reason, mutationMayHaveApplied: false };
   }

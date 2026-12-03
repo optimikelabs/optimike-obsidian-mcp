@@ -33,7 +33,7 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
   }
   if (outcome.status === plan.status) return plan;
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], outcome.status, outcome.reason,
-    plan.status === "applying" ? plan.executionOwner?.attemptId : undefined));
+    plan.status === "applying" ? plan.executionOwner?.attemptId : undefined, "observedVaultPath" in outcome ? outcome.observedVaultPath : undefined));
 }
 
 /** Status of an applying or interrupted publication: settle it from the
@@ -65,7 +65,7 @@ export async function applyHeadlessMarkdown(
   return settle(journal, applying, await planner.publish(applying, admitted.command));
 }
 
-export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
+export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "observedVaultPath">) {
   if (plan.headlessMarkdown && plan.status === "planned" && plan.failure === SYNC_RUNNING_RETRY) {
     return {
       reasonCode: SYNC_RUNNING_RETRY,
@@ -78,6 +78,7 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
   const mutationMayHaveApplied = plan.status === "failed";
   return {
     reasonCode: plan.failure,
+    ...(plan.observedVaultPath && { observedVaultPath: plan.observedVaultPath }),
     message: plan.failure === "headless_markdown_seal_publish_path_forbidden" ? PUBLICATION_SCOPE_MESSAGE : mutationMayHaveApplied
       ? "The publication could not be confirmed. The note may hold the sealed bytes. Read it before planning again."
       : "The sealed plan was not published. This plan did not change the note.",

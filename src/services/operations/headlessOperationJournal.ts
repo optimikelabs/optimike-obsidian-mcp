@@ -24,6 +24,7 @@ export type HeadlessPublicationIntent = {
   /** Identity of the stage file created by the worker, recorded before any byte
    * is written to it. Only a note with this identity is attributed to the MCP. */
   stageIdentity: string | null;
+  observedVaultPath?: string;
   /** The Sync receipt admitted at the last check before the exchange or link. */
   syncReceiptFingerprint: string | null;
   /** True when that receipt is newer than the one the seal recorded. */
@@ -300,7 +301,7 @@ export class HeadlessOperationJournal {
         const columns = new Set((db.prepare("PRAGMA table_info(headless_markdown_publications)").all() as { name: string }[])
           .map(column => column.name));
         for (const [name, definition] of [["stage_identity", "TEXT"], ["sync_receipt_fingerprint", "TEXT"],
-          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"], ["base_identity", "TEXT"]] as const) {
+          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"], ["base_identity", "TEXT"], ["observed_path", "TEXT"]] as const) {
           if (!columns.has(name)) db.exec(`ALTER TABLE headless_markdown_publications ADD COLUMN ${name} ${definition}`);
         }
         if (withRecovery) db.exec(`
@@ -430,12 +431,12 @@ class HeadlessJournalTransaction {
 
   /** An intent only moves forward. A published intent is never downgraded,
    * and an unconfirmed one can only be confirmed by later proof. */
-  setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">, reason?: string): void {
+  setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">, reason?: string, observedPath?: string): void {
     const current = this.publication(id);
     if (!current || current.state === state || current.state === "published" || current.state === "not_published") return;
     if (current.state === "unconfirmed" && state !== "published") return;
-    this.db.prepare("UPDATE headless_markdown_publications SET state = ?, reason = ?, updated_at = ? WHERE operation_id = ?")
-      .run(state, reason ?? null, new Date().toISOString(), id);
+    this.db.prepare("UPDATE headless_markdown_publications SET state = ?, reason = ?, observed_path = ?, updated_at = ? WHERE operation_id = ?")
+      .run(state, reason ?? null, observedPath ?? null, new Date().toISOString(), id);
   }
 
   /** Durable before the first byte of the stage: the identity of the file this
@@ -516,6 +517,7 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
     kind: row.kind as HeadlessPublicationIntent["kind"],
     beforeSha256: row.before_sha256 === null ? null : String(row.before_sha256), afterSha256: String(row.after_sha256),
     state: row.state as HeadlessPublicationState, recordedAt: String(row.recorded_at), updatedAt: String(row.updated_at),
+    ...(typeof row.observed_path === "string" && { observedVaultPath: row.observed_path }),
     stageIdentity: row.stage_identity == null ? null : String(row.stage_identity),
     syncReceiptFingerprint: row.sync_receipt_fingerprint == null ? null : String(row.sync_receipt_fingerprint),
     syncReceiptRenewed: Number(row.sync_receipt_renewed) === 1,

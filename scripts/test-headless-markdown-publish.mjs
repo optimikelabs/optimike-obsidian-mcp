@@ -126,7 +126,9 @@ function stageNameOf(relative) {
   db.exec("PRAGMA busy_timeout = 5000");
   try {
     const row = db.prepare("SELECT stageName FROM before_write WHERE relativePath = ?").get(relative);
-    return row ? path.posix.join(path.posix.dirname(relative), row.stageName) : undefined;
+    if (!row) return undefined;
+    if (row.stageName.startsWith("create-")) return path.relative(vault, path.join(path.dirname(database), row.stageName));
+    return path.posix.join(path.posix.dirname(relative), row.stageName);
   } finally { db.close(); }
 }
 
@@ -1764,6 +1766,68 @@ try {
         } finally { await holder.close(); }
       }
     }
+  }
+  if (section("prefix-delimiter")) {
+    const module = pathToFileURL(path.join(repository, "dist/config/index.js")).href;
+    const probe = spawnSync(process.execPath, ["--input-type=module", "-e",
+      "const {config}=await import(process.argv[1]); console.log(JSON.stringify(config.headlessMarkdownApplyAllowedPathPrefixes));", module],
+      { cwd: scratch, env: { ...env, OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "synthetic",
+        OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "AgentOne\nAgentTwo" }, encoding: "utf8" });
+    if (probe.status !== 0) throw new Error("Configuration probe failed to start");
+    assert.deepEqual(JSON.parse(probe.stdout.trim().split("\n").at(-1)), ["AgentOne", "AgentTwo"], "newline-only grant list");
+    record("newline-only prefix list", true);
+  }
+  if (section("directory-move")) {
+    const timings = path.join(scratch, "link-timings");
+    let signalled = 0;
+    for (const point of ["before_exchange", "after_exchange"]) {
+      for (const level of ["grant", "intermediate"]) {
+        for (let trial = 0; trial < 3; trial++) {
+          const grant = "Allowed/Move-" + level + "-" + point + "-" + trial;
+          const relative = grant + "/Inner/New.md";
+          const source = level === "grant" ? grant : grant + "/Inner";
+          const moved = "Moved-" + sequence;
+          const insideMoved = level === "grant" ? "Inner" : "";
+          await mkdir(path.join(vault, grant, "Inner"), { recursive: true });
+          const sentinel = path.join(vault, source, "Human.md");
+          await writeFile(sentinel, original);
+          const inode = (await stat(sentinel, { bigint: true })).ino;
+          await freshReceipt();
+          const holder = await pausing(point, { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: grant, OPTIMIKE_TEST_HEADLESS_LINK_TIMING: timings });
+          try {
+            const id = key("directory-move");
+            const planned = await plan(holder, "create", relative, id);
+            assert.ok(!planned.error, JSON.stringify(planned.body));
+            const reply = await paused(holder, "create", planned.body, id, point, async () => {
+              await rename(path.join(vault, source), path.join(vault, moved));
+              await mkdir(path.join(vault, grant, "Inner"), { recursive: true });
+              await writeFile(sentinel, "Replacement directory sentinel.");
+            });
+            const reason = point === "after_exchange" ? "published_at_displaced_path" : "publication_directory_changed";
+            assert.equal(reply.body.refusal?.reasonCode, reason, JSON.stringify(reply.body));
+            const checked = await status(holder, "create", planned.body);
+            assert.equal(checked.body.refusal?.reasonCode, reason);
+            assert.notEqual(checked.body.outcome, "committed");
+            assert.equal(await bytes(relative), undefined);
+            const originalSentinel = path.join(vault, moved, "Human.md");
+            assert.equal((await stat(originalSentinel, { bigint: true })).ino, inode);
+            assert.equal(await readFile(originalSentinel, "utf8"), original);
+            assert.equal(await readFile(sentinel, "utf8"), "Replacement directory sentinel.");
+            const displaced = await bytes(path.posix.join(moved, insideMoved, "New.md"));
+            if (point === "after_exchange") {
+              assert.equal(checked.body.refusal.observedVaultPath?.split(path.sep).join("/"), path.posix.join(moved, insideMoved, "New.md"));
+              assert.equal(displaced?.toString(), "New note.\n");
+              assert.equal(checked.body.refusal.mutationMayHaveApplied, true);
+              signalled++;
+            } else assert.equal(displaced, undefined);
+          } finally { await holder.close(); }
+        }
+      }
+    }
+    const ns = (await readFile(timings, "utf8")).trim().split("\n").map(Number);
+    assert.equal(ns.length, 6);
+    record("link through directory recheck", true, Math.min(...ns) + "–" + Math.max(...ns) + " ns");
+    record("concurrent directory moves", true, "12 trials, " + signalled + " displaced creations reported, 0 altered sentinels, 0 false commits");
   }
   if (section("prefixes")) {
     // The oracle owns the directory tree. Each trial receives a unique leaf so

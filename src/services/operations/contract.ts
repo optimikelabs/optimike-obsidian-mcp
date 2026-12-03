@@ -52,6 +52,7 @@ export type OperationReceipt = {
       | "unverified";
   };
   refusal?: {
+    observedVaultPath?: string;
     reasonCode: string;
     message: string;
     mutationMayHaveApplied: boolean;

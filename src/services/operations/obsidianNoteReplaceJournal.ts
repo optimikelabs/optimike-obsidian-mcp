@@ -80,6 +80,7 @@ export type ObsidianNoteReplacePlan = {
   createdAt: string;
   updatedAt: string;
   failure?: string;
+  observedVaultPath?: string;
   executionOwner?: {
     instanceId: string;
     attemptId: string;
@@ -646,6 +647,7 @@ export class ObsidianNoteReplaceJournal {
     next: ObsidianNoteReplaceStatus,
     failure?: string,
     expectedExecutionAttemptId?: string,
+    observedVaultPath?: string,
   ): ObsidianNoteReplacePlan {
     return this.transitionInternal(
       operationId,
@@ -655,6 +657,8 @@ export class ObsidianNoteReplaceJournal {
       expectedExecutionAttemptId,
       false,
       undefined,
+      undefined,
+      observedVaultPath,
     );
   }
 
@@ -901,6 +905,7 @@ export class ObsidianNoteReplaceJournal {
     verifiedCommitWithoutOwner: boolean,
     settlementEvidence: ModifiedTimeSettlementEvidence | undefined,
     effectProof?: OperationProof,
+    observedVaultPath?: string,
   ): ObsidianNoteReplacePlan {
     this.maybePurgeTerminalPlans();
     const current = this.get(operationId);
@@ -953,6 +958,7 @@ export class ObsidianNoteReplaceJournal {
       ...(settlementEvidence
         ? { modifiedTimeSettlementEvidence: settlementEvidence }
         : {}),
+      ...(observedVaultPath && { observedVaultPath }),
       ...(effectProof ? { effectProof } : {}),
       ...(STABLE_TERMINAL.has(next) ? { nextContent: "" } : {}),
       ...(failure ? { failure } : { failure: undefined }),

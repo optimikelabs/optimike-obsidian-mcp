@@ -3,7 +3,7 @@ import {
   appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { link, lstat, open, readdir, readFile } from "node:fs/promises";
+import { link, lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -39,6 +39,58 @@ export const MATCHING_BYTES_UNATTRIBUTED = "matching_bytes_unattributed";
 export const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 export const STAGE_IDENTITY_UNAVAILABLE = "headless_stage_identity_unavailable";
 const STAGE = /^\.optimike-[0-9a-f-]{36}\.tmp$/u;
+
+const PRIVATE_STAGE = /^create-([a-f0-9]{64})-[a-f0-9-]{36}\.tmp$/u;
+const DIRECTORY_CHANGED = "publication_directory_changed";
+
+function directoryChain(root: string, directory: string, expectedParent?: string) {
+  const relative = path.relative(root, directory);
+  if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative)) return null;
+  let current = root;
+  const identities: string[] = [];
+  for (const segment of ["", ...relative.split(path.sep).filter(Boolean)]) {
+    current = path.join(current, segment);
+    let entry;
+    try { entry = lstatSync(current, { bigint: true, throwIfNoEntry: false }); } catch { return null; }
+    if (!entry?.isDirectory()) return null;
+    identities.push(filesystemIdentity(entry));
+  }
+  if (expectedParent && identities.at(-1) !== expectedParent) return null;
+  return operationDigest(identities);
+}
+
+/** Best-effort diagnostic for a Sync directory rename. Never follow links or
+ * use a discovered name for cleanup. A move out of the vault may be unlocatable. */
+async function displacedNote(root: string, basename: string, identity?: string | null) {
+  if (!identity) return undefined;
+  const pending = [root];
+  let budget = 8192;
+  while (pending.length && budget > 0) {
+    const directory = pending.pop()!;
+    if (await realpath(directory) !== directory) continue;
+    const entries = await readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (--budget < 0) return undefined;
+      const name = path.join(directory, entry.name);
+      if (entry.isDirectory() && !entry.name.startsWith(".")) pending.push(name);
+      if (entry.name !== basename || !entry.isFile()) continue;
+      const info = await lstat(name, { bigint: true });
+      if (info.isFile() && filesystemIdentity(info) === identity) return path.relative(root, name);
+    }
+  }
+  return undefined;
+}
+
+async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRow,
+  root: string, relative: string, identity?: string | null) {
+  const actual = await displacedNote(root, path.basename(relative), identity).catch(() => undefined);
+  const reason = actual ? "published_at_displaced_path" : DIRECTORY_CHANGED;
+  const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
+  process.emitWarning("Verify the publication directory and the created note.", {
+    code: reason, detail: row.id,
+  });
+  return result;
+}
 
 export function publicationPlanDigest(relativePath: string, expectedBefore: string | null, after: string) {
   return operationDigest(["publish", expectedBefore === null ? "create" : "replace", relativePath, expectedBefore, after]);
@@ -374,10 +426,10 @@ function changedStage() {
 }
 
 function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
-  phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string): FilesystemWriteResult {
+  phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string, observedPath?: string): FilesystemWriteResult {
   journal.transaction(tx => {
     tx.finishWrite(row, phase, reason);
-    tx.setPublicationState(row.id, publication, reason);
+    tx.setPublicationState(row.id, publication, reason, observedPath);
   }, true);
   return { operationId: row.id, phase, ...(reason ? { reason } : {}), publication };
 }
@@ -417,8 +469,10 @@ export async function publishMarkdown(
   } catch (error) { failBeforeAdmission(journal, row, error); }
   await pauseAt("before_intent");
 
-  const stageName = ".optimike-" + randomUUID() + ".tmp";
-  const stage = path.join(admitted.directory, stageName);
+  const chain = create ? directoryChain(context.root, admitted.directory, command.expectedIdentity ?? undefined) : null;
+  if (create && !chain) failBeforeAdmission(journal, row, refused(DIRECTORY_CHANGED, "The publication directory changed."));
+  const stageName = chain ? "create-" + chain + "-" + randomUUID() + ".tmp" : ".optimike-" + randomUUID() + ".tmp";
+  const stage = path.join(chain ? path.dirname(journal.recoveryPath()) : admitted.directory, stageName);
   const image: BeforeWrite = { id: row.id, relativePath: command.relativePath, stageName,
     before: admitted.current?.bytes ?? new Uint8Array(), after: command.bytes, mode: admitted.current?.mode ?? 0o600 };
   let applying: HeadlessRow;
@@ -441,6 +495,7 @@ export async function publishMarkdown(
 
   // Until the exchange or link succeeds in this run, nothing was published.
   let stagedIdentity: string | undefined;
+  let linkStarted: bigint | undefined;
   try {
     const file = await open(stage, "wx", image.mode);
     try {
@@ -461,7 +516,7 @@ export async function publishMarkdown(
       await file.sync();
       if (filesystemIdentity(await file.stat({ bigint: true })) !== stagedIdentity) throw changedStage();
     } finally { await file.close(); }
-    await syncDirectory(admitted.directory);
+    await syncDirectory(path.dirname(stage));
     await pauseAt("after_stage");
     // The last admission before the effect: root, Sync receipt, date policy,
     // identity and CAS again. The admitted receipt is recorded durably.
@@ -476,18 +531,21 @@ export async function publishMarkdown(
         { syncWriteRefusal: "receipt_changed" }, BaseErrorCode.SERVICE_UNAVAILABLE);
     }
     trace("effect");
+    if (chain && directoryChain(context.root, admitted.directory) !== chain)
+      throw refused(DIRECTORY_CHANGED, "The publication directory changed before creation.");
+    if (chain && process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_LINK_TIMING) linkStarted = process.hrtime.bigint();
     if (exchange) exchange(admitted.target, stage);
     else await link(stage, admitted.target);
   } catch (error) {
     // Nothing was published: remove our stage only if it is still ours.
     const staged = await inspect(stage, command.relativePath).catch(() => undefined);
-    if (staged) {
-      await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n && (stagedIdentity === undefined
-        ? observed.bytes?.byteLength === 0 : observed.identity === stagedIdentity && prefixOf(observed.bytes, command.bytes)),
+    if (staged && stagedIdentity && staged.identity === stagedIdentity) {
+      await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n
+        && observed.identity === stagedIdentity && prefixOf(observed.bytes, command.bytes),
       "publish_before_clear").catch(() => "kept");
     }
     const code = (error as NodeJS.ErrnoException)?.code;
-    const reason = code === "EEXIST" ? "headless_create_target_exists"
+    const reason = code === "EXDEV" ? "publication_requires_same_volume" : code === "EEXIST" ? "headless_create_target_exists"
       : error instanceof McpError && typeof error.details?.reasonCode === "string" ? error.details.reasonCode as string
       : "publication_not_started";
     const unavailable = error instanceof McpError && error.details?.reasonCode === ATOMIC_EXCHANGE_UNAVAILABLE;
@@ -500,11 +558,16 @@ export async function publishMarkdown(
     if (code === "EEXIST") throw refused("headless_create_target_exists", "The create target already exists.");
     return result;
   }
+  if (chain && directoryChain(context.root, admitted.directory) !== chain)
+    return directoryAlert(journal, applying, context.root, command.relativePath, stagedIdentity);
+  if (linkStarted !== undefined) appendFileSync(process.env.OPTIMIKE_TEST_HEADLESS_LINK_TIMING!,
+    String(process.hrtime.bigint() - linkStarted) + "\n");
   await pauseAt("after_exchange");
 
   // From here the note may hold the publication. No path below may conclude
   // "never published"; a failure keeps the intent unconfirmed.
   const ownStage = stagedIdentity!;
+  if (chain && directoryChain(context.root, admitted.directory) !== chain) return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
   let removal: Removal = "absent";
   if (exchange) {
     const displaced = await inspect(stage, command.relativePath);
@@ -531,6 +594,7 @@ export async function publishMarkdown(
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
   await pauseAt("after_check");
+  if (chain && directoryChain(context.root, admitted.directory) !== chain) return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
   const result = settle(journal, applying, "committed", "published");
   await pauseAt("after_receipt");
   return result;
@@ -567,7 +631,7 @@ export async function resolvePublication(
   try { image = journal.transaction(tx => tx.beforeWrite(row.id), true); }
   catch (error) { if (!journal.discardCorruptRecovery(row.id, error)) throw error; }
   const publication = journal.transaction(tx => tx.publication(row.id));
-  if (!image || !publication || typeof image.stageName !== "string" || !STAGE.test(image.stageName)
+  if (!image || !publication || typeof image.stageName !== "string" || (!STAGE.test(image.stageName) && !PRIVATE_STAGE.test(image.stageName))
     || !(image.after instanceof Uint8Array) || image.relativePath !== publication.path
     || digest(image.after) !== publication.afterSha256
     || row.payload.planDigest !== publicationPlanDigest(publication.path, publication.beforeSha256, publication.afterSha256)) {
@@ -575,18 +639,21 @@ export async function resolvePublication(
   }
   const parts = image.relativePath.split("/");
   const parentRelative = parts.slice(0, -1).join("/");
+  const chain = PRIVATE_STAGE.exec(image.stageName)?.[1];
   let directory: string;
   try {
     directory = parentRelative ? await resolveUniqueVaultDiskPath(context.root, parentRelative, true) : context.root;
   } catch (error) {
+    if (chain) return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
     if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       return settle(journal, row, "conflict", "unconfirmed", "aborted_external_change");
     }
     throw error;
   }
   assertVaultBinding(context.root, context.binding);
+  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
   const target = path.join(directory, parts.at(-1)!);
-  const stage = path.join(directory, image.stageName);
+  const stage = path.join(chain ? path.dirname(journal.recoveryPath()) : directory, image.stageName);
   control.prepared();
   const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
   let current = await inspect(target, image.relativePath);
@@ -600,7 +667,7 @@ export async function resolvePublication(
         // Our stage, never left under the note's name: remove it, even partial.
         : observed => observed.nlink === 1n && prefixOf(observed.bytes, after);
     }
-    if (found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {
+    if (chain && found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {
       // The worker writes no byte before recording the stage identity, so an
       // unrecorded stage of ours is empty.
       return observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
@@ -612,6 +679,9 @@ export async function resolvePublication(
     }
     return undefined;
   };
+  // An old vault-local stage may now belong to a different directory.
+  // Leave the names untouched when there is no durable chain witness.
+  if (!chain && publication.kind === "create") return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
   const quarantine = quarantineName(stage);
   let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
   let witness = await inspect(stage, image.relativePath);
@@ -651,6 +721,7 @@ export async function resolvePublication(
     await syncDirectory(directory);
     current = await inspect(target, image.relativePath);
   }
+  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
   if (current?.nlink === 1n && current.digest === publication.afterSha256) {
     // Matching bytes are attributed to the MCP only when the note is the file it staged.
     return ownStage !== null && current.identity === ownStage
