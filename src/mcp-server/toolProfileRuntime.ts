@@ -16,15 +16,21 @@ export function resolveToolProfile(raw?: string): ToolProfileId {
   return parseToolProfileId(selected);
 }
 
+export function resolveToolAllowlist(): ReadonlySet<string> | undefined {
+  const raw = process.env.MCP_TOOL_ALLOWLIST?.trim();
+  if (!raw) return undefined;
+  return new Set(raw.split(",").map((name) => name.trim()).filter(Boolean));
+}
+
 /**
  * Installs a registration-time exposure gate on one McpServer instance.
  *
  * The SDK's public RegisteredTool handles are authoritative: disabling a tool
  * removes it from tools/list and rejects direct callTool invocation. We keep
  * every registered handle, recompute the selected profile from the concrete
- * names currently present, and reconcile enabled state after each registration.
- * This makes canonical/direct fallback resolution independent of registration
- * order while keeping `full` available as an explicit unfiltered surface.
+ * names currently present, and intersect it with the optional allowlist after
+ * each registration. Canonical/direct fallback resolution therefore uses the
+ * complete registered inventory, regardless of registration order.
  *
  * HTTP session creation may provide a request-scoped profile through
  * AsyncLocalStorage; stdio falls back to CLI/env selection.
@@ -34,7 +40,8 @@ export function installToolProfileRegistrationGate(
   profile: ToolProfileId = resolveToolProfile(),
   planningOnlyFamilies: readonly string[] = [],
 ): void {
-  if (profile === "full") return;
+  const allowlist = resolveToolAllowlist();
+  if (profile === "full" && !allowlist) return;
 
   let operonFilesystemReads = false;
   const handles = new Map<string, RegisteredTool>();
@@ -54,7 +61,7 @@ export function installToolProfileRegistrationGate(
     );
 
     for (const [name, handle] of handles) {
-      const shouldEnable = allowed.has(name);
+      const shouldEnable = allowed.has(name) && (!allowlist || allowlist.has(name));
       if (handle.enabled !== shouldEnable) {
         handle.update({ enabled: shouldEnable });
       }

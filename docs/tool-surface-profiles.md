@@ -131,6 +131,26 @@ A session is bound to both verified identity and tool profile. A `sessionId` cre
 
 The profile context is request-scoped only while that session's `McpServer` instance is created; several profiles can coexist on one shared backend without process-global profile mutation.
 
+## Restricting exposure to qualified tools
+
+Set `MCP_TOOL_ALLOWLIST` to a comma-separated list of exact tool names. For
+example, to expose only note reads and runtime status on a headless server:
+
+```bash
+MCP_TOOL_ALLOWLIST=obsidian_read_note,obsidian_runtime_status node dist/index.js
+```
+
+Spaces around names are ignored, and unknown names are silently dropped. An
+unset or empty value keeps the existing profile behavior. A tool must be
+registered, selected by the current profile, and named in the list. With
+`full`, every registered tool is a candidate. Excluded tools are hidden from
+`tools/list` and direct `tools/call` requests for them are refused.
+
+Set the variable in the server process to restrict direct stdio and all HTTP
+profile routes. The stdio proxy also enforces its own allowlist when connected
+to an already-running backend. A backend started by the proxy inherits the
+setting. Choose names whose behavior you have qualified for your runtime.
+
 ## Server-owned, client-assisted
 
 The server profile is the portable contract. A client can reduce or defer that surface further, but never becomes Optimike's source of truth.

@@ -67,7 +67,10 @@ import {
   selectAvailableToolProfileNames,
   type ToolProfileId,
 } from "./mcp-server/toolProfiles.js";
-import { resolveToolProfile } from "./mcp-server/toolProfileRuntime.js";
+import {
+  resolveToolAllowlist,
+  resolveToolProfile,
+} from "./mcp-server/toolProfileRuntime.js";
 import { configuredHeadlessMarkdownPlans } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
@@ -206,7 +209,7 @@ const projectRoot = path.dirname(
 const host = process.env.MCP_HTTP_HOST || "127.0.0.1";
 const port = Number(process.env.MCP_HTTP_PORT || "3010");
 // The proxy applies its own per-client profile. Its shared backend therefore
-// uses the explicit unfiltered endpoint even though /mcp defaults to standard.
+// uses the explicit full-profile endpoint because /mcp defaults to standard.
 const backendUrl = new URL(`http://${host}:${port}/mcp/full`);
 const healthUrl = new URL(`http://${host}:${port}/healthz`);
 const backendBearerToken = process.env.MCP_BACKEND_BEARER_TOKEN?.trim();
@@ -218,6 +221,7 @@ const clientVaultInstructionsMode = process.env.MCP_VAULT_INSTRUCTIONS?.trim() |
 // not share their instruction reads on a session-less (modern) backend.
 const proxyReaderContext = randomUUID().replace(/-/gu, "");
 const toolProfile: ToolProfileId = resolveToolProfile();
+const toolAllowlist = resolveToolAllowlist();
 const FAIL_CLOSED_EXTERNAL_MOVE_MUTATION_TOOLS = new Set([
   "external_move_apply",
   "external_move_rollback",
@@ -1253,7 +1257,7 @@ async function filteredBackendTools(
       availableNames: result.tools.map((tool) => tool.name),
       operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
       planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
-    }),
+    }).filter((name) => !toolAllowlist || toolAllowlist.has(name)),
   );
   allowedToolNames = selected;
   readOnlyToolNames = new Set(
@@ -1396,6 +1400,10 @@ async function start() {
     );
 
     proxyServer.setRequestHandler("tools/call", async (request, ctx) => {
+      if (toolAllowlist && !toolAllowlist.has(request.params.name)) {
+        return hiddenToolResult();
+      }
+
       // Apply and rollback are local retained endpoints. Their visibility is
       // derivable from the static profile contract, so do not call tools/list
       // before returning their stable unsupported result. This keeps the

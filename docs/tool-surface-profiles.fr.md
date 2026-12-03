@@ -121,6 +121,29 @@ Une session est liée à son identité vérifiée et à son profil. Un `sessionI
 
 Le contexte de profil est limité à la requête pendant la création du `McpServer` de la session ; plusieurs profils peuvent coexister sur un même backend sans mutation d’un profil global de processus.
 
+## Limiter l’exposition aux outils qualifiés
+
+Définissez `MCP_TOOL_ALLOWLIST` avec les noms exacts des outils, séparés par des
+virgules. Par exemple, pour exposer uniquement la lecture de notes et l’état du
+serveur en mode headless :
+
+```bash
+MCP_TOOL_ALLOWLIST=obsidian_read_note,obsidian_runtime_status node dist/index.js
+```
+
+Les espaces autour des noms et les noms inconnus sont ignorés, sans erreur.
+Une variable absente ou vide conserve le comportement habituel du profil.
+Un outil doit être enregistré, sélectionné par le profil courant et présent
+dans la liste. Avec `full`, tous les outils enregistrés sont candidats. Les
+outils exclus disparaissent de `tools/list` et leurs appels directs via
+`tools/call` sont refusés.
+
+Définissez la variable dans le processus serveur pour restreindre le stdio
+direct et toutes les routes de profil HTTP. Le proxy stdio applique aussi sa
+propre liste lorsqu’il se connecte à un backend déjà démarré. Un backend
+démarré par le proxy hérite de cette variable. Choisissez des outils dont vous
+avez qualifié le comportement dans votre environnement d’exécution.
+
 ## Contrat serveur, optimisation client
 
 Le profil serveur est le contrat portable. Un client peut encore réduire ou différer cette surface, mais ne devient jamais la source de vérité d’Optimike.
