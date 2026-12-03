@@ -311,11 +311,16 @@ try {
     alpha.replace("# Alpha\nIntro paragraph.", "# Alpha\nAdded.\nLines.\nIntro rewritten."),
     "utf8",
   );
+  // Preserving/restoring the indexed timestamp must not conceal a text edit.
+  await utimes(path.join(root, "Notes", "Alpha.md"), vectorTime / 1000, vectorTime / 1000);
   const beforeRecount = await search({ with_snippets: false });
   assert.equal(beforeRecount.value.indexFreshness.countedAt, notes.value.indexFreshness.countedAt);
   assert.equal(beforeRecount.value.indexFreshness.staleNotes, 0);
   assert.equal(beforeRecount.value.results[0].changed_since_vector, true);
   assert.equal(beforeRecount.value.results[0].snippet, undefined);
+  // A file touched exactly at the tolerance boundary stays out of the count.
+  await utimes(path.join(root, "Other", "Beta.md"), vectorTime / 1000, vectorTime / 1000 + 1);
+  await utimes(path.join(root, "Notes", "Alpha.md"), vectorTime / 1000, vectorTime / 1000 + 2);
   getSemanticCacheService().forceRefresh();
   const changedNote = await search({});
   assert.equal(changedNote.value.indexFreshness?.staleNotes, 1, "one indexed file is newer than its vector");
