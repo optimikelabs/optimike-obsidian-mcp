@@ -3,6 +3,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { watch } from "node:fs";
 import { createServer } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -188,6 +189,51 @@ async function readAllLogs(directory) {
   return chunks.join("\n");
 }
 
+function hasCompletionRecord(logs, requestId) {
+  return logs.split(/\r?\n/u).some((line) => {
+    try {
+      const entry = JSON.parse(line);
+      return entry.httpStatus !== undefined && entry.requestId === requestId;
+    } catch {
+      return false;
+    }
+  });
+}
+
+// Resolves once the completion record of `requestId` is on disk. A file
+// transport writes its records in order, and `combined.log` receives every
+// record, so all records logged before it are persisted too. The deadline
+// only bounds a failure.
+async function waitForPersistedCompletion(logDir, requestId, timeoutMs = 15_000) {
+  const watcher = watch(logDir, { recursive: true });
+  try {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer;
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () =>
+        readAllLogs(logDir).then((logs) => {
+          if (hasCompletionRecord(logs, requestId)) finish();
+        }, finish);
+      timer = setTimeout(
+        () => finish(new Error("completion record was not persisted")),
+        timeoutMs,
+      );
+      watcher.on("change", check);
+      watcher.on("error", finish);
+      check();
+    });
+  } finally {
+    watcher.close();
+  }
+}
+
 function assertForbiddenEnvelope(response, payload, privateStrings = []) {
   assert.equal(response.status, 403);
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -343,8 +389,11 @@ try {
     "tool_requires_obsidian",
   );
 
-  // Verify logs contain no tokens, secrets, or note content
-  await sleep(100);
+  // Verify logs contain no tokens, secrets, or note content, once the last
+  // request's completion record is persisted.
+  const lastRequestId = deniedWrite.response.headers.get("x-request-id");
+  assert.ok(lastRequestId, "responses carry a request id");
+  await waitForPersistedCompletion(primary.logDir, lastRequestId);
   const logs = await readAllLogs(primary.logDir);
   for (const sensitive of [jwtSecret, validToken, wrongScopeToken, partialToken, noteSecret]) {
     assert.equal(logs.includes(sensitive), false, "logs leaked sensitive value");
