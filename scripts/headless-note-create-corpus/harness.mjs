@@ -330,7 +330,7 @@ export async function connectServer(fixture, serverEntry, overrides = {}) {
  * Returns `{ exited: true, code, stderr }` if the server exits within `waitMs`,
  * or `{ exited: false, stderr }` if it stays alive (meaning startup succeeded).
  */
-export async function probeServerStartup(fixture, serverEntry, overrides = {}, waitMs = 3500) {
+export async function probeServerStartup(fixture, serverEntry, overrides = {}, waitMs = 15_000) {
   const env = buildServerEnv(fixture, overrides);
   const child = spawn(process.execPath, [serverEntry], {
     cwd: fixture.root,

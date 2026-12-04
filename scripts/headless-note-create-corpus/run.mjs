@@ -906,7 +906,7 @@ const RUNNERS = {
         stateDir: xdev.stateDir,
         env: xdev.fakeXdevDir ? { OBSIDIAN_VAULT_FS_AUDIT_FAKE_XDEV_DIR: xdev.fakeXdevDir } : {},
       };
-      const probe = await probeServerStartup(fixture, ctx.serverEntry, overrides, 3500);
+      const probe = await probeServerStartup(fixture, ctx.serverEntry, overrides, 15_000);
       if (probe.exited && probe.code !== 0) {
         await assertCleanPostState(fixture, ["Agents"], { stateDir: xdev.stateDir });
         return `refused cleanly at startup (exit=${probe.code}, mode=${xdev.mode})`;
