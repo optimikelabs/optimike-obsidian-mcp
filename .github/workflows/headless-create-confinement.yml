@@ -1,21 +1,39 @@
 name: Headless create confinement
 
-# Demonstration on synthetic vaults only: the real server built from the PR
-# head, creating notes without Obsidian with OBSIDIAN_HEADLESS_CREATE_PROTECTION
-# set to linux-mount, as a non-root user, with the vault read-only and two
-# agent directories as first-level mount points. A second container (root,
-# another mount namespace) stands for the host. Each case's class is compared
-# with scripts/headless-create-confinement/expected.json.
+# Qualification on synthetic vaults only: the real server built from the
+# checked-out commit, creating notes without Obsidian with
+# OBSIDIAN_HEADLESS_CREATE_PROTECTION set to linux-mount, as a non-root user,
+# with the vault read-only and two agent directories as first-level mount
+# points. A second container (root, another mount namespace) stands for the
+# host. The job fails unless scripts/headless-create-confinement/compare.mjs
+# qualifies the run against expected.json (every case, both ways, exactly).
 # Outputs: the job log and one artifact (headless-create-confinement).
+#
+# The laboratory runs the whole built server (configuration, startup, tools,
+# journal, publication), so any change to src/ or to the build triggers it.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "scripts/headless-create-confinement/**"
       - ".github/workflows/headless-create-confinement.yml"
-      - "src/services/operations/headlessCreateProtection.ts"
-      - "src/services/operations/headlessNoteCreate.ts"
-      - "src/services/operations/headlessNoteCreateApply.ts"
+      - "src/**"
+      - "scripts/make-executable.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/headless-create-confinement/**"
+      - ".github/workflows/headless-create-confinement.yml"
+      - "src/**"
+      - "scripts/make-executable.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+  # Merge queue: under merge_group, paths filters do not apply; the job runs.
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -31,19 +49,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
       - name: Kernel and Docker
         run: uname -a && docker version --format '{{.Server.Version}}'
       - name: Confinement laboratory
         env:
           RESULTS: ${{ runner.temp }}/confinement
         run: bash scripts/headless-create-confinement/run.sh "$RESULTS"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: headless-create-confinement
