@@ -345,9 +345,15 @@ note snapshot. A blank query has
 "unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
 
 Smart Connections hits include `vector_provenance`, `vector_freshness` and
-`vector_compatibility`. See the [headless server profile](headless-server-profile.md)
-for the hash checks, query fingerprint attestation, exclusion count and response
-summary (`result_freshness` and `freshness_warning`).
+`vector_compatibility`. Queried responses also expose `freshness_basis`
+(`"smart_connections_read_hash32_low_byte"`), `compatibility_basis`,
+`query_model_fingerprint`, `result_freshness`, `incompatible_vectors_excluded`,
+and warnings (`freshness_warning`, `compatibility_warning` with
+`incompatible_exclusion_reasons`). When all matching vectors are excluded as
+incompatible, the tool refuses with `semantic_vectors_incompatible` and points
+to text search. See the [headless server profile](headless-server-profile.md)
+for the 32-bit low-byte hash limits, `/health` and canary compatibility checks,
+legacy filename redaction, and section freshness rules.
 
 Each hit adds nullable `vector_at` (UTC ISO 8601), nullable `changed_since_vector`,
 and `change_method` (`read_hash`, `read_hash_match_mtime_newer`,

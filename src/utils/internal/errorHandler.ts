@@ -564,6 +564,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "semantic_query_vector_invalid",
   "semantic_sections_unavailable",
   "semantic_vault_unavailable",
+  "semantic_vectors_incompatible",
   "atomic_write_creation_property_missing",
   "date_preparation_unverified",
   "date_preparation_bridge_upgrade_required",
@@ -821,6 +822,8 @@ function safeDiagnosticFields(
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "semantic_vectors_incompatible")
+    return "All matching Smart Connections vectors are incompatible with the active query encoder and were excluded. Use text search instead, or align the query encoder with the Smart Connections store.";
   if (reasonCode === "asset_file_host_not_allowed")
     return "The download URL that the host gave for this file is on a host this server does not accept (MCP_ASSET_CHATGPT_FILE_HOSTS). Nothing was planned or written, and retrying will not change it. Tell the vault owner the refusedHost so they can check it and add that exact host.";
   if (reasonCode === "asset_file_url_forbidden")

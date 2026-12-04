@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Smart Connections semantic hits report their vector file, recorded model fingerprint, freshness and query compatibility. Known incompatible vectors are excluded before ranking. Results with stale or unknown freshness carry a response warning.
+- Smart Connections semantic hits report their vector file (with unrelated legacy filenames redacted to their subdirectory or `null`), recorded model fingerprint, hash-based freshness (`freshness_basis: "smart_connections_read_hash32_low_byte"`) and verified query compatibility (`compatibility_basis`: live `/health` fingerprint, optional `SMART_ENV_COMPATIBILITY_CANARY=true` witness re-encoding, or built-in profile; `SMART_ENV_QUERY_FINGERPRINT` remains isolated to external generations). Results with stale or unknown freshness carry `freshness_warning`, and partial compatibility exclusions carry `compatibility_warning` and `incompatible_exclusion_reasons`. (PR #375)
 
 - `MCP_AUTH_REQUIRED_SCOPES` (optional, empty by default): the HTTP server then requires every listed scope on the verified token for `/mcp` (every tool profile), `/statusz` and `/external-handoff`, and refuses other requests, including the development identity, with a closed `403 FORBIDDEN` that names no scope. An invalid value stops startup without echoing it. (PR #374)
 - Laboratory mode to create new notes while Obsidian is closed: a sealed `note-create` plan is published by a single link from a private file, the server never removes, renames or rewrites a vault path, and an interrupted creation is settled by status without being run again. The server refuses to start without an explicit protection (`unprotected-lab`, or `linux-mount` on Linux) and a staging directory on the vault's volume. See the [headless server profile](docs/headless-server-profile.md#creating-new-notes-without-obsidian-laboratory).
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `smart_semantic_search` publishes its MCP `outputSchema` and `structuredContent`, normalizes equivalent model labels (such as Ollama `:latest`), excludes known incompatible vectors (including different dimensions, provider, model, `max_tokens`, computed fingerprint or canary mismatch) before ranking, and refuses with `semantic_vectors_incompatible` pointing to text search when all matching candidates are excluded. (PR #375)
 - CI jobs are skipped for draft pull requests and run when a pull request is marked ready for review, subject to the existing workflow filters.
 
 ### Fixed
