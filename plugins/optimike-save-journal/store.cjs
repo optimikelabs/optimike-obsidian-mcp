@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { contentBytes, incompleteYaml, managedFields } = require("./content.cjs");
+const { contentBytes, incompleteYaml, managedDatesKept, managedFields } = require("./content.cjs");
 const { notePath, noteKey, caseInsensitiveVault, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
 
 const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
@@ -1031,12 +1031,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             (input.unattestedEditor || (editorBase && editorBase !== previousSha256));
           let contentOnly = !scan && (localWrite && !input.intentionalLocal && (event === "modify" || event === "delete") || uncertainEditor);
           if (contentOnly && uncertainEditor && editorBase && !input.unattestedEditor) {
-            // Formatting or managed-date edits do not make a displayed editor stale.
+            // Formatting edits, and managed dates the displayed version holds at the
+            // same or a later value, do not make a displayed editor stale. An editor
+            // that would step a managed date back stays stale (owner decision 8a).
             const displayed = storedBlob.get(editorBase)?.bytes;
             const prior = storedBlob.get(previousSha256)?.bytes;
             if (displayed && prior && Math.max(displayed.length, prior.length) <= 16 * 1024 * 1024) {
               const projected = contentBytes(Buffer.from(displayed), managed);
-              if (!incompleteYaml(projected) && projected.equals(contentBytes(Buffer.from(prior), managed))) {
+              if (!incompleteYaml(projected) && projected.equals(contentBytes(Buffer.from(prior), managed)) &&
+                  managedDatesKept(Buffer.from(prior), Buffer.from(displayed), managed)) {
                 contentOnly = false;
               }
             }

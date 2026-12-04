@@ -2774,5 +2774,101 @@ test("R3: a new saved line carried across a heading with its block is an ambigui
     [[kept.seq, ["# Travail", "New"], undefined]]);
 });
 
+test("R3: a managed date step back is not hidden by an offset, a fraction or another precision", t => {
+  const header = value => "---\nmodification: " + value + "\n---\nCorps\n";
+  for (const [label, before, after, alert] of [
+    ["offset step back", "2026-12-04T10:00:00Z", "2026-12-04T10:00:00+02:00", true],
+    ["impossible offset", "2026-12-04T10:00:00Z", "2026-12-04T10:00:00+99:99", true],
+    ["fraction step back", "2026-12-04T10:00:00.900Z", "2026-12-04T10:00:00.100Z", true],
+    ["date-time to date", "2026-12-04T10:30:00", "2026-12-05", true],
+    ["offset to local time", "2026-12-04T10:00:00Z", "2026-12-04T11:00:00", true],
+    ["not a timestamp", "0", "5", true],
+    ["forward across offsets", "2026-12-04T10:00:00+02:00", "2026-12-04T09:00:00Z", false],
+    ["forward fraction", "2026-12-04T10:00:00.1Z", "2026-12-04T10:00:00.25Z", false],
+  ]) {
+    const { kept, findings: [findings] } = r3Case(t, null, header(before), [header(after)]);
+    assert.deepEqual(findings.map(f => f.seq), alert ? [kept.seq] : [], label);
+  }
+});
+
+test("R3: a stale editor that would step a managed date back is checked, a later date is not", t => {
+  for (const [displayedDate, alert] of [["2026-12-01", true], ["2026-12-06", false]]) {
+    const { open, save } = disappearanceFixture(t);
+    const journal = open();
+    const shown = save(journal, "---\nmodification: " + displayedDate + "\n---\nBody\n", { event: "create" });
+    const newer = save(journal, "---\nmodification: 2026-12-05\n---\nBody\n", { editorBaseSha256: shown.sha256 });
+    save(journal, "---\nmodification: " + displayedDate + "\n---\nBody\nMore\n", { editorBaseSha256: shown.sha256 });
+    assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.missing]),
+      alert ? [[newer.seq, ['modification: "2026-12-05"']]] : [], displayedDate);
+  }
+});
+
+test("R3: a normal managed date update after a rename stays silent", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "---\nmodification: 2026-12-01\n---\nBody\n";
+  save(journal, text, { event: "create", path: "Old.md" });
+  save(journal, text, { event: "rename", path: "New.md", fromPath: "Old.md" });
+  put(journal, "---\nmodification: 2026-12-02\n---\nBody\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  put(journal, "---\nmodification: 2026-11-01\n---\nBody\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.details.missing), [['modification: "2026-12-01"']]);
+});
+
+test("R3: an oversized header a write changed is unverifiable, never a digest or a doubled date", t => {
+  const big = "bloc: " + "a".repeat(2 ** 21) + "\n";
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, reviewYaml("status: ok\n" + big));
+  const body = save(journal, reviewYaml("status: ok\n" + big) + "Edit\n");
+  put(journal, reviewYaml("status: ko\n" + big) + "Edit\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.kind, f.reason]),
+    [[body.seq, "verification-impossible", "A YAML frontmatter comparison exceeded its resource limit"]]);
+  const { kept, findings: [doubled] } = r3Case(t, null, reviewYaml("modification: 2026-12-01\n" + big),
+    [reviewYaml("modification: 2026-12-02\nmodification: bientôt\n" + big)]);
+  assert.deepEqual(doubled.map(f => [f.seq, f.details.missing, f.comparisonWarning]),
+    [[kept.seq, ['modification: "2026-12-01"'], "A YAML frontmatter comparison exceeded its resource limit"]]);
+});
+
+test("R3: a comment hides saved code, HTML and rules, and text after a closing comment still reads", t => {
+  for (const [saved, write, missing] of [
+    ["# Plan\n\n```js\nimportant();\n```\n", "# Plan\n\n%%\n```js\nimportant();\n```\n%%\n", ["```js", "important();"]],
+    ["# Plan\n\n<div>\nimportant\n</div>\n", "# Plan\n\n%%\n\n<div>\nimportant\n</div>\n\n%%\n", ["<div>", "important", "</div>"]],
+    ["A\n\n---\n\nB\n", "A\n\n%%\n\n---\n\n%%\n\nB\n", ["---"]],
+    ["A\n\nImportant line.\n", "A\n\n%%\nnote\n%% Important line.\n", null],
+    ["A\n\nImportant line.\n", "A\n\n%%note%% Important line.\n", null],
+    ["A\n\nImportant line.\n", "A\n\n%%\n\nnote\n\n%% Important line.\n", null],
+  ]) {
+    const { kept, findings: [findings] } = r3Case(t, null, saved, [write]);
+    assert.deepEqual(findings.map(f => [f.seq, f.details.missing]), missing ? [[kept.seq, missing]] : [], write);
+  }
+});
+
+test("R3: words of another saved line cannot fill a saved line, and a copy read only in an enriched line lends nothing", t => {
+  const { kept: interleaved, findings: [negation] } = r3Case(t, null, "Il faut agir.\n\nne pas\n", ["Il ne faut pas agir.\n"]);
+  assert.deepEqual(negation.map(f => [f.seq, f.details.missing]), [[interleaved.seq, ["Il faut agir.", "ne pas"]]]);
+  const { kept: released, findings: [enriched] } = r3Case(t, null, "foo\nfoo bar\n", ["foo\nbar\nfoo baz\n"]);
+  assert.deepEqual(enriched.map(f => [f.seq, f.details.missing]), [[released.seq, ["foo bar"]]]);
+  const { findings: [reflowed] } = r3Case(t, null, "foo\nfoo bar\n", ["foo\nfoo\nbar\n"]);
+  assert.deepEqual(reflowed, []);
+});
+
+test("R3: a benign write at both ends of a long note stays verifiable, as does a later lost order", t => {
+  const lines = Array.from({ length: 6000 }, (_, i) => i % 50 === 0 ? "## Section " + i
+    : i % 7 === 0 ? "- [ ] todo" : i % 3 === 0 ? "\n```js\n}\n```\n" : "Line " + i + " text.");
+  const base = lines.join("\n") + "\n";
+  const moved = [...lines];
+  moved.splice(5990, 0, ...moved.splice(10, 1));
+  for (const [label, saved, write, expected] of [
+    ["appended line", base + "Saved.\n", "Top.\n" + base + "Saved.\nBottom.\n", []],
+    ["moved line", moved.join("\n") + "\n", "Top.\n" + moved.join("\n") + "\nBottom.\n", []],
+    ["moved line restored", moved.join("\n") + "\n", base + "X\n", ["reordered"]],
+  ]) {
+    const { findings: [findings] } = r3Case(t, base, saved, [write]);
+    assert.deepEqual(findings.map(f => f.kind ?? Object.keys(f.details).filter(key => key === "reordered")).flat(),
+      expected, label);
+  }
+});
+
 // CI runs this file, so the independent Markdown judge runs with it.
 require("./markdown-judge.test.cjs");
