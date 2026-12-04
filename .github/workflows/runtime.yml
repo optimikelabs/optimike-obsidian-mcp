@@ -105,7 +105,7 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
-        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
       - if: env.RUN_SUITE == 'true'
         run: node --test --test-name-pattern "activation without the SQLite authorizer" scripts/test-shadow-parity.mjs
       - if: env.RUN_SUITE == 'true'
@@ -162,7 +162,7 @@ jobs:
           node-version: '22.13.1'
       - name: Test the save journal on Node 22.13.1
         if: env.RUN_SUITE == 'true'
-        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
 
   shadow-parity:
     needs: changes

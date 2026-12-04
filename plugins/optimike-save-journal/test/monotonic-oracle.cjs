@@ -9,9 +9,14 @@
 // - an entry (seq), a blob (sha256), an alert (seq, triggerSeq) or a refused capture (id) seen once
 //   and absent now is a loss;
 // - an entry whose recorded bytes, time, origin or preimage changed is a loss;
-// - a blob whose stored length changed is a loss, unless its new bytes match its digest again
-//   (the store repairing a corrupted blob).
-// It also reads the file before each open, so an upgrade that drops rows is caught.
+// - a blob is checked by content, not by length: the SHA-256 of its stored bytes must equal its
+//   digest (the entry's sha256 names it) and must not differ from the bytes seen before, unless
+//   the new bytes match the digest again (the store repairing a corrupted blob);
+// - an entry whose sha256 names no stored blob is a loss.
+// It also checks the file before each open, against what it saw before the journal was closed:
+// rows changed or dropped on disk between two opens are a loss, not a new baseline. An upgrade
+// that drops rows is caught the same way.
+// A test that alters a journal on purpose declares it with rebaseline() right after.
 //
 // It never reads a verdict, a proof or a report: a silent judge cannot hide a loss from it.
 // In the test process a loss fails the call that caused it. In a worker thread the loss is
@@ -31,6 +36,10 @@ const STORE_FILE = path.resolve(process.env.SAVE_JOURNAL_ORACLE_STORE || path.jo
 const sameFile = (a, b) => process.platform === "win32" || process.platform === "darwin"
   ? a.toLowerCase() === b.toLowerCase() : a === b;
 
+// A worker cannot call rebaseline() for its own thread: a test that corrupts blobs on purpose
+// before a worker opens the journal names their digests here. Only their bytes are excused; a
+// declared blob that disappears is still a loss.
+const DECLARED = new Set((process.env.SAVE_JOURNAL_ORACLE_DECLARED_BLOBS ?? "").split(",").filter(Boolean));
 const state = globalThis.__saveJournalOracle ??= { reads: 0, violations: [], files: new Map(), wrapped: new WeakSet() };
 
 class OracleViolation extends Error {
@@ -50,16 +59,21 @@ function snapshot(file) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 10000");
-    const result = { entries: new Map(), blobs: new Map(), alerts: new Set(), refusals: new Set() };
+    const result = { entries: new Map(), cited: new Map(), blobs: new Map(), alerts: new Set(), refusals: new Set() };
     if (hasTable(db, "entries")) {
       const columns = new Set(db.prepare("PRAGMA table_info(entries)").all().map(c => c.name));
       const pick = ["sha256", "savedAt", "capturedMs", "origin", "previousSha256", "size", "deviceId"].filter(c => columns.has(c));
       for (const row of db.prepare(`SELECT seq, ${pick.join(", ")} FROM entries`).iterate()) {
         result.entries.set(row.seq, JSON.stringify(pick.map(c => row[c])));
+        if (row.sha256) result.cited.set(row.seq, row.sha256);
       }
     }
     if (hasTable(db, "blobs")) {
-      for (const row of db.prepare("SELECT sha256, length(bytes) AS size FROM blobs").iterate()) result.blobs.set(row.sha256, row.size);
+      // The content digest of the stored bytes, not their length: an alteration that keeps the
+      // length (one byte changed, two blobs of the same size swapped) changes it.
+      for (const row of db.prepare("SELECT sha256, bytes FROM blobs").iterate()) {
+        result.blobs.set(row.sha256, createHash("sha256").update(row.bytes ?? Buffer.alloc(0)).digest("hex"));
+      }
     }
     if (hasTable(db, "disappearances")) {
       const columns = new Set(db.prepare("PRAGMA table_info(disappearances)").all().map(c => c.name));
@@ -75,21 +89,13 @@ function snapshot(file) {
   }
 }
 
-function blobRepaired(file, digest) {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    const row = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?").get(digest);
-    return Boolean(row) && createHash("sha256").update(row.bytes).digest("hex") === digest;
-  } finally {
-    db.close();
-  }
-}
-
 function currentTest() {
   return globalThis.__saveJournalOracleTest ?? null;
 }
 
 // Compares the file with what was already seen in it; returns the losses and absorbs the new rows.
+// Before an open, the file is compared too: what changed on disk while the journal was closed is
+// a loss like any other. Only a file never seen, or a declared alteration (rebaseline), is a baseline.
 function check(file, after, { baselineOnly = false } = {}) {
   let now;
   try {
@@ -100,36 +106,49 @@ function check(file, after, { baselineOnly = false } = {}) {
       now = snapshot(file);
     }
   } catch (error) {
-    if (baselineOnly) return [];
+    // A file the journal itself cannot open is the journal's to refuse; the open check reads it after.
+    if (baselineOnly || after === "before-open") return [];
     return [{ kind: "unreadable", id: String(error.message).slice(0, 60), after, file, test: currentTest() }];
   }
   state.reads++;
   const seen = state.files.get(file);
   const found = [];
+  const lose = (kind, id) => found.push({ kind, id, after, file, test: currentTest() });
   if (seen && !baselineOnly) {
     if (now === null) {
-      found.push({ kind: "journal-file", id: path.basename(file), after, file, test: currentTest() });
+      lose("journal-file", path.basename(file));
     } else {
       for (const [seq, fields] of seen.entries) {
-        if (!now.entries.has(seq)) found.push({ kind: "entry", id: String(seq), after, file, test: currentTest() });
-        else if (now.entries.get(seq) !== fields) found.push({ kind: "entry-changed", id: String(seq), after, file, test: currentTest() });
+        if (!now.entries.has(seq)) lose("entry", String(seq));
+        else if (now.entries.get(seq) !== fields) lose("entry-changed", String(seq));
       }
-      for (const [digest, size] of seen.blobs) {
-        if (!now.blobs.has(digest)) found.push({ kind: "blob", id: digest.slice(0, 16), after, file, test: currentTest() });
-        else if (now.blobs.get(digest) !== size && !blobRepaired(file, digest)) {
-          found.push({ kind: "blob-changed", id: digest.slice(0, 16), after, file, test: currentTest() });
-        }
+      for (const [digest, content] of seen.blobs) {
+        const current = now.blobs.get(digest);
+        if (current === undefined) lose("blob", digest.slice(0, 16));
+        // Changed bytes are a loss, unless they match their digest again (the store repairing them).
+        else if (current !== content && current !== digest && !DECLARED.has(digest)) lose("blob-changed", digest.slice(0, 16));
       }
-      for (const key of seen.alerts) if (!now.alerts.has(key)) found.push({ kind: "alert", id: key, after, file, test: currentTest() });
-      for (const id of seen.refusals) if (!now.refusals.has(id)) found.push({ kind: "capture-refusal", id: String(id), after, file, test: currentTest() });
+      for (const key of seen.alerts) if (!now.alerts.has(key)) lose("alert", key);
+      for (const id of seen.refusals) if (!now.refusals.has(id)) lose("capture-refusal", String(id));
+    }
+  }
+  if (now && !baselineOnly) {
+    // New bytes must be the bytes their digest names. A corruption a test declared stays declared.
+    for (const [digest, content] of now.blobs) {
+      if (content !== digest && !seen?.blobs.has(digest) && !DECLARED.has(digest)) lose("blob-corrupt", digest.slice(0, 16));
+    }
+    // A new entry must name stored bytes.
+    for (const [seq, digest] of now.cited) {
+      if (!seen?.entries.has(seq) && !now.blobs.has(digest)) lose("entry-without-blob", String(seq));
     }
   }
   if (now) {
-    // Rows a test fabricated between two opens become the new baseline at the next open.
     if (!seen || baselineOnly) state.files.set(file, now);
     else {
       for (const [seq, fields] of now.entries) if (!seen.entries.has(seq)) seen.entries.set(seq, fields);
-      for (const [digest, size] of now.blobs) seen.blobs.set(digest, size);
+      for (const [seq, digest] of now.cited) if (!seen.cited.has(seq)) seen.cited.set(seq, digest);
+      // A change was reported once above; the current bytes are what later checks compare with.
+      for (const [digest, content] of now.blobs) seen.blobs.set(digest, content);
       for (const key of now.alerts) seen.alerts.add(key);
       for (const id of now.refusals) seen.refusals.add(id);
     }
@@ -178,7 +197,8 @@ function wrapStore(exports, storeFile) {
   const dbName = exports.DB_NAME ?? "journal.sqlite";
   exports.openJournal = function openJournalWatched(options, ...rest) {
     const before = options && vaultDirectory(storeFile, options);
-    if (before) check(path.join(before, dbName), "before-open", { baselineOnly: true });
+    // Compared with what was seen before the close: an alteration on disk is a loss, not a baseline.
+    if (before) report(check(path.join(before, dbName), "before-open"));
     const journal = original.call(this, options, ...rest);
     const file = () => path.join(journal.directory ?? before, dbName);
     report(check(file(), "open"));
@@ -267,7 +287,8 @@ if (!state.installed) {
   });
 }
 
-// A test that alters a journal file on purpose (to fake corruption) declares it right after.
+// A test that alters a journal file on purpose (to fake corruption) declares it right after: the
+// current file becomes the baseline, and a corrupted blob it declared is not reported again.
 function rebaseline() {
   for (const file of state.files.keys()) check(file, "rebaseline", { baselineOnly: true });
 }

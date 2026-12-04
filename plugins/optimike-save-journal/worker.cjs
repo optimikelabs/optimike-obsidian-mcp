@@ -393,6 +393,8 @@ function start() {
           sendRestoreChunk(request.id);
         } catch (error) {
           parentPort.postMessage({ type: "restored-disappearance", id: request.id, error: error.message });
+          // A version that failed its SHA-256 check now has a lasting alert: the next check announces it.
+          if (/SHA-256/.test(error.message)) enqueueScan();
         }
         return;
       }
