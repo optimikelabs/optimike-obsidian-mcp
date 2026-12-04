@@ -626,14 +626,15 @@ Le mode autonome est activé avec `SMART_ENV_GENERATION_POINTER`, le chemin
 absolu de `CURRENT`. Configurer aussi `SMART_ENV_QUERY_FINGERPRINT`,
 `SMART_ENV_QUERY_ENDPOINT` (origine HTTPS ou HTTP sur la boucle locale),
 `SMART_ENV_QUERY_REVISION` et le coffre qui a servi à la production. L’encodeur
-BitNet doit suivre le [contrat de requête vérifié](semantic-index-producer.fr.md#contrat-interne-de-lencodeur-de-requête).
+BitNet doit suivre le [contrat de requête vérifié](semantic-index-producer.fr.md#contrat-interne-de-lencodeur-de-requêtes).
 L’outil fixe une génération par requête et en vérifie l’âge, la couverture et le
 profil d’encodage. Si l’une de ces vérifications échoue, il rend un
 `error.details.reasonCode` et un indicateur `retryable`.
 
 `indexFreshness` annonce `freshness: "generation"`, `generationId`,
 `publishedAt`, `encoderProfile`, `coverage`, `replicaObservedAt`, `checkedAt`
-et `ageSeconds`. L’observation provient de `SERVICE.json` si son reçu est
+et `ageSeconds`. La date de publication est celle que le producteur scelle
+avant la bascule du pointeur. L’observation provient de `SERVICE.json` si son reçu est
 valide et lié à la génération fixée. Elle inclut alors `pendingChanges`.
 Sans reçu correspondant, la date de publication sert de référence.
 Un reçu correspondant expiré entraîne un refus. Le statut `partial`
@@ -645,7 +646,8 @@ résultat et vérifie aussi les lignes des sections. Les candidats modifiés,
 illisibles ou interdits sont comptés dans `excluded_results` et les rangs
 suivants prennent leur place. `vector_provenance` distingue les vecteurs produits
 à partir du texte scellé (`sha256`) des imports historiques (`sc-hash32`).
-`vector_at` vaut `null` pour ces générations.
+`vector_at` vaut `null` pour ces générations, tout comme
+`changed_since_vector` pour les vecteurs importés.
 
 
 Sans pointeur configuré, l’outil classe les vecteurs du magasin Smart Connections en mode `live` et `headless-readonly`. Sans Desktop, l’encodeur de requête peut continuer à fonctionner tandis que les vecteurs des notes conservent leur ancienne valeur.

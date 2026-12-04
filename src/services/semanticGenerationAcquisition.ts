@@ -9,7 +9,7 @@ import { SemanticGenerationError } from "./semanticGenerationError.js";
 
 type Pointer = NonNullable<Awaited<ReturnType<typeof captureSemanticGenerationPointer>>>;
 const ROTATION_LIMIT = 2;
-const transientIo = new Set(["ENOENT", "EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"]);
+const transientIo = new Set(["EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"]);
 const checkAgeWithoutLimit = { requireFresh: false };
 
 type Slot = { generation: ExternalSemanticGeneration; loading: Promise<ProducedSemanticSnapshot>; users: number };
@@ -107,7 +107,11 @@ export class SemanticGenerationAcquisition {
   }
 
   private async select(request: number, requireFresh: boolean): Promise<Slot> {
-    const pointer = await captureSemanticGenerationPointer();
+    const pointer = await captureSemanticGenerationPointer().catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        throw new SemanticGenerationError("semantic_publication_unavailable", "No semantic generation has been published");
+      throw error;
+    });
     if (!pointer) throw new Error("Missing external semantic generation pointer");
     const target = pointer.device + ":" + pointer.directory;
     let observation = this.observing.get(target);

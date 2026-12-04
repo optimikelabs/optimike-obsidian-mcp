@@ -575,7 +575,8 @@ and a `retryable` flag.
 
 `indexFreshness` reports `freshness: "generation"`, `generationId`,
 `publishedAt`, `encoderProfile`, `coverage`, `replicaObservedAt`, `checkedAt`,
-and `ageSeconds`. A valid `SERVICE.json` receipt for the pinned generation
+and `ageSeconds`. The publication timestamp is the producer's sealed build
+time, before the pointer switch. A valid `SERVICE.json` receipt for the pinned generation
 supplies the observation time and `pendingChanges`. Without a matching
 receipt, the publication time is the observation reference. An expired
 matching receipt causes a refusal. Status `partial` indicates incomplete
@@ -587,7 +588,7 @@ each result and also verifies section lines. Changed, unreadable, or forbidden
 candidates count toward `excluded_results`; lower-ranked candidates take their
 places. `vector_provenance` distinguishes vectors produced from sealed text
 (`sha256`) from historical imports (`sc-hash32`). For these generations
-`vector_at` is `null`.
+`vector_at` is `null`. Imported vectors also report `changed_since_vector: null`.
 
 
 Without a configured pointer, the tool ranks vectors stored by Smart Connections in `live` and `headless-readonly`. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.

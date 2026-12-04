@@ -103,20 +103,25 @@ async function rank(snapshot: ProducedSemanticSnapshot, input: InType, query: nu
     if (!lines) return false;
     const common = {
       path: notePath, score: candidate.score, title: path.basename(notePath, path.extname(notePath)),
-      vector_at: null, changed_since_vector: false, change_method: "sha256" as const,
+      vector_at: null, change_method: "sha256" as const,
     };
     const proof = snapshot.sourceProofs[notePath];
+    // The generation seals replica bytes. For an imported vector, matching
+    // those bytes cannot establish the exact text that Desktop encoded.
+    const noteChanged = proof.note.provenance ? null : false;
     if (candidate.kind === "section") {
       const { blockKey, lineStart, lineEnd, readHash } = candidate.item;
       const sectionLines = lines.slice(lineStart - 1, lineEnd);
       if (lineEnd > lines.length || smartTextHash(sectionLines.join("\n")) !== readHash) return false;
+      const provenance = proof.blocks[blockKey].provenance;
       hits.set(candidate.item, { ...common, kind: "section", block_key: blockKey, headings: headingPath(blockKey),
-        lines: [lineStart, lineEnd], lines_verified: true, note_vector_at: null, note_changed_since_vector: false,
-        note_change_method: "sha256", vector_provenance: proof.blocks[blockKey].provenance ?? "sha256",
+        lines: [lineStart, lineEnd], lines_verified: true, changed_since_vector: provenance ? null : false,
+        note_vector_at: null, note_changed_since_vector: noteChanged, note_change_method: "sha256",
+        vector_provenance: provenance ?? "sha256",
         snippet: input.with_snippets ? sectionLines.map(line => line.replace(/\r$/u, "")).join("\n").slice(0, 1200) : undefined });
     } else {
       hits.set(candidate.item, { ...common, ...(input.granularity === "both" && { kind: "note" as const }),
-        vector_provenance: proof.note.provenance ?? "sha256",
+        changed_since_vector: noteChanged, vector_provenance: proof.note.provenance ?? "sha256",
         snippet: input.with_snippets ? lines.join("\n").slice(0, 300) : undefined });
     }
     return true;
