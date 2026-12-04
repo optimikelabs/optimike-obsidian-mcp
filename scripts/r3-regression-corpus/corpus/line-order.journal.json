@@ -422,7 +422,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -465,7 +466,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -508,7 +510,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -551,7 +554,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -594,7 +598,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -637,7 +642,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -680,7 +686,8 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -824,14 +831,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-04/value-replacement",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe change la valeur `m` du frontmatter (qui n'est pas une date gérée) et recopie B après le bloc, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\nm: 1\n---\nA\nB\n",
       "v1": "---\nm: 1\n---\nB\nA\n",
@@ -858,7 +865,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "lines": [
+        "m: 1"
+      ]
     }
   },
   {
@@ -918,14 +934,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-04/value-replacement",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe remplace la ligne sauvegardée C par C2 et recopie B après, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
       "v1": "B\nA\nC\n",
@@ -952,7 +968,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "lines": [
+        "C"
+      ]
     }
   },
   {
@@ -965,14 +990,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-04/value-replacement",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand les sections sauvegardées B/A restent intactes mais qu'une écriture externe remplace la valeur de frontmatter `m: 1` (qui n'est pas une date gérée) par `m: 2` et ajoute une section, faut-il alerter pour la valeur retirée ?",
-    "pendingTheme": "noise",
     "versions": {
       "v0": "---\nm: 1\n---\nA\n\n---\nB\n\n---\n",
       "v1": "---\nm: 1\n---\nB\n\n---\nA\n\n---\n",
@@ -999,7 +1024,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "lines": [
+        "m: 1"
+      ]
     }
   },
   {
@@ -1010,7 +1044,8 @@
       "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -1053,14 +1088,14 @@
       "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-04/value-replacement",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
-    "pendingDecision": "Une écriture externe qui garde l'ordre sauvegardé mais remplace une ligne sauvegardée (le titre « # T » devenu « # T2 ») fait-elle disparaître un contenu à signaler ?",
-    "pendingTheme": "noise",
     "versions": {
       "v0": "# T\n|a|\n|-|\n|1|\n|2|\n",
       "v1": "# T\n|a|\n|-|\n|2|\n|1|\n",
@@ -1087,7 +1122,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "lines": [
+        "# T"
+      ]
     }
   },
   {
@@ -2688,15 +2732,14 @@
       "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (changed-middle)"
     ],
     "decisions": [
-      "2026-12-02/line-order",
+      "2026-12-04/value-replacement",
+      "2026-12-03/every-disappearance",
       "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Quand la ligne du milieu est modifiée et que les deux ordres restent lisibles, quel signal faut-il ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nC\nB\n",
       "v1": "B\nC\nA\n",
@@ -2729,6 +2772,9 @@
       ],
       "recoverable": [
         "v1"
+      ],
+      "lines": [
+        "C"
       ]
     }
   },
@@ -2953,7 +2999,8 @@
       "review journal-ordre/editor-order-witness.mjs"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/voluntary-change"
     ],
     "views": [
       "journal"
@@ -2998,14 +3045,15 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable. Un tri demandé par Lou via un plugin peut alerter.",
     "pendingDecision": "Un tri demandé par Lou mais exécuté par une extension doit-il alerter ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -3051,14 +3099,15 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable.",
     "pendingDecision": "Un tri demandé par Lou mais exécuté par une extension doit-il alerter ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -3245,7 +3294,8 @@
       "review fix-334/witnesses/w334.cjs (cas « sans perte: Lou reorder »)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -3583,14 +3633,14 @@
       "review recheck-334-345/scripts/sections.cjs (familles undo-in-work-saved-copy-in-annex et changed-metadata-and-append, seed 0x5e371a09)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-04/value-replacement",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "(a) alerte ; (b) silence.",
-    "pendingDecision": "Quand # Travail garde le bloc sauvegardé mais qu'une écriture externe change la ligne « date: 12 » et recopie l'ancien ordre sous # Annexe, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
       "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
@@ -3617,7 +3667,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "lines": [
+        "date: 12"
+      ]
     }
   },
   {
@@ -3628,7 +3687,8 @@
       "review recheck-334-345/scripts/w334c.cjs"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"
@@ -3671,14 +3731,15 @@
       "review recheck-334-345/scripts/w334c.cjs"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte dans les trois variantes.",
     "pendingDecision": "Quand Lou, sur un autre appareil, garde l'ordre des sections sauvegardé mais remplace la ligne sauvegardée « Lecture. » par « Lecture du soir. », faut-il alerter ?",
-    "pendingTheme": "noise",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "---\ntags: x\n---\n## Lundi\nCourses.\n\n## Mardi\nSport.\n\n## Mercredi\nLecture.\n",
       "v1": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n",
@@ -3716,7 +3777,8 @@
       "review recheck-334-345/scripts/w334c.cjs"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "journal"

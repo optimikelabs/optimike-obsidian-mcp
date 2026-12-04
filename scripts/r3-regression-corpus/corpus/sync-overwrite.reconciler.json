@@ -91,14 +91,12 @@
       "review contre-285/VERDICT.md §Défauts confirmés D5 (rafale serveur)"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-04/voluntary-change"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "When the server replaces its own line, does 'every disappearance, human or agent, is reported' require an alert, against the reviewer who wants none?",
-    "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte (3 cas) ; la proposition remet l'ancienne ligne à côté de la corrigée.",
     "versions": {
       "v1": "Ligne S v1.\n",

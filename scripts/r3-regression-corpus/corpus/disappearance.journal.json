@@ -237,16 +237,14 @@
       "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
     ],
     "decisions": [
-      "2026-12-02/saves-protected",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-04/representational",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-03/thirty-days"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte attendue par le relecteur.",
-    "pendingDecision": "Une conversion des fins de ligne (LF en CRLF) faite par un autre appareil ou par Sync, et non par une extension, doit-elle alerter ?",
-    "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nimportant\n",
@@ -273,10 +271,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
+      "alert": false,
       "recoverable": [
         "v1"
       ]
@@ -292,16 +287,14 @@
       "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
     ],
     "decisions": [
-      "2026-12-02/saves-protected",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-04/representational",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-03/thirty-days"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte attendue.",
-    "pendingDecision": "L'ajout d'un BOM par un autre appareil, contenu intact et sans extension en cause, doit-il alerter ou être exclu comme forme ?",
-    "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "titre\nx\n",
       "v1": "titre modifié\nx\n",
@@ -328,10 +321,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
+      "alert": false,
       "recoverable": [
         "v1"
       ]
@@ -593,14 +583,15 @@
     ],
     "decisions": [
       "2026-12-02/saves-protected",
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
     "pendingDecision": "Quand Lou retire de sa propre main une sauvegarde par un geste d'Obsidian (bouton Restaurer de Récupération de fichiers), « toute disparition, humaine ou agent, est signalée » exige-t-elle une alerte ?",
-    "pendingTheme": "own-removal",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nessai raté\n",
@@ -1300,14 +1291,15 @@
     ],
     "decisions": [
       "2026-12-02/saves-protected",
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (gestes intentionnels).",
     "pendingDecision": "Les gestes du cœur d'Obsidian, qui ne sont pas des extensions, échappent-ils à « toute disparition, humaine ou agent, est signalée » ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "F\nligne\n",
       "v1": "F\nligne ^abc123\n"
@@ -2439,15 +2431,13 @@
       "review contre-285 VERDICT.md, D1 (18/18 on real Sync, case U1)"
     ],
     "decisions": [
-      "2026-12-02/last-version-kept",
-      "2026-12-03/every-disappearance"
+      "2026-12-04/voluntary-change",
+      "2026-12-02/last-version-kept"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base.",
-    "pendingDecision": "Quand une personne complète ou efface sa propre ligne, l'ancienne forme qui disparaît doit-elle être signalée, malgré l'avis du relecteur qui ne veut pas d'alerte ?",
-    "pendingTheme": "own-removal",
     "documentary": "the false alert is the Sync reconciler's (server writes and Sync history, review of #285, case U1); the journal view only sees three saves of the person and cannot reproduce it",
     "versions": {
       "v1": "## Notes\n",

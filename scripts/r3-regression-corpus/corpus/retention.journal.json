@@ -187,15 +187,13 @@
       "PR #324 § Retention and storage"
     ],
     "decisions": [
-      "2026-12-03/thirty-days",
+      "2026-12-04/last-version-protected",
       "2026-12-03/no-purge-of-evidence"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "v1 gardée tant que l'alerte est ouverte ; après « ignorer », libérée au bout de 30 jours vérifiés.",
-    "pendingDecision": "« Ignorer » une alerte vaut-il remplacement, autorisant à libérer après 30 jours la dernière version d'une note toujours absente ?",
-    "pendingTheme": "retention-purge",
     "documentary": "40 days away, then 'ignore'",
     "versions": {
       "v0": "Base\n",
@@ -223,7 +221,7 @@
       }
     ],
     "expect": {
-      "statement": "v1 gardée tant que l'alerte est ouverte ; après « ignorer », libérée au bout de 30 jours vérifiés."
+      "statement": "v1 reste gardée après « ignorer » : une alerte ignorée ne vaut pas remplacement, la dernière version sauvegardée reste protégée."
     }
   },
   {

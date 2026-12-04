@@ -3,12 +3,14 @@
 //
 //   node scripts/r3-regression-corpus/selftest.mjs [--work <dir>]
 //
-// Each test fails on the machinery it guards before its fix: the launcher exiting 0 with a calibration loss missed
+// Each test fails on the machinery it guards before its fix: the launcher calling a head conforme (or exiting 0) while a
+// grounded witness fails or is not covered, a calibration is missing or the comparator is absent, or counting a
+// documentary or pending witness as passed; the launcher exiting 0 with a calibration loss missed
 // or crashed on; the alerts comparator counting a Sync delay member closed before any note as an alert or a false
 // alert, or dropping `serverWrite.unconfirmed`, `managedKeys` and `alerts.alertStableMs`; the reconciler comparator
 // passing a witness it has nothing to judge on.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +46,7 @@ exports.openJournal = () => { const alerts = []; let seq = 0;
 // The reader gives back every byte string the store kept: recovery never decides these runs.
 const READER = `exports.openReader = () => ({ restore: sha => globalThis.__r3SelftestBytes?.get(sha) ?? null, close() {} });`;
 function fakeCheckout(kind) {
+  if (kind === "empty") { mkdirSync(path.join(scratch, "checkout-empty"), { recursive: true }); return path.join(scratch, "checkout-empty"); }
   const dir = path.join(scratch, "checkout-" + kind, "plugins", "optimike-save-journal");
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "store.cjs"), STORE[kind]);
@@ -64,9 +67,87 @@ if (one) {
   check("launcher exits 1 when a calibration loss is missed", silent.status === 1, `exit ${silent.status}`);
   const crashing = launch("crashing", one);
   check("launcher exits 1 when the comparator crashes on a calibration loss", crashing.status === 1 && /erreur/.test(crashing.text), `exit ${crashing.status}`);
+  // With --only the run is partial, so it can never be "conforme": the control is the calibration line, not the exit code.
   const alerting = launch("alerting", one);
-  check("launcher exits 0 when the calibration loss is caught (control)", alerting.status === 0, `exit ${alerting.status}\n${alerting.text}`);
+  check("a caught calibration loss is not reported as missed (control)", /Calibration losses missed: none/.test(alerting.text), alerting.text);
 }
+
+// --- Qualification guard: the launcher never calls a head "conforme" while a grounded witness fails, a calibration
+// is missing or a grounded witness is not covered; documentary and pending witnesses never count as passed ----------
+// A copy of the launcher runs a small synthetic corpus against a fake journal that alerts on every save holding "LOSS".
+STORE.tagged = `${KEEP}
+exports.openJournal = () => { const alerts = []; let seq = 0;
+  return { directory: "", append(e) { keep(e); seq++; if (e.origin === "editor-save" && e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, details: { missing: ["LOSS line"] } }); return { seq }; },
+    checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {}, prune() {} }; };`;
+const base = { class: "disappearance", sources: ["selftest"], decisions: ["2026-12-03/every-disappearance"], views: ["journal"] };
+const quietEvents = [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "external" }];
+const W = {
+  cal: { ...base, id: "st-cal", title: "calibration loss", calibration: true, versions: { v0: "LOSS line\n", v1: "\n" }, events: quietEvents,
+    expect: { alert: true, lost: ["v0"], recoverable: ["v0"] } },
+  quiet: { ...base, id: "st-quiet", title: "addition only", versions: { v0: "plain\n", v1: "plain\nmore\n" }, events: quietEvents, expect: { alert: false } },
+  fail: { ...base, id: "st-fail", title: "grounded loss the fake journal misses", versions: { v0: "plain\n", v1: "\n" }, events: quietEvents, expect: { alert: true } },
+  uncovered: { ...base, id: "st-uncovered", title: "grounded, nothing the journal can judge", versions: { v0: "plain\n", v1: "plain\nmore\n" }, events: quietEvents,
+    expect: { grouping: { incidents: 1, individual: 0 } } },
+  doc: { ...base, id: "st-doc", title: "documentary", documentary: "selftest: cannot run", versions: { v0: "plain\n", v1: "plain\nmore\n" }, events: quietEvents,
+    expect: { alert: false, statement: "nothing to report" } },
+  pendingPass: { ...base, id: "st-pending-pass", title: "pending, passes", pendingDecision: "Selftest question?", pendingTheme: "order-ambiguous",
+    versions: { v0: "plain\n", v1: "plain\nmore\n" }, events: quietEvents, expect: { alert: false } },
+  pendingFail: { ...base, id: "st-pending-fail", title: "pending, fails", pendingDecision: "Selftest question?", pendingTheme: "order-ambiguous",
+    versions: { v0: "plain\n", v1: "plain\nmore\n" }, events: quietEvents, expect: { alert: true } },
+};
+let copies = 0;
+// Copies the launcher next to a synthetic corpus: one file per witness, plus the fixed list of calibrations.
+function corpusCopy(names, calibrations = ["st-cal"]) {
+  const dir = path.join(scratch, "launcher-" + ++copies);
+  cpSync(here, dir, { recursive: true, filter: src => !src.startsWith(path.join(here, "corpus")) });
+  mkdirSync(path.join(dir, "corpus"), { recursive: true });
+  for (const name of names) writeFileSync(path.join(dir, "corpus", `${name}.json`), JSON.stringify([W[name]], null, 2));
+  writeFileSync(path.join(dir, "calibrations.json"), JSON.stringify(calibrations));
+  return dir;
+}
+function launchCopy(dir, kind, extra = []) {
+  const json = path.join(dir, "out.json");
+  const out = spawnSync(process.execPath, [path.join(dir, "run.mjs"), "--journal", fakeCheckout(kind), "--work", scratch, "--json", json, ...extra], { encoding: "utf8" });
+  let data = null;
+  try { data = JSON.parse(readFileSync(json, "utf8")); } catch {}
+  return { status: out.status, text: out.stdout + out.stderr, data };
+}
+const conforme = run => run.status === 0 && run.data?.verdict === "conforme" && /Verdict du corpus : CONFORME/.test(run.text);
+const notConforme = run => run.status !== 0 && run.data?.verdict === "non conforme" && /Verdict du corpus : NON CONFORME/.test(run.text) && !/Verdict du corpus : CONFORME/.test(run.text);
+const all = ["cal", "quiet", "doc", "pendingPass", "pendingFail"];
+const control = launchCopy(corpusCopy(all), "tagged");
+check("guard: grounded witnesses all passing, calibration caught, documentary and pending present → conforme (control)", conforme(control), `exit ${control.status}\n${control.text}`);
+const failing = launchCopy(corpusCopy([...all, "fail"]), "tagged");
+check("guard: a grounded witness that fails → exit code not 0 and verdict non conforme", notConforme(failing), `exit ${failing.status}\n${failing.text}`);
+const missing = launchCopy(corpusCopy(all.filter(n => n !== "cal")), "tagged");
+check("guard: a calibration whose file is removed → non conforme", notConforme(missing) && /st-cal/.test(missing.text), `exit ${missing.status}\n${missing.text}`);
+const uncovered = launchCopy(corpusCopy([...all, "uncovered"]), "tagged");
+check("guard: a grounded witness reported « non couvert » → non conforme", notConforme(uncovered), `exit ${uncovered.status}\n${uncovered.text}`);
+const absent = launchCopy(corpusCopy(all), "empty");
+check("guard: a comparator absent from the head → non conforme", notConforme(absent), `exit ${absent.status}\n${absent.text}`);
+const nothing = launchCopy(corpusCopy(["doc", "pendingPass"], []), "tagged");
+check("guard: a comparator with only documentary and pending witnesses (nothing grounded run) → non conforme", notConforme(nothing), `exit ${nothing.status}\n${nothing.text}`);
+const partial = launchCopy(corpusCopy(all), "tagged", ["--only", "st-cal"]);
+check("guard: a partial run (--only) is never conforme", notConforme(partial), `exit ${partial.status}\n${partial.text}`);
+const s = control.data?.summary?.journal;
+check("guard: a documentary witness is counted apart, never as passed",
+  s?.documentary === 1 && s?.grounded?.["réussite"] === 2 && /documentaires[^\n]*: 1\b/i.test(control.text), JSON.stringify(s));
+check("guard: a pending witness is counted apart, never as passed",
+  s?.pending?.["réussite"] === 1 && s?.pending?.["échec"] === 1 && s?.grounded?.["réussite"] === 2 && /en attente de décision[^\n]*réussite 1, échec 1/i.test(control.text), JSON.stringify(s));
+const criteria = ["essais multi-appareils", "mobile", "3 000 sauvegardes de laboratoire", "300 sauvegardes réelles, dont 30 sur téléphone"];
+check("guard: a green corpus says it is not a qualification and lists the real criteria it does not cover",
+  /ne vaut pas qualification/.test(control.text) && criteria.every(c => control.text.includes(`${c} : non couvert par le corpus`))
+  && JSON.stringify(control.data?.qualification ?? []).includes("non couvert par le corpus"), control.text);
+// The real corpus: removing the file that holds a calibration makes even --validate-only fail.
+const realCopy = path.join(scratch, "launcher-real");
+cpSync(here, realCopy, { recursive: true });
+const firstCalibration = corpus.find(w => w.calibration);
+const holder = (await import("node:fs")).readdirSync(path.join(realCopy, "corpus"))
+  .find(f => JSON.parse(readFileSync(path.join(realCopy, "corpus", f), "utf8")).some(w => w.id === firstCalibration.id));
+rmSync(path.join(realCopy, "corpus", holder));
+const realRun = spawnSync(process.execPath, [path.join(realCopy, "run.mjs"), "--validate-only"], { encoding: "utf8" });
+check(`guard: the real corpus without ${holder} fails validation (calibration ${firstCalibration.id} missing)`,
+  realRun.status !== 0 && (realRun.stdout + realRun.stderr).includes(firstCalibration.id), `exit ${realRun.status}\n${realRun.stdout}${realRun.stderr}`);
 
 // --- Alerts comparator: closed members never notified are neither alerts nor false alerts ------------------------
 const row = (over) => ({ alertId: "a" + Math.random(), path: "Note.md", kind: "local_copy_diverged", grouping: 0, state: "open",

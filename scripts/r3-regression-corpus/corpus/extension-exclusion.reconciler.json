@@ -192,15 +192,14 @@
       "review contre-285-v4/VERDICT.md §4 (W3, W3b) et §5 F2"
     ],
     "decisions": [
-      "2026-12-03/extensions",
-      "2026-12-02/line-order"
+      "2026-12-04/representational",
+      "2026-12-04/additions-preserved",
+      "2026-12-03/extensions"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Is an extension sorting frontmatter keys pure formatting (excluded by 03/12) or a lost change of order (a disappearance by 02/12)?",
-    "pendingTheme": "extension-scope",
     "reviewerVerdict": "W3b : fausse alerte à éviter et réparation invalide ; W3 : alerte correcte mais réparation invalide.",
     "versions": {
       "v1": "---\nstatut: actif\npriorite: 3\n---\nCorps.\n",
@@ -246,14 +245,15 @@
       "review contre-285-v8/VERDICT.md §Défauts (B02-B06, B08, B10-B15, B18 : bruit)"
     ],
     "decisions": [
-      "2026-12-03/extensions"
+      "2026-12-03/extensions",
+      "2026-12-04/meaningful-form"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
     "pendingDecision": "Which extension rewrites of server lines (case, table spacing, punctuation) are pure formatting, and which remove content?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "significant-form",
     "reviewerVerdict": "v8 : 13 notifications de bruit pour des transformations connues ; rendre visible la différence entre disparition, équivalence de format et retouche plausible, et présenter le choix avant réinsertion.",
     "versions": {
       "v1": "- [ ] tache serveur\n| a | b |\n",

@@ -3,8 +3,8 @@ export const CLASSES = ["line-order", "identical-insertions", "extension-removal
   "sync-delay", "reappearance", "disappearance", "sync-overwrite", "alert-identity", "confirmation-delay", "retention"];
 export const VIEWS = ["journal", "reconciler", "alerts", "purge"];
 // Themes of the questions left to the owner (README, "Pending decisions").
-export const THEMES = ["own-removal", "order-ambiguous", "form-outside-extensions", "extension-scope", "documented-limit",
-  "reappearance-identity", "retention-purge", "alert-shape", "noise", "unseen-version"];
+export const THEMES = ["order-ambiguous", "documented-limit", "intention", "significant-form", "extension-scope",
+  "reappearance-identity", "retention-purge", "alert-shape", "unseen-version"];
 const AUTHORS = /^(A|B|server|sync|external|extension:[\w .-]+|obsidian:[\w-]+)$/u;
 
 export function validateCorpus(witnesses, decisions) {

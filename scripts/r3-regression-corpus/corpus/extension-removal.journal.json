@@ -54,14 +54,15 @@
       "résultats revue6-v5-B--verified-v8.json"
     ],
     "decisions": [
-      "2026-12-03/extensions"
+      "2026-12-03/extensions",
+      "2026-12-04/meaningful-form"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur écrit « à arbitrer ».",
     "pendingDecision": "Une extension qui coche une tâche (« - [ ] » remplacé par « - [x] ») retire-t-elle du contenu au sens du 03/12 ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "significant-form",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "EC\n- [ ] tâche tapée\n",
@@ -95,14 +96,15 @@
       "résultats revue7-v6-T --verified-v8.json"
     ],
     "decisions": [
-      "2026-12-03/extensions"
+      "2026-12-03/extensions",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur attend 0 alerte (TU1–TU3 : « - [ ] » → « - [x] » ; TU4 : ligne retirée).",
     "pendingDecision": "Une ligne retirée par un script que Lou a lancé dans une extension relève-t-elle de la règle Extensions du 03/12 ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "TU4\n- [ ] tâche\n",
       "v1": "TU4\n"
@@ -351,10 +353,11 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/meaningful-form"
     ],
     "pendingDecision": "Une extension qui change seulement l'indentation (tabulation remplacée par des espaces) d'un bloc de code, sans retirer de mot ni de ligne, fait-elle une mise en forme pure exclue ou retire-t-elle du contenu sauvegardé ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "significant-form",
     "views": [
       "journal"
     ],
@@ -494,14 +497,15 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/meaningful-form"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte.",
     "pendingDecision": "Le passage d'un paragraphe « ## texte » à un vrai titre, sans mot retiré, est-il une forme exclue ou un retrait ?",
-    "pendingTheme": "extension-scope",
+    "pendingTheme": "significant-form",
     "versions": {
       "v0": "## Pas un titre\n",
       "v1": "## Pas un titre\n"

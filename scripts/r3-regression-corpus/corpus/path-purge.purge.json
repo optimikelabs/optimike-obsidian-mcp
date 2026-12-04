@@ -105,21 +105,18 @@
       "probes « other binding never purged/listed »"
     ],
     "decisions": [
-      "2026-12-03/no-purge-of-evidence",
-      "2026-12-03/alert-versions-recoverable",
-      "2026-12-03/thirty-days"
+      "2026-12-04/retention-minimum",
+      "2026-12-03/no-purge-of-evidence"
     ],
     "views": [
       "purge"
     ],
     "reviewerVerdict": "Conservation jugée prudente (témoins invérifiables) ; à documenter ou renvoyer vers maintenance:foreign-journals.",
     "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
-    "pendingDecision": "Les 30 jours des versions ordinaires sont-ils une durée minimale ou maximale, et peut-on garder sans limite les images avant d'un ancien coffre ?",
-    "pendingTheme": "retention-purge",
     "versions": {},
     "events": [],
     "expect": {
-      "statement": "Conservation jugée prudente (témoins invérifiables) ; à documenter ou renvoyer vers maintenance:foreign-journals."
+      "statement": "Conservation conforme : 30 jours est une durée minimale, garder plus longtemps les lignes d'une ancienne identité de coffre est permis."
     }
   },
   {

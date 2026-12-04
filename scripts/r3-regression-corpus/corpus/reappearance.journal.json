@@ -79,15 +79,14 @@
       "résultats cas-v2-final-v8.jsonl"
     ],
     "decisions": [
-      "2026-12-02/reappearance",
+      "2026-12-04/incident-grouping",
+      "2026-12-04/loss-trace",
       "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 nouvelle alerte.",
-    "pendingDecision": "Quand la même sauvegarde est perdue une seconde fois alors que sa première alerte est encore ouverte, faut-il une nouvelle alerte distincte ou l'alerte ouverte suffit-elle ?",
-    "pendingTheme": "alert-shape",
     "versions": {
       "v0": "t\n",
       "v1": "t\nLou\n",
@@ -462,14 +461,15 @@
       "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
     ],
     "decisions": [
-      "2026-12-02/reappearance"
+      "2026-12-02/reappearance",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
     "pendingDecision": "Quand Lou supprime de sa propre main une note par Obsidian, « toute disparition, humaine ou agent, est signalée » exige-t-elle une alerte ?",
-    "pendingTheme": "own-removal",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "",
       "v1": "brouillon\n",

@@ -252,14 +252,13 @@
       "PR #335 description §Noise"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04/additions-preserved"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "What noise is acceptable when a copy is typed within 12 s of receiving the server's line, and must this ambiguous case wait for the confirmation delay?",
-    "pendingTheme": "noise",
     "reviewerVerdict": "Fausses alertes : 5 ouvertes pour 50 éditions actives, identiques sur les deux têtes. C'est le coût documenté de la règle de #285, pas un ajout de #335 (les +30 constats de #335 sont des lignes de plus dans des propositions déjà notifiées).",
     "versions": {
       "v1": "Note Projet 0.\nLigne humaine d'origine.\n",
@@ -869,7 +868,8 @@
       "PR #335 « Follow-up: review of be7e197a » (préexistant, graine 7303737)"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/nothing-lost-no-alert"
     ],
     "views": [
       "reconciler",

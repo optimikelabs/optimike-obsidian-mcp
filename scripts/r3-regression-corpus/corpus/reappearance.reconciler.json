@@ -7,14 +7,13 @@
       "review contre-285-v4/VERDICT.md §4 (W6) et §5 F4 (ambiguë n° 11)"
     ],
     "decisions": [
-      "2026-12-02/reappearance",
+      "2026-12-04/loss-trace",
+      "2026-12-03/real-loss-immediate",
       "2026-12-03/every-disappearance"
     ],
     "views": [
       "alerts"
     ],
-    "pendingDecision": "Does identical text retyped at the same place prove the reappearance, when there was no alert and no trace?",
-    "pendingTheme": "reappearance-identity",
     "reviewerVerdict": "Voulu par le code et accepté par le relecteur sur le contenu (« à documenter, pas à corriger ») ; la lignée serveur peut perdre une occurrence sans constat.",
     "versions": {
       "v1": "## C\n",

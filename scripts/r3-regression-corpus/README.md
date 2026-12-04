@@ -26,10 +26,10 @@ request head. The journal needs no build; TypeScript comparators are transpiled 
 type check) and resolve packages from this checkout's `node_modules`. Each witness gets, per comparator,
 **réussite** (pass), **échec** (fail), **non couvert** (the comparator is absent from that head, cannot replay the
 witness's events, or `expect` holds nothing it can judge), **—** (the witness does not target that comparator) or
-**erreur**. The run exits with code 1 when a calibration loss is missed (**échec**) or crashed on (**erreur**) by a
-comparator present on that head: the comparator cannot be trusted there, whatever the other witnesses say.
-`selftest.mjs` checks this machinery itself (exit code, closed delay members, unconfirmed writes, managed date keys,
-"non couvert" when nothing can be judged) with fake checkouts; it never looks at a head under test.
+**erreur**. The run ends with a verdict (see "Verdict and qualification" below) and exits with code 1 unless it is
+**conforme**. `selftest.mjs` checks this machinery itself (verdict and exit code, separate counters, missing
+calibrations, closed delay members, unconfirmed writes, managed date keys, "non couvert" when nothing can be judged)
+with fake checkouts and a synthetic corpus; it never looks at a head under test.
 
 For example, with worktrees of the branches and pull requests:
 
@@ -44,6 +44,20 @@ The reconciler's modules check the runtime environment when imported; the launch
 `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, a synthetic `OBSIDIAN_VAULT` and `OPTIMIKE_VAULT_TIMEZONE=UTC` under
 `--work` when they are unset. A "FATAL: Unable to determine the application root" line printed at import is harmless.
 
+## Verdict and qualification
+
+The verdict is **conforme** only when, for every comparator given, the comparator is present on the head, at least
+one grounded executable witness ran, and every grounded executable witness in its view passed (none in **échec**,
+**erreur** or **non couvert**); every calibration listed in [`calibrations.json`](calibrations.json) is in the corpus,
+runnable, and caught; and the whole corpus ran (no `--only`). Anything else is **non conforme**, with its reasons.
+Pending witnesses are counted apart and documentary witnesses are never run: neither is ever counted as passed, and
+the output gives their counters separately. A calibration witness missing from `calibrations.json` makes the corpus
+invalid (exit 2); a listed calibration missing from the corpus also fails `--validate-only`.
+
+A green corpus is not a qualification. The launcher always prints the qualification criteria the corpus does not
+cover, each one "non couvert par le corpus": multi-device runs, mobile, 3,000 laboratory saves, and 300 real saves
+including 30 on a phone.
+
 ## Format
 
 Each file in [`corpus/`](corpus) is a JSON array of witnesses:
@@ -54,7 +68,7 @@ Each file in [`corpus/`](corpus) is a JSON array of witnesses:
 | `sources` | Review, comment or report the witness comes from. |
 | `decisions` | Identifiers in `decisions.json` that ground the verdict. |
 | `pendingDecision`, `pendingTheme` | The question, in one sentence, that the owner has not settled, and its theme (below). The expected verdict is then the reviewer's, and the witness is reported apart: its failures do not count against a head. |
-| `calibration` | `true` for a loss introduced on purpose: every comparator in view must catch it. |
+| `calibration` | `true` for a loss introduced on purpose: every comparator in view must catch it. Its id is listed in `calibrations.json`. |
 | `documentary` | Reason the witness cannot run yet (rename tracking, process crash, 8-day horizon…). Reported **non couvert**; `expect.statement` keeps the reviewer's verdict. |
 | `reviewerVerdict` | The reviewer's verdict, quoted (French for the journal witnesses, whose `title` is the reviewer's summary). |
 | `views` | Comparators the witness targets: `journal`, `reconciler`, `alerts`, `purge`. |
@@ -99,16 +113,22 @@ An expected verdict counts against a head only when it follows from a decision i
 word. Otherwise the witness carries a `pendingDecision`.
 
 - **An alert is grounded** when content (line, word, property value, link) or a change of line order carried by a save
-  Obsidian accepted, or by a governed server write, is removed or undone by another author (another device, Sync, an
-  external write, an extension outside pure formatting and managed date fields, an agent), with no newer save of the
-  same author replacing it.
-- **"No alert" is grounded** only when (1) the only change is pure formatting or a managed date field, made by an
-  extension; or (2) nothing saved is gone under any reading: all saved content is there with its multiplicity, the
+  Obsidian accepted, or by a governed server write, is removed, undone or replaced (04/12: an unauthorized replacement
+  of a value is a loss even when the text does not get shorter) by another author (another device, Sync, an external
+  write, an extension outside pure formatting and managed date fields, an agent), with no newer save of the same
+  author replacing it.
+- **"No alert" is grounded** only when (1) the change is purely representational, whoever its author (04/12: line
+  endings, BOM, YAML quoting, list style or key order), or a managed date field changed by an extension; or (2) nothing
+  saved is gone and no significant ambiguity remains (04/12): all saved content is there with its multiplicity, the
   saved order is intact and is the only one readable (no copy of the former order beside it, no block moved under
-  another section), and the other changes are additions. The person's ordinary editing (successive saves) is not a
-  disappearance.
-- Everything else is pending: a "no alert" resting only on a reviewer's judgement, a limit a pull request documents,
-  an ambiguous order, formatting not made by an extension, an undated field.
+  another section), and the other changes are additions; or (3) the change is voluntary and established (04/12): the
+  person's ordinary editing (successive saves with editor input) or a governed server write (an explicitly authorized
+  governed change).
+- Everything else is pending. Intent is never inferred from the mere fact that a write comes from Obsidian, a human
+  device or an extension (04/12, theme `intention`). Python indentation, a heading level, a link change or a task state
+  are not pure formatting by default (04/12, theme `significant-form`). Lost or ambiguous order and residual windows
+  are under separate study (04/12: "to be reviewed structurally", "no agreement as it stands"): their witnesses stay
+  pending without a verdict.
 
 A calibration witness is a grounded loss introduced on purpose: every comparator in view must catch it.
 
@@ -116,15 +136,14 @@ A calibration witness is a grounded loss introduced on purpose: every comparator
 
 | Theme | What is not settled |
 | --- | --- |
-| `order-ambiguous` | Both orders readable, a saved block surviving only under another section, a copy that undoes a move: lost order or not, and which signal. |
-| `extension-scope` | What the Extensions rule covers: scripts the person runs, key sorting, ticked tasks, indentation, core Obsidian gestures, undated fields. |
-| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, pre-image window): accepted as reported residual windows, or to be closed. |
-| `own-removal` | A removal by the person or the server on its own content, or a deliberate gesture: does "every disappearance" require an alert? |
+| `order-ambiguous` | Both orders readable, a saved block surviving only under another section, a copy that undoes a move: lost order or not, and which signal. Under separate study (04/12: to be reviewed structurally). |
+| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, pre-image window, Sync-side purge). Under separate study (04/12: no agreement as it stands on residual windows). |
+| `intention` | A removal or change whose voluntary character would only be inferred from its origin: an Obsidian gesture (file recovery, deletion, block id), a script or sort the person runs in an extension, a deletion from the person's other device. |
+| `significant-form` | A change that may alter meaning without removing words: code indentation, a heading level, a link updated after a rename, a ticked task, case and accents rewritten by a linter. Pending a simple rule. |
+| `extension-scope` | Whether a field such as `m`, not known to be a date, falls under the managed-date exclusion. |
 | `reappearance-identity` | When a note that reappears has its identity sufficiently established to close the alert. |
-| `retention-purge` | Purges outside the server, the meaning of 30 days, a former vault identity, deletion versus newer save, an ignored alert. |
-| `alert-shape` | New alert or reopening, a delay longer than 6 hours, one signal or one per write, where surveillance windows start. |
-| `noise` | Acceptable noise when a saved value or line is replaced beside an intact saved order, or a copy is typed within seconds. |
-| `form-outside-extensions` | Line endings, BOM, quoting or structure changed by something other than an extension. |
+| `retention-purge` | A purge of the headless journal while a Sync alert may concern the note, whether a deletion in Obsidian counts as confirmed. |
+| `alert-shape` | A delay longer than 6 hours, one signal or one per write in an uncertain order state, where surveillance windows start. |
 | `unseen-version` | Versions the journal never saw (pre-image, conflict copy, a save with no trace in Sync). |
 
 ## Classes and the decisions behind them
@@ -138,17 +157,18 @@ A calibration witness is a grounded loss introduced on purpose: every comparator
 | `path-purge` | No purge erases evidence a reconciliation still needs; alert versions stay recoverable (03/12). |
 | `sync-delay` | Sync delays grouped in a single incident, each alert reachable one by one; they wait for confirmation (03/12). |
 | `confirmation-delay` | A real loss alerts as soon as it is detected; only delays and still ambiguous cases wait (03/12). |
-| `alert-identity` | A unique identifier that prevents duplicates (03/12). |
-| `reappearance` | An alert closes by itself only if content and identity are established; its trace stays (02/12). |
-| `disappearance`, `sync-overwrite`, `retention` | Every accepted save is protected; the last version is kept; ordinary versions 30 days (02/12, 03/12). |
+| `alert-identity` | A unique identifier that prevents duplicates (03/12); each loss keeps its own identity and trace inside a grouped incident (04/12). |
+| `reappearance` | An alert closes by itself only if content and identity are established; its trace stays (02/12); proven losses keep a trace even after restoration (04/12). |
+| `disappearance`, `sync-overwrite`, `retention` | Every accepted save is protected; the last version is kept; ordinary versions 30 days at least, and an unconfirmed deletion or an ignored alert is not a replacement (02/12, 03/12, 04/12). |
 
 ## Counts
 
 297 witnesses: 81 `line-order`, 60 `disappearance`, 34 `extension-exclusion`, 24 `extension-removal`,
 21 `identical-insertions`, 20 `reappearance`, 19 `retention`, 16 `sync-overwrite`, 7 `sync-delay`,
-7 `confirmation-delay`, 5 `path-purge`, 3 `alert-identity`. 142 run with a grounded verdict (12 of them calibration
-losses), 65 run with a verdict pending a decision of the owner, 90 are documentary (24 of them also pending). The generators that turned the review extractions into these files are not part of the
-repository; the JSON files are the source of truth.
+7 `confirmation-delay`, 5 `path-purge`, 3 `alert-identity`. 157 run with a grounded verdict (12 of them calibration
+losses), 50 run with a verdict pending a decision of the owner, 90 are documentary (20 of them also pending). The
+generators that turned the review extractions into these files are not part of the repository; the JSON files are the
+source of truth.
 
 ## Not covered
 

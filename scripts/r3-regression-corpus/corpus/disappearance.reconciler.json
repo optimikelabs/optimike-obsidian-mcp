@@ -71,14 +71,12 @@
       "PR #335 « Follow-up: review of be7e197a » N2"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-04/voluntary-change"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "When the server's own governed write removes a line, does 'every disappearance, human or agent, is reported' require an alert, against the reviewer who wants none?",
-    "pendingTheme": "own-removal",
     "reviewerVerdict": "Aucune alerte attendue (gravité moyenne) : une place vidée par une écriture gouvernée confirmée ultérieure est relâchée, comme pour une écriture confirmée (témoin confirmé : 0 alerte).",
     "versions": {
       "v1": "Project inventory.\n",
@@ -403,14 +401,15 @@
       "review contre-285/VERDICT.md §Par scénario (Suppression 3 s / 20 s)"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/intent-not-inferred"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
     "pendingDecision": "Does a deliberate removal 3 s after a governed write have to alert (6 alerts at 3 s, none at 20 s), against the reviewer who calls it a known limit?",
-    "pendingTheme": "own-removal",
+    "pendingTheme": "intention",
     "reviewerVerdict": "Relecteur : 6 fausses alertes à 3 s, « limite connue » ; 20 s propre.",
     "versions": {
       "v1": "Note.\n",
@@ -454,14 +453,12 @@
       "review contre-285-v6/VERDICT.md §Nouveaux cas (N22) et §Vérification du chemin"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-04/voluntary-change"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "When the server's own governed write removes a line during the grace window, does 'every disappearance, human or agent, is reported' require an alert, against the reviewer who wants none?",
-    "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte ; la grâce ne doit pas masquer une écriture déjà visible.",
     "versions": {
       "v1": "Note.\n",
