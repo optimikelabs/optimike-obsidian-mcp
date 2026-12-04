@@ -55,15 +55,16 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-04/meaningful-form"
+      "2026-12-04/meaningful-form",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur écrit « à arbitrer ».",
-    "pendingDecision": "Une extension qui coche une tâche (« - [ ] » remplacé par « - [x] ») retire-t-elle du contenu au sens du 03/12 ?",
-    "pendingTheme": "significant-form",
-    "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "EC\n- [ ] tâche tapée\n",
       "v1": "EC\n- [x] tâche tapée\n"
@@ -83,7 +84,13 @@
       }
     ],
     "expect": {
-      "statement": "Le relecteur écrit « à arbitrer »."
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
     }
   },
   {
@@ -97,14 +104,16 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur attend 0 alerte (TU1–TU3 : « - [ ] » → « - [x] » ; TU4 : ligne retirée).",
-    "pendingDecision": "Une ligne retirée par un script que Lou a lancé dans une extension relève-t-elle de la règle Extensions du 03/12 ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "TU4\n- [ ] tâche\n",
       "v1": "TU4\n"
@@ -124,7 +133,13 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
     }
   },
   {
@@ -354,10 +369,9 @@
     "decisions": [
       "2026-12-03/extensions",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04/meaningful-form"
+      "2026-12-04/meaningful-form",
+      "2026-12-04-0505/q2-markdown-reading"
     ],
-    "pendingDecision": "Une extension qui change seulement l'indentation (tabulation remplacée par des espaces) d'un bloc de code, sans retirer de mot ni de ligne, fait-elle une mise en forme pure exclue ou retire-t-elle du contenu sauvegardé ?",
-    "pendingTheme": "significant-form",
     "views": [
       "journal"
     ],
@@ -498,14 +512,13 @@
     "decisions": [
       "2026-12-03/extensions",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04/meaningful-form"
+      "2026-12-04/meaningful-form",
+      "2026-12-04-0505/q2-markdown-reading"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte.",
-    "pendingDecision": "Le passage d'un paragraphe « ## texte » à un vrai titre, sans mot retiré, est-il une forme exclue ou un retrait ?",
-    "pendingTheme": "significant-form",
     "versions": {
       "v0": "## Pas un titre\n",
       "v1": "## Pas un titre\n"
@@ -924,5 +937,102 @@
       "modification",
       "création"
     ]
+  },
+  {
+    "id": "geste-frappe-zone-plus-retrait-extension",
+    "class": "extension-removal",
+    "title": "Une frappe dans une section plus un retrait dans une autre section par une extension dans la même sauvegarde donnent une perte.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Intention et autorisation)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "documentary": "requires per-range editor transaction attribution (CodeMirror/capture) to separate the user's keystroke in one section from an extension's removal elsewhere within the same save",
+    "versions": {
+      "v0": "## Section 1\nLigne initiale.\n\n## Section 2\nDonnée critique à garder.\n",
+      "v1": "## Section 1\nLigne initiale complétée.\n\n## Section 2\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "lines": [
+        "Donnée critique à garder."
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "statement": "La frappe dans Section 1 n'autorise que la modification attribuable à ce geste : le retrait de « Donnée critique à garder. » dans Section 2 par une extension dans la même sauvegarde est une perte signalée, v0 reste récupérable."
+    }
+  },
+  {
+    "id": "extension-dates-touche-autre-champ",
+    "class": "extension-removal",
+    "title": "L'exception nommée du plugin de dates met à jour sa date gérée mais modifie aussi un autre champ du frontmatter.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Intention et autorisation, choix C)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "managedKeys": [
+      "modification",
+      "création"
+    ],
+    "versions": {
+      "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-01\nstatut: actif\n---\nCorps de note.\n",
+      "v1": "---\ncréation: 2026-12-01\nmodification: 2026-12-04\nstatut: clos\n---\nCorps de note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
   }
 ]

@@ -309,5 +309,68 @@
       "alertsTotal": 1,
       "closed": true
     }
+  },
+  {
+    "id": "alerte-recuperee-distincte-de-reconnue",
+    "class": "reappearance",
+    "title": "A restored proven loss becomes 'récupérée' when identity and content are established; human acknowledgement of the incident stays a separate state",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Alertes, Q7)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/alert-recovered-vs-acknowledged",
+      "2026-12-04/loss-trace",
+      "2026-12-04-0505/q7-alert-rules"
+    ],
+    "views": [
+      "alerts",
+      "journal"
+    ],
+    "documentary": "comparators currently expose only open/closed and ignored/restored, not yet a separate recovered state distinct from human incident acknowledgement",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 1000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 2000,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 3000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "desktop"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "statement": "Lorsque la perte avérée est restaurée avec identité et contenu établis, l'alerte passe automatiquement à « récupérée », son historique ne disparaît jamais, et la reconnaissance humaine de l'incident reste un état distinct (non validée automatiquement par la récupération)."
+    }
   }
 ]

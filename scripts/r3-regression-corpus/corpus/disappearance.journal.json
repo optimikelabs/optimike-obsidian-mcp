@@ -584,14 +584,15 @@
     "decisions": [
       "2026-12-02/saves-protected",
       "2026-12-03/every-disappearance",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
-    "pendingDecision": "Quand Lou retire de sa propre main une sauvegarde par un geste d'Obsidian (bouton Restaurer de Récupération de fichiers), « toute disparition, humaine ou agent, est signalée » exige-t-elle une alerte ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nessai raté\n",
@@ -618,7 +619,10 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": false,
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -1292,14 +1296,15 @@
     "decisions": [
       "2026-12-02/saves-protected",
       "2026-12-03/every-disappearance",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (gestes intentionnels).",
-    "pendingDecision": "Les gestes du cœur d'Obsidian, qui ne sont pas des extensions, échappent-ils à « toute disparition, humaine ou agent, est signalée » ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "F\nligne\n",
       "v1": "F\nligne ^abc123\n"
@@ -1319,7 +1324,10 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
     }
   },
   {
@@ -1384,7 +1392,10 @@
     ],
     "decisions": [
       "2026-12-02/saves-protected",
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/q5-rename-and-disk-races",
+      "2026-12-04-0505/observation-limits-frontier"
     ],
     "views": [
       "journal"
@@ -1418,6 +1429,11 @@
     ],
     "expect": {
       "statement": "Limite connue : le contrôle périodique ne peut pas retrouver une version transitoire entre deux écritures directes ; fenêtre documentée."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Course disque de 22 à 41 ms entre deux écritures directes hors Obsidian et MCP (fs.writeFileSync / adapter.write) : aucune copie périodique ni sonde utilisateur ne rattrape une version transitoire écrasée dans cet intervalle.",
+      "retryCondition": "Interception au niveau noyau/système de fichiers (copie sur écriture / filtre VFS) ; en l'état, la parade retenue est d'interdire les écrivains directs hors Obsidian et MCP."
     }
   },
   {
@@ -1567,14 +1583,15 @@
     ],
     "decisions": [
       "2026-12-02/saves-protected",
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/q5-rename-and-disk-races",
+      "2026-12-04-0505/observation-limits-frontier"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Limite connue : le texte précédent reste récupérable sans alerte dans 100 scénarios sur 10 000.",
-    "pendingDecision": "Une perte récupérable mais muette dans cette fenêtre de renommage est-elle tolérée comme fenêtre résiduelle signalée avec sa mesure, ou faut-il l'alerter ?",
-    "pendingTheme": "documented-limit",
     "documentary": "10 000 simulator scenarios",
     "versions": {
       "v0": "Note\nTexte\n",
@@ -1595,7 +1612,12 @@
       }
     ],
     "expect": {
-      "statement": "Limite connue : le texte précédent reste récupérable sans alerte dans 100 scénarios sur 10 000."
+      "statement": "Course d'observation reconnue (Q5) : un renommage avant lecture empêche de lire l'ancienne version à son ancien chemin ; la copie précédente reste récupérable."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Course d'observation : un renommage survenu avant la lecture de la préimage empêche de relire l'ancienne version à son ancien chemin (100 scénarios sur 10 000 dans le simulateur).",
+      "retryCondition": "Disposer d'une interception atomique avant renommage ou d'un suivi d'inode/identifiant de fichier au niveau du système de fichiers."
     }
   },
   {
@@ -2432,14 +2454,16 @@
     ],
     "decisions": [
       "2026-12-02/last-version-kept",
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-A-phone-noise",
+      "2026-12-04-0505/choice-E-editor-typing"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base.",
-    "pendingDecision": "Quand une personne complète ou efface sa propre ligne, l'ancienne forme qui disparaît doit-elle être signalée ? Le 04/12 exclut une modification « volontaire et établie » (Q1) sans dire ce qui l'établit ; le réconciliateur Sync, où ce faux positif a été observé, ne voit que des envois successifs d'un appareil humain, et l'intention ne se déduit pas de cette seule origine (Q1).",
-    "pendingTheme": "intention",
     "documentary": "the false alert is the Sync reconciler's (server writes and Sync history, review of #285, case U1); the journal view only sees three saves of the person and cannot reproduce it",
     "versions": {
       "v1": "## Notes\n",
@@ -2467,8 +2491,180 @@
       }
     ],
     "expect": {
-      "alert": false,
-      "statement": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base."
+      "statement": "Côté journal PC (frappe attestée dans un éditeur à jour) : 0 alerte et versions précédentes gardées 30 j (choix E). Côté réconciliateur Sync (envois successifs d'un appareil humain sans frappe attestée) : ne pas déduire l'intention, classer en ambiguïté regroupée (choix A et E)."
+    }
+  },
+  {
+    "id": "ajout-ligne-commentaire-obsidian-masque-contenu",
+    "class": "disappearance",
+    "title": "L'ajout d'une seule ligne entière « %% » ouvre un commentaire Obsidian qui masque le contenu sauvegardé.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Mise en forme)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/added-lines-meaning",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "versions": {
+      "v0": "# Plan\nDécision validée : garder 30 jours.\nSuite du document.\n",
+      "v1": "# Plan\n%%\nDécision validée : garder 30 jours.\nSuite du document.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "ajout-ligne-commentaire-html-masque-contenu",
+    "class": "disappearance",
+    "title": "L'ajout d'une seule ligne entière « <!-- » ouvre un commentaire HTML qui masque le contenu sauvegardé.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Mise en forme)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/added-lines-meaning",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "versions": {
+      "v0": "# Plan\nDécision validée : garder 30 jours.\nSuite du document.\n",
+      "v1": "# Plan\n<!--\nDécision validée : garder 30 jours.\nSuite du document.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "ajout-ligne-cloture-bloc-code-change-structure",
+    "class": "disappearance",
+    "title": "L'ajout d'une ligne entière de clôture « ``` » coupe un bloc de code et enferme le paragraphe suivant dans du code.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Mise en forme)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/added-lines-meaning",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "versions": {
+      "v0": "# Note\n```python\ndef f():\n    return 1\n```\nParagraphe important.\n",
+      "v1": "# Note\n```python\ndef f():\n```\n    return 1\n```\nParagraphe important.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "limite-observation-journal-mobile",
+    "class": "disappearance",
+    "title": "Journal des sauvegardes sur mobile : bloqué aujourd'hui (pas d'accès fichiers type PC, pas de SQLite, suspension de l'application).",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q5 et Limites d'observation)",
+      "plugins/optimike-save-journal/MOBILE.md"
+    ],
+    "decisions": [
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/q5-rename-and-disk-races",
+      "2026-12-04-0505/observation-limits-frontier"
+    ],
+    "views": [
+      "journal"
+    ],
+    "documentary": "limite d'expérience : Obsidian Mobile n'offre pas d'accès disque de type PC ni de SQLite local fiable et suspend l'application en arrière-plan",
+    "observationLimit": {
+      "category": "limite-experience",
+      "frontier": "Sur mobile (iOS/Android), un journal local des sauvegardes est bloqué en l'état : pas d'accès direct au système de fichiers hors bac à sable, pas de base SQLite locale embarquable par le plugin, et suspension agressive de l'application par le système mobile.",
+      "retryCondition": "Nouvelle hypothèse technique seulement : exposition par Obsidian Mobile d'un stockage transactionnel persistant hors coffre synchronisé et d'un crochet fiable avant écriture, ou mise en place d'une journalisation distante/Sync couvrant les envois mobiles."
+    },
+    "versions": {
+      "v0": "Note mobile.\n",
+      "v1": "Note mobile.\nLigne saisie sur téléphone.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "B",
+        "write": "v0",
+        "by": "B"
+      },
+      {
+        "at": 1000,
+        "device": "B",
+        "write": "v1",
+        "by": "B"
+      }
+    ],
+    "expect": {
+      "statement": "Limite d'expérience conservée sans relance aveugle (Q5) : pas de journal local sur mobile tant qu'aucune nouvelle hypothèse technique ne lève les blocages plateforme."
     }
   }
 ]

@@ -91,14 +91,15 @@
       "review contre-285/VERDICT.md §Défauts confirmés D5 (rafale serveur)"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-D-governed-writes"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "When the server replaces its own line, is that an explicitly authorized governed change (04/12, Q1: not a loss), given that neither the ledger nor the witness records an explicit authorization for each governed write?",
-    "pendingTheme": "intention",
     "reviewerVerdict": "Fausse alerte (3 cas) ; la proposition remet l'ancienne ligne à côté de la corrigée.",
     "versions": {
       "v1": "Ligne S v1.\n",
@@ -146,7 +147,7 @@
     ],
     "expect": {
       "alert": false,
-      "statement": "No alert: the server corrected its own line (reviewer). Observed: 3 false alerts on a real Sync burst, the repair puts the old line back next to the corrected one."
+      "statement": "Aucune alerte lorsque la correction gouvernée du serveur porte sa preuve (plan et application) dans le registre (choix D)."
     },
     "documentary": "needs a real Sync burst whose merged base is never uploaded; the reduction (the server uploading the merged state) contradicts the source"
   },

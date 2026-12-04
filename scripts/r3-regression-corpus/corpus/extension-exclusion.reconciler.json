@@ -193,14 +193,15 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/representational",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-F-frontmatter-key-order"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Is an extension sorting frontmatter keys a purely representational change (04/12, Q2: no alert) or a lost change of order (02/12)? The 04/12 answer does not mention YAML key order and no simple rule is validated yet.",
-    "pendingTheme": "significant-form",
     "reviewerVerdict": "W3b : fausse alerte à éviter et réparation invalide ; W3 : alerte correcte mais réparation invalide.",
     "versions": {
       "v1": "---\nstatut: actif\npriorite: 3\n---\nCorps.\n",
@@ -247,14 +248,16 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-04/meaningful-form"
+      "2026-12-04/meaningful-form",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Which extension rewrites of server lines (case, table spacing, punctuation) are pure formatting, and which remove content?",
-    "pendingTheme": "significant-form",
     "reviewerVerdict": "v8 : 13 notifications de bruit pour des transformations connues ; rendre visible la différence entre disparition, équivalence de format et retouche plausible, et présenter le choix avant réinsertion.",
     "versions": {
       "v1": "- [ ] tache serveur\n| a | b |\n",
@@ -287,7 +290,10 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lines": [
+        "- [ ] tache serveur"
+      ]
     }
   }
 ]

@@ -6,9 +6,7 @@ which bytes must stay recoverable. Every expected verdict comes from a written d
 #255, #285, #320, #321, #323, #324, #330, #331, #333, #334, #335, #337, #345 and #346 and from the counter-checks
 on a real Sync account; each one names its source. All notes are synthetic.
 
-The comparators are not on `main` yet: the save journal lives on `feat/optimike-save-journal`, the Sync reconciler
-on `exp/headless-autonomy`, its alert notes and delay incidents from #331 on, and the headless journal sweep in
-#255. Run against `main`, every witness is reported **non couvert**.
+The comparators are not on `main` yet: the save journal lives on `feat/optimike-save-journal` (and its retention/purge rules on `fix/save-journal-retention-rules`, PR #370), the Sync reconciler on `exp/headless-autonomy`, its alert notes and delay incidents from #331 on, and the headless journal sweep in #255. Run against `main`, every witness is reported **non couvert**.
 
 ```sh
 node scripts/r3-regression-corpus/run.mjs --validate-only
@@ -17,7 +15,7 @@ node scripts/r3-regression-corpus/run.mjs \
   --journal <checkout with plugins/optimike-save-journal> \
   --reconciler <checkout with src/services/syncReconciler> \
   --alerts <checkout with src/services/syncReconciler/alerts.ts> \
-  --purge <checkout with the headless journal sweep> \
+  --purge <checkout with plugins/optimike-save-journal or headlessJournalSweep.ts> \
   [--work <dir>] [--only <id, class or calibration>] [--json <file>] [--verbose]
 ```
 
@@ -72,11 +70,12 @@ Each file in [`corpus/`](corpus) is a JSON array of witnesses:
 | `decisions` | Identifiers in `decisions.json` that ground the verdict. |
 | `pendingDecision`, `pendingTheme` | The question that the owner has not settled (never empty), and its theme (below). The expected verdict is then the reviewer's, and the witness is reported apart: its failures do not count against a head. |
 | `calibration` | `true` for a loss introduced on purpose (`expect.alert` must be `true`): every comparator in view must catch it. Its id is listed in `calibrations.json`. |
-| `documentary` | Reason the witness cannot run yet (rename tracking, process crash, 8-day horizon…). Reported **non couvert**; `expect.statement` keeps the reviewer's verdict. |
+| `documentary` | Reason the witness cannot run yet (rename tracking, process crash, 8-day horizon, observation limit…). Reported **non couvert**; `expect.statement` keeps the verdict. Never counted as passed. |
+| `observationLimit` | Required for witnesses classified as an experiment limit or observation impossibility (`{ "category": "limite-experience" \| "impossibilite-observation", "frontier", "retryCondition" }`). Must be `documentary` and never `calibration`: the launcher never runs or counts it as passed. |
 | `reviewerVerdict` | The reviewer's verdict, quoted (French for the journal witnesses, whose `title` is the reviewer's summary). |
 | `views` | Comparators the witness targets: `journal`, `reconciler`, `alerts`, `purge`. |
 | `note`, `journalDevice`, `managedKeys` | Note path (default `Note.md`), device whose journal is judged (default `A`), date fields an extension manages in this witness (the alerts comparator writes them as Frontmatter Date Manager settings, at most four). |
-| `alerts`, `reconciler` | Comparator settings: `horizonMs` (time replayed after the last event), `alertStableMs` (time an alert stays open before its note), `deltaMs`, `checkAfterMs`, `unpublishedGraceMs`. |
+| `alerts`, `reconciler`, `purge` | Comparator settings: `horizonMs`, `alertStableMs`, `deltaMs`, `checkAfterMs`, `unpublishedGraceMs`; for `purge`: `maxBytes`, `retentionDays`, `faultyJudge` (`"throw"` \| `"silent"`), `padToBytes`. |
 | `versions` | Version id → exact text. |
 | `events` | Ordered by `at` (ms from the start). See below. |
 | `expect` | Expected verdict. See below. |
@@ -104,6 +103,8 @@ Expectations:
 | `alert` | `true`: the loss must be reported; `false`: nothing may be reported. Any other value is refused. |
 | `lost`, `lines` | Versions whose contribution is lost; lines the alert must cite (`journal` and `reconciler` fail an alert that does not cite them; `[]` when the loss removes no line). |
 | `recoverable` | Versions that must stay recoverable byte for byte after all events (never an empty list). |
+| `purgeable` | `purge`: versions whose entry must have expired after a verified replacement or confirmed deletion past 30 days (never empty, disjoint from `recoverable`). |
+| `humanSaveIntact` | `purge`: `true` requires that human-saved disk files stay intact byte for byte (e.g. during storage saturation). |
 | `timing` | `on-detection` (a real loss) or `after-confirmation` (a delay or an ambiguous case). |
 | `grouping` | `{ "incidents", "individual" }` for Sync delays: incident notes and individual alert notes; each alert must stay reachable alone. |
 | `alertsTotal` | `alerts`: number of individual alerts that may cite the lost lines (one identifier per loss). `journal`: number of distinct alerts, open or closed, over the whole run (a second loss after a handled first one needs its own). |
@@ -115,41 +116,47 @@ Expectations:
 An expected verdict counts against a head only when it follows from a decision in `decisions.json`, quoted word for
 word. Otherwise the witness carries a `pendingDecision`.
 
-- **An alert is grounded** when content (line, word, property value, link) or a change of line order carried by a save
-  Obsidian accepted, or by a governed server write, is removed, undone or replaced (04/12: an unauthorized replacement
-  of a value is a loss even when the text does not get shorter) by another author (another device, Sync, an external
-  write, an extension outside pure formatting and managed date fields, an agent), with no newer save of the same
-  author replacing it.
-- **"No alert" is grounded** only when (1) the change is purely representational, whoever its author (04/12; the
-  answer gives no list: the corpus grounds on it only line endings and a BOM, which leave the text identical), or a
-  managed date field changed by an extension; or (2) nothing saved is gone and no significant ambiguity remains
-  (04/12): all saved content is there with its multiplicity, the saved order is intact and is the only one readable (no
-  copy of the former order beside it, no block moved under another section), and the other changes are additions; or
-  (3) the change is voluntary and established, explicitly authorized governed changes included (04/12). What
-  establishes it is not settled (theme `intention`): no witness is grounded on (3) yet.
-- Everything else is pending. Intent is never inferred from the mere fact that a write comes from Obsidian, a human
-  device or an extension (04/12, theme `intention`). Whether another author replacing a line the person never edited
-  (`# T` to `# T2`, `m: 1` to `m: 2`) is an unauthorized replacement of a value or a voluntary change is not settled
-  (theme `intention`). Python indentation, a heading level, a link change or a task state
-  are not pure formatting by default (04/12, theme `significant-form`). Lost or ambiguous order and residual windows
-  are under separate study (04/12: "to be reviewed structurally", "no agreement as it stands"): their witnesses stay
-  pending without a verdict.
+- **An alert is grounded** when content (line, word, property value, link, task checkbox, code block or heading level)
+  or a change of line order carried by a save Obsidian accepted (the whole saved version is protected, 04/12 05:05 Q3),
+  or by a governed server write, is removed, undone or replaced (04/12: an unauthorized replacement of a value, including
+  inline word additions or whole-line additions that mask content via comments or alter code-block structure, is a loss
+  even when characters are preserved) by another author (another device, Sync, an external write, an extension without
+  a named exception for that field, an agent), with no proof of voluntary gesture covering that exact change.
+  When both orders remain readable or a saved block is moved out of its section/context, it is an ambiguity grouped per
+  note (04/12 05:05 Q3 & Q7).
+- **"No alert" is grounded** only when (1) two versions give the same Markdown reading (04/12 05:05 Q2: same blocks,
+  headings and levels, checkboxes, full links, code, property values and types — including line endings, BOM, YAML
+  quoting, list style, YAML key order per choice F, and blank lines that do not change structure), or a named exempt
+  extension updates only its own configured managed date fields (choice C); or (2) nothing saved is gone and no
+  significant ambiguity remains (04/12); or (3) a voluntary gesture is established for that specific change (04/12 05:05
+  Q1, choices D, E, H): attested editor typing on the desktop journal, a recognized Obsidian action triggered by the
+  person, or a governed write whose approved plan and application are recorded in the ledger — never inferred from
+  origin alone, never covering unrelated edits in the same save or plan, and never inferred from successive Sync
+  uploads (choices A and E).
+- **Retention, purge and saturation (04/12 05:05 Q6, choices G & H):** ordinary versions whose replacement was
+  completely verified without loss become purgeable after 30 verified days; an incomplete comparison, a judge failure,
+  an unresolved ambiguity, an ignored alert or the mere absence of an alert never validates purging (tested at 31 days,
+  60 days and 12 months). Deletions made elsewhere or by an extension in Obsidian keep the last version without limit
+  until an explicit confirmation distinct from "Ignore"; a person-triggered Obsidian deletion starts the 30-day window.
+  Proven losses keep their history permanently even after recovery, and storage saturation raises a persistent alert,
+  keeps existing versions, suspends agentic writes and leaves native human saves undisturbed.
+- **Observation limits (04/12 05:05 Q5, choice B):** witnesses classified as `limite-experience` (e.g. mobile journal)
+  or `impossibilite-observation` (e.g. two offline devices typing identical bytes, 22–41 ms direct disk race, rename
+  before pre-image read, invisible Sync order divergence) carry `observationLimit` (`frontier`, `retryCondition`) and
+  stay documentary, never counted as passed.
 
-A calibration witness is a grounded loss introduced on purpose: every comparator in view must catch it.
+A calibration witness is a grounded loss or refusal introduced on purpose: every comparator in view must catch it.
 
 ## Pending decisions
 
 | Theme | What is not settled |
 | --- | --- |
-| `order-ambiguous` | Both orders readable, a saved block surviving only under another section, a copy that undoes a move: lost order or not, and which signal. Under separate study (04/12: to be reviewed structurally). |
-| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, a copy typed within the 12 s window, pre-image window). Under separate study (04/12: no agreement as it stands on residual windows). |
-| `intention` | A removal or change whose voluntary character would only be inferred from its origin: an Obsidian gesture (file recovery, deletion, block id), a script or sort the person runs in an extension, a deletion from the person's other device, successive uploads of a human device, another author replacing a line the person never edited; and whether every governed server write is an explicitly authorized change (nothing in the ledger records the authorization). |
-| `significant-form` | A change that may alter meaning without removing words: code indentation, a heading level, a link updated after a rename, a ticked task, case and accents rewritten by a linter; and whether YAML key order, quoting or list style are purely representational (the 04/12 answer names none of them). Pending a simple rule. |
-| `extension-scope` | Whether a field such as `m`, not known to be a date, falls under the managed-date exclusion. |
-| `reappearance-identity` | When a note that reappears has its identity sufficiently established to close the alert. |
-| `retention-purge` | A purge on the Sync side, a purge of the headless journal while a Sync alert may concern the note, whether a deletion in Obsidian counts as confirmed. |
-| `alert-shape` | A delay longer than 6 hours, one signal or one per write in an uncertain order state, where surveillance windows start. |
-| `unseen-version` | Versions the journal never saw (pre-image, conflict copy, a save with no trace in Sync). |
+| `reappearance-identity` | When identical bytes at another path (unrelated copy, external copy, two identical notes, empty template) establish identity enough to close an alert. |
+| `documented-limit` | Residual Sync reconciler noise/window tradeoffs awaiting real-vault noise measurements (including an identical copy typed 8 s after a server line, split copies, 12 s offline window, moved anchor, `previous > 0`). |
+| `unseen-version` | Versions the journal or Sync never saw (direct write overwritten before read, first save on an unjournaled note, headless Sync conflict copy reuse, save vanished with no Sync trace). |
+| `alert-shape` | A Sync delay longer than 6 hours (one vs two incident notes) and where 8-day/30-day surveillance windows start. |
+| `order-ambiguous` | Whether a copy of the old order appearing in an unrelated section (`# Archive`) while the saved block remains intact in `# Work` counts as an order ambiguity. |
+| `retention-purge` | Whether a history purge on Obsidian Sync's own server side falls under the local evidence-retention rule. |
 
 ## Classes and the decisions behind them
 
@@ -168,12 +175,12 @@ A calibration witness is a grounded loss introduced on purpose: every comparator
 
 ## Counts
 
-297 witnesses: 81 `line-order`, 60 `disappearance`, 34 `extension-exclusion`, 24 `extension-removal`,
-21 `identical-insertions`, 20 `reappearance`, 19 `retention`, 16 `sync-overwrite`, 7 `sync-delay`,
-7 `confirmation-delay`, 5 `path-purge`, 3 `alert-identity`. 146 run with a grounded verdict (12 of them calibration
-losses), 61 run with a verdict pending a decision of the owner, 90 are documentary (22 of them also pending). The
-generators that turned the review extractions into these files are not part of the repository; the JSON files are the
-source of truth.
+317 witnesses: 81 `line-order`, 65 `disappearance`, 34 `extension-exclusion`, 28 `retention`, 26 `extension-removal`,
+22 `reappearance`, 21 `identical-insertions`, 16 `sync-overwrite`, 7 `confirmation-delay`, 7 `path-purge`,
+7 `sync-delay`, 3 `alert-identity`. 215 run with a grounded verdict (13 of them calibration losses/refusals), 10 run
+with a verdict pending a decision of the owner, 92 are documentary (10 of them also pending, and 5 classified as
+`observationLimit`). The generators that turned the review extractions into these files are not part of the repository;
+the JSON files are the source of truth.
 
 ## Not covered
 
@@ -191,6 +198,7 @@ source of truth.
   A row closed before any note (a transient member of a Sync delay) is neither an alert nor a false alert.
 - The intent lifecycle of governed writes (process crash during confirmation, SQLite locks, leases, in-flight
   owners), rename tracking across paths, conflict copies, and horizons of several days are documentary.
-- The `purge` comparator detects `headlessJournalSweep.ts` (#255) but does not drive it: its rows and `.bak` files
-  come from real governed writes. Driving it means creating them through the governed write path, ageing them past
-  30 days, then comparing the sweep's dry-run and apply with `expect`.
+- The `purge` comparator drives `plugins/optimike-save-journal/store.cjs` and `reader.cjs` directly with Node alone
+  (ageing across 31 days, 60 days and 12 months, faulty judges, incomplete comparisons, unconfirmed deletions, verified
+  clean replacements, and storage saturation). On heads that only carry `headlessJournalSweep.ts` (#255), it detects
+  the sweep and reports store-level purge witnesses **non couvert**.

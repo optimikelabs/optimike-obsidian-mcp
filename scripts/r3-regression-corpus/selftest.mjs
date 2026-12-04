@@ -184,6 +184,101 @@ check("journal: an alert that does not cite expect.lines → échec, non conform
 const rightLine = launchCopy(corpusCopy([...all, "rightLine"]), "tagged");
 check("journal: an alert that cites expect.lines passes (control)", conforme(rightLine), `exit ${rightLine.status}\n${rightLine.text}`);
 
+// --- v3.2 schema & guard requirements: each new requirement fails on 5a6c0017 and passes here ----------------------
+// Observation limits (limite-experience / impossibilite-observation) must name their observed frontier and the new
+// hypothesis that would justify retrying, must stay documentary, and are never counted as passed.
+W.obsValid = { ...W.doc, id: "st-obs-valid", title: "valid observation limit",
+  observationLimit: { category: "impossibilite-observation", frontier: "two offline devices typing identical bytes", retryCondition: "device-side causal journal" } };
+W.obsNoFrontier = { ...W.doc, id: "st-obs-no-frontier",
+  observationLimit: { category: "impossibilite-observation", frontier: "  ", retryCondition: "new hypothesis" } };
+W.obsNoRetry = { ...W.doc, id: "st-obs-no-retry",
+  observationLimit: { category: "limite-experience", frontier: "mobile SQLite blocked", retryCondition: "" } };
+W.obsBadCat = { ...W.doc, id: "st-obs-bad-cat",
+  observationLimit: { category: "unknown-limit", frontier: "f", retryCondition: "r" } };
+W.obsNotDoc = { ...W.quiet, id: "st-obs-not-doc",
+  observationLimit: { category: "limite-experience", frontier: "f", retryCondition: "r" } };
+W.obsCal = { ...W.cal, id: "st-obs-cal", documentary: "limit",
+  observationLimit: { category: "impossibilite-observation", frontier: "f", retryCondition: "r" } };
+const obsControl = launchCopy(corpusCopy([...all, "obsValid"]), "tagged");
+check("guard v3.2: a valid observationLimit witness is counted apart (documentary/observationLimits), never as passed",
+  conforme(obsControl) && obsControl.data?.summary?.journal?.observationLimits === 1 && obsControl.data?.summary?.journal?.documentary === 2 && obsControl.data?.summary?.journal?.grounded?.["réussite"] === 2,
+  JSON.stringify(obsControl.data?.summary?.journal));
+check("schema v3.2: observationLimit without frontier is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "obsNoFrontier"]), "tagged")));
+check("schema v3.2: observationLimit without retryCondition is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "obsNoRetry"]), "tagged")));
+check("schema v3.2: observationLimit with invalid category is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "obsBadCat"]), "tagged")));
+check("schema v3.2: observationLimit without documentary is refused (exit 2), never run as passed", invalid(launchCopy(corpusCopy([...all, "obsNotDoc"]), "tagged")));
+check("schema v3.2: observationLimit marked as calibration is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "obsCal"], ["st-cal", "st-obs-cal"]), "tagged")));
+
+// Purge schema expectations: purgeable must be non-empty, known, disjoint from recoverable; humanSaveIntact boolean; purge config valid.
+W.emptyPurgeable = { ...W.quiet, id: "st-empty-purgeable", expect: { alert: false, purgeable: [] } };
+W.overlapPurgeable = { ...W.quiet, id: "st-overlap-purgeable", expect: { alert: false, recoverable: ["v0"], purgeable: ["v0"] } };
+W.unknownPurgeable = { ...W.quiet, id: "st-unknown-purgeable", expect: { alert: false, purgeable: ["v999"] } };
+W.badHumanIntact = { ...W.quiet, id: "st-bad-human-intact", expect: { alert: false, humanSaveIntact: "yes" } };
+W.badFaultyJudge = { ...W.quiet, id: "st-bad-faulty-judge", purge: { faultyJudge: "unknown" } };
+check("schema v3.2: expect.purgeable empty list is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "emptyPurgeable"]), "tagged")));
+check("schema v3.2: expect.purgeable overlapping expect.recoverable is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "overlapPurgeable"]), "tagged")));
+check("schema v3.2: expect.purgeable naming an unknown version is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "unknownPurgeable"]), "tagged")));
+check("schema v3.2: expect.humanSaveIntact non-boolean is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badHumanIntact"]), "tagged")));
+check("schema v3.2: purge.faultyJudge invalid value is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badFaultyJudge"]), "tagged")));
+
+// Executable purge comparator: drives store.cjs + reader.cjs, checks calibration, recoverable, purgeable and humanSaveIntact.
+STORE.purgeStore = `const crypto = require("crypto");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+exports.openJournal = () => {
+  const entries = []; const blobs = new Map(); const alerts = []; let seq = 0;
+  const dir = "mem-" + Math.random().toString(36).slice(2);
+  (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
+  return {
+    directory: dir,
+    append(e) {
+      seq++;
+      const hash = e.bytes ? sha(e.bytes) : null;
+      if (hash) blobs.set(hash, Buffer.from(e.bytes));
+      entries.push({ seq, path: e.path, sha256: hash, purgeable: e.bytes && String(e.bytes).includes("OLD") });
+      if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "disappearance", details: { missing: ["LOSS line"] } });
+      return { seq, sha256: hash };
+    },
+    prune() {
+      for (let i = entries.length - 1; i >= 0; i--) if (entries[i].purgeable) { blobs.delete(entries[i].sha256); entries.splice(i, 1); }
+    },
+    checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {},
+  };
+};`;
+const PURGE_READER = `exports.openReader = dir => {
+  const mem = globalThis.__r3PurgeMem.get(dir);
+  return { entries: () => mem.entries, restore: h => mem.blobs.get(h) ?? null, close() {} };
+};`;
+function fakePurgeCheckout() {
+  const dir = path.join(scratch, "checkout-purgeStore", "plugins", "optimike-save-journal");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "store.cjs"), STORE.purgeStore);
+  writeFileSync(path.join(dir, "reader.cjs"), PURGE_READER);
+  return path.join(scratch, "checkout-purgeStore");
+}
+const purgeBase = { class: "retention", sources: ["selftest"], decisions: ["2026-12-04/retention-minimum"], views: ["purge"] };
+W.pCal = { ...purgeBase, id: "st-p-cal", title: "purge cal", calibration: true, versions: { v0: "LOSS line\n", v1: "new\n", v2: "human disk\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A", path: "Note.md" }, { at: 1000, device: "A", write: "v1", by: "external", path: "Note.md" },
+    { at: 1500, device: "A", write: "v2", by: "A", path: "Human.md" }, { at: 2000, purge: true }],
+  expect: { alert: true, recoverable: ["v0"], humanSaveIntact: true } };
+W.pClean = { ...purgeBase, id: "st-p-clean", title: "purgeable old version", versions: { v0: "OLD\n", v1: "fresh\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 2000, purge: true }],
+  expect: { alert: false, purgeable: ["v0"], recoverable: ["v1"] } };
+W.pNotPurged = { ...purgeBase, id: "st-p-not-purged", title: "expected purgeable but kept", versions: { v0: "KEPT\n", v1: "fresh\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 2000, purge: true }],
+  expect: { alert: false, purgeable: ["v0"] } };
+function launchPurgeCopy(names, calibrations = ["st-p-cal"]) {
+  const dir = corpusCopy(names, calibrations);
+  const json = path.join(dir, "out.json");
+  const out = spawnSync(process.execPath, [path.join(dir, "run.mjs"), "--purge", fakePurgeCheckout(), "--work", scratch, "--json", json], { encoding: "utf8" });
+  let data = null;
+  try { data = JSON.parse(readFileSync(json, "utf8")); } catch {}
+  return { status: out.status, text: out.stdout + out.stderr, data };
+}
+const purgeOk = launchPurgeCopy(["pCal", "pClean"]);
+check("purge v3.2: executable purge comparator passes calibration, recoverable, purgeable and humanSaveIntact (control)", conforme(purgeOk), `exit ${purgeOk.status}\n${purgeOk.text}`);
+const purgeKeptFail = launchPurgeCopy(["pCal", "pNotPurged"]);
+check("purge v3.2: a version expected purgeable that stayed kept → échec, non conforme", notConforme(purgeKeptFail) && /non purgée/.test(purgeKeptFail.text), `exit ${purgeKeptFail.status}\n${purgeKeptFail.text}`);
+
 // --- Alerts comparator: closed members never notified are neither alerts nor false alerts ------------------------
 const row = (over) => ({ alertId: "a" + Math.random(), path: "Note.md", kind: "local_copy_diverged", grouping: 0, state: "open",
   lines: ["Reserve the training room."], missing: ["Reserve the training room."], seenAt: 60_000, lastOpenAt: 600_000, noteAt: null, ...over });

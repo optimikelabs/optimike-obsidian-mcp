@@ -268,14 +268,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte distincte « ordre sauvegardé incertain », v1 conservée et récupérable. Variantes w334b : A/B/A sans ajout et X/A/B/A donnent aussi INCERTAIN.",
-    "pendingDecision": "Quand les deux ordres restent lisibles, quel signal faut-il : une alerte « incertain » distincte, une alerte de perte, ou rien ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -371,14 +370,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte INCERTAIN (B,A).",
-    "pendingDecision": "Quand les deux ordres restent lisibles avec une ligne répétée, quel signal faut-il : alerte « incertain », alerte de perte, ou rien ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nB\n",
       "v1": "B\nA\nB\n",
@@ -737,15 +735,14 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « garde 'insertion seule' (perte?) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur pose la question « perte ? » sans trancher.",
-    "pendingDecision": "Faut-il alerter quand la sauvegarde avait ajouté une copie d'une ligne devant une autre et que l'écriture externe la remet après (le nombre de lignes est conservé, la place voulue par Lou disparaît) ?",
-    "pendingTheme": "order-ambiguous",
-    "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\nB\n",
@@ -772,7 +769,13 @@
       }
     ],
     "expect": {
-      "statement": "Le relecteur pose la question « perte ? » sans trancher."
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -783,15 +786,14 @@
       "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « garde 'insertion seule' (perte?) »"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur pose la question « perte ? » sans trancher.",
-    "pendingDecision": "Faut-il traiter comme ordre perdu (ou comme contenu réapparu et contenu perdu) le cas où l'ordre relatif existait déjà avant la sauvegarde ?",
-    "pendingTheme": "order-ambiguous",
-    "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "A\nB\nA\n",
       "v1": "B\nA\n",
@@ -818,7 +820,13 @@
       }
     ],
     "expect": {
-      "statement": "Le relecteur pose la question « perte ? » sans trancher."
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -831,14 +839,16 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe remplace `m: 1` par `m: 2` dans le frontmatter (champ que ce témoin ne déclare pas comme date gérée) et recopie B après le bloc, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\nm: 1\n---\nA\nB\n",
       "v1": "---\nm: 1\n---\nB\nA\n",
@@ -865,7 +875,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "m: 1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -878,14 +897,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe insère une ligne au-dessus et recopie B après le bloc, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "T\nA\nB\n",
       "v1": "T\nB\nA\n",
@@ -912,7 +931,13 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -925,14 +950,16 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe remplace la ligne sauvegardée C par C2 et recopie B après, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
       "v1": "B\nA\nC\n",
@@ -959,7 +986,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "C"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -972,14 +1008,17 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
-    "pendingDecision": "Quand les sections sauvegardées B/A restent intactes mais qu'une écriture externe remplace `m: 1` par `m: 2` dans le frontmatter (champ que ce témoin ne déclare pas comme date gérée) et ajoute une section, faut-il alerter pour la valeur retirée ? Le 04/12 ne dit pas si le remplacement, par un autre auteur, d'une ligne que A n'a jamais modifiée est un « remplacement non autorisé d'une valeur » (Q4) ou une modification volontaire (Q1).",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "---\nm: 1\n---\nA\n\n---\nB\n\n---\n",
       "v1": "---\nm: 1\n---\nB\n\n---\nA\n\n---\n",
@@ -1006,7 +1045,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "m: 1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -1061,14 +1109,16 @@
       "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
-    "pendingDecision": "Une écriture externe qui garde l'ordre sauvegardé mais remplace une ligne sauvegardée (le titre « # T » devenu « # T2 ») fait-elle disparaître un contenu à signaler ? Le 04/12 ne dit pas si le remplacement, par un autre auteur, d'une ligne que A n'a jamais modifiée est un « remplacement non autorisé d'une valeur » (Q4) ou une modification volontaire (Q1).",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "# T\n|a|\n|-|\n|1|\n|2|\n",
       "v1": "# T\n|a|\n|-|\n|2|\n|1|\n",
@@ -1095,7 +1145,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "# T"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -1109,14 +1168,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Le relecteur classe le cas parmi les « pertes réelles : doivent alerter » ; l'auteur le signale comme incertain (limite documentée).",
-    "pendingDecision": "Quand rien n'est perdu octet pour octet mais que la place du bloc sauvegardé devient ambiguë, faut-il alerter, et sous quelle forme ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -1161,14 +1219,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (relecteur : « pertes réelles : doivent alerter »).",
-    "pendingDecision": "Quand une copie de l'ancien ordre précède le bloc sauvegardé et que les deux ordres restent lisibles, quel signal faut-il ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
       "v1": "B\nA\nC\n",
@@ -1214,14 +1271,14 @@
       "review review-334-332/prop-c334.log"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Silence : l'ordre sauvegardé est intact. (w334d range ce cas sous « pertes réelles » mais attend et obtient 0 ; edges.cjs attend « quiet ».)",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact et qu'une écriture externe ajoute l'ancien ordre A/B juste après lui dans la même section, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -1248,7 +1305,13 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -1259,14 +1322,14 @@
       "review review-334-332/prop-c334.log (seed 0x5eed1203, scénario i=2)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (« an intact or intentionally changed order stays silent »).",
-    "pendingDecision": "Quand une écriture Sync garde intact le bloc sauvegardé de huit lignes puis ajoute après lui une ligne sans rapport et l'ancien ordre complet, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "Line 0\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\n",
       "v1": "Line 2\nLine 6\nLine 1\nLine 4\nLine 3\nLine 0\nLine 7\nLine 5\n",
@@ -1293,7 +1356,13 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -1405,14 +1474,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (incertain accepté).",
-    "pendingDecision": "Quand les deux ordres restent lisibles à cause d'une ligne vide et d'une ligne de contenu, quel signal faut-il ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\n\nB\n",
       "v1": "B\n\nA\n",
@@ -1460,14 +1528,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal ») : l'ordre sauvegardé sous # Travail est perdu.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Travail\nA\nB\n",
       "v1": "# Archive\n# Travail\nB\nA\n",
@@ -1513,14 +1580,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal »).",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Travail\nA\nB\n",
       "v1": "# Archive\n# Travail\nB\nNew\nA\n",
@@ -1566,14 +1632,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal »).",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\r\n# Travail\nA\rB\n",
       "v1": "# Archive\r\n# Travail\nB\nA\r",
@@ -1618,14 +1683,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal »).",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Travail\nA\nB\n# Archive\n",
       "v1": "# Travail\nB\nA\n# Archive\n",
@@ -1890,14 +1954,15 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-03/unique-alert-id"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "v2 silence, v3 incertain, v4 silence (pas de second signal).",
-    "pendingDecision": "Un état d'ordre incertain doit-il être signalé une seule fois, ou à chaque écriture qui le prolonge ?",
-    "pendingTheme": "alert-shape",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -1959,14 +2024,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Relecteur : silence à v2, incertain à v3 (l'oracle de la PR juge la paire ambiguë).",
-    "pendingDecision": "Quand une insertion coupe le bloc sauvegardé mais que l'ordre relatif B avant A reste vrai (B C A), l'ordre compte-t-il comme perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -2017,14 +2081,14 @@
       "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (span-change-outside)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Silence aux deux écritures.",
-    "pendingDecision": "Après un état B A A B resté silencieux, une écriture qui insère C entre le bloc sauvegardé et la copie de l'ancien ordre doit-elle alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -2058,7 +2122,13 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -2070,14 +2140,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n## Queue\nA\nB\n# Archive\n",
       "v1": "# Work\n## Queue\nB\nA\n# Archive\n",
@@ -2122,14 +2191,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n## Queue\nA\nB\n# End\n# Archive\n",
       "v1": "# Work\n## Queue\nB\nA\n# End\n# Archive\n",
@@ -2174,14 +2242,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\n## Queue\nA\nB\n# End\n",
       "v1": "# Archive\n# Work\n## Queue\nB\nA\n# End\n",
@@ -2226,14 +2293,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte (la PR promet qu'un titre dupliqué élargit la recherche sans cacher une perte).",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n",
       "v1": "# Archive\n# Work\nB\nA\n# End\n",
@@ -2278,14 +2344,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n# Work\n",
       "v1": "# Archive\n# Work\nB\nA\n# End\n# Work\n",
@@ -2330,14 +2395,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n",
       "v1": "# Archive\n# Work\nB\nA\n# End\n",
@@ -2382,14 +2446,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
       "v1": "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n",
@@ -2434,14 +2497,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\ntitle: note\n---\n# Archive\n# Work\nA\nB\n# End\n",
       "v1": "---\ntitle: note\n---\n# Archive\n# Work\nB\nA\n# End\n",
@@ -2593,14 +2655,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Quand la dernière ligne répétée rend les deux ordres lisibles, quel signal faut-il ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nB\n",
       "v1": "B\nA\nB\n",
@@ -2645,14 +2706,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Quand la première ligne répétée rend les deux ordres lisibles, quel signal faut-il ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "B\nB\nA\n",
       "v1": "B\nA\nB\n",
@@ -2697,14 +2757,15 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Quand la ligne du milieu est modifiée et que les deux ordres restent lisibles, quel signal faut-il ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nC\nB\n",
       "v1": "B\nC\nA\n",
@@ -2734,6 +2795,9 @@
       "alert": true,
       "lost": [
         "v1"
+      ],
+      "lines": [
+        "C"
       ],
       "recoverable": [
         "v1"
@@ -2902,14 +2966,14 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q5-residual-categories"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Limite connue annoncée par l'auteur : la perte d'ordre peut rester muette, la version sauvée reste récupérable.",
-    "pendingDecision": "La perte d'ordre d'une ligne déplacée puis éditée avant d'être remise à l'ancienne place reste muette, limite documentée par PR #334 : Lou l'accepte-t-il comme fenêtre résiduelle signalée, ou faut-il la fermer ?",
-    "pendingTheme": "documented-limit",
     "versions": {
       "v0": "[1]A\n[2]B\n",
       "v1": "[2]B\n[1]A\n",
@@ -3007,14 +3071,15 @@
     "decisions": [
       "2026-12-02/line-order",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable. Un tri demandé par Lou via un plugin peut alerter.",
-    "pendingDecision": "Un tri demandé par Lou mais exécuté par une extension doit-il alerter ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -3061,14 +3126,15 @@
     "decisions": [
       "2026-12-02/line-order",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable.",
-    "pendingDecision": "Un tri demandé par Lou mais exécuté par une extension doit-il alerter ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -3300,15 +3366,14 @@
       "PR #334 § Verification (« no longer leaves pairs without a verdict »)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "L'oracle doit trancher chaque paire (Line 0,Line 1) et (Line 0,Line 2) ; le relecteur relève 3 scénarios non résolus.",
-    "pendingDecision": "Quel verdict faut-il quand l'ancien et le nouvel ordre sont tous deux lisibles avec répétitions ?",
-    "pendingTheme": "order-ambiguous",
-    "documentary": "the reviewer leaves the verdict open",
+    "documentary": "reviewer oracle multi-scenario check on repeated lines (stale-editor route)",
     "versions": {
       "v0": "Line 0\nLine 1\nLine 0\nLine 2\n",
       "v1": "Line 0\nLine 1\nLine 2\nLine 0\n",
@@ -3342,7 +3407,7 @@
       }
     ],
     "expect": {
-      "statement": "L'oracle doit trancher chaque paire (Line 0,Line 1) et (Line 0,Line 2) ; le relecteur relève 3 scénarios non résolus."
+      "statement": "Dès que l'ancien et le nouvel ordre restent tous deux lisibles avec répétitions : ambiguïté regroupée par note (Q3)."
     }
   },
   {
@@ -3354,15 +3419,15 @@
       "logs/oracle-witness.json"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04-0505/q2-blank-line-structure",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë.",
-    "pendingDecision": "Une ligne vide est-elle une ligne dont l'ordre doit être protégé ?",
-    "pendingTheme": "order-ambiguous",
-    "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "Early paragraph.\n\n",
       "v1": "\nEarly paragraph.\n",
@@ -3389,7 +3454,7 @@
       }
     ],
     "expect": {
-      "statement": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë."
+      "alert": false
     }
   },
   {
@@ -3543,14 +3608,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "(a) alerte ; (b) silence.",
-    "pendingDecision": "Quand # Travail revient à l'ancien ordre et que le bloc sauvegardé survit sous # Annexe, l'ordre sauvegardé compte-t-il comme perdu ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
       "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
@@ -3594,14 +3658,16 @@
       "review recheck-334-345/scripts/sections.cjs (familles undo-in-work-saved-copy-in-annex et changed-metadata-and-append, seed 0x5e371a09)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "(a) alerte ; (b) silence.",
-    "pendingDecision": "Quand # Travail garde le bloc sauvegardé mais qu'une écriture externe change la ligne « date: 12 » et recopie l'ancien ordre sous # Annexe, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
       "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
@@ -3628,7 +3694,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "date: 12"
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -3684,14 +3759,18 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q2-inline-words",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-A-phone-noise",
+      "2026-12-04-0505/choice-E-editor-typing"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte dans les trois variantes.",
-    "pendingDecision": "Quand Lou, sur un autre appareil, garde l'ordre des sections sauvegardé mais remplace la ligne sauvegardée « Lecture. » par « Lecture du soir. », faut-il alerter ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "---\ntags: x\n---\n## Lundi\nCourses.\n\n## Mardi\nSport.\n\n## Mercredi\nLecture.\n",
       "v1": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n",
@@ -3718,7 +3797,16 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "Lecture."
+      ],
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -3774,14 +3862,14 @@
       "Obsidian Sync bug report (BUG-REPORT-OBSIDIAN.md)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Divergence durable signalée comme défaut du client ; aucune ligne absente.",
-    "pendingDecision": "Le serveur doit-il signaler une divergence d'ordre entre copies locales qu'aucune version Sync ne montre ?",
-    "pendingTheme": "order-ambiguous",
     "documentary": "no write on either device shows the divergence",
     "versions": {
       "v1": "Note 3.\nMARK-E-02-3\nMARK-F-02-3\nAncre de course.\n",
@@ -3796,7 +3884,12 @@
       }
     ],
     "expect": {
-      "statement": "Lasting divergence reported as a client defect; no line missing."
+      "statement": "Impossibilité d'observation côté historique Sync seul (Q5) : défaut du client Sync sans trace côté serveur."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Deux répliques Sync divergent durablement sur l'ordre des lignes sans qu'aucune version de l'historique Sync ne montre la divergence ; le réconciliateur serveur ne peut pas l'observer depuis l'historique Sync seul.",
+      "retryCondition": "Disposer d'une comparaison directe des empreintes d'ordre entre répliques ou d'un correctif client Sync rendant la divergence visible dans l'historique."
     }
   },
   {
@@ -3808,14 +3901,13 @@
     ],
     "decisions": [
       "2026-12-02/line-order",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Perte de l'intention de déplacement (doublon silencieux) à détecter.",
-    "pendingDecision": "Is an added copy that undoes a saved move (the saved order still readable as a subsequence) a lost change of order?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v1": "## A\nPara 1.\n## C\n",
       "v2": "## A\n## C\nPara 1.\n",

@@ -358,14 +358,15 @@
     ],
     "decisions": [
       "2026-12-03/thirty-days",
-      "2026-12-03/no-purge-of-evidence"
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-04/retention-minimum",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-H-deletion-in-obsidian"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "La dernière version expire 30 jours après la suppression.",
-    "pendingDecision": "La dernière version d'une note supprimée est-elle gardée au-delà de 30 jours, une suppression n'étant pas une sauvegarde plus récente ?",
-    "pendingTheme": "retention-purge",
     "documentary": "a deletion by Obsidian then 30 days",
     "versions": {
       "v0": "Note\nTexte de Lou\n"
@@ -379,7 +380,7 @@
       }
     ],
     "expect": {
-      "statement": "La dernière version expire 30 jours après la suppression."
+      "statement": "Suppression dans Obsidian déclenchée par la personne (preuve de geste, Q1) : vaut confirmation, la dernière version devient purgeable après 30 jours vérifiés ; une suppression par une extension dans Obsidian ne vaut pas confirmation (choix H)."
     }
   },
   {

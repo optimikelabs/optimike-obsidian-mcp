@@ -12,7 +12,8 @@
       "2026-12-03/every-disappearance"
     ],
     "views": [
-      "journal"
+      "journal",
+      "purge"
     ],
     "calibration": true,
     "versions": {

@@ -1007,14 +1007,16 @@
     ],
     "decisions": [
       "2026-12-02/saves-protected",
-      "2026-12-02/residual-windows"
+      "2026-12-02/residual-windows",
+      "2026-12-04-0505/q3-same-bytes-impossibility",
+      "2026-12-04-0505/choice-B-same-line-two-authors",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Is the indistinguishable-upload limit (25 to 26 times per 512 generator seeds, real-use frequency unmeasured) accepted as a reported residual window, or must it alert?",
-    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Limite documentée (known limit I8 indistinguishable_upload).",
     "versions": {
       "v1": "Project inventory.\n",
@@ -1052,10 +1054,13 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lines": [
-        "Reserve the training room."
-      ]
+      "statement": "Impossibilité d'observation affichée comme telle (Q3, Q5 et choix B) : deux appareils hors ligne qui tapent exactement les mêmes octets."
+    },
+    "documentary": "impossibilité d'observation : deux appareils hors ligne qui tapent exactement les mêmes octets produisent une version indiscernable dans l'historique Sync",
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Deux appareils hors ligne qui tapent exactement les mêmes octets (même empreinte) à 1 ms d'écart sont indiscernables dans l'historique Sync seul (25 à 26 cas sur 512 graines générateur).",
+      "retryCondition": "Disposer d'un journal local ou d'un identifiant de causalité par appareil (horloge vectorielle / journal mobile) distinguant deux saisies indépendantes de contenu identique."
     }
   },
   {

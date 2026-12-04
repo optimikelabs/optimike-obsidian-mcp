@@ -85,17 +85,21 @@ await add("journal", args.journal, async c => loadJournal(c), journalApplies,
   async (m, w) => { const { result, finish } = runJournal(m, w, scratch); return { result, finish }; }, judgeJournal);
 await add("reconciler", args.reconciler, loadReconciler, reconcilerApplies, async (m, w) => ({ result: runReconciler(m, w) }), judgeReconciler);
 await add("alerts", args.alerts, loadAlerts, alertsApplies, async (m, w) => ({ result: await runAlerts(m, w, scratch) }), judgeAlerts);
-await add("purge", args.purge, loadPurge, purgeApplies, async (m, w) => ({ result: await runPurge(m, w, scratch) }), judgePurge);
+await add("purge", args.purge, loadPurge, purgeApplies,
+  async (m, w) => { const { result, finish } = await runPurge(m, w, scratch); return { result, finish }; }, judgePurge);
 
 const rows = [];
 for (const witness of selected) {
   const row = { id: witness.id, class: witness.class, calibration: Boolean(witness.calibration), documentary: witness.documentary ?? null,
-    pendingDecision: witness.pendingDecision ?? null, results: {} };
+    observationLimit: witness.observationLimit ?? null, pendingDecision: witness.pendingDecision ?? null, results: {} };
   for (const c of comparators) {
     const inView = (witness.views ?? []).includes(c.name);
     if (!inView) { row.results[c.name] = { status: "—", why: "hors du périmètre visé par le témoin" }; continue; }
     if (!c.mod) { row.results[c.name] = { status: "non couvert", why: "comparateur absent de cette tête" }; continue; }
-    if (witness.documentary) { row.results[c.name] = { status: "non couvert", why: `format : ${witness.documentary}` }; continue; }
+    if (witness.documentary || witness.observationLimit) {
+      row.results[c.name] = { status: "non couvert", why: witness.observationLimit ? `limite (${witness.observationLimit.category}) : ${witness.documentary}` : `format : ${witness.documentary}` };
+      continue;
+    }
     if (!c.applies(witness)) { row.results[c.name] = { status: "non couvert", why: "le témoin ne contient pas les événements que ce comparateur lit" }; continue; }
     let finish;
     try {
@@ -130,11 +134,15 @@ for (const row of rows) {
 // Separate counters: only grounded executable witnesses can make a head conforme. Pending witnesses are reported apart
 // and documentary ones are never run; neither is ever counted as passed.
 const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0 });
-const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), documentary: 0 }]));
+const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), documentary: 0, observationLimits: 0 }]));
 for (const row of rows) for (const n of names) {
   const status = row.results[n].status;
   if (status === "—") continue;
-  if (row.documentary) { summary[n].documentary++; continue; }
+  if (row.documentary || row.observationLimit) {
+    summary[n].documentary++;
+    if (row.observationLimit) summary[n].observationLimits++;
+    continue;
+  }
   summary[n][row.pendingDecision ? "pending" : "grounded"][status]++;
 }
 // A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head.
@@ -164,7 +172,7 @@ for (const n of names) {
   const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}`;
   console.log(`${n} — fondés : ${line(s.grounded)}`);
   console.log(`${n} — en attente de décision, hors verdict, jamais comptés comme réussis : ${line(s.pending)}`);
-  console.log(`${n} — documentaires, non joués, jamais comptés comme réussis : ${s.documentary}`);
+  console.log(`${n} — documentaires, non joués, jamais comptés comme réussis : ${s.documentary}${s.observationLimits ? ` (dont ${s.observationLimits} limite(s) d'observation)` : ""}`);
 }
 console.log(`Calibration losses missed: ${calibrationMisses.length ? calibrationMisses.join(", ") : "none"}`);
 console.log(`Verdict du corpus : ${verdict === "conforme" ? "CONFORME (témoins exécutables fondés seulement)" : "NON CONFORME"}`);

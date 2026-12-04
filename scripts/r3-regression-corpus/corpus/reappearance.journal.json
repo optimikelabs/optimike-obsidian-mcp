@@ -462,14 +462,15 @@
     ],
     "decisions": [
       "2026-12-02/reappearance",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-H-deletion-in-obsidian"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
-    "pendingDecision": "Quand Lou supprime de sa propre main une note par Obsidian, « toute disparition, humaine ou agent, est signalée » exige-t-elle une alerte ?",
-    "pendingTheme": "intention",
     "versions": {
       "v0": "",
       "v1": "brouillon\n",
@@ -506,7 +507,10 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": false,
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -818,6 +822,76 @@
       "recoverable": [
         "v0"
       ]
+    }
+  },
+  {
+    "id": "alerte-perte-restauree-historique-permanent",
+    "class": "reappearance",
+    "title": "Une perte avérée restaurée passe à « récupérée » si l'identité et le contenu sont établis, mais son historique ne disparaît jamais (31 j, 60 j, 12 mois).",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Alertes)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/alert-recovered-vs-acknowledged",
+      "2026-12-04/loss-trace",
+      "2026-12-04-0505/q7-alert-rules"
+    ],
+    "views": [
+      "journal",
+      "purge"
+    ],
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nLigne perdue puis restaurée.\n",
+      "v2": "Base.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v2"
+      },
+      {
+        "at": 4000,
+        "resolve": "restored"
+      },
+      {
+        "at": 2678404000,
+        "purge": true
+      },
+      {
+        "at": 5184004000,
+        "purge": true
+      },
+      {
+        "at": 31536004000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "closed": true,
+      "alertsTotal": 1
     }
   }
 ]

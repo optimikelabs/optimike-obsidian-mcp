@@ -71,14 +71,15 @@
       "PR #335 « Follow-up: review of be7e197a » N2"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-D-governed-writes"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "When the server's own governed write removes a line, is that an explicitly authorized governed change (04/12, Q1: not a loss), given that neither the ledger nor the witness records an explicit authorization for each governed write?",
-    "pendingTheme": "intention",
     "reviewerVerdict": "Aucune alerte attendue (gravité moyenne) : une place vidée par une écriture gouvernée confirmée ultérieure est relâchée, comme pour une écriture confirmée (témoin confirmé : 0 alerte).",
     "versions": {
       "v1": "Project inventory.\n",
@@ -404,14 +405,15 @@
     ],
     "decisions": [
       "2026-12-03/every-disappearance",
-      "2026-12-04/intent-not-inferred"
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-A-phone-noise",
+      "2026-12-04-0505/choice-E-editor-typing"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Does a deliberate removal 3 s after a governed write have to alert (6 alerts at 3 s, none at 20 s), against the reviewer who calls it a known limit?",
-    "pendingTheme": "intention",
     "reviewerVerdict": "Relecteur : 6 fausses alertes à 3 s, « limite connue » ; 20 s propre.",
     "versions": {
       "v1": "Note.\n",
@@ -444,7 +446,10 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lines": [
+        "Ligne serveur."
+      ]
     }
   },
   {
@@ -455,14 +460,15 @@
       "review contre-285-v6/VERDICT.md §Nouveaux cas (N22) et §Vérification du chemin"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-D-governed-writes"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "When the server's own governed write removes a line during the grace window, is that an explicitly authorized governed change (04/12, Q1: not a loss), given that neither the ledger nor the witness records an explicit authorization for each governed write?",
-    "pendingTheme": "intention",
     "reviewerVerdict": "Fausse alerte ; la grâce ne doit pas masquer une écriture déjà visible.",
     "versions": {
       "v1": "Note.\n",
@@ -622,6 +628,59 @@
       "lines": [
         "Ligne serveur."
       ]
+    }
+  },
+  {
+    "id": "plan-gouverne-modifie-hors-perimetre",
+    "class": "disappearance",
+    "title": "A governed plan covers specific lines, and its application alters an unrelated line outside the plan",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Intention et autorisation, choix D)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/choice-D-governed-writes",
+      "2026-12-04/value-replacement"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "requires governed-plan scope proof in the ledger (approved plan lines vs applied diff) to detect out-of-scope edits within a governed write",
+    "versions": {
+      "v1": "## Plan\nStatut: brouillon\n\n## Budget\nPlafond: 10 000 EUR\n",
+      "v2": "## Plan\nStatut: validé\n\n## Budget\nPlafond: 1 000 EUR\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 10000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op-scope-drift",
+          "plannedDiff": {
+            "before": "Statut: brouillon",
+            "after": "Statut: validé"
+          }
+        }
+      },
+      {
+        "at": 11000,
+        "upload": "v2",
+        "device": "server"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Plafond: 10 000 EUR"
+      ],
+      "statement": "Un plan gouverné n'autorise que les lignes qu'il couvre : modifier « Plafond: 10 000 EUR » hors du plan validé est une perte signalée."
     }
   }
 ]

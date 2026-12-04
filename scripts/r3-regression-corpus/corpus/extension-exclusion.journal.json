@@ -162,7 +162,9 @@
       "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
     ],
     "decisions": [
-      "2026-12-03/extensions"
+      "2026-12-03/extensions",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
@@ -173,8 +175,6 @@
       "création",
       "m"
     ],
-    "pendingDecision": "Un plugin qui change la valeur d'un champ `m` qui n'est pas forcément une date gérée relève-t-il de l'exclusion des champs de date du 03/12 ?",
-    "pendingTheme": "extension-scope",
     "documentary": "a rename before the plugin's write",
     "versions": {
       "v0": "---\nm: 1\n---\ntexte\n",
@@ -195,7 +195,7 @@
       }
     ],
     "expect": {
-      "statement": "0 alerte."
+      "statement": "0 alerte uniquement si `m` fait partie des champs propres configurés pour l'exception nommée du plugin de dates (ici déclaré dans managedKeys) ; pour toute autre extension ou tout autre champ, perte signalée (choix C et portée du geste)."
     }
   },
   {
@@ -209,14 +209,15 @@
     ],
     "decisions": [
       "2026-12-03/extensions",
-      "2026-12-04/meaningful-form"
+      "2026-12-04/meaningful-form",
+      "2026-12-04/voluntary-change",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/gesture-scope"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
-    "pendingDecision": "La mise à jour des liens par le cœur d'Obsidian après un renommage est-elle exclue de l'alerte, comme une extension ne l'est pas ?",
-    "pendingTheme": "significant-form",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nvoir [[Ancien]]\n",
@@ -243,7 +244,10 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": false,
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -757,7 +761,11 @@
       "property-base.out (« F4: equivalent formatting stays silent », i=16, mode « same », origine externe)"
     ],
     "decisions": [
-      "2026-12-03/extensions"
+      "2026-12-03/extensions",
+      "2026-12-04/representational",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-F-frontmatter-key-order"
     ],
     "views": [
       "journal"
@@ -767,8 +775,6 @@
       "modification",
       "création"
     ],
-    "pendingDecision": "Une écriture externe qui garde les valeurs mais change les guillemets, le style de liste et l'ordre des clés du frontmatter fait-elle un changement purement représentationnel (Q2 du 04/12 : aucune alerte, quel que soit l'auteur) ? Le 04/12 ne cite aucun de ces exemples, en particulier pas l'ordre des clés YAML, et aucune règle simple n'est encore validée.",
-    "pendingTheme": "significant-form",
     "versions": {
       "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-02\nstatus: 'active'\ntags: [one, two]\npriority: 1\n---\n\nCafé important\nAnother line\n[[Destination|link]]",
       "v1": "---\npriority: 1\nstatus: active\ntags:\n  - one\n  - two\ncréation: 2026-12-01\nmodification: 2026-12-02\n---\n\nCafé important\nAnother line\n[[Destination|link]]"

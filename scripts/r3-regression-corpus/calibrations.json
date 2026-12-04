@@ -10,5 +10,6 @@
   "cal-order-swap",
   "cal-path-purge-other-note",
   "cal-reappear-changed-content",
-  "cal-sync-overwrite-plain"
+  "cal-sync-overwrite-plain",
+  "cal-purge-saturation-refusal"
 ]

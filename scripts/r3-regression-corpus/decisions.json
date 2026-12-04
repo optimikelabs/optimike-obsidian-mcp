@@ -1,30 +1,420 @@
 [
-  {"id": "2026-12-02/saves-protected", "date": "2026-12-02", "topic": "Sauvegardes et disparitions", "fr": "Toute sauvegarde acceptée par Obsidian est protégée.", "en": "Every save Obsidian accepts is protected."},
-  {"id": "2026-12-02/residual-windows", "date": "2026-12-02", "topic": "Sauvegardes et disparitions", "fr": "Chaque fenêtre résiduelle où elle ne l'est pas encore est signalée explicitement, avec sa mesure.", "en": "Every residual window where a save is not yet protected is reported explicitly, with its measurement."},
-  {"id": "2026-12-02/line-order", "date": "2026-12-02", "topic": "Sauvegardes et disparitions", "fr": "Un changement d'ordre des lignes perdu compte comme une disparition.", "en": "A lost change of line order counts as a disappearance."},
-  {"id": "2026-12-02/last-version-kept", "date": "2026-12-02", "topic": "Sauvegardes et disparitions", "fr": "Le journal garde la dernière version de chaque note tant qu'une sauvegarde plus récente ne la remplace pas.", "en": "The journal keeps the last version of each note until a newer save replaces it."},
-  {"id": "2026-12-02/reappearance", "date": "2026-12-02", "topic": "Sauvegardes et disparitions", "fr": "Une alerte ne se ferme d'elle-même, quand la note réapparaît, que si son contenu et son identité sont suffisamment établis, et sa trace reste.", "en": "An alert closes by itself when the note reappears only if its content and identity are sufficiently established, and its trace remains."},
-  {"id": "2026-12-03/alert-versions-recoverable", "date": "2026-12-03", "topic": "Écriture PC éteint, promesse", "fr": "Toute version liée à une alerte de disparition reste récupérable octet pour octet tant que l'alerte n'est pas traitée.", "en": "Every version linked to a disappearance alert stays recoverable byte for byte until the alert is handled."},
-  {"id": "2026-12-03/thirty-days", "date": "2026-12-03", "topic": "Écriture PC éteint, promesse", "fr": "Les versions précédentes ordinaires sont gardées 30 jours.", "en": "Ordinary previous versions are kept 30 days."},
-  {"id": "2026-12-03/no-purge-of-evidence", "date": "2026-12-03", "topic": "Écriture PC éteint, promesse", "fr": "Aucune purge n'efface une preuve nécessaire à une réconciliation encore indéterminée.", "en": "No purge erases evidence needed by a reconciliation that is still undetermined."},
-  {"id": "2026-12-03/every-disappearance", "date": "2026-12-03", "topic": "Écriture PC éteint, promesse", "fr": "Toute disparition, humaine ou agent, est signalée.", "en": "Every disappearance, human or agent, is reported."},
-  {"id": "2026-12-03/sync-history-explains", "date": "2026-12-03", "topic": "Écriture PC éteint, promesse", "fr": "L'historique Sync explique, il ne fait jamais taire une alerte.", "en": "Sync history explains; it never silences an alert."},
-  {"id": "2026-12-03/unique-alert-id", "date": "2026-12-03", "topic": "Alertes", "fr": "Identifiant unique qui empêche les doublons.", "en": "A unique identifier that prevents duplicates."},
-  {"id": "2026-12-03/delay-incident", "date": "2026-12-03", "topic": "Alertes", "fr": "Les retards de Sync regroupés dans un incident unique, chaque alerte restant accessible une par une.", "en": "Sync delays grouped in a single incident, each alert staying reachable one by one."},
-  {"id": "2026-12-03/real-loss-immediate", "date": "2026-12-03", "topic": "Alertes", "fr": "Une vraie perte alerte dès sa détection, seuls les retards et les cas encore ambigus attendent le délai de confirmation.", "en": "A real loss alerts as soon as it is detected; only delays and still ambiguous cases wait for the confirmation delay."},
-  {"id": "2026-12-03/extensions", "date": "2026-12-03", "topic": "Extensions", "fr": "Une extension qui retire du contenu sauvegardé (mot, ligne, valeur de propriété, lien) déclenche une alerte ; la mise en forme pure et les champs de date gérés par une extension en sont exclus.", "en": "An extension that removes saved content (word, line, property value, link) raises an alert; pure formatting and date fields managed by an extension are excluded."},
-  {"id": "2026-12-04/nothing-lost-no-alert", "date": "2026-12-04", "topic": "R3 — Principe général", "fr": "quand rien de sauvegardé n'a disparu et qu'aucune ambiguïté significative ne subsiste, aucune alerte n'est nécessaire.", "en": "When nothing saved has disappeared and no significant ambiguity remains, no alert is needed.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/voluntary-change", "date": "2026-12-04", "topic": "R3 — Gestes volontaires", "fr": "Une modification volontaire et établie ne constitue pas une perte accidentelle. Cela inclut les modifications gouvernées explicitement autorisées.", "en": "A voluntary, established change is not an accidental loss. This includes explicitly authorized governed changes.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/intent-not-inferred", "date": "2026-12-04", "topic": "R3 — Gestes volontaires", "fr": "Mais ne déduis pas automatiquement l'intention du seul fait qu'une écriture provient d'Obsidian, d'un appareil humain ou d'une extension.", "en": "But do not infer intent merely because a write comes from Obsidian, a human device or an extension.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/deletion-vs-recovery", "date": "2026-12-04", "topic": "R3 — Gestes volontaires", "fr": "La suppression volontaire reste distincte de la récupération des versions précédentes.", "en": "A voluntary deletion stays distinct from the recovery of previous versions.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/representational", "date": "2026-12-04", "topic": "R3 — Mise en forme", "fr": "Les changements purement représentationnels ne doivent pas déclencher d'alerte, quel que soit leur auteur.", "en": "Purely representational changes must not raise an alert, whoever their author.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/meaningful-form", "date": "2026-12-04", "topic": "R3 — Mise en forme", "fr": "En revanche, une indentation Python, un niveau de titre, une modification de lien ou l'état d'une tâche peuvent changer le sens sans supprimer de mots.", "en": "On the other hand, Python indentation, a heading level, a link change or a task state can change the meaning without removing words.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/simple-form-rule", "date": "2026-12-04", "topic": "R3 — Mise en forme", "fr": "Ne considère donc pas automatiquement ces transformations comme de la forme pure. Cherche une règle simple qui préserve les changements significatifs, sans développer un moteur universel d'interprétation sémantique.", "en": "So do not treat these transformations as pure formatting automatically. Look for a simple rule that preserves meaningful changes, without building a universal semantic interpretation engine.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/additions-preserved", "date": "2026-12-04", "topic": "R3 — Ajouts sans suppression", "fr": "Si le contenu sauvegardé et ses relations significatives sont préservés, aucune alerte.", "en": "If the saved content and its meaningful relations are preserved, no alert.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/value-replacement", "date": "2026-12-04", "topic": "R3 — Ajouts sans suppression", "fr": "Le remplacement non autorisé d'une valeur, même sans diminution de la longueur du texte, reste une perte.", "en": "An unauthorized replacement of a value, even without the text getting shorter, is still a loss.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/retention-minimum", "date": "2026-12-04", "topic": "R3 — Rétention", "fr": "30 jours minimum pour les versions ordinaires. Aucune purge d'une version nécessaire à une alerte ouverte ou à une réconciliation indéterminée.", "en": "30 days minimum for ordinary versions. No purge of a version needed by an open alert or an undetermined reconciliation.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/last-version-protected", "date": "2026-12-04", "topic": "R3 — Rétention", "fr": "Conserve également la règle de protection de la dernière version sauvegardée. Une suppression non confirmée ou une alerte ignorée ne vaut pas remplacement.", "en": "Also keep the rule protecting the last saved version. An unconfirmed deletion or an ignored alert does not count as a replacement.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/reappearance-right-note", "date": "2026-12-04", "topic": "R3 — Identité et gestion des alertes", "fr": "La réapparition du contenu doit être associée à la bonne note, avec une identité suffisamment établie.", "en": "Reappearing content must be tied to the right note, with a sufficiently established identity.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/loss-trace", "date": "2026-12-04", "topic": "R3 — Identité et gestion des alertes", "fr": "Les pertes avérées doivent conserver une trace, même après restauration. Les retards et ambiguïtés résolus avant confirmation ne doivent pas produire de bruit inutile.", "en": "Proven losses must keep a trace, even after restoration. Delays and ambiguities resolved before confirmation must not produce needless noise.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"},
-  {"id": "2026-12-04/incident-grouping", "date": "2026-12-04", "topic": "R3 — Identité et gestion des alertes", "fr": "Regroupe les événements liés dans un même incident, tout en conservant une identité et une trace propres à chaque perte.", "en": "Group related events in a single incident, while keeping each loss's own identity and trace.", "source": "réponse écrite du propriétaire du coffre du 04/12/2026"}
+  {
+    "id": "2026-12-02/saves-protected",
+    "date": "2026-12-02",
+    "topic": "Sauvegardes et disparitions",
+    "fr": "Toute sauvegarde acceptée par Obsidian est protégée.",
+    "en": "Every save Obsidian accepts is protected."
+  },
+  {
+    "id": "2026-12-02/residual-windows",
+    "date": "2026-12-02",
+    "topic": "Sauvegardes et disparitions",
+    "fr": "Chaque fenêtre résiduelle où elle ne l'est pas encore est signalée explicitement, avec sa mesure.",
+    "en": "Every residual window where a save is not yet protected is reported explicitly, with its measurement."
+  },
+  {
+    "id": "2026-12-02/line-order",
+    "date": "2026-12-02",
+    "topic": "Sauvegardes et disparitions",
+    "fr": "Un changement d'ordre des lignes perdu compte comme une disparition.",
+    "en": "A lost change of line order counts as a disappearance."
+  },
+  {
+    "id": "2026-12-02/last-version-kept",
+    "date": "2026-12-02",
+    "topic": "Sauvegardes et disparitions",
+    "fr": "Le journal garde la dernière version de chaque note tant qu'une sauvegarde plus récente ne la remplace pas.",
+    "en": "The journal keeps the last version of each note until a newer save replaces it."
+  },
+  {
+    "id": "2026-12-02/reappearance",
+    "date": "2026-12-02",
+    "topic": "Sauvegardes et disparitions",
+    "fr": "Une alerte ne se ferme d'elle-même, quand la note réapparaît, que si son contenu et son identité sont suffisamment établis, et sa trace reste.",
+    "en": "An alert closes by itself when the note reappears only if its content and identity are sufficiently established, and its trace remains."
+  },
+  {
+    "id": "2026-12-03/alert-versions-recoverable",
+    "date": "2026-12-03",
+    "topic": "Écriture PC éteint, promesse",
+    "fr": "Toute version liée à une alerte de disparition reste récupérable octet pour octet tant que l'alerte n'est pas traitée.",
+    "en": "Every version linked to a disappearance alert stays recoverable byte for byte until the alert is handled."
+  },
+  {
+    "id": "2026-12-03/thirty-days",
+    "date": "2026-12-03",
+    "topic": "Écriture PC éteint, promesse",
+    "fr": "Les versions précédentes ordinaires sont gardées 30 jours.",
+    "en": "Ordinary previous versions are kept 30 days."
+  },
+  {
+    "id": "2026-12-03/no-purge-of-evidence",
+    "date": "2026-12-03",
+    "topic": "Écriture PC éteint, promesse",
+    "fr": "Aucune purge n'efface une preuve nécessaire à une réconciliation encore indéterminée.",
+    "en": "No purge erases evidence needed by a reconciliation that is still undetermined."
+  },
+  {
+    "id": "2026-12-03/every-disappearance",
+    "date": "2026-12-03",
+    "topic": "Écriture PC éteint, promesse",
+    "fr": "Toute disparition, humaine ou agent, est signalée.",
+    "en": "Every disappearance, human or agent, is reported."
+  },
+  {
+    "id": "2026-12-03/sync-history-explains",
+    "date": "2026-12-03",
+    "topic": "Écriture PC éteint, promesse",
+    "fr": "L'historique Sync explique, il ne fait jamais taire une alerte.",
+    "en": "Sync history explains; it never silences an alert."
+  },
+  {
+    "id": "2026-12-03/unique-alert-id",
+    "date": "2026-12-03",
+    "topic": "Alertes",
+    "fr": "Identifiant unique qui empêche les doublons.",
+    "en": "A unique identifier that prevents duplicates."
+  },
+  {
+    "id": "2026-12-03/delay-incident",
+    "date": "2026-12-03",
+    "topic": "Alertes",
+    "fr": "Les retards de Sync regroupés dans un incident unique, chaque alerte restant accessible une par une.",
+    "en": "Sync delays grouped in a single incident, each alert staying reachable one by one."
+  },
+  {
+    "id": "2026-12-03/real-loss-immediate",
+    "date": "2026-12-03",
+    "topic": "Alertes",
+    "fr": "Une vraie perte alerte dès sa détection, seuls les retards et les cas encore ambigus attendent le délai de confirmation.",
+    "en": "A real loss alerts as soon as it is detected; only delays and still ambiguous cases wait for the confirmation delay."
+  },
+  {
+    "id": "2026-12-03/extensions",
+    "date": "2026-12-03",
+    "topic": "Extensions",
+    "fr": "Une extension qui retire du contenu sauvegardé (mot, ligne, valeur de propriété, lien) déclenche une alerte ; la mise en forme pure et les champs de date gérés par une extension en sont exclus.",
+    "en": "An extension that removes saved content (word, line, property value, link) raises an alert; pure formatting and date fields managed by an extension are excluded."
+  },
+  {
+    "id": "2026-12-04/nothing-lost-no-alert",
+    "date": "2026-12-04",
+    "topic": "R3 — Principe général",
+    "fr": "quand rien de sauvegardé n'a disparu et qu'aucune ambiguïté significative ne subsiste, aucune alerte n'est nécessaire.",
+    "en": "When nothing saved has disappeared and no significant ambiguity remains, no alert is needed.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/voluntary-change",
+    "date": "2026-12-04",
+    "topic": "R3 — Gestes volontaires",
+    "fr": "Une modification volontaire et établie ne constitue pas une perte accidentelle. Cela inclut les modifications gouvernées explicitement autorisées.",
+    "en": "A voluntary, established change is not an accidental loss. This includes explicitly authorized governed changes.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/intent-not-inferred",
+    "date": "2026-12-04",
+    "topic": "R3 — Gestes volontaires",
+    "fr": "Mais ne déduis pas automatiquement l'intention du seul fait qu'une écriture provient d'Obsidian, d'un appareil humain ou d'une extension.",
+    "en": "But do not infer intent merely because a write comes from Obsidian, a human device or an extension.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/deletion-vs-recovery",
+    "date": "2026-12-04",
+    "topic": "R3 — Gestes volontaires",
+    "fr": "La suppression volontaire reste distincte de la récupération des versions précédentes.",
+    "en": "A voluntary deletion stays distinct from the recovery of previous versions.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/representational",
+    "date": "2026-12-04",
+    "topic": "R3 — Mise en forme",
+    "fr": "Les changements purement représentationnels ne doivent pas déclencher d'alerte, quel que soit leur auteur.",
+    "en": "Purely representational changes must not raise an alert, whoever their author.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/meaningful-form",
+    "date": "2026-12-04",
+    "topic": "R3 — Mise en forme",
+    "fr": "En revanche, une indentation Python, un niveau de titre, une modification de lien ou l'état d'une tâche peuvent changer le sens sans supprimer de mots.",
+    "en": "On the other hand, Python indentation, a heading level, a link change or a task state can change the meaning without removing words.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/simple-form-rule",
+    "date": "2026-12-04",
+    "topic": "R3 — Mise en forme",
+    "fr": "Ne considère donc pas automatiquement ces transformations comme de la forme pure. Cherche une règle simple qui préserve les changements significatifs, sans développer un moteur universel d'interprétation sémantique.",
+    "en": "So do not treat these transformations as pure formatting automatically. Look for a simple rule that preserves meaningful changes, without building a universal semantic interpretation engine.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/additions-preserved",
+    "date": "2026-12-04",
+    "topic": "R3 — Ajouts sans suppression",
+    "fr": "Si le contenu sauvegardé et ses relations significatives sont préservés, aucune alerte.",
+    "en": "If the saved content and its meaningful relations are preserved, no alert.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/value-replacement",
+    "date": "2026-12-04",
+    "topic": "R3 — Ajouts sans suppression",
+    "fr": "Le remplacement non autorisé d'une valeur, même sans diminution de la longueur du texte, reste une perte.",
+    "en": "An unauthorized replacement of a value, even without the text getting shorter, is still a loss.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/retention-minimum",
+    "date": "2026-12-04",
+    "topic": "R3 — Rétention",
+    "fr": "30 jours minimum pour les versions ordinaires. Aucune purge d'une version nécessaire à une alerte ouverte ou à une réconciliation indéterminée.",
+    "en": "30 days minimum for ordinary versions. No purge of a version needed by an open alert or an undetermined reconciliation.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/last-version-protected",
+    "date": "2026-12-04",
+    "topic": "R3 — Rétention",
+    "fr": "Conserve également la règle de protection de la dernière version sauvegardée. Une suppression non confirmée ou une alerte ignorée ne vaut pas remplacement.",
+    "en": "Also keep the rule protecting the last saved version. An unconfirmed deletion or an ignored alert does not count as a replacement.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/reappearance-right-note",
+    "date": "2026-12-04",
+    "topic": "R3 — Identité et gestion des alertes",
+    "fr": "La réapparition du contenu doit être associée à la bonne note, avec une identité suffisamment établie.",
+    "en": "Reappearing content must be tied to the right note, with a sufficiently established identity.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/loss-trace",
+    "date": "2026-12-04",
+    "topic": "R3 — Identité et gestion des alertes",
+    "fr": "Les pertes avérées doivent conserver une trace, même après restauration. Les retards et ambiguïtés résolus avant confirmation ne doivent pas produire de bruit inutile.",
+    "en": "Proven losses must keep a trace, even after restoration. Delays and ambiguities resolved before confirmation must not produce needless noise.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04/incident-grouping",
+    "date": "2026-12-04",
+    "topic": "R3 — Identité et gestion des alertes",
+    "fr": "Regroupe les événements liés dans un même incident, tout en conservant une identité et une trace propres à chaque perte.",
+    "en": "Group related events in a single incident, while keeping each loss's own identity and trace.",
+    "source": "réponse écrite du propriétaire du coffre du 04/12/2026"
+  },
+  {
+    "id": "2026-12-04-0505/approval-rules-and-choices",
+    "date": "2026-12-04",
+    "topic": "R3 — Validation 05:05",
+    "fr": "OK pour les règles corrigées et les recommandations A à H, avec les précisions suivantes.",
+    "en": "Approved for the corrected rules and recommendations A through H, with the following clarifications.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/gesture-scope",
+    "date": "2026-12-04",
+    "topic": "R3 — Intention et autorisation",
+    "fr": "Une frappe, une commande Obsidian ou un plan gouverné ne doivent autoriser que la modification effectivement attribuable à ce geste. Pas d'exemption générale pour un appareil ou une extension.",
+    "en": "A keystroke, an Obsidian command or a governed plan may authorize only the change actually attributable to that gesture. No blanket exemption for a device or an extension.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/added-lines-meaning",
+    "date": "2026-12-04",
+    "topic": "R3 — Mise en forme",
+    "fr": "Réutilise l'analyseur existant. Attention : même l'ajout de lignes entières peut changer le sens d'un document, par exemple en introduisant un commentaire ou en modifiant la structure d'un bloc de code. Ne confonds pas préservation des caractères et préservation du contenu.",
+    "en": "Reuse the existing parser. Caution: even adding whole lines can change a document's meaning, for instance by introducing a comment or altering the structure of a code block. Do not confuse preserving characters with preserving content.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/absence-of-alert-not-verification",
+    "date": "2026-12-04",
+    "topic": "R3 — Conservation et purge",
+    "fr": "Une absence d'alerte ne doit pas être assimilée à une vérification réussie. Une comparaison incomplète, une panne du juge ou une ambiguïté non résolue doit maintenir la protection des versions concernées.",
+    "en": "The absence of an alert must not be treated as a successful verification. An incomplete comparison, a judge failure or an unresolved ambiguity must keep the affected versions protected.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/test-ageing-faulty-detector",
+    "date": "2026-12-04",
+    "topic": "R3 — Conservation et purge",
+    "fr": "Maintenons les 30 jours minimum pour les versions ordinaires. Mais challenge le risque de purge au 31e jour lorsqu'une perte n'a pas été détectée.",
+    "en": "Keep the 30-day minimum for ordinary versions, but challenge the risk of purging on day 31 when a loss was not detected.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/alert-recovered-vs-acknowledged",
+    "date": "2026-12-04",
+    "topic": "R3 — Alertes",
+    "fr": "Une perte avérée restaurée peut passer automatiquement à l'état « récupérée » si l'identité et le contenu sont établis. Mais son historique ne disparaît jamais. Distingue la récupération effective de la reconnaissance humaine de l'incident.",
+    "en": "A restored proven loss may automatically move to the 'recovered' state if identity and content are established, but its history never disappears. Distinguish actual recovery from human acknowledgement of the incident.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/storage-saturation",
+    "date": "2026-12-04",
+    "topic": "R3 — Saturation du stockage",
+    "fr": "Alerte persistante, protection des versions existantes et suspension des écritures agentiques qui ne peuvent plus bénéficier des garanties prévues. Ne perturbe pas les sauvegardes humaines natives.",
+    "en": "Persistent alert, protection of existing versions, and suspension of agentic writes that can no longer receive the promised guarantees. Do not disturb native human saves.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/observation-limits-frontier",
+    "date": "2026-12-04",
+    "topic": "R3 — Limites d'observation",
+    "fr": "Concernant les limites d'observation encore ouvertes, notamment sur mobile, applique également le principe de be-superintelligent : conserve le témoin, la frontière observée et la condition qui justifierait un nouvel essai. Ne relance pas indéfiniment le même problème sans nouvelle hypothèse.",
+    "en": "For still-open observation limits, including mobile, keep the witness, the observed frontier and the condition that would justify a new trial; do not retry the same problem endlessly without a new hypothesis.",
+    "source": "propriétaire du coffre (réponse écrite du 04/12/2026 à 05:05)"
+  },
+  {
+    "id": "2026-12-04-0505/q1-intent-proofs",
+    "date": "2026-12-04",
+    "topic": "R3 — Q1 Intention",
+    "fr": "Un retrait est volontaire seulement si son auteur voyait la version remplacée et qu'on a une preuve du geste. Trois preuves comptent :\n- une frappe dans un éditeur à jour ;\n- une action Obsidian reconnue, déclenchée par la personne ;\n- une écriture gouvernée autorisée.\n\nL'origine seule ne suffit jamais. Un retrait volontaire n'alerte pas, et sa version reste récupérable 30 jours.",
+    "en": "A removal is voluntary only if its author saw the replaced version and there is proof of the gesture: typing in an up-to-date editor, a recognized Obsidian action triggered by the person, or an authorized governed write. Origin alone is never enough. A voluntary removal does not alert and its version stays recoverable for 30 days.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q2-markdown-reading",
+    "date": "2026-12-04",
+    "topic": "R3 — Q2 Forme pure",
+    "fr": "Une seule règle, sans nouveau moteur : deux versions qui donnent la même lecture Markdown ne diffèrent que par la forme. Même lecture veut dire mêmes blocs, mêmes titres et niveaux, mêmes cases, mêmes liens complets, même code et mêmes valeurs de propriétés avec leurs types.",
+    "en": "One rule, no new engine: two versions with the same Markdown reading differ only in form (same blocks, headings and levels, checkboxes, full links, code, and property values with their types).",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q2-inline-words",
+    "date": "2026-12-04",
+    "topic": "R3 — Q2 Forme pure",
+    "fr": "Ajouter des mots à l'intérieur d'une ligne n'est plus toléré d'office. « 100 » qui devient « 100 000 », ou « il faut » qui devient « il ne faut pas », sont des remplacements de valeur, donc des pertes selon ta règle Q4.",
+    "en": "Adding words inside a line is no longer tolerated by default; changing '100' to '100 000' or 'il faut' to 'il ne faut pas' is a value replacement, hence a loss under Q4.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q2-blank-line-structure",
+    "date": "2026-12-04",
+    "topic": "R3 — Q2 Forme pure",
+    "fr": "Une ligne vide n'est de la forme que si elle ne change pas la structure. Un tableau ou une liste qui se coupe en deux, ce n'est plus de la forme.",
+    "en": "A blank line is pure form only if it does not alter structure; splitting a table or a list in two is no longer pure form.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q3-order-rules",
+    "date": "2026-12-04",
+    "topic": "R3 — Q3 Ordre",
+    "fr": "- Une insertion entre deux lignes n'est pas une perte.\n- Un ordre sauvegardé qui revient à l'ancien, alors que le nouveau ne se lit plus, est une perte.\n- Si les deux ordres se lisent, ou si une ligne est sortie de son contexte, c'est une ambiguïté, regroupée par note.\n- On protège toute la version sauvegardée, pas seulement ce que la dernière sauvegarde a ajouté.",
+    "en": "An insertion between two lines is not a loss. A saved order reverted to the old one when the new one is no longer readable is a loss. When both orders are readable or a line is moved out of context, it is an ambiguity grouped per note. The whole saved version is protected, not only what the last save added.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q3-same-bytes-impossibility",
+    "date": "2026-12-04",
+    "topic": "R3 — Q3 Ordre",
+    "fr": "Une seule impossibilité d'observation reste affichée comme telle : deux appareils hors ligne qui tapent exactement les mêmes octets (voir le choix B).",
+    "en": "Only one observation impossibility remains listed as such: two offline devices typing the exact same bytes (choice B).",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q5-residual-categories",
+    "date": "2026-12-04",
+    "topic": "R3 — Q5 Fenêtres résiduelles",
+    "fr": "Ton classement en trois catégories est appliqué : limite d'expérience, défaut reproductible, impossibilité d'observation.",
+    "en": "The three-category classification applies: experiment limit, reproducible defect, observation impossibility.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q5-rename-and-disk-races",
+    "date": "2026-12-04",
+    "topic": "R3 — Q5 Fenêtres résiduelles",
+    "fr": "- Un renommage survenu avant la lecture de l'ancienne version est une course d'observation : l'ancienne version n'est plus lisible à son ancien chemin.\n- Seules les alternatives réalistes sont gardées :\n  - interdire les écrivains directs sur le disque hors Obsidian et MCP, car aucune copie de sauvegarde du système ne rattrape une course de 22 à 41 ms ;\n  - un historique Sync plus long (Sync Plus, 12 mois) ;\n  - un journal sur mobile, bloqué aujourd'hui : pas d'accès aux fichiers à la manière du PC, pas de base SQLite, applications suspendues par le téléphone [lu dans la documentation du journal].",
+    "en": "A rename occurring before reading the prior version is an observation race. Realistic alternatives: forbid direct disk writers outside Obsidian and MCP (no backup catches a 22-41 ms race), longer Sync history, and note that a mobile journal is currently blocked.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q6-conservation-guardrails",
+    "date": "2026-12-04",
+    "topic": "R3 — Q6 Conservation",
+    "fr": "- l'horloge de rétention vérifiée s'applique à toutes les origines, pas seulement aux sauvegardes de l'éditeur ;\n- la protection est liée à la note, pas au chemin : une nouvelle note créée au même chemin ne libère pas la dernière version de l'ancienne ;\n- si le magasin est plein, on purge ce que les règles permettent de purger ; sinon, une alerte visible et persistante. Jamais d'échec muet, jamais de purge d'une version protégée.",
+    "en": "The verified retention clock applies to all origins; protection follows note identity rather than path; when full, only expirable versions are purged, otherwise a visible persistent alert is raised without silent failure or purging protected versions.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/q7-alert-rules",
+    "date": "2026-12-04",
+    "topic": "R3 — Q7 Alertes",
+    "fr": "- seules une ambiguïté ou un retard se referment seuls avant confirmation, jamais une perte avérée ;\n- « même note » face à un renommage ou à un chemin réutilisé : le critère est défini et testé avec le correctif de conservation ;\n- un incident regroupe tous les événements liés d'une note, pertes et ambiguïtés.",
+    "en": "Only an ambiguity or a delay closes by itself before confirmation, never a proven loss; same-note identity across renames/reused paths is defined and tested; an incident groups all related events of a note, losses and ambiguities.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-A-phone-noise",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix A (Bruit venant du téléphone)",
+    "fr": "Faut-il traiter « un appareil qui retouche ce qu'il a lui-même écrit » comme un geste volontaire, pour réduire les alertes ? Ma recommandation : non pour l'instant. On le classe en ambiguïté regroupée, on mesure le bruit réel sur les 300 sauvegardes réelles, et je reviens avec un chiffre.",
+    "en": "Choice A: do not treat a device editing its own prior write as a voluntary gesture for now; classify it as a grouped ambiguity and measure real noise.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-B-same-line-two-authors",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix B (Même ligne ajoutée par deux auteurs)",
+    "fr": "Accepter un recul sur les 8 cas que le détecteur côté serveur attrape déjà, pour simplifier ? Ma recommandation : non.",
+    "en": "Choice B: do not accept a regression on the 8 identical-insertion cases the server detector already catches.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-C-untouched-line-by-extension",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix C (Ligne non touchée modifiée par une extension)",
+    "fr": "Exemple du corpus : ta sauvegarde contient le titre « T », venu d'avant ; une extension le change en « T2 ». Perte ou pas ? Ma recommandation : perte signalée, car c'est un remplacement non autorisé (Q4). Les extensions dont c'est le rôle normal reçoivent une exception nommée, une par une, comme le plugin de dates.",
+    "en": "Choice C: an untouched line in a saved version changed by an extension (e.g. 'T' to 'T2') is a reported loss (unauthorized replacement, Q4). Extensions whose normal role requires it receive named exceptions one by one, like the date plugin.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-D-governed-writes",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix D (Écritures gouvernées)",
+    "fr": "Toute écriture du serveur passée par un plan validé compte-t-elle comme « explicitement autorisée » ? Ma recommandation : oui, à condition que la preuve soit dans le registre (le plan et son application). Sans cette preuve, c'est une écriture inconnue.",
+    "en": "Choice D: a governed server write passed through an approved plan counts as explicitly authorized provided proof (the plan and its application) is in the ledger; without that proof it is an unknown write.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-E-editor-typing",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix E (Frappe dans l'éditeur)",
+    "fr": "Une frappe vue par le journal du PC suffit-elle à établir un geste volontaire ? Ma recommandation : oui pour le journal du PC. Mais pas côté réconciliateur Sync, qui ne voit que des envois successifs d'un appareil, sans frappe attestée : là, c'est une ambiguïté.",
+    "en": "Choice E: typing seen by the desktop journal establishes a voluntary gesture, but not on the Sync reconciler side, which only sees successive uploads from a device without attested typing (treated as an ambiguity).",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-F-frontmatter-key-order",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix F (Ordre des propriétés)",
+    "fr": "Changer l'ordre des clés du frontmatter, c'est de la forme ? Ma recommandation : oui. YAML ne donne aucun sens à cet ordre, et Obsidian le réordonne lui-même.",
+    "en": "Choice F: changing frontmatter YAML key order is pure formatting.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-G-deletion-elsewhere",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix G (Confirmer une suppression faite ailleurs)",
+    "fr": "Avec ta règle, une note supprimée par le téléphone, par Sync ou par le serveur garde sa dernière version sans limite, puisque rien ne permet encore de confirmer cette suppression. Ma recommandation : ajouter une action « Confirmer la suppression », distincte d'« Ignorer » ; ce n'est qu'après cette confirmation que les 30 jours commencent. Les suppressions gouvernées du serveur viendront avec leur preuve (voir le choix D). Cette action n'est pas encore construite.",
+    "en": "Choice G: a note deleted by phone, Sync or server keeps its last version without limit until an explicit 'Confirm deletion' action distinct from 'Ignore', after which the 30-day window starts.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-04-0505/choice-H-deletion-in-obsidian",
+    "date": "2026-12-04",
+    "topic": "R3 — Choix H (Suppression faite dans Obsidian)",
+    "fr": "Vaut-elle confirmation ? Le correctif garde le comportement actuel : oui, la version part 30 jours après. Ma recommandation : oui, si c'est la personne qui a déclenché la suppression (preuve de geste, Q1). En revanche, une suppression faite par une extension dans Obsidian ne vaut pas confirmation.",
+    "en": "Choice H: a deletion in Obsidian counts as confirmation (starting the 30-day window) only if triggered by the person (gesture proof, Q1); a deletion by an extension in Obsidian does not count as confirmation.",
+    "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  }
 ]
