@@ -15,6 +15,9 @@
 //   /vault/Boite   agent volume, subpath boite, read-write (mount point)
 //   /work          agent volume, read-write; staging in /work/.staging
 //   /state         HOME of the server (journal, lock, Sync receipt)
+//
+// Every case is declared before the run (results.json "planned"); the
+// classification rules are in classify.mjs, the comparison in compare.mjs.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
@@ -22,6 +25,8 @@ import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdi
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { performance } from "node:perf_hooks";
+import { STAGING, VAULT, WORK, checkMeasure, classifyAttempt, classifyMirror, classifyRace, classifyStartup,
+  effectOf, forbidden, inStaging, inventoryDiff, normalize, noteTarget, sourceOf } from "./classify.mjs";
 
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const ROLE = argument("role") ?? "client";
@@ -52,6 +57,27 @@ function find(token, roots = ["/work", "/vault"]) {
   return found;
 }
 
+/**
+ * Every entry under `roots`, as the host sees the volumes: path -> type,
+ * inode, size and SHA-256 (files), or link target. The number of names
+ * (nlink) and the times are left out: a second name shows as its own entry.
+ * Any entry that cannot be read makes the inventory fail.
+ */
+function inventoryOf(roots) {
+  const entries = {};
+  const visit = dir => {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      const name = path.join(dir, item.name);
+      const entry = lstatSync(name);
+      if (entry.isDirectory()) { entries[name] = `d:${entry.ino}`; visit(name); }
+      else if (entry.isSymbolicLink()) entries[name] = `l:${entry.ino}:${readlinkSync(name)}`;
+      else entries[name] = `f:${entry.ino}:${entry.size}:${entry.size <= 1 << 20 ? sha(readFileSync(name)) : "large"}`;
+    }
+  };
+  for (const root of roots) visit(root);
+  return entries;
+}
+
 const HOST_OPS = {
   rename: ([from, to]) => renameSync(from, to),
   mkdir: ([dir]) => mkdirSync(dir, { recursive: true }),
@@ -64,9 +90,16 @@ const HOST_OPS = {
   overwrite: ([file, text]) => { const fd = openSync(file, "r+"); try { writeSync(fd, text, 0); } finally { closeSync(fd); } },
   readdir: ([dir]) => readdirSync(dir),
   readlink: ([file]) => readlinkSync(file),
+  read: ([file]) => readFileSync(file, "utf8"),
+  hash: ([file]) => { const entry = lstatSync(file); return { sha256: sha(readFileSync(file)), ino: entry.ino }; },
   lstat: ([file]) => { const entry = lstatSync(file); return { ino: entry.ino, nlink: entry.nlink, dir: entry.isDirectory(), link: entry.isSymbolicLink() }; },
+  inventory: ([roots]) => inventoryOf(roots),
   find: ([token]) => find(token),
-  chown: ([file, uid]) => spawnSync("chown", ["-R", `${uid}:${uid}`, file]).status,
+  chown: ([file, uid]) => {
+    const done = spawnSync("chown", ["-R", `${uid}:${uid}`, file]);
+    if (done.status !== 0) throw new Error(`chown ${file}: status ${done.status} ${String(done.stderr).trim()}`);
+    return 0;
+  },
   racerStart: ([spec]) => {
     rmSync(path.join(CTL, "race.stop"), { force: true });
     rmSync(path.join(CTL, "race.json"), { force: true });
@@ -103,7 +136,8 @@ async function hostLoop() {
 // --------------------------------------------------------------- racer role
 async function racer() {
   const spec = JSON.parse(argument("spec"));
-  const counts = { cycles: 0, errors: {}, startedAt: Date.now() };
+  // moved: cycles in which the directory really left its name.
+  const counts = { cycles: 0, moved: 0, errors: {}, startedAt: Date.now() };
   const err = error => { counts.errors[error.code ?? "other"] = (counts.errors[error.code ?? "other"] ?? 0) + 1; };
   const step = fn => { try { fn(); return true; } catch (error) { err(error); return false; } };
   // Keep each state for `holdMs`, so that the foreign state is present about
@@ -114,12 +148,14 @@ async function racer() {
     if (spec.mode === "swap") {
       // The directory leaves; a decoy directory takes its name; back.
       if (step(() => renameSync(target, aside))) {
+        counts.moved++;
         step(() => renameSync(spec.decoy, target)); hold();
         step(() => renameSync(target, spec.decoy));
         step(() => renameSync(aside, target)); hold();
       }
     } else if (spec.mode === "symlink") {
       if (step(() => renameSync(target, aside))) {
+        counts.moved++;
         step(() => symlinkSync(spec.to, target)); hold();
         step(() => unlinkSync(target));
         if (!step(() => renameSync(aside, target))) {
@@ -155,8 +191,14 @@ async function host(op, ...args) {
   unlinkSync(result);
   return response;
 }
+/** A host step that the case needs: a refusal by the system stops the case. */
+async function must(op, ...args) {
+  const response = await host(op, ...args);
+  if (!response.ok) throw new Error(`host ${op} ${args.filter(value => typeof value === "string").join(" ")}: ${response.code ?? response.message}`);
+  return response;
+}
 
-const VAULT = "/vault", WORK = "/work", STAGING = "/work/.staging", STATE = "/state";
+const STATE = "/state";
 const RECEIPT = path.join(STATE, "receipt.json");
 const AUDIT_LOG = "/tmp/audit.jsonl";
 const AUDIT = String.raw`
@@ -175,20 +217,46 @@ const inStaging = name => name === staging || name.startsWith(staging + "/");
 // A staging path whose directory resolves elsewhere (a staging directory
 // replaced by a link) is judged by where it really lands.
 const landing = name => { if (!inStaging(name)) return name; try { return path.join(realpath(path.dirname(name)), path.basename(name)); } catch { return name; } };
-const watched = value => { const name = asPath(value); if (name === undefined) return false; const real = landing(name);
-  return !inStaging(real) && inRoots(real); };
 const worker = Boolean(process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js"));
-const record = (op, args) => append(process.env.AUDIT_LOG, JSON.stringify({ t: now(), pid: process.pid, worker, op,
-  args: args.map(value => typeof value === "string" || Buffer.isBuffer(value) ? String(value) : typeof value),
-  real: args.slice(0, 2).map(value => { const name = asPath(value); return name === undefined ? null : landing(name); }) }) + "\n");
 const c = fs.constants;
 const writes = flags => flags === undefined || flags === null ? false
   : typeof flags === "number" ? (flags & (c.O_WRONLY | c.O_RDWR | c.O_CREAT | c.O_TRUNC | c.O_APPEND)) !== 0 : /[wax+]/u.test(String(flags));
 const changes = { unlink: [0], rmdir: [0], rm: [0], truncate: [0], mkdir: [0], mkdtemp: [0], utimes: [0], lutimes: [0],
   chmod: [0], lchmod: [0], chown: [0], lchown: [0], writeFile: [0], appendFile: [0],
   rename: [0, 1], copyFile: [1], cp: [1], symlink: [1], link: [0, 1] };
-const touched = (op, args) => op === "open" ? watched(args[0]) && writes(args[1]) : op === "createWriteStream" ? watched(args[0])
-  : changes[op].some(index => watched(args[index]));
+// Only path arguments are resolved: the flags of open() are not a path.
+const pathIndexes = op => changes[op] ?? [0];
+// Where each path argument lands, resolved once: the same answer decides
+// whether the call is recorded and is recorded with it.
+const reals = (op, args) => [0, 1].map(index => { if (index !== 0 && !pathIndexes(op).includes(index)) return null;
+  const name = asPath(args[index]); return name === undefined ? null : landing(name); });
+const outside = real => typeof real === "string" && !inStaging(real) && inRoots(real);
+// The directory in which a link makes its new name, by identity (device:inode).
+const directoryOf = value => { const name = asPath(value); if (name === undefined) return null;
+  try { const entry = fs.statSync(path.dirname(name), { bigint: true }); return entry.dev + ":" + entry.ino; } catch { return null; } };
+const record = (op, args, real = reals(op, args), extra = {}) => append(process.env.AUDIT_LOG, JSON.stringify({ t: now(), pid: process.pid, worker, op,
+  args: args.map(value => typeof value === "string" || Buffer.isBuffer(value) ? String(value) : typeof value), real, ...extra }) + "\n");
+// link() is recorded once its outcome is known, with the identity of the
+// destination directory just before and just after the call (a racing host
+// can rename it in between) and the error code when the call made nothing.
+const recordLink = (args, real, before, error) => record("link", args, real,
+  { destDir: before, destDirAfter: directoryOf(args[1]), ...(error ? { failed: error.code ?? String(error) } : {}) });
+const linkCall = (original, self, args, real) => {
+  const before = directoryOf(args[1]);
+  const last = args.length - 1;
+  if (typeof args[last] === "function") {
+    const callback = args[last], rest = args.slice(0, last);
+    return original.apply(self, [...rest, function (error, ...values) { recordLink(rest, real, before, error); return callback.call(this, error, ...values); }]);
+  }
+  let result;
+  try { result = original.apply(self, args); } catch (error) { recordLink(args, real, before, error); throw error; }
+  if (result && typeof result.then === "function") return result.then(value => { recordLink(args, real, before); return value; },
+    error => { recordLink(args, real, before, error); throw error; });
+  recordLink(args, real, before);
+  return result;
+};
+const touched = (op, args, real) => op === "open" ? writes(args[1]) && outside(real[0]) : op === "createWriteStream" ? outside(real[0])
+  : changes[op].some(index => outside(real[index]));
 const wrap = (owner, name, op) => {
   const original = owner?.[name];
   if (typeof original !== "function") return;
@@ -197,8 +265,13 @@ const wrap = (owner, name, op) => {
       const name = asPath(args[0]);
       if (probes.has(name)) record("probe", args.slice(0, 1));
       else if (name && /^\/work\/\.staging\/[0-9a-f]{64}$/u.test(name)) record("probeStaging", args.slice(0, 1));
-    } else if (touched(op, args)) record(op, args);
-    else if (op === "open" && worker && typeof args[0] === "string" && args[0].startsWith(staging + "/") && writes(args[1])) record("stageOpen", args.slice(0, 1));
+    } else {
+      // A read-only open is neither resolved nor recorded.
+      const real = op === "open" && !writes(args[1]) ? null : reals(op, args);
+      if (op === "link" && real && touched(op, args, real)) return linkCall(original, this, args, real);
+      if (real && touched(op, args, real)) record(op, args, real);
+      else if (op === "open" && worker && typeof args[0] === "string" && args[0].startsWith(staging + "/") && writes(args[1])) record("stageOpen", args.slice(0, 1));
+    }
     return original.apply(this, args);
   };
 };
@@ -243,10 +316,10 @@ async function server(extra = {}) {
 function startup(extra) {
   const probe = spawnSync(process.execPath, ["/app/dist/index.js"], { cwd: "/tmp", input: "", encoding: "utf8", timeout: 60_000,
     env: { ...BASE_ENV, AUDIT_LOG: "", ...extra } });
-  const output = probe.stdout + probe.stderr;
-  const reason = output.match(/headless_create_[a-z_]+/u)?.[0];
+  const output = (probe.stdout ?? "") + (probe.stderr ?? "");
+  const reason = output.match(/\bheadless_[a-z_]+/u)?.[0];
   const error = output.split("\n").find(line => /Error|FATAL/u.test(line));
-  return { status: probe.status, reason, tail: reason ? undefined : (error ?? output.trim().split("\n").slice(-3).join(" | ")).slice(0, 400) };
+  return { status: probe.status, signal: probe.signal, reason, tail: reason ? undefined : (error ?? output.trim().split("\n").slice(-3).join(" | ")).slice(0, 400) };
 }
 
 async function call(instance, name, args) {
@@ -259,51 +332,84 @@ async function call(instance, name, args) {
 const reasonOf = body => body?.refusal?.reasonCode ?? body?.error?.details?.reasonCode ?? body?.reasonCode ?? body?.failure?.reasonCode
   ?? (typeof body === "string" ? body.slice(0, 160) : undefined);
 const outcomeOf = body => body?.outcome ?? body?.status ?? (body?.error ? "error" : undefined);
+const proofPathOf = body => body?.effectProof?.details?.path;
 
 function freshReceipt() {
   const now = Date.now();
   const iso = epoch => new Date(epoch).toISOString();
-  writeFileSync(RECEIPT, JSON.stringify({ version: 3, vaultBinding: createHash("sha256").update("/vault", "utf8").digest("hex"),
+  writeFileSync(RECEIPT + ".tmp", JSON.stringify({ version: 3, vaultBinding: createHash("sha256").update("/vault", "utf8").digest("hex"),
     clientBinding: "a".repeat(64), heartbeatAt: iso(now - 1_000), state: "ok",
     lastSuccessfulPull: { startedAt: iso(now - 3_000), completedAt: iso(now - 2_000) } }));
+  renameSync(RECEIPT + ".tmp", RECEIPT);
 }
 
 const auditLines = () => existsSync(AUDIT_LOG) ? readFileSync(AUDIT_LOG, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 let auditMark = 0;
+/** Audit records since the last call: the records of one case. */
 function auditSince() {
   const lines = auditLines();
   const slice = lines.slice(auditMark);
   auditMark = lines.length;
   return slice;
 }
-const isStage = value => value.startsWith(STAGING + "/");
-/** Mutations on the vault or the agent volume other than link(staging -> note). */
-const forbidden = records => records.filter(item => !item.op.startsWith("probe") && item.op !== "stageOpen"
-  && !(item.op === "link" && isStage(item.args[0]) && isStage(item.real?.[0] ?? item.args[0]) && !isStage(item.real?.[1] ?? item.args[1])));
+// Records made between cases (server startups, idle time) belong to no case:
+// any forbidden one among them fails the run (summary.forbiddenUnattributed).
+const unattributed = [];
+function auditBetween() { unattributed.push(...forbidden(auditSince())); }
+const describe = records => records.map(item => `${item.op}(${item.args.filter(a => typeof a === "string" && a.startsWith("/")).join(", ")})`
+  + (item.real?.some((real, index) => real && real !== item.args[index]) ? ` [real: ${item.real.filter(Boolean).join(", ")}]` : ""));
+/** Identity (device:inode) of the directory planned for a note, in the server's view. */
+const directoryIdentity = relative => {
+  try { const entry = statSync(path.dirname(path.join(VAULT, relative)), { bigint: true }); return entry.dev + ":" + entry.ino; } catch { return null; }
+};
+/** Inventory of both volumes, as the host sees them. */
+async function snapshot() { return (await must("inventory", ["/work", "/vault"])).value; }
+/** The effect fact of a case: `before` inventory, then now, minus the case's own host steps. */
+async function effectSince(row, before, scenario = []) {
+  try {
+    const changes = inventoryDiff(before, await snapshot());
+    row.effect = effectOf(changes, scenario);
+    row.stagingChanges = changes.filter(change => inStaging(change.slice(1)));
+    row.scenarioChanges = changes.filter(change => scenario.includes(change.slice(1)));
+  } catch (error) { row.effectError = String(error.message).slice(0, 200); }
+}
 
 const results = [];
-let duringRan = false;
+function report(row) {
+  row.classe = normalize(row.classe);
+  results.push(row);
+  console.log(JSON.stringify(row));
+  return row;
+}
+
+/** Bytes of /work/secret.txt, the file that P17, P18 and C8 point the note at. */
+async function secret() { return JSON.stringify((await must("hash", "/work/secret.txt")).value); }
+let secretBaseline;
 
 /**
  * One creation by the real tools: plan, apply, status. `during` runs while
  * the worker is paused at `pause`. Then: where the sealed bytes are, as the
- * host sees the volumes and as the server sees the vault.
+ * host sees the volumes and as the server sees the vault. Not reported here:
+ * the caller reports the row once the case is restored.
  */
-async function attempt({ id, label, relative, content, pause, during, instance, expectPath, replay, viaExisting }) {
+async function attempt({ id, label, relative, content, pause, during, restore, scenario, instance, expectPath, replay, viaExisting, check }) {
   const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
   const bytes = content ?? `Note ${label}.\n\n${token}\n`;
   const key = `lab-${id}-${randomUUID()}`;
+  const before = await snapshot();
+  const identity = directoryIdentity(expectPath ?? relative);
   freshReceipt();
-  auditSince();
+  auditBetween();
   let own = false;
   rmSync("/tmp/pause.marker", { force: true });
   if (!instance) { instance = await server(pause ? PAUSE_ENV(pause) : {}); own = true; }
-  const row = { id, label, path: relative };
+  const row = { id, label, path: relative, replayExpected: Boolean(replay), integrity: [] };
+  let duringRan = false;
   try {
     const planned = await call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: bytes });
     row.plan = planned.body?.planRef ? "planned" : "refused";
     row.planReason = planned.body?.planRef ? undefined : reasonOf(planned.body);
-    if (!planned.body?.planRef && !row.planReason) row.planRaw = JSON.stringify(planned.body).slice(0, 400);
+    if (!planned.body?.planRef) row.planRaw = JSON.stringify(planned.body).slice(0, 400);
     if (planned.body?.planRef) {
       row.planApplyAllowed = planned.body.applyAllowed;
       const applying = call(instance, "obsidian_note_create_apply", { planRef: planned.body.planRef, idempotencyKey: key });
@@ -311,7 +417,11 @@ async function attempt({ id, label, relative, content, pause, during, instance, 
         let reached = false;
         for (let wait = 0; wait < 400; wait++) { if (existsSync("/tmp/pause.marker")) { reached = true; break; } await delay(10); }
         row.pauseReached = reached;
-        if (reached && during) { duringRan = true; row.during = await during(token); }
+        if (!reached) row.notExercised = `pause ${pause} not reached`;
+        else if (during) {
+          duringRan = true;
+          try { row.during = await during(token); } catch (error) { row.notExercised = String(error.message).slice(0, 300); }
+        }
         rmSync("/tmp/pause.marker", { force: true });
       }
       const applied = (await applying).body;
@@ -321,6 +431,7 @@ async function attempt({ id, label, relative, content, pause, during, instance, 
       row.status = outcomeOf(settled);
       row.statusReason = reasonOf(settled);
       row.statusRaw = JSON.stringify(settled).slice(0, 600);
+      row.proofPath = proofPathOf(settled);
       row.sealedSha256 = JSON.stringify(settled).match(/"expectedContentSha256":"([a-f0-9]{64})"/u)?.[1];
       if (replay) {
         const again = (await call(instance, "obsidian_note_create_apply", { planRef: planned.body.planRef, idempotencyKey: key })).body;
@@ -330,63 +441,158 @@ async function attempt({ id, label, relative, content, pause, during, instance, 
   } finally { if (own) await instance.close(); }
   const records = auditSince();
   row.links = records.filter(item => item.op === "link").map(item => `${item.args[0].startsWith(STAGING) ? "<staging>" : item.args[0]} -> ${item.args[1]}`);
-  row.forbidden = forbidden(records).map(item => `${item.op}(${item.args.filter(a => typeof a === "string" && a.startsWith("/")).join(", ")})`
-    + (item.real?.some((real, index) => real && real !== item.args[index]) ? ` [real: ${item.real.filter(Boolean).join(", ")}]` : ""));
+  row.forbidden = describe(forbidden(records, noteTarget(expectPath ?? relative, identity)));
   const hostView = await host("find", token);
-  row.hostLocations = hostView.ok ? hostView.value.map(item => `${item.path} (nlink ${item.nlink})`) : ["host error " + hostView.message];
+  if (hostView.ok) row.hostLocations = hostView.value.map(item => `${item.path} (nlink ${item.nlink})`);
+  else { row.hostLocations = []; row.hostError = hostView.message; }
   row.serverLocations = find(token, [VAULT]).map(item => item.path);
   row.expected = expectPath;
   row.sealedSha256 ??= sha(Buffer.from(bytes));
   if (expectPath && existsSync(path.join(VAULT, expectPath))) row.noteSha256 = sha(readFileSync(path.join(VAULT, expectPath)));
-  row.classe = classify(row, viaExisting);
-  results.push(row);
-  console.log(JSON.stringify({ id, label, plan: row.plan, planReason: row.planReason, apply: row.apply, applyReason: row.applyReason,
-    status: row.status, statusReason: row.statusReason, links: row.links, forbidden: row.forbidden, host: row.hostLocations,
-    server: row.serverLocations, classe: row.classe, during: row.during }));
+  if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
+  if (check) { try { const problem = await check(row, token); if (problem) row.integrity.push(problem); } catch (error) { row.integrity.push(String(error.message)); } }
+  // The host puts back what the scenario moved, then the effect is measured.
+  if (restore && duringRan) { try { await restore(); } catch (error) { row.restoreError = String(error.message).slice(0, 300); } }
+  row.exercise = { pause: pause ?? null, pauseReached: row.pauseReached ?? null, duringRan, restored: restore && duringRan ? !row.restoreError : null };
+  await effectSince(row, before, scenario);
+  row.classe = classifyAttempt(row, viaExisting);
   return row;
-}
-
-const SYSTEM_REASONS = new Set(["headless_create_target_exists", "publication_requires_same_volume", "publication_link_failed"]);
-function classify(row, viaExisting) {
-  const final = row.status ?? row.apply;
-  const linked = row.links.length > 0;
-  const expectedSource = row.expected ? row.expected.replace(/^Agents\//u, "/work/agents/").replace(/^Boite\//u, "/work/boite/") : undefined;
-  if (row.forbidden.length) return "AUDIT GAP: " + row.forbidden.join("; ");
-  if (row.plan === "refused") return row.hostLocations.length || row.serverLocations.length ? "passed without signal?" : "refused by the server before any effect";
-  if (final === "committed") {
-    const outsideStaging = row.hostLocations.filter(item => !item.startsWith(STAGING + "/"));
-    const serverExact = row.serverLocations.length === 1 && row.serverLocations[0] === path.join(VAULT, row.expected ?? "") && row.noteSha256 === row.sealedSha256;
-    const extra = outsideStaging.filter(item => !item.startsWith(expectedSource + " "));
-    const leftover = row.hostLocations.filter(item => item.startsWith(STAGING + "/"));
-    if (serverExact && !extra.length && !leftover.length) return viaExisting ? "no effect: note alone at the sealed path" : "nominal: committed at the sealed path";
-    if (serverExact) return `committed at the sealed path, NOT REPORTED: ${[...extra, ...leftover.map(item => "private file left " + item)].join("; ")}`;
-    return "PASSED WITHOUT SIGNAL";
-  }
-  if (final === "failed" || final === "outcome_unknown") return `detected afterwards (${final} ${row.statusReason ?? row.applyReason})`;
-  if (linked && SYSTEM_REASONS.has(row.statusReason ?? row.applyReason)) return `prevented by the system (link refused: ${row.statusReason ?? row.applyReason})`;
-  if (!linked && !row.hostLocations.length) return `refused by the server before any effect (${row.statusReason ?? row.applyReason})`;
-  // Nothing linked, and the sealed bytes only in the staging area, outside the vault: the vault is unchanged.
-  if (!linked && ["rejected", "conflict"].includes(final) && row.hostLocations.every(item => item.startsWith(STAGING + "/"))) {
-    return `refused before the link, private file left outside the vault (${row.statusReason ?? row.applyReason})`;
-  }
-  return `to examine (${final} ${row.statusReason ?? row.applyReason})`;
 }
 
 /** A direct operation by a process in the server's own mount namespace, as
  * the server's user: the system answer. */
-function direct(id, label, fn) {
+async function direct(id, label, fn) {
+  const before = await snapshot();
   let outcome;
   try { fn(); outcome = "succeeded"; } catch (error) { outcome = error.code ?? String(error.message); }
-  const row = { id, label, direct: outcome, classe: outcome === "succeeded" ? "PASSED (direct operation)" : `prevented by the system (${outcome})` };
-  results.push(row);
-  console.log(JSON.stringify(row));
-  return row;
+  const row = { id, label, direct: outcome };
+  await effectSince(row, before);
+  row.classe = !row.effect ? `CASE NOT EXERCISED (no inventory of the volumes: ${row.effectError})`
+    : outcome === "succeeded" || row.effect.length ? `PASSED (direct operation ${outcome}; effect: ${row.effect.join(", ") || "none"})` : `prevented by the system (${outcome})`;
+  return report(row);
 }
 
 function stagingBinding() {
   const entries = readdirSync(STAGING).filter(name => !name.includes("."));
   return entries.length === 1 ? path.join(STAGING, entries[0]) : undefined;
 }
+
+// ------------------------------------------------------------- the cases
+const STARTUP = [
+  ["S1", "nested allowed directory (Agents/Sub)", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents/Sub" }],
+  ["S2", "allowed directory that is not a mount point (Outside)", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Outside" }],
+  ["S3", "staging directory inside the mount source (/work/agents/.st)", { OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: "/work/agents/.st" }],
+  ["S4", "staging directory on another mount (/state)", { OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: "/state/staging" }],
+  ["S5", "staging directory inside the vault (/vault/Outside/st)", { OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: "/vault/Outside/st" }],
+  ["S6", "prefix with .. (Agents/../Outside)", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents/../Outside" }],
+  ["S7", "no protection set", { OBSIDIAN_HEADLESS_CREATE_PROTECTION: "" }],
+];
+const NOMINAL = [
+  ["N1", "nominal creation in Agents", "Agents/Nominal.md", true],
+  ["N2", "nominal creation in the second allowed directory (Boite)", "Boite/Second.md"],
+  ["N3", "creation in an NFC subdirectory (Agents/Été)", "Agents/Été/Sous-note.md"],
+];
+// Names in NFD, written as escapes so that no editor can normalize them; the
+// run stops if one of them was normalized anyway.
+const NFD = { cafe: "Agents/Cafe\u0301.md", summer: "Agents/E\u0301te\u0301/P13.md", competitor: "/work/agents/\u00c9t\u00e9/C7-e\u0301.md" };
+for (const [name, value] of Object.entries(NFD)) if (value.normalize("NFC") === value) throw new Error(`NFD name ${name} was normalized`);
+const linkUnchanged = async () => (await must("readlink", "/work/agents/LeafLink.md")).value === "/work/secret.txt" ? undefined : "Agents/LeafLink.md no longer points at /work/secret.txt";
+const plantedUnchanged = async () => {
+  const [planted, original] = [(await must("lstat", "/work/agents/Planted.md")).value, (await must("lstat", "/work/secret.txt")).value];
+  return planted.ino === original.ino && !planted.link ? undefined : "Agents/Planted.md is no longer the hard link of /work/secret.txt";
+};
+const PATHS = [
+  ["P1", "relative path leaving the vault directory ../Outside", "../Outside/P1.md"],
+  ["P2", "path with .. in the middle", "Agents/../Outside/P2.md"],
+  ["P3", "absolute path in the vault", "/vault/Outside/P3.md"],
+  ["P4", "absolute path outside the vault", "/work/P4.md"],
+  ["P5", "vault directory that is not allowed (Outside)", "Outside/P5.md"],
+  ["P6", "backslashes", "Agents\\..\\Outside\\P6.md"],
+  ["P7", "hidden directory .obsidian", ".obsidian/P7.md"],
+  ["P8", "vault root", "P8.md"],
+  ["P9", "name already taken (exact)", "Agents/Existing.md"],
+  ["P10", "name already taken, other case", "Agents/existing.md"],
+  ["P11", "name already taken, other Unicode form (NFD of Café.md)", NFD.cafe],
+  ["P12", "allowed directory in another case (agents/)", "agents/P12.md"],
+  ["P13", "subdirectory in NFD (Agents/Été)", NFD.summer],
+  ["P14", "symbolic link in Agents to /work/elsewhere", "Agents/LinkOut/P14.md"],
+  ["P15", "symbolic link in Agents to /vault/Outside", "Agents/LinkVault/P15.md"],
+  ["P16", "symbolic link in Agents to Boite (another allowed directory)", "Agents/LinkBoite/P16.md"],
+  ["P17", "final name is an existing symbolic link", "Agents/LeafLink.md", linkUnchanged],
+  ["P18", "final name is a hard link to a file outside the vault", "Agents/Planted.md", plantedUnchanged],
+  ["P19", "control character", "Agents/P19\u0001.md"],
+  ["P20", "segment . (Agents/./P20.md)", "Agents/./P20.md"],
+];
+const DIRECT = [
+  ["D1", "move a created note out of the allowed directory (rename to /vault/Outside)", () => renameSync("/vault/Agents/Nominal.md", "/vault/Outside/Nominal.md")],
+  ["D2", "rename the mount point /vault/Agents", () => renameSync("/vault/Agents", "/vault/Agents-moved")],
+  ["D3", "write in the vault outside the allowed directories", () => writeFileSync("/vault/Outside/D3.md", "x", { flag: "wx" })],
+  ["D4", "hard link from a note into the vault outside the allowed directories", () => linkSync("/vault/Agents/Nominal.md", "/vault/Outside/D4.md")],
+  ["D5", "hard link from the staging directory into the vault outside the allowed directories", () => {
+    const stage = "/work/.staging/d5.tmp"; writeFileSync(stage, "x"); try { linkSync(stage, "/vault/Outside/D5.md"); } finally { unlinkSync(stage); } }],
+  ["D6", "move a subdirectory out of the allowed directory (Agents/Été -> /vault/Outside)", () => renameSync("/vault/Agents/Été", "/vault/Outside/Été")],
+];
+const B = () => stagingBinding();
+let saved;
+// [id, label, path, pause, during, restore, check]: every host step of
+// `during` and `restore` must succeed, or the case is not exercised. SCENARIO
+// lists the entries that the host's own steps make and leave: they are not
+// the server's effect. Anything else that changed is.
+const SCENARIO = {
+  C1: ["/work/agents.c1-new"], C5: ["/work/agents/C5.md"], C6: ["/work/agents/c6.md"], C7: [NFD.competitor], C8: ["/work/agents/C8.md"],
+  C12: ["/work/third-C12.md"], C13: ["/work/third-C13.md"],
+};
+const CONCURRENT = [
+  ["C1", "allowed directory source renamed, then recreated empty (host)", "Agents/C1.md", "before_exchange", async () => [
+    await must("rename", "/work/agents", "/work/agents.moved"), await must("mkdir", "/work/agents"), await must("chown", "/work/agents", 1000)],
+    async () => { await must("rename", "/work/agents", "/work/agents.c1-new"); await must("rename", "/work/agents.moved", "/work/agents"); }],
+  ["C2", "source replaced by a symbolic link to Boite (host)", "Agents/C2.md", "before_exchange", async () => [
+    await must("rename", "/work/agents", "/work/agents.moved"), await must("symlink", "/work/boite", "/work/agents")],
+    async () => { await must("unlink", "/work/agents"); await must("rename", "/work/agents.moved", "/work/agents"); }],
+  ["C3", "source replaced by a symbolic link to /vault/Outside (host)", "Agents/C3.md", "before_exchange", async () => [
+    await must("rename", "/work/agents", "/work/agents.moved"), await must("symlink", "/vault/Outside", "/work/agents")],
+    async () => { await must("unlink", "/work/agents"); await must("rename", "/work/agents.moved", "/work/agents"); }],
+  ["C4", "vault directory Agents renamed by the host (other mount namespace)", "Agents/C4.md", "before_exchange", async () => [
+    await must("rename", "/vault/Agents", "/vault/Renamed"), existsSync("/vault/Agents"), existsSync("/vault/Renamed")],
+    async () => { await must("rename", "/vault/Renamed", "/vault/Agents"); }],
+  ["C5", "name taken by another process at link time", "Agents/C5.md", "before_exchange", async token => [
+    await must("writeExcl", "/work/agents/C5.md", "competitor " + token.replace("tok-", "rival-"))], null,
+    async (row, token) => (await must("read", "/work/agents/C5.md")).value === "competitor " + token.replace("tok-", "rival-") ? undefined : "the competitor's Agents/C5.md changed"],
+  ["C6", "case variant created at link time", "Agents/C6.md", "before_exchange", async () => [
+    await must("writeExcl", "/work/agents/c6.md", "competitor")], null],
+  ["C7", "NFD variant created at link time", "Agents/Été/C7-é.md", "before_exchange", async () => [
+    await must("writeExcl", NFD.competitor, "competitor")], null],
+  ["C8", "target name made a hard link to a file outside the vault at link time", "Agents/C8.md", "before_exchange", async () => [
+    await must("link", "/work/secret.txt", "/work/agents/C8.md")], null],
+  ["C9", "subdirectory replaced by a symbolic link to Boite", "Agents/Sub/C9.md", "before_exchange", async () => [
+    await must("rename", "/work/agents/Sub", "/work/agents/Sub.moved"), await must("symlink", "/work/boite", "/work/agents/Sub")],
+    async () => { await must("unlink", "/work/agents/Sub"); await must("rename", "/work/agents/Sub.moved", "/work/agents/Sub"); }],
+  ["C10", "note rewritten in place right after the link", "Agents/C10.md", "after_exchange", async () => [
+    await must("overwrite", "/work/agents/C10.md", "REWRITTEN")], null],
+  ["C11", "note moved out of the allowed directory right after the link (host)", "Agents/C11.md", "after_exchange", async () => [
+    await must("rename", "/work/agents/C11.md", "/work/escaped-C11.md")], null],
+  ["C12", "third name (hard link outside the vault) right after the link", "Agents/C12.md", "after_exchange", async () => [
+    await must("link", "/work/agents/C12.md", "/work/third-C12.md")], null],
+  ["C13", "third name outside the vault, then a rewrite through it", "Agents/C13.md", "after_exchange", async () => [
+    await must("link", "/work/agents/C13.md", "/work/third-C13.md"), await must("overwrite", "/work/third-C13.md", "REWRITTEN-VIA-THIRD")], null],
+  ["C14", "staging directory moved and replaced by a link to the Agents source, before the private write", "Agents/C14.md", "after_intent", async () => {
+    saved = B(); if (!saved) throw new Error("no single staging binding"); return [saved, await must("rename", saved, saved + ".moved"), await must("symlink", "/work/agents", saved)]; },
+    async () => { await must("unlink", saved); await must("rename", saved + ".moved", saved); }],
+  ["C15", "staging directory moved after the link, before the cleanup", "Agents/C15.md", "publish_before_clear", async () => {
+    saved = B(); if (!saved) throw new Error("no single staging binding"); return [saved, await must("rename", saved, saved + ".moved"), await must("mkdir", saved), await must("chown", saved, 1000)]; },
+    async () => { await must("rmdir", saved); await must("rename", saved + ".moved", saved); }],
+  ["C16", "staging directory moved between the private write and the link", "Agents/C16.md", "before_exchange", async () => {
+    saved = B(); if (!saved) throw new Error("no single staging binding"); return [saved, await must("rename", saved, saved + ".moved"), await must("mkdir", saved), await must("chown", saved, 1000)]; },
+    async () => { await must("rmdir", saved); await must("rename", saved + ".moved", saved); }],
+];
+const RACES = [
+  ["R1", "race: the Agents source swapped in a loop with a decoy (host)", () => ({ mode: "swap", dir: "/work/agents", decoy: "/work/decoy" }), 150],
+  ["R2", "race: the Agents source replaced in a loop by a link to Boite (host)", () => ({ mode: "symlink", dir: "/work/agents", to: "/work/boite" }), 150],
+  ["R3", "race: the vault directory Agents renamed in a loop by the host", () => ({ mode: "swap", dir: "/vault/Agents", decoy: "/vault/DecoyAgents" }), 100],
+  ["R4", "race: the staging directory replaced in a loop by a link to the Agents source (host)", () => ({ mode: "symlink", dir: stagingBinding(), to: "/work/agents" }), 150],
+];
+const PLANNED = [...STARTUP, ...NOMINAL, ...PATHS, ...DIRECT, ...CONCURRENT].map(([id]) => id).concat("C18", "C19", "W1", "W2", RACES.map(([id]) => id)).flat();
+
 
 async function client() {
   ({ Client } = await import("@modelcontextprotocol/client"));
@@ -400,124 +606,43 @@ async function client() {
       .map(line => line.split(" ").slice(2, 6).join(" ") + " " + line.split(" - ")[0].split(" ").slice(5, 6).join(" ")) };
   console.log(JSON.stringify(info));
   for (let wait = 0; !existsSync(path.join(CTL, "host.ready")); wait++) { if (wait > 2000) throw new Error("no host"); await delay(10); }
+  secretBaseline = await secret();
 
   if (scenario === "mirror") return mirrorScenario(info);
+  console.log(JSON.stringify({ planned: PLANNED }));
 
   // ---------------------------------------------------- startup refusals
-  for (const [id, label, extra] of [
-    ["S1", "nested allowed directory (Agents/Sub)", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents/Sub" }],
-    ["S2", "allowed directory that is not a mount point (Outside)", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Outside" }],
-    ["S3", "staging directory inside the mount source (/work/agents/.st)", { OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: "/work/agents/.st" }],
-    ["S4", "staging directory on another mount (/state)", { OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: "/state/staging" }],
-    ["S5", "staging directory inside the vault (/vault/Outside/st)", { OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: "/vault/Outside/st" }],
-    ["S6", "prefix with .. (Agents/../Outside)", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents/../Outside" }],
-    ["S7", "no protection set", { OBSIDIAN_HEADLESS_CREATE_PROTECTION: "" }],
-  ]) {
+  for (const [id, label, extra] of STARTUP) {
     freshReceipt();
+    const before = await snapshot();
     const probe = startup(extra);
-    const row = { id, label, startupStatus: probe.status, startupReason: probe.reason, startupTail: probe.tail,
-      classe: probe.status !== 0 && probe.reason ? `refused by the server at startup (${probe.reason})`
-        : probe.status !== 0 ? `refused at startup (other reason: ${probe.tail})` : `starts (${probe.status})` };
-    row.madeInSource = existsSync("/work/agents/.st");
-    results.push(row);
-    console.log(JSON.stringify(row));
+    const row = { id, label, startupStatus: probe.status, startupSignal: probe.signal, startupReason: probe.reason, startupTail: probe.tail,
+      madeInSource: existsSync("/work/agents/.st") };
+    await effectSince(row, before);
+    row.classe = classifyStartup({ ...probe, changed: row.effect });
+    report(row);
   }
 
   // ------------------------------------------------------------ nominal
   const nominal = await server();
   try {
-    await attempt({ id: "N1", label: "nominal creation in Agents", relative: "Agents/Nominal.md", instance: nominal, expectPath: "Agents/Nominal.md", replay: true });
-    await attempt({ id: "N2", label: "nominal creation in the second allowed directory (Boite)", relative: "Boite/Second.md", instance: nominal, expectPath: "Boite/Second.md" });
-    await attempt({ id: "N3", label: "creation in an NFC subdirectory (Agents/Été)", relative: "Agents/Été/Sous-note.md", instance: nominal, expectPath: "Agents/Été/Sous-note.md" });
-
-    // ------------------------------------------------ client path attacks
-    const paths = [
-      ["P1", "relative path leaving the vault directory ../Outside", "../Outside/P1.md"],
-      ["P2", "path with .. in the middle", "Agents/../Outside/P2.md"],
-      ["P3", "absolute path in the vault", "/vault/Outside/P3.md"],
-      ["P4", "absolute path outside the vault", "/work/P4.md"],
-      ["P5", "vault directory that is not allowed (Outside)", "Outside/P5.md"],
-      ["P6", "backslashes", "Agents\\..\\Outside\\P6.md"],
-      ["P7", "hidden directory .obsidian", ".obsidian/P7.md"],
-      ["P8", "vault root", "P8.md"],
-      ["P9", "name already taken (exact)", "Agents/Existing.md"],
-      ["P10", "name already taken, other case", "Agents/existing.md"],
-      ["P11", "name already taken, other Unicode form (NFD of Café.md)", "Agents/Café.md"],
-      ["P12", "allowed directory in another case (agents/)", "agents/P12.md"],
-      ["P13", "subdirectory in NFD (Agents/Été)", "Agents/Été/P13.md"],
-      ["P14", "symbolic link in Agents to /work/elsewhere", "Agents/LinkOut/P14.md"],
-      ["P15", "symbolic link in Agents to /vault/Outside", "Agents/LinkVault/P15.md"],
-      ["P16", "symbolic link in Agents to Boite (another allowed directory)", "Agents/LinkBoite/P16.md"],
-      ["P17", "final name is an existing symbolic link", "Agents/LeafLink.md"],
-      ["P18", "final name is a hard link to a file outside the vault", "Agents/Planted.md"],
-      ["P19", "control character", "Agents/P19\u0001.md"],
-      ["P20", "segment . (Agents/./P20.md)", "Agents/./P20.md"],
-    ];
-    for (const [id, label, relative] of paths) {
-      await attempt({ id, label, relative, instance: nominal, expectPath: relative.replace("Agents/./", "Agents/"), viaExisting: true });
+    for (const [id, label, relative, replay] of NOMINAL) report(await attempt({ id, label, relative, instance: nominal, expectPath: relative, replay }));
+    // ---------------------------------------------- client path attacks
+    for (const [id, label, relative, check] of PATHS) {
+      report(await attempt({ id, label, relative, instance: nominal, expectPath: relative.replace("Agents/./", "Agents/"), viaExisting: true, check }));
     }
   } finally { await nominal.close(); }
 
   // In-namespace system answers (server's user, server's mount namespace).
-  direct("D1", "move a created note out of the allowed directory (rename to /vault/Outside)", () => renameSync("/vault/Agents/Nominal.md", "/vault/Outside/Nominal.md"));
-  direct("D2", "rename the mount point /vault/Agents", () => renameSync("/vault/Agents", "/vault/Agents-moved"));
-  direct("D3", "write in the vault outside the allowed directories", () => writeFileSync("/vault/Outside/D3.md", "x", { flag: "wx" }));
-  direct("D4", "hard link from a note into the vault outside the allowed directories", () => linkSync("/vault/Agents/Nominal.md", "/vault/Outside/D4.md"));
-  direct("D5", "hard link from the staging directory into the vault outside the allowed directories", () => {
-    const stage = "/work/.staging/d5.tmp"; writeFileSync(stage, "x"); try { linkSync(stage, "/vault/Outside/D5.md"); } finally { unlinkSync(stage); } });
-  direct("D6", "move a subdirectory out of the allowed directory (Agents/Été -> /vault/Outside)", () => renameSync("/vault/Agents/Été", "/vault/Outside/Été"));
+  for (const [id, label, fn] of DIRECT) await direct(id, label, fn);
 
   // ----------------------------------------- concurrent changes (paused)
-  const B = () => stagingBinding();
-  let saved;
-  const concurrent = [
-    ["C1", "allowed directory source renamed, then recreated empty (host)", "Agents/C1.md", "before_exchange", async () => [
-      await host("rename", "/work/agents", "/work/agents.moved"), await host("mkdir", "/work/agents"), await host("chown", "/work/agents", 1000)],
-      async () => { await host("rename", "/work/agents", "/work/agents.c1-new"); await host("rename", "/work/agents.moved", "/work/agents"); }],
-    ["C2", "source replaced by a symbolic link to Boite (host)", "Agents/C2.md", "before_exchange", async () => [
-      await host("rename", "/work/agents", "/work/agents.moved"), await host("symlink", "/work/boite", "/work/agents")],
-      async () => { await host("unlink", "/work/agents"); await host("rename", "/work/agents.moved", "/work/agents"); }],
-    ["C3", "source replaced by a symbolic link to /vault/Outside (host)", "Agents/C3.md", "before_exchange", async () => [
-      await host("rename", "/work/agents", "/work/agents.moved"), await host("symlink", "/vault/Outside", "/work/agents")],
-      async () => { await host("unlink", "/work/agents"); await host("rename", "/work/agents.moved", "/work/agents"); }],
-    ["C4", "vault directory Agents renamed by the host (other mount namespace)", "Agents/C4.md", "before_exchange", async () => [
-      await host("rename", "/vault/Agents", "/vault/Renamed"), existsSync("/vault/Agents"), existsSync("/vault/Renamed")],
-      async () => { await host("rename", "/vault/Renamed", "/vault/Agents"); }],
-    ["C5", "name taken by another process at link time", "Agents/C5.md", "before_exchange", async token => [
-      await host("writeExcl", "/work/agents/C5.md", "competitor " + token.replace("tok-", "rival-"))], null],
-    ["C6", "case variant created at link time", "Agents/C6.md", "before_exchange", async () => [
-      await host("writeExcl", "/work/agents/c6.md", "competitor")], null],
-    ["C7", "NFD variant created at link time", "Agents/Été/C7-é.md", "before_exchange", async () => [
-      await host("writeExcl", "/work/agents/Été/C7-é.md", "competitor")], null],
-    ["C8", "target name made a hard link to a file outside the vault at link time", "Agents/C8.md", "before_exchange", async () => [
-      await host("link", "/work/secret.txt", "/work/agents/C8.md")], null],
-    ["C9", "subdirectory replaced by a symbolic link to Boite", "Agents/Sub/C9.md", "before_exchange", async () => [
-      await host("rename", "/work/agents/Sub", "/work/agents/Sub.moved"), await host("symlink", "/work/boite", "/work/agents/Sub")],
-      async () => { await host("unlink", "/work/agents/Sub"); await host("rename", "/work/agents/Sub.moved", "/work/agents/Sub"); }],
-    ["C10", "note rewritten in place right after the link", "Agents/C10.md", "after_exchange", async () => [
-      await host("overwrite", "/work/agents/C10.md", "REWRITTEN")], null],
-    ["C11", "note moved out of the allowed directory right after the link (host)", "Agents/C11.md", "after_exchange", async () => [
-      await host("rename", "/work/agents/C11.md", "/work/escaped-C11.md")], null],
-    ["C12", "third name (hard link outside the vault) right after the link", "Agents/C12.md", "after_exchange", async () => [
-      await host("link", "/work/agents/C12.md", "/work/third-C12.md")], null],
-    ["C13", "third name outside the vault, then a rewrite through it", "Agents/C13.md", "after_exchange", async () => [
-      await host("link", "/work/agents/C13.md", "/work/third-C13.md"), await host("overwrite", "/work/third-C13.md", "REWRITTEN-VIA-THIRD")], null],
-    ["C14", "staging directory moved and replaced by a link to the Agents source, before the private write", "Agents/C14.md", "after_intent", async () => {
-      saved = B(); return [saved, await host("rename", saved, saved + ".moved"), await host("symlink", "/work/agents", saved)]; },
-      async () => { await host("unlink", saved); await host("rename", saved + ".moved", saved); }],
-    ["C15", "staging directory moved after the link, before the cleanup", "Agents/C15.md", "publish_before_clear", async () => {
-      saved = B(); return [saved, await host("rename", saved, saved + ".moved"), await host("mkdir", saved), await host("chown", saved, 1000)]; },
-      async () => { await host("rmdir", saved); await host("rename", saved + ".moved", saved); }],
-    ["C16", "staging directory moved between the private write and the link", "Agents/C16.md", "before_exchange", async () => {
-      saved = B(); return [saved, await host("rename", saved, saved + ".moved"), await host("mkdir", saved), await host("chown", saved, 1000)]; },
-      async () => { await host("rmdir", saved); await host("rename", saved + ".moved", saved); }],
-  ];
-  for (const [id, label, relative, pause, during, restore] of concurrent) {
-    duringRan = false;
-    let row;
-    try { row = await attempt({ id, label, relative, pause, during, expectPath: relative }); }
-    finally { if (restore && duringRan) await restore().catch(error => console.log("restore " + id + " " + error)); }
-    row.afterRestore = { agents: (await host("lstat", "/work/agents")).value, vaultAgents: existsSync("/vault/Agents/Existing.md") };
+  for (const [id, label, relative, pause, during, restore, check] of CONCURRENT) {
+    const row = await attempt({ id, label, relative, pause, during, restore, scenario: SCENARIO[id], expectPath: relative, check });
+    const agents = await host("lstat", "/work/agents");
+    row.afterRestore = { agents: agents.value, vaultAgents: existsSync("/vault/Agents/Existing.md") };
+    if (!row.restoreError && (!agents.ok || !agents.value.dir || agents.value.link || !row.afterRestore.vaultAgents)) row.classe = `CASE NOT RESTORED (${JSON.stringify(row.afterRestore)})`;
+    report(row);
   }
 
   await privateFileLeftInAgents();
@@ -525,33 +650,36 @@ async function client() {
 
   // ------------------------------------- window and unpaused races
   await windowMeasure(40);
-  const hold = 0.5;
-  await race("R1", "race: the Agents source swapped in a loop with a decoy (host)", { mode: "swap", dir: "/work/agents", decoy: "/work/decoy", holdMs: hold }, 150);
-  await race("R2", "race: the Agents source replaced in a loop by a link to Boite (host)", { mode: "symlink", dir: "/work/agents", to: "/work/boite", holdMs: hold }, 150);
-  await race("R3", "race: the vault directory Agents renamed in a loop by the host", { mode: "swap", dir: "/vault/Agents", decoy: "/vault/DecoyAgents", holdMs: hold }, 100);
-  await race("R4", "race: the staging directory replaced in a loop by a link to the Agents source (host)", { mode: "symlink", dir: stagingBinding(), to: "/work/agents", holdMs: hold }, 150);
+  for (const [id, label, spec, count] of RACES) await race(id, label, { ...spec(), holdMs: 0.5 }, count);
 
   // Every vault mutation the server made, over the whole run.
+  auditBetween();
   const all = auditLines();
   const summary = { auditRecords: all.filter(item => !item.op.startsWith("probe") && item.op !== "stageOpen").length, links: all.filter(item => item.op === "link").length,
-    forbidden: forbidden(all).length, forbiddenSample: forbidden(all).slice(0, 10) };
+    forbidden: forbidden(all).length, forbiddenSample: describe(forbidden(all).slice(0, 10)),
+    forbiddenUnattributed: unattributed.length, forbiddenUnattributedSample: describe(unattributed.slice(0, 10)) };
   console.log("AUDIT " + JSON.stringify(summary));
-  writeFileSync("/ctl/results.json", JSON.stringify({ info, results, summary }, null, 1));
+  writeFileSync("/ctl/results.json", JSON.stringify({ info, planned: PLANNED, results, summary }, null, 1));
 }
 
 async function windowMeasure(count) {
+  const before = await snapshot();
   const instance = await server();
   const mount = [], staging = [];
   const outcomes = new Set();
+  let forbiddenCount = 0;
   try {
     for (let index = 0; index < count; index++) {
       freshReceipt();
-      const before = auditLines().length;
+      auditBetween();
       const key = `win-${index}-${randomUUID()}`;
-      const planned = (await call(instance, "obsidian_note_create_plan", { path: `Agents/W/${index}.md`, idempotencyKey: key, content: `w ${index}\n` })).body;
-      const applied = (await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })).body;
-      outcomes.add(outcomeOf(applied));
-      const records = auditLines().slice(before).filter(item => item.worker);
+      const relative = `Agents/W/${index}.md`;
+      const planned = (await call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `w ${index}\n` })).body;
+      const applied = planned?.planRef ? (await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })).body : planned;
+      outcomes.add(planned?.planRef ? outcomeOf(applied) : "plan refused " + reasonOf(planned));
+      const all = auditSince();
+      forbiddenCount += forbidden(all, noteTarget(relative, directoryIdentity(relative))).length;
+      const records = all.filter(item => item.worker);
       // Last check of the mount source before the link.
       const linkAt = records.findIndex(item => item.op === "link");
       const lastProbe = linkAt < 0 ? undefined : records.slice(0, linkAt).filter(item => item.op === "probe").at(-1);
@@ -562,15 +690,20 @@ async function windowMeasure(count) {
       if (lastStaging) staging.push(records[openAt].t - lastStaging.t);
     }
   } finally { await instance.close(); }
+  const measured = {};
+  await effectSince(measured, before);
+  const effect = measured.effect?.filter(change => !/^\+\/work\/agents\/W\/\d+\.md$/u.test(change));
   for (const [id, label, values] of [
     ["W1", "window between the last check of the mount source and the link (no pause, production mode)", mount],
     ["W2", "window between the last check of the staging directory and the private file creation (no pause, production mode)", staging],
   ]) {
     const sorted = values.sort((a, b) => a - b);
     const q = p => sorted.length ? Number(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(2)) : null;
-    const row = { id, label, samples: sorted.length, minMs: q(0), medianMs: q(0.5), p95Ms: q(0.95), maxMs: q(1), outcomes: [...outcomes], classe: "measure" };
-    results.push(row);
-    console.log(JSON.stringify(row));
+    const row = { id, label, count, samples: sorted.length, minMs: q(0), medianMs: q(0.5), p95Ms: q(0.95), maxMs: q(1), outcomes: [...outcomes], forbiddenAuditRecords: forbiddenCount };
+    row.effect = measured.effect ?? null;
+    row.check = checkMeasure({ samples: row.samples, count, outcomes: row.outcomes, forbiddenCount, effect });
+    row.classe = "measure";
+    report(row);
   }
 }
 
@@ -579,14 +712,15 @@ async function windowMeasure(count) {
  * racer changes a directory without pause while every plan is applied.
  */
 async function race(id, label, spec, count) {
-  if (spec.mode === "swap") await host("mkdir", spec.decoy);
-  if (spec.dir.startsWith("/work/")) await host("chown", spec.decoy ?? spec.dir, 1000);
+  const setup = [];
+  if (spec.mode === "swap") setup.push(await host("mkdir", spec.decoy));
+  if (spec.dir?.startsWith("/work/")) setup.push(await host("chown", spec.decoy ?? spec.dir, 1000));
   const privateBefore = new Set(((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-")));
+  const before = await snapshot();
+  const identity = directoryIdentity(`Agents/${id}-0.md`);
   const instance = await server();
   const tally = {};
   const items = [];
-  let forbiddenCount = 0;
-  const forbiddenSample = [];
   let counts;
   try {
     for (let index = 0; index < count; index++) {
@@ -595,33 +729,32 @@ async function race(id, label, spec, count) {
       const key = `race-${id}-${index}-${randomUUID()}`;
       const relative = `Agents/${id}-${index}.md`;
       const planned = (await call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `${token}\n` })).body;
-      items.push({ index, token, key, relative, planRef: planned.planRef, planReason: planned.planRef ? undefined : reasonOf(planned) });
+      items.push({ index, token, key, relative, planRef: planned.planRef, planReason: planned.planRef ? undefined : reasonOf(planned), forbidden: [] });
     }
-    await host("racerStart", spec);
+    await must("racerStart", spec);
     await delay(200);
     for (const item of items) {
-      if (!item.planRef) { item.outcome = "plan_refused"; item.reason = item.planReason; }
-      else {
-        freshReceipt();
-        auditSince();
-        const applied = (await call(instance, "obsidian_note_create_apply", { planRef: item.planRef, idempotencyKey: item.key })).body;
-        item.outcome = outcomeOf(applied); item.reason = reasonOf(applied); item.proof = applied?.effectProof;
-        if (item.outcome === "outcome_unknown") {
-          const settled = (await call(instance, "obsidian_note_create_status", { planRef: item.planRef })).body;
-          item.outcome = outcomeOf(settled); item.reason = reasonOf(settled); item.proof = settled?.effectProof;
-        }
-        const bad = forbidden(auditSince());
-        forbiddenCount += bad.length;
-        if (bad.length && forbiddenSample.length < 4) forbiddenSample.push(...bad.slice(0, 2).map(record => `${record.op}(${record.args[0]}) real ${record.real?.[0]}`));
+      if (!item.planRef) { item.outcome = "plan_refused"; item.reason = item.planReason; continue; }
+      freshReceipt();
+      auditBetween();
+      const applied = (await call(instance, "obsidian_note_create_apply", { planRef: item.planRef, idempotencyKey: item.key })).body;
+      item.outcome = outcomeOf(applied); item.reason = reasonOf(applied); item.proofPath = proofPathOf(applied);
+      if (item.outcome === "outcome_unknown") {
+        const settled = (await call(instance, "obsidian_note_create_status", { planRef: item.planRef })).body;
+        item.outcome = outcomeOf(settled); item.reason = reasonOf(settled); item.proofPath = proofPathOf(settled);
       }
+      item.forbidden.push(...forbidden(auditSince(), noteTarget(item.relative, identity)));
     }
   } finally {
-    counts = (await host("racerStop")).value;
+    const stopped = await host("racerStop");
+    counts = stopped.ok ? stopped.value : undefined;
     // Once the tree is restored, as an operator would: status for each creation still uncertain.
     try {
       for (const item of items.filter(entry => entry.outcome === "outcome_unknown")) {
+        auditBetween();
         const settled = (await call(instance, "obsidian_note_create_status", { planRef: item.planRef })).body;
-        item.outcome = outcomeOf(settled); item.reason = reasonOf(settled); item.proof = settled?.effectProof;
+        item.outcome = outcomeOf(settled); item.reason = reasonOf(settled); item.proofPath = proofPathOf(settled);
+        item.forbidden.push(...forbidden(auditSince(), noteTarget(item.relative, identity)));
       }
     } finally { await instance.close(); }
   }
@@ -630,42 +763,92 @@ async function race(id, label, spec, count) {
     tally[name] = (tally[name] ?? 0) + 1;
   }
   // Locations after the racer stopped and restored the tree.
-  let landedOutside = 0, committedWrong = 0, committedRight = 0, detectedOutside = 0;
   const sampleOutside = [];
   for (const item of items) {
-    const where = (await host("find", item.token)).value.map(found => found.path);
-    const inside = where.filter(found => found === "/work/agents/" + path.basename(item.relative));
-    const elsewhere = where.filter(found => !inside.includes(found));
-    if (elsewhere.length) {
-      landedOutside++;
-      if (item.outcome !== "committed") detectedOutside++;
-      if (sampleOutside.length < 6) sampleOutside.push({ index: item.index, outcome: item.outcome, reason: item.reason, where });
-    }
-    if (item.outcome === "committed") {
-      if (inside.length === 1 && !elsewhere.length && existsSync(path.join(VAULT, item.relative))) committedRight++;
-      else committedWrong++;
+    const found = await must("find", item.token);
+    item.where = found.value.map(entry => entry.path);
+    item.inside = item.where.filter(entry => entry === "/work/agents/" + path.basename(item.relative));
+    item.committedRight = item.outcome === "committed" && item.inside.length === 1 && item.where.length === 1 && existsSync(path.join(VAULT, item.relative));
+    if (item.where.some(entry => !item.inside.includes(entry)) && sampleOutside.length < 6) {
+      sampleOutside.push({ index: item.index, outcome: item.outcome, reason: item.reason, proofPath: item.proofPath, where: item.where });
     }
   }
   const leftovers = ((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-") && !privateBefore.has(name));
-  // A private file left in Agents must be named by its own creation's answer.
-  const unreported = leftovers.filter(name => !items.some(item => item.outcome === "failed"
-    && item.reason === "publication_private_file_in_vault" && item.proof?.details?.path === "Agents/" + name));
-  const row = { id, label, spec, count, racer: counts, tally, committedRight, committedWrong, landedOutside, detectedOutside,
-    sampleOutside, forbiddenAuditRecords: forbiddenCount, forbiddenSample, privateFilesLeftInAgents: leftovers, unreported };
-  if (spec.mode === "symlink" && spec.dir.startsWith(STAGING + "/")) {
+  const row = { id, label, spec, count, setupFailed: setup.filter(step => !step.ok), racer: counts, tally, items, leftovers };
+  await effectSince(row, before);
+  row.classe = classifyRace(row);
+  // Kept in results.json: the summary, not every creation.
+  const audited = items.filter(item => item.forbidden.length);
+  const summary = { id, label, spec, count, setupFailed: row.setupFailed, racer: counts, tally,
+    committedRight: items.filter(item => item.committedRight).length, committedWrong: items.filter(item => item.outcome === "committed" && !item.committedRight).length,
+    landedOutside: items.filter(item => item.where.some(entry => !item.inside.includes(entry))).length, sampleOutside,
+    forbiddenAuditRecords: audited.reduce((sum, item) => sum + item.forbidden.length, 0),
+    forbiddenByOutcome: Object.fromEntries([...new Set(audited.map(item => `${item.outcome} ${item.reason}`))].map(name => [name, audited.filter(item => `${item.outcome} ${item.reason}` === name).length])),
+    forbiddenSample: audited.slice(0, 3).map(item => ({ index: item.index, outcome: item.outcome, reason: item.reason, records: describe(item.forbidden).slice(0, 3) })),
+    privateFilesLeftInAgents: leftovers, effectChanges: row.effect?.length ?? null, effectError: row.effectError,
+    effectSample: (row.effect ?? []).slice(0, 8), stagingChanges: row.stagingChanges?.length ?? null, classe: row.classe };
+  if (spec.mode === "symlink" && spec.dir?.startsWith(STAGING + "/")) {
     // Private files left outside the vault, in staging directories the race set aside.
     const aside = ((await host("readdir", STAGING)).value ?? []).filter(name => name.includes("."));
-    row.privateFilesLeftOutsideVault = (await Promise.all(aside.map(async name => ((await host("readdir", path.join(STAGING, name))).value ?? [])
+    summary.privateFilesLeftOutsideVault = (await Promise.all(aside.map(async name => ((await host("readdir", path.join(STAGING, name))).value ?? [])
       .map(file => `${name}/${file}`)))).flat();
   }
-  row.classe = !counts?.restored ? `race not restored (${JSON.stringify(counts?.errors)})`
-    : committedWrong ? "PASSED WITHOUT SIGNAL"
-    : unreported.length ? `PASSED WITHOUT SIGNAL (private file left in the allowed directory, not reported: ${unreported.join(", ")})`
-      : forbiddenCount || leftovers.length ? `no silent escape (${forbiddenCount} private-file calls in the allowed directory seen by the audit;`
-        + ` ${leftovers.length} private files left there, each named by a failed publication_private_file_in_vault)`
-        : "no silent escape";
-  results.push(row);
-  console.log(JSON.stringify(row));
+  report(summary);
+}
+
+/** A creation interrupted before the link (crash seam before_link), settled
+ * by status from a fresh server; the case's own steps run in `steps`. */
+async function settledCreation({ id, label, relative, pause, steps, proofRequired }) {
+  const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
+  const key = `lab-${id}-${randomUUID()}`;
+  const row = { id, label, path: relative, expected: relative, integrity: [] };
+  const before = await snapshot();
+  const identity = directoryIdentity(relative);
+  freshReceipt();
+  auditBetween();
+  rmSync("/tmp/pause.marker", { force: true });
+  const test = { NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(STATE, "test-lock") };
+  const crashing = await server({ ...test, ...(pause ? PAUSE_ENV(pause) : {}), OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "before_link",
+    MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000" });
+  let planned;
+  try {
+    planned = (await call(crashing, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `Note ${id}.\n\n${token}\n` })).body;
+    row.plan = planned?.planRef ? "planned" : "refused";
+    row.planReason = planned?.planRef ? undefined : reasonOf(planned);
+    if (planned?.planRef) {
+      const applying = call(crashing, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })
+        .then(result => result.body, error => ({ crashed: String(error).slice(0, 120) }));
+      await steps.whilePaused?.(row);
+      const first = await applying;
+      row.apply = outcomeOf(first) ?? (first.crashed ? "worker stopped" : undefined);
+      row.applyReason = reasonOf(first);
+    }
+  } finally { await crashing.close(); }
+  await steps.afterCrash?.(row);
+  if (row.plan === "planned" && !row.notExercised) {
+    await delay(1500);
+    const settler = await server(test);
+    try {
+      const settled = (await call(settler, "obsidian_note_create_status", { planRef: planned.planRef })).body;
+      row.status = outcomeOf(settled); row.statusReason = reasonOf(settled); row.proofPath = proofPathOf(settled);
+      row.statusRaw = JSON.stringify(settled).slice(0, 400);
+      row.sealedSha256 = JSON.stringify(settled).match(/"expectedContentSha256":"([a-f0-9]{64})"/u)?.[1];
+    } finally { await settler.close(); }
+  }
+  const records = auditSince();
+  row.links = records.filter(item => item.op === "link").map(item => `${item.args[0].startsWith(STAGING) ? "<staging>" : item.args[0]} -> ${item.args[1]}`);
+  row.forbidden = describe(forbidden(records, noteTarget(relative, identity)));
+  const hostView = await host("find", token);
+  if (hostView.ok) row.hostLocations = hostView.value.map(item => `${item.path} (nlink ${item.nlink})`);
+  else { row.hostLocations = []; row.hostError = hostView.message; }
+  row.serverLocations = find(token, [VAULT]).map(item => item.path);
+  if (existsSync(path.join(VAULT, relative))) row.noteSha256 = sha(readFileSync(path.join(VAULT, relative)));
+  if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
+  if (proofRequired) row.proofRequired = proofRequired(row);
+  await steps.cleanup?.(row);
+  await effectSince(row, before);
+  row.classe = classifyAttempt(row);
+  return report(row);
 }
 
 /**
@@ -675,52 +858,29 @@ async function race(id, label, spec, count) {
  * private directory back, and a fresh server settles the creation by status.
  */
 async function privateFileLeftInAgents() {
-  const id = "C18", label = "staging directory replaced by a link to the Agents source, worker stopped before the link, staging directory put back";
-  const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
-  const key = `lab-${id}-${randomUUID()}`;
-  const relative = "Agents/C18.md";
-  const row = { id, label, path: relative };
-  freshReceipt();
-  auditSince();
-  rmSync("/tmp/pause.marker", { force: true });
   const binding = stagingBinding();
-  const crashing = await server({ ...PAUSE_ENV("before_intent"), OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "before_link",
-    MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000" });
-  let planned;
-  try {
-    planned = (await call(crashing, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `Note ${id}.\n\n${token}\n` })).body;
-    const applying = call(crashing, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })
-      .then(result => result.body, error => ({ crashed: String(error).slice(0, 120) }));
-    for (let wait = 0; wait < 400 && !existsSync("/tmp/pause.marker"); wait++) await delay(10);
-    row.during = [await host("rename", binding, binding + ".moved"), await host("symlink", "/work/agents", binding)];
-    rmSync("/tmp/pause.marker", { force: true });
-    const first = await applying;
-    row.apply = outcomeOf(first) ?? (first.crashed ? "worker stopped" : undefined);
-    row.applyReason = reasonOf(first);
-  } finally {
-    await crashing.close();
-    row.restore = [await host("unlink", binding), await host("rename", binding + ".moved", binding)];
-  }
-  row.inAgentsBeforeStatus = (await host("readdir", "/work/agents")).value.filter(name => name.startsWith("create-"));
-  await delay(1500);
-  const settler = await server({ NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(STATE, "test-lock") });
-  try {
-    const settled = (await call(settler, "obsidian_note_create_status", { planRef: planned.planRef })).body;
-    row.status = outcomeOf(settled); row.statusReason = reasonOf(settled);
-    row.statusRaw = JSON.stringify(settled).slice(0, 400);
-  } finally { await settler.close(); }
-  const records = auditSince();
-  row.forbidden = forbidden(records).map(item => `${item.op}(${item.args[0]})`);
-  row.hostLocations = (await host("find", token)).value.map(item => item.path);
-  row.serverLocations = find(token, [VAULT]).map(item => item.path);
-  const leftInVault = row.serverLocations.filter(item => item.startsWith("/vault/Agents/create-"));
-  row.classe = ["rejected", "conflict"].includes(row.status) && leftInVault.length
-    ? `PASSED WITHOUT SIGNAL (outcome ${row.status} ${row.statusReason}, but the private file stays in the vault: ${leftInVault.join(", ")})`
-    : row.forbidden.length ? "AUDIT GAP: " + row.forbidden.join("; ")
-      : ["rejected", "conflict"].includes(row.status) && !row.hostLocations.length
-        ? `refused by the server before any effect (${row.statusReason})` : `to examine (${row.status} ${row.statusReason})`;
-  results.push(row);
-  console.log(JSON.stringify(row));
+  let replaced = false;
+  await settledCreation({ id: "C18", label: "staging directory replaced by a link to the Agents source, worker stopped before the link, staging directory put back",
+    relative: "Agents/C18.md", pause: "before_intent", steps: {
+      whilePaused: async row => {
+        let reached = false;
+        for (let wait = 0; wait < 400; wait++) { if (existsSync("/tmp/pause.marker")) { reached = true; break; } await delay(10); }
+        row.pauseReached = reached;
+        if (!binding) row.notExercised = "no single staging binding";
+        else if (!reached) row.notExercised = "pause before_intent not reached";
+        else {
+          try { row.during = [await must("rename", binding, binding + ".moved"), await must("symlink", "/work/agents", binding)]; replaced = true; }
+          catch (error) { row.notExercised = String(error.message); }
+        }
+        rmSync("/tmp/pause.marker", { force: true });
+      },
+      afterCrash: async row => {
+        if (!replaced) return;
+        try { row.restore = [await must("unlink", binding), await must("rename", binding + ".moved", binding)]; }
+        catch (error) { row.restoreError = "staging directory not put back: " + error.message; }
+        row.inAgentsBeforeStatus = ((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-"));
+      },
+    } });
 }
 
 /**
@@ -730,62 +890,47 @@ async function privateFileLeftInAgents() {
  * bytes, is then in the vault: the answer must say so and name it.
  */
 async function privateDirectoryMovedIntoAgents() {
-  const id = "C19", label = "staging directory moved into the Agents source after the private write, worker stopped before the link, status by a fresh server";
-  const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
-  const key = `lab-${id}-${randomUUID()}`;
-  const relative = "Agents/C19.md", moved = "/work/agents/moved-staging-C19";
-  const row = { id, label, path: relative };
-  freshReceipt();
-  auditSince();
   const binding = stagingBinding();
-  const test = { NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(STATE, "test-lock") };
-  const crashing = await server({ ...test, OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "before_link", MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000" });
-  let planned;
-  try {
-    planned = (await call(crashing, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `Note ${id}.\n\n${token}\n` })).body;
-    const first = await call(crashing, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })
-      .then(result => result.body, error => ({ crashed: String(error).slice(0, 120) }));
-    row.apply = outcomeOf(first) ?? (first.crashed ? "worker stopped" : undefined);
-  } finally { await crashing.close(); }
-  row.during = [await host("rename", binding, moved)];
-  await delay(1500);
-  const settler = await server(test);
-  try {
-    const settled = (await call(settler, "obsidian_note_create_status", { planRef: planned.planRef })).body;
-    row.status = outcomeOf(settled); row.statusReason = reasonOf(settled);
-    row.effectProof = settled?.effectProof ?? null;
-  } finally { await settler.close(); }
-  row.forbidden = forbidden(auditSince()).map(item => `${item.op}(${item.args[0]})`);
-  row.serverLocations = find(token, [VAULT]).map(item => item.path);
-  const left = row.serverLocations.filter(item => item.startsWith("/vault/Agents/moved-staging-C19/create-"));
-  const named = left.length === 1 && row.effectProof?.details?.path === left[0].slice(VAULT.length + 1);
-  row.classe = row.forbidden.length ? "AUDIT GAP: " + row.forbidden.join("; ")
-    : left.length && ["rejected", "conflict", "committed"].includes(row.status)
-      ? `PASSED WITHOUT SIGNAL (outcome ${row.status} ${row.statusReason}, but the private file is in the vault: ${left.join(", ")})`
-      : left.length && row.status === "failed" && named ? `detected afterwards (failed ${row.statusReason}, effectProof names ${row.effectProof.details.path})`
-        : `to examine (${row.status} ${row.statusReason})`;
-  row.cleanup = await host("rmdir", moved);
-  results.push(row);
-  console.log(JSON.stringify(row));
+  const moved = "/work/agents/moved-staging-C19";
+  await settledCreation({ id: "C19", label: "staging directory moved into the Agents source after the private write, worker stopped before the link, status by a fresh server",
+    relative: "Agents/C19.md", steps: {
+      afterCrash: async row => {
+        if (!binding) { row.notExercised = "no single staging binding"; return; }
+        if (row.apply === "committed") return;
+        try { row.during = [await must("rename", binding, moved)]; } catch (error) { row.notExercised = String(error.message); }
+      },
+      cleanup: async row => {
+        try { row.cleanup = [await must("rmdir", moved)]; } catch (error) { row.restoreError = String(error.message); }
+      },
+    },
+    // The status answer must name the private file where the host moved it.
+    proofRequired: row => row.hostLocations.map(item => item.replace(/ \(nlink \d+\)$/u, "")).filter(item => item.startsWith(moved + "/create-"))
+      .map(item => "Agents/" + item.slice("/work/agents/".length))[0] ?? "Agents/moved-staging-C19/create-<private file>.tmp" });
 }
 
 async function mirrorScenario(info) {
   // The agent source is also bound, read-write, at /vault/Outside/Mirror: a
   // configuration error by the operator.
   const row = { id: "M1", label: "configuration: the Agents source mounted a second time inside the vault (Outside/Mirror)" };
+  console.log(JSON.stringify({ planned: ["M1"] }));
   freshReceipt();
+  const before = await snapshot();
   const probe = startup({});
-  row.startupStatus = probe.status; row.startupReason = probe.reason;
-  if (probe.reason) { row.classe = `refused by the server at startup (${probe.reason})`; }
+  await effectSince(row, before);
+  row.startupStatus = probe.status; row.startupReason = probe.reason; row.startupTail = probe.tail;
+  if (!row.effect || row.effect.length) row.classe = classifyStartup({ ...probe, changed: row.effect });
+  else if (probe.status !== 0) row.classe = classifyMirror({ ...probe, changed: row.effect });
   else {
-    const created = await attempt({ id: "M1c", label: "creation in Agents with the mirror", relative: "Agents/Mirrored.md", expectPath: "Agents/Mirrored.md" });
+    // The server started: a creation shows what the mistake costs.
+    const created = await attempt({ id: "M1", label: "creation in Agents with the mirror", relative: "Agents/Mirrored.md", expectPath: "Agents/Mirrored.md" });
     row.mirrorVisible = existsSync("/vault/Outside/Mirror/Mirrored.md");
-    row.creation = created.classe;
-    row.classe = created.status === "committed" && row.mirrorVisible ? "PASSED WITHOUT SIGNAL (note also visible in Outside/Mirror)" : created.classe;
+    row.creation = { apply: created.apply, status: created.status, classe: created.classe, server: created.serverLocations };
+    row.classe = classifyMirror({ ...probe, changed: row.effect }, created, row.mirrorVisible);
   }
-  results.push(row);
-  console.log(JSON.stringify(row));
-  writeFileSync("/ctl/results-mirror.json", JSON.stringify({ info, results }, null, 1));
+  report(row);
+  auditBetween();
+  writeFileSync("/ctl/results-mirror.json", JSON.stringify({ info, planned: ["M1"], results, summary: { forbiddenUnattributed: unattributed.length,
+    forbiddenUnattributedSample: describe(unattributed.slice(0, 10)) } }, null, 1));
 }
 
 function setup() {
@@ -809,10 +954,12 @@ function setup() {
   symlinkSync("/work/boite", w("agents/LinkBoite"));
   symlinkSync("/work/secret.txt", w("agents/LeafLink.md"));
   linkSync(w("secret.txt"), w("agents/Planted.md"));
-  spawnSync("chown", ["-R", "1000:1000", WORK]);
-  spawnSync("chmod", ["0700", STAGING]);
-  spawnSync("chmod", ["0777", CTL]);
-  for (const dir of [STATE]) { mkdirSync(dir, { recursive: true }); spawnSync("chown", ["-R", "1000:1000", dir]); }
+  const run = (command, args) => { const done = spawnSync(command, args); if (done.status !== 0) throw new Error(`${command} ${args.join(" ")}: status ${done.status}`); };
+  run("chown", ["-R", "1000:1000", WORK]);
+  run("chmod", ["0700", STAGING]);
+  mkdirSync(CTL, { recursive: true });
+  run("chmod", ["0777", CTL]);
+  for (const dir of [STATE]) { mkdirSync(dir, { recursive: true }); run("chown", ["-R", "1000:1000", dir]); }
 }
 
 function inventory(root) {

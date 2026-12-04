@@ -95,6 +95,7 @@
     "plugins/obsidian-operon-bridge/README.md",
     ".env.server.example",
     "scripts",
+    "!scripts/headless-create-confinement",
     "evals",
     "docs/assets",
     "LICENSE",

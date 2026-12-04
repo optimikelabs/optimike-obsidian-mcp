@@ -6,3 +6,6 @@ docs/obsidian-api/source.json text eol=lf
 
 # Keep the composite action compatible with Bash on Windows checkouts.
 .github/actions/npm-ci/retry.sh text eol=lf
+
+# Run by Bash, also from Windows checkouts.
+scripts/headless-create-confinement/run.sh text eol=lf
