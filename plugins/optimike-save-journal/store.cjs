@@ -309,8 +309,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     //                          equal to this version's sha256;
     //     'person-restore'     the replacing write is a File Recovery restore a person chose, over
     //                          exactly this version (its previousSha256);
-    //     'preserved'          the judge compared this whole version with the version that
-    //                          replaced it and found every line kept (preservationSteps);
+    //     'preserved'          the version that replaced it holds each of its lines whole and in
+    //                          order (linesKept), and the judge found no loss (preservationSteps);
     //     'deletion-confirmed' a person confirmed the deletion that detached it.
     //   Nothing else is a proof: not the origin of either write (editor, plugin, link update,
     //   rename, Sync), an attestation alone, an identical content elsewhere, a check that found no
@@ -607,6 +607,31 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         deviceId: "", actorId: "", sha256: saved, previousSha256: null }],
       new Map([[PAIR, replacement]]), restore, { beforeHeads: new Map([[PAIR, saved]]), managed });
     }
+    // 'preserved' claims every line kept, so it requires each line of the replaced version, byte
+    // for byte and in the same order, as a whole line of its replacement: the replacement only
+    // added lines. The judge alone accepts words spread over other lines, ignores YAML comments and
+    // unused link definitions, and sees no order without a previous save. This is not a proof
+    // that the meaning was kept: an added line can change it.
+    function linesKept(saved, replacement) {
+      const lines = bytes => {
+        const list = [];
+        for (let start = 0; start <= bytes.length;) {
+          const end = bytes.indexOf(10, start);
+          list.push(bytes.subarray(start, end < 0 ? bytes.length : end));
+          if (end < 0) break;
+          start = end + 1;
+        }
+        return list;
+      };
+      const kept = lines(replacement);
+      let next = 0;
+      for (const line of lines(saved)) {
+        while (next < kept.length && !kept[next].equals(line)) next++;
+        if (next === kept.length) return false;
+        next++;
+      }
+      return true;
+    }
     const unjudged = later(`SELECT e.seq, e.path, e.sha256, e.replacedBySeq, r.sha256 AS replacement FROM entries e
       LEFT JOIN entries r ON r.seq = e.replacedBySeq
       WHERE e.replacedBySeq IS NOT NULL AND e.retentionProof IS NULL ORDER BY e.seq`);
@@ -637,7 +662,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         let proof = "none";
         try {
           const findings = [];
-          if (pair.sha256 && pair.replacement) {
+          const saved = pair.sha256 && pair.replacement && restore(pair.sha256);
+          const replacement = saved && restore(pair.replacement);
+          if (replacement && linesKept(saved, replacement)) {
             yield* judge(preservationSteps(pair.sha256, pair.replacement), findings);
             if (!findings.length) proof = "preserved";
           }

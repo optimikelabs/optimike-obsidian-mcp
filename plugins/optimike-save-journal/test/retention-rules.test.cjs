@@ -463,6 +463,37 @@ for (const [kind, judge] of [
 // version stays restorable, and the refusal stays visible: open until handled, then as history.
 // M3-v4: the limit can also stop the journal from recording a check or a verdict. Until a later
 // write fits, its guarantees are not assured, so it reports itself saturated (agent writes stop).
+// M1-v4, M2-v4, I2-v4: 'preserved' claims every line kept. A replacement that reorders lines,
+// drops a YAML comment or an unused link definition, or merges two lines of different sections
+// into one keeps no line-for-line copy: no proof. A replacement that only adds lines keeps one.
+test("a replaced version is preserved only when each of its lines stays whole and in order", t => {
+  const { clock, open } = clockedJournal(t);
+  const journal = open();
+  const proof = seq => {
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try { return db.prepare("SELECT retentionProof FROM entries WHERE seq = ?").get(seq).retentionProof; } finally { db.close(); }
+  };
+  const replace = (name, saved, replacement) => {
+    const first = write(journal, name, saved, { event: "create", observedMs: clock.wall });
+    write(journal, name, replacement, { observedMs: clock.wall });
+    return first.seq;
+  };
+  try {
+    const cases = {
+      reordered: replace("Order.md", "Alpha\nBeta\n", "Beta\nAlpha\n"),
+      comment: replace("Comment.md", "---\n# CRITICAL: do not delete\ntitle: Spec\n---\nBody.\n", "---\ntitle: Spec\n---\nBody.\n"),
+      reference: replace("Reference.md", "Body.\n\n[ref]: https://example.invalid\n", "Body.\n"),
+      merged: replace("Merged.md", "# Section A\nApproved.\n\n# Section B\nNot\n", "# Section A\nNot Approved.\n\n# Section B\n"),
+      added: replace("Added.md", "# Title\nLine A.\n", "# Title\nLine A.\nLine B.\n"),
+      inserted: replace("Inserted.md", "Line A.\nLine C.\n", "Line A.\nLine B.\nLine C.\n"),
+    };
+    journal.checkDisappearances();
+    assert.deepEqual(Object.fromEntries(Object.entries(cases).map(([label, seq]) => [label, proof(seq)])), {
+      reordered: "none", comment: "none", reference: "none", merged: "none", added: "preserved", inserted: "preserved",
+    });
+  } finally { journal.close(); }
+});
+
 test("a full journal while recording a verdict counts as saturated until a later write fits", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
   const journal = open();
