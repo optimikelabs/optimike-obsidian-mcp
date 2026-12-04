@@ -737,7 +737,6 @@ async function client() {
   console.log(JSON.stringify({ planned: PLANNED }));
 
   // ---------------------------------------------------- startup refusals
-  const vaultBinding = createHash("sha256").update(VAULT, "utf8").digest("hex");
   for (const [id, label, extra] of STARTUP) {
     freshReceipt();
     auditBetween();
@@ -748,7 +747,11 @@ async function client() {
       madeInSource: existsSync("/work/agents/.st"), forbidden: describe(forbidden(records, () => false)) };
     // S4 configures staging outside /vault and /work (/state/staging) to test the
     // cross-volume refusal; only those two empty directories are expected on S4.
-    const startupScenario = id === "S4" ? { "/state/staging": "d:", [`/state/staging/${vaultBinding}`]: "d:" } : {};
+    const existingBinding = stagingBinding();
+    const bindingName = existingBinding ? path.basename(existingBinding) : null;
+    const startupScenario = id === "S4"
+      ? { "/state/staging": "d:", ...(bindingName ? { [`/state/staging/${bindingName}`]: "d:" } : {}) }
+      : {};
     await effectSince(row, before, startupScenario);
     row.classe = classifyStartup({ ...probe, changed: row.effect, inventory: row.inventory, forbidden: row.forbidden });
     report(row);
