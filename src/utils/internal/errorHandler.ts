@@ -5,6 +5,7 @@
  * offers static methods for consistent error processing, logging, and transformation.
  * @module src/utils/internal/errorHandler
  */
+import { ASSET_FILE_REASON_CODES } from "../../services/assets/assetFileReasonCodes.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { generateUUID, sanitizeInputForLogging } from "../index.js"; // Import from main barrel file
 import { logger } from "./logger.js";
@@ -239,6 +240,8 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "hint",
   "suggestedPath",
   "suggestedName",
+  // Asset host refusal: the hostname the caller itself supplied, nothing more.
+  "refusedHost",
   "retryable",
   "affectedNoteCount",
   "recoveryAllowed",
@@ -256,7 +259,15 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
 
 type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost"]);
+
+
+function isDnsHostname(value: string): boolean {
+  return (
+    value.length <= 253 &&
+    /^(?=.*[a-z])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
+  );
+}
 
 const HEADLESS_SEARCH_MESSAGES = new Map([
   ["headless_search_ranked_unavailable", "Ranked search requires direct local filesystem search. Hybrid fusion was not applied. Request exact mode for lexical results."],
@@ -366,6 +377,8 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "ambiguous_trailing_comment",
   "asset_bytes_invalid",
   "asset_conversion_unverified",
+  ...ASSET_FILE_REASON_CODES,
+  "asset_import_disabled",
   "asset_destination_exists",
   "asset_idempotency_conflict",
   "asset_plan_busy",
@@ -726,6 +739,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
     return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
   }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
+  if (field === "refusedHost") return isDnsHostname(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
   if (field === "operationId") {
@@ -807,6 +821,10 @@ function safeDiagnosticFields(
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "asset_file_host_not_allowed")
+    return "The download URL that the host gave for this file is on a host this server does not accept (MCP_ASSET_CHATGPT_FILE_HOSTS). Nothing was planned or written, and retrying will not change it. Tell the vault owner the refusedHost so they can check it and add that exact host.";
+  if (reasonCode === "asset_file_url_forbidden")
+    return "The download URL that the host gave for this file is not a plain HTTPS URL on port 443. Nothing was planned or written.";
   if (reasonCode === "link_snapshot_capacity")
     return "The filesystem link inventory exceeds 50,000 notes or 8 MiB of paths. Reduce the indexed scope before retrying.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_building")

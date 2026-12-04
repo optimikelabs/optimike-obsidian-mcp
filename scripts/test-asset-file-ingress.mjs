@@ -40,6 +40,33 @@ test("file ingress rejects non-HTTPS and private literal URLs before download", 
     "files.example.test",
   );
 });
+test("a refused host file explains its reason and host to the caller, never the URL", async () => {
+  Object.assign(process.env, { NODE_ENV: "test", OBSIDIAN_API_KEY: process.env.OBSIDIAN_API_KEY ?? "fixture-not-a-secret" });
+  const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/errorHandler.js");
+  let downloads = 0;
+  const ingress = new AssetFileIngress(true, allowedHosts, async () => {
+    downloads++;
+    return { bytes: png, contentType: "image/png" };
+  });
+  const refusal = await ingress
+    .materialize({
+      download_url: "https://Files.Other-Host.test/file-SECRET/path?sig=PRIVATE",
+      file_id: "file_12345678",
+      mime_type: "image/webp",
+    })
+    .then(() => assert.fail("a host outside the allowlist must be refused"), (error) => error);
+  assert.equal(downloads, 0);
+  const payload = publicMcpToolErrorPayload(refusal, {
+    operation: "asset_import_plan",
+    toolName: "asset_import_plan",
+    params: {},
+  });
+  assert.equal(payload.error.code, "FORBIDDEN");
+  assert.equal(payload.error.details.reasonCode, "asset_file_host_not_allowed");
+  assert.equal(payload.error.details.refusedHost, "files.other-host.test");
+  assert.match(payload.error.message, /MCP_ASSET_CHATGPT_FILE_HOSTS/u);
+  assert.doesNotMatch(JSON.stringify(payload), /SECRET|PRIVATE|sig=/u);
+});
 test("disabled file ingress fails before downloader invocation", async () => {
   let downloads = 0;
   const ingress = new AssetFileIngress(false, allowedHosts, async () => {
