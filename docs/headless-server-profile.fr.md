@@ -507,16 +507,134 @@ frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
 le disque.
 
 Les familles activées exposent le plan et son statut. Le plan enregistre son
-sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
-réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
-les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
-reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
-aucune référence. Un reçu de plan existant reste consultable par sa référence.
-Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
-laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
-reçu Sync qu’il a enregistré.
+sceau dans un journal privé hors du coffre, avec `applyAllowed: false`, sauf un
+plan de nouvelle note quand la création sans Obsidian est activée (section
+suivante). Les réglages de Frontmatter Date Manager et le fuseau du coffre
+servent à préparer les dates dans le contenu scellé. Chaque fichier du coffre
+reste intact. Un reçu Sync absent, périmé ou en cours bloque tout nouveau plan
+et ne fournit aucune référence. Un reçu de plan existant reste consultable par
+sa référence. Un reçu plus récent du même coffre et du même client Sync garde
+le plan valide si son dernier pull a commencé au plus tôt avec celui du sceau.
+Un pull plus ancien, un Sync en cours, un autre coffre ou un autre client
+invalide le plan.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
+
+### Créer des notes sans Obsidian (laboratoire)
+
+Ce mode publie des plans `note-create` scellés pendant qu’Obsidian est fermé.
+Il crée seulement des notes neuves. Il ne modifie, ne déplace et ne supprime
+jamais une note.
+
+| Variable | Valeur |
+| --- | --- |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` | `note-create` |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES` | Dossiers où les agents peuvent créer des notes, séparés par des virgules |
+| `OBSIDIAN_HEADLESS_CREATE_PROTECTION` | `unprotected-lab` ou `linux-mount` ; sans elle, le serveur refuse de démarrer |
+| `OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY` | Dossier privé absolu sur le volume du coffre, hors du coffre |
+
+**Comment une note est créée.** Dans cette session, `obsidian_note_create_apply`
+est le seul outil qui peut ajouter un fichier au coffre.
+`obsidian_note_create_plan`, `obsidian_note_create_status` (qui règle une
+création sans nouvel effet sur le coffre) et les outils de lecture restent
+disponibles. Tous les autres outils d’écriture sont masqués, et leur appel est
+refusé avec `headless_publication_create_only`. Sous le verrou du
+coffre, le serveur vérifie Sync, la politique de dates, le dossier parent,
+l’absence du nom, les noms qu’Obsidian confond avec lui, le dossier autorisé et
+la protection. Il écrit les octets scellés dans un fichier privé du dossier de
+préparation, revérifie tout, puis lie ce fichier privé au nom de la nouvelle
+note. Ce lien est sa seule opération sur un chemin du coffre. Le serveur ne
+supprime, ne renomme, ne tronque et n’ouvre en écriture aucun chemin du coffre ;
+il ouvre la nouvelle note en lecture seule, pour la vérifier. Après le lien, il
+vérifie la note, supprime le fichier privé seulement après avoir confirmé que
+c’est toujours le fichier qu’il a créé, puis vérifie la note de nouveau avant de
+répondre `committed`. Les deux vérifications sont les mêmes : sous le chemin
+scellé, le fichier lié par le serveur (même périphérique et même inode), les
+octets scellés (taille, date de modification et SHA-256 du contenu), les mêmes
+dossiers, et aucun autre nom du dossier qu’Obsidian confond avec la note (casse,
+forme NFC ou NFD, espace insécable). Le journal enregistre le chemin tel qu’il
+est écrit sur disque : un dossier parent nommé en NFD ou avec une espace
+insécable est donc retrouvé.
+
+**Ce que dit l’issue.**
+
+| Issue | Sens |
+| --- | --- |
+| `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le fichier privé a disparu. Ceci a été vérifié après la suppression du fichier privé. |
+| `conflict` ou `rejected` | Rien n’a été lié. Ce plan a laissé le coffre intact. |
+| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced` ou `publication_private_file_missing`. Rien n’est supprimé du coffre. |
+| `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. |
+
+Le statut règle une création interrompue à partir du journal privé. Il ne
+relance jamais la création et n’écrit jamais dans le coffre. Une clé
+d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
+supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
+existe. Si Sync tourne quand le serveur le vérifie, avant ou après l’écriture du
+fichier privé, rien n’est lié et le plan reste valide : renvoyez le même apply
+quand Sync est au repos (`headless_markdown_sync_running_retry`).
+
+**Ce que le serveur refuse au démarrage.** `headless_create_protection_unset`
+sans protection ; `headless_create_protection_unavailable` pour
+`windows-handle`, ou pour `linux-mount` hors de Linux ;
+`headless_create_protection_missing` quand un dossier `linux-mount` n’est pas un
+point de montage de premier niveau que le serveur voit, ou quand la source de
+son montage n’existe plus ; `headless_create_staging_invalid` pour un dossier de
+préparation situé dans le coffre ou dans un dossier autorisé, y compris la
+source de son montage et tout autre nom de celle-ci (lien symbolique, jonction,
+second montage `bind`), comparés par périphérique et inode après résolution des
+liens et avant toute création ; et `headless_create_staging_other_volume` quand ce dossier n’est pas
+sur le même volume, ou le même montage Linux, que chaque dossier autorisé. Le
+dossier de préparation par défaut se trouve sous `%LOCALAPPDATA%` ou
+`$XDG_STATE_HOME` : un coffre sur un autre disque exige donc
+`OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY`. Ne le placez pas dans un dossier
+copié par un outil de synchronisation.
+
+**Protection.**
+
+- `unprotected-lab` sert aux coffres de laboratoire. Un autre processus peut
+  encore déplacer la note ou l’un de ses dossiers entre le lien et la
+  vérification. Le serveur le détecte et répond « publiée puis déplacée » ; il
+  ne peut pas l’empêcher.
+- `linux-mount` exige que chaque dossier autorisé soit un point de montage au
+  premier niveau du coffre, par exemple un montage `bind`. Déplacer la note ou
+  un sous-dossier hors de ce dossier échoue alors avec `EXDEV`, et renommer le
+  point de montage échoue avec `EBUSY`. Le serveur crée le lien par la source du
+  montage, puis vérifie la note par son chemin dans le coffre. Le dossier de
+  préparation doit se trouver sur le montage qui porte cette source.
+- `windows-handle` est réservé. Cette version le refuse. Windows et macOS ne
+  peuvent utiliser que le mode laboratoire.
+
+**Ce qui n’est pas protégé.**
+
+- Avec `linux-mount`, renommer le coffre lui-même ou le dossier source du
+  montage reste possible, et `rm -rf` sur un dossier autorisé supprime ses
+  fichiers avant d’échouer sur le point de montage.
+- Le serveur ne vérifie que sa propre vue des montages. Lancez Sync dans le même
+  espace de montage, sinon Sync ne verra pas les notes.
+- `committed` décrit la note lors de la dernière vérification, faite après la
+  suppression du fichier privé (après une interruption, quand le statut règle
+  la création). Un changement survenu après cette vérification, comme une
+  modification, un déplacement ou un nom voisin qu’Obsidian confond avec la
+  note, n’est pas détecté : c’est un changement ultérieur d’une note existante.
+  La vérification lit le fichier, puis ses dossiers, puis les noms voisins. Un
+  changement fait pendant cette vérification et annulé avant la fin de la
+  lecture correspondante n’est pas détecté non plus.
+- R2 ne sait pas annuler une création. Supprimez une note indésirable à la main
+  ou dans Obsidian.
+- Sous Windows, la nouvelle entrée n’est pas forcée sur disque avec son dossier
+  (Windows le refuse) ; elle repose sur le journal NTFS.
+- Le verrou du coffre se trouve sous le dossier personnel du compte du
+  système, dans `AppData\Local\optimike-mcp\headless` sous Windows et
+  `~/.local/state/optimike-mcp/headless` ailleurs. Il ignore `LOCALAPPDATA` et
+  `XDG_STATE_HOME` : toutes les instances d’un même compte partagent un verrou
+  par coffre. Deux instances lancées par des comptes différents ne le partagent
+  pas. Un compte sans entrée passwd, comme un conteneur lancé avec un UID non
+  déclaré, utilise `HOME`. Un conteneur dont la racine est en lecture seule doit
+  monter ce dossier en écriture.
+
+`node scripts/test-headless-note-create.mjs` exerce ce mode sur un coffre
+synthétique, avec une interruption à chaque étape et un audit de chaque appel
+système qui nomme un chemin du coffre.
 
 ## Provenance des horodatages sur activation
 
@@ -730,13 +848,18 @@ Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local r
 ### Primitives d'écriture filesystem
 
 Le planificateur Markdown utilise cette bibliothèque pour l'admission Sync. Pour chaque coffre
-physique, le verrou et le journal utilisent un dossier d'état local commun aux
-profils et extérieur au coffre. Le dossier par défaut est
+physique, le journal utilise un dossier d'état local commun aux profils et
+extérieur au coffre. Le dossier par défaut est
 `optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou
 `~/.local/state`. Tous les processus qui gouvernent un même coffre doivent
 utiliser le même dossier d'autorité physique, même si leurs profils ont des
 dossiers d'état distincts. Utiliser un dossier local privé et non synchronisé.
 Un consommateur qui fournit un dossier explicite doit le partager entre profils.
+Le verrou du coffre ne suit pas ce dossier : il se trouve sous le dossier
+personnel du compte du système (`AppData\Local\optimike-mcp\headless` sous
+Windows, `~/.local/state/optimike-mcp/headless` ailleurs). Des instances d'un
+même compte avec des dossiers d'état distincts partagent donc un verrou par
+coffre.
 
 Un processus dédié détient le verrou. Après 60 secondes par défaut, le
 superviseur demande une annulation coopérative. Le worker s'arrête entre deux
@@ -778,8 +901,9 @@ inaccessible est conservée. Si l'état privé bloque encore la reprise, l'erreu
 indique le fichier concerné et la correction à apporter.
 
 Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
-après 30 jours et conserve les réservations en attente. Il exclut les chemins
-et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif
+après 30 jours et conserve les réservations en attente. Il exclut le texte des
+notes. Il exclut aussi les chemins, sauf le chemin relatif de chaque note créée
+sans Obsidian, dont le statut a besoin pour régler cette création. Un fichier SQLite local distinct garde le chemin relatif
 et les images avant/après, dans la limite de 2 Mio par image et 5 Mio pour le
 fichier, plus les fichiers temporaires de rollback SQLite. La réservation et
 les images sont enregistrées avant la préparation du fichier temporaire ou

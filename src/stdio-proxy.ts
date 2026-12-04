@@ -91,7 +91,8 @@ import {
   projectVaultInstructionsText,
   vaultInstructionsToolRole,
 } from "./mcp-server/vaultInstructionsGate.js";
-import { configuredHeadlessMarkdownPlans } from "./services/operations/headlessMarkdownPlanPolicy.js";
+import { publicationToolRefusal } from "./mcp-server/toolErrorBoundary.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
 import {
@@ -1270,6 +1271,8 @@ async function filteredBackendTools(
         availableNames,
         operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
         planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
+        publishingFamilies: configuredHeadlessMarkdownPublications(),
+        publicationSession: headlessPublicationSession(),
       })
     : availableNames.filter((name) =>
         Array.isArray(nameSelectedUpstream) && nameSelectedUpstream.includes(name),
@@ -1475,6 +1478,12 @@ async function start() {
     );
 
     proxyServer.setRequestHandler("tools/call", async (request, ctx) => {
+      // Same order as the backend boundary: the publication admission
+      // refusal precedes any other tool visibility check.
+      if (headlessPublicationSession()) {
+        const refusal = publicationToolRefusal(request.params.name);
+        if (refusal) return refusal;
+      }
       const { name } = request.params;
       const hiddenToolResult = () => {
         const reason = classifyUnavailableTool(name, backendToolNames?.has(name) ?? false, backendToolCallSurface);

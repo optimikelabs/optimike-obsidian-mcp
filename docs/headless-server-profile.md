@@ -461,15 +461,128 @@ only its descendants. Combined text and frontmatter plans require both families.
 Using the exact on-disk spelling is required.
 
 The selected families expose plan and status. A plan writes its seal to a private
-journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+journal outside the vault. Each receipt has `applyAllowed: false`, except a
+new-note plan when creation without Obsidian is enabled (next section). The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
 in the sealed content. The planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
-previous receipt can still be consulted by reference. Each new Sync receipt
-invalidates all pending plans, even when the pull leaves the vault unchanged.
-This is intentional. A seal is valid only for the Sync receipt it recorded.
+previous receipt can still be consulted by reference. A newer receipt from the
+same vault and the same Sync client keeps a plan valid when its last pull
+started no earlier than the sealed one. An older pull, a running Sync, another
+vault or another client invalidates the plan.
 Offline body proposals can also bind the original vault fingerprint and base
 SHA-256 through the text plan tool's `proposal` argument.
+
+### Creating new notes without Obsidian (laboratory)
+
+This mode publishes sealed `note-create` plans while Obsidian is closed. It
+creates new notes only. It never edits, moves or deletes a note.
+
+| Variable | Value |
+| --- | --- |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` | `note-create` |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES` | Comma-separated directories where agents may create notes |
+| `OBSIDIAN_HEADLESS_CREATE_PROTECTION` | `unprotected-lab` or `linux-mount`; the server refuses to start without it |
+| `OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY` | Absolute private directory on the vault's volume, outside the vault |
+
+**How a note is created.** In this session, `obsidian_note_create_apply` is
+the only tool that can add a file to the vault. `obsidian_note_create_plan`,
+`obsidian_note_create_status` (which settles a creation without any new effect
+on the vault) and the read tools stay available. Every other writing tool is
+hidden, and a call to one is refused with `headless_publication_create_only`.
+Under the vault lock,
+the server checks Sync, the date policy, the parent directory, the absence of
+the name, names that Obsidian treats as the same note, the allowed directory
+and the protection. It writes the sealed bytes to a private file in the staging
+directory, checks all of that again, and then links the private file to the new
+note name. That link is its only operation on a vault path. The server never
+removes, renames, truncates or opens for writing any vault path; it opens the
+new note for reading only, to check it. After the link, it checks the note,
+removes the private file only after confirming that it is still the file it
+created, and checks the note again before it answers `committed`. Both checks
+are the same: under the sealed path, the file the server linked (same device
+and inode), the sealed bytes (size, modification time and SHA-256 of the
+content), the same directories, and no other name in the directory that
+Obsidian treats as the same note (letter case, NFC or NFD form, non-breaking
+space). The journal records the path as spelled on disk, so a parent folder
+named in NFD or with a non-breaking space is found again.
+
+**What the outcome means.**
+
+| Outcome | Meaning |
+| --- | --- |
+| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
+| `conflict` or `rejected` | Nothing was linked. This plan left the vault unchanged. |
+| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced` or `publication_private_file_missing`. Nothing is removed from the vault. |
+| `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. |
+
+Status settles an interrupted creation from the private journal. It never runs
+the creation again and never writes to the vault. A settled idempotency key
+returns its recorded outcome, even if the note was deleted since.
+`committed` is never returned while the private file still exists.
+If Sync is running when the server checks it, before or after writing the
+private file, nothing is linked and the plan stays valid: send the same apply
+again once Sync is idle (`headless_markdown_sync_running_retry`).
+
+**What the server refuses at startup.** `headless_create_protection_unset`
+when no protection is set; `headless_create_protection_unavailable` for
+`windows-handle`, or for `linux-mount` outside Linux;
+`headless_create_protection_missing` when a `linux-mount` directory is not a
+first-level mount point that the server sees, or when its mount source no
+longer exists; `headless_create_staging_invalid` for a staging directory inside
+the vault or inside an allowed directory, including its mount source and any
+other name of it (symbolic link, junction, second bind mount), compared by
+device and inode after links are resolved and before anything is created there;
+and
+`headless_create_staging_other_volume` when the staging directory is not on the
+same volume, or Linux mount, as every allowed directory. The default staging
+directory is under `%LOCALAPPDATA%` or `$XDG_STATE_HOME`, so a vault on
+another drive needs `OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY`. Do not put it
+in a folder that a sync tool copies.
+
+**Protection.**
+
+- `unprotected-lab` is for laboratory vaults. Another process can still move
+  the note or one of its directories between the link and the check. The
+  server detects it and reports "published, then moved"; it cannot prevent it.
+- `linux-mount` requires each allowed directory to be a mount point at the
+  first level of the vault, for example a bind mount. Moving the note or a
+  subdirectory out of it then fails with `EXDEV`, and renaming the mount point
+  fails with `EBUSY`. The server links through the mount source, then checks
+  the note through its vault path. The staging directory must be on the mount
+  that holds that source.
+- `windows-handle` is reserved. This version refuses it. Windows and macOS can
+  run only the laboratory mode.
+
+**What is not protected.**
+
+- With `linux-mount`, renaming the vault itself or the mount source directory
+  is not prevented, and `rm -rf` on an allowed directory deletes its files
+  before it fails on the mount point.
+- The server checks only its own view of mounts. Run Sync in the same mount
+  namespace, or Sync will not see the notes.
+- `committed` describes the note at the last check, made after the private
+  file is removed (after an interruption, when status settles the creation).
+  A change after that check, such as an edit, a move or a sibling name that
+  Obsidian confuses with the note, is not detected: it is a later change to an
+  existing note. The check reads the file, then its directories, then the
+  names beside it. A change made during that check and undone before the
+  matching read ends is not detected either.
+- R2 cannot undo a creation. Remove an unwanted note by hand or in Obsidian.
+- On Windows, the new directory entry is not flushed with the directory
+  (Windows refuses it); it relies on the NTFS journal.
+- The vault lock lives under the home directory of the operating system
+  account, in `AppData\Local\optimike-mcp\headless` on Windows and
+  `~/.local/state/optimike-mcp/headless` elsewhere. It ignores `LOCALAPPDATA`
+  and `XDG_STATE_HOME`, so all instances of one account share one lock per
+  vault. Two instances run by different accounts do not share it. An account
+  without a passwd entry, such as a container started with an unmapped UID,
+  uses `HOME`. A container with a read-only root filesystem must mount that
+  directory as writable.
+
+`node scripts/test-headless-note-create.mjs` runs this mode on a synthetic
+vault, with an interruption at each step and an audit of every system call that
+names a vault path.
 
 ## Opt-in note timestamp provenance
 
@@ -667,14 +780,18 @@ The snapshot is not a full backup strategy, but it gives a fast local rollback p
 
 ### Filesystem authority
 
-The Markdown planner uses the filesystem authority to sample Sync admission. For
-each physical vault, it uses one local directory for the lock and the journal,
-shared across profiles and outside the vault. The default root is
+The Markdown planner uses the filesystem authority to sample Sync admission.
+For each physical vault, the journal lives in one local directory, shared
+across profiles and outside the vault. The default root is
 `optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or
 `~/.local/state`. All processes allowed to govern the same vault need the same
 physical authority root, including profiles that have separate application
 state. Use a private local, nonsynchronized directory. A consumer supplying an
-explicit root must give the same one to all profiles using that vault.
+explicit root must give the same one to all profiles using that vault. The
+vault lock does not follow that root: it lives under the home directory of the
+operating system account (`AppData\Local\optimike-mcp\headless` on Windows,
+`~/.local/state/optimike-mcp/headless` elsewhere), so instances of one account
+with different state directories still share one lock per vault.
 
 A dedicated process owns the lock. After 60 seconds by default, the supervisor
 requests cooperative cancellation. The worker stops at a clean boundary.
@@ -714,7 +831,9 @@ temporarily inaccessible database is preserved. If the private state still
 blocks recovery, the error names the affected file and the action to take.
 
 The 8 MiB metadata journal purges terminal records after 30 days and retains
-pending reservations. It excludes paths and bodies. A separate local SQLite
+pending reservations. It excludes note bodies. It excludes paths too, except
+the vault-relative path of each note created without Obsidian, which status
+needs to settle that creation. A separate local SQLite
 file holds the pending vault-relative path and before/after images, capped at
 2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
 The reservation and images are committed before staging or replacing the note.

@@ -683,16 +683,21 @@ export interface CompileToolSurfaceInput {
   groups?: readonly ToolGroupId[];
   availableStaticRequirements?: readonly ToolStaticRequirement[];
   planningOnlyFamilies?: readonly string[];
+  /** Headless planning families whose sealed plans can also be applied. */
+  publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
 }
 
 export function toolCanRegisterInMode(
   entry: ToolSurfaceEntry,
   registrationMode: ToolRegistrationMode,
   planningOnlyFamilies: readonly string[] = [],
+  publishingFamilies: readonly string[] = [],
 ): boolean {
   return entry.registrationModes.includes(registrationMode) ||
     (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
-      (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status"));
+      (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
+        (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))));
 }
 
 function staticRequirementsSatisfied(
@@ -709,17 +714,36 @@ function staticRequirementsSatisfied(
     );
 }
 
+/** Applies to tools/list and to a direct call, including an unregistered
+ * writer. Retained external move endpoints have read-only annotations because
+ * their present implementation refuses to move anything. */
+export function allowedInPublicationSession(entry: ToolSurfaceEntry | undefined, publishingFamilies: readonly string[]): boolean {
+  if (!entry) return false;
+  if (entry.lifecycleRole && publishingFamilies.includes(entry.family)) return true;
+  if (entry.group === "external.move") return entry.name === "external_move_status";
+  if (entry.annotationClass === "governed-plan") {
+    return entry.family === "note-create";
+  }
+  // A governed family is all or nothing: without its plan, its status alone
+  // would be an incomplete lifecycle, which the capability manifest refuses.
+  if (entry.lifecycleRole) return entry.family === "note-create" && entry.annotationClass !== "governed-mutation";
+  return entry.annotationClass === "read-only" || entry.annotationClass === "read-only-open-world";
+}
+
 export function compileToolSurface({
   registrationMode,
   groups = TOOL_GROUP_IDS,
   availableStaticRequirements,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
+  publicationSession = publishingFamilies.length > 0,
 }: CompileToolSurfaceInput): readonly ToolSurfaceEntry[] {
   const selectedGroups = new Set<ToolGroupId>(groups);
   return TOOL_SURFACE_REGISTRY.filter(
     (entry) =>
       selectedGroups.has(entry.group) &&
-      toolCanRegisterInMode(entry, registrationMode, planningOnlyFamilies) &&
+      (registrationMode !== "headless-filesystem" || !publicationSession || allowedInPublicationSession(entry, publishingFamilies)) &&
+      toolCanRegisterInMode(entry, registrationMode, planningOnlyFamilies, publishingFamilies) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,
