@@ -3957,9 +3957,10 @@ test("R3: the earliest version left of an external lineage is judged whole once 
   assert.deepEqual(journal.checkDisappearances(), []);
   const file = path.join(journal.directory, DB_NAME);
   journal.close();
-  // The base leaves the journal, as an ordinary expiry would remove it.
+  // The base leaves the journal, as an ordinary expiry would remove it. A deliberate alteration
+  // while the journal is closed: the oracle compares the file at the next open, so it is declared.
   const db = new DatabaseSync(file);
-  try { db.prepare("DELETE FROM entries WHERE seq = ?").run(base.seq); } finally { db.close(); }
+  try { db.prepare("DELETE FROM entries WHERE seq = ?").run(base.seq); } finally { db.close(); rebaseline(); }
   journal = open();
   put(journal, "Phone paragraph B.\n", { skipIfSame: true });
   const findings = journal.checkDisappearances();
