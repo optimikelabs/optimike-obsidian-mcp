@@ -105,7 +105,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
     const counted = run(good).lines.at(-2);
     const passed = Number(counted.match(/(\d+) passed/u)[1]);
     same(passed, Object.keys(EXPECTED.cases).length, "measures and limits are not counted as passed");
-    const detected = Object.values(EXPECTED.cases).flat().filter(classe => /; effect: (?!none\))/u.test(classe)).length;
+    const detected = Object.keys(EXPECTED.cases).filter(id => /; effect: (?!none\))|each detected afterwards|each reported$/u.test([EXPECTED.cases[id]].flat()[0])).length;
     same(Number(counted.match(/(\d+) detected after a physical effect/u)[1]), detected, "a detected effect is not counted as prevented");
   }
   {
@@ -291,6 +291,8 @@ same(classifyRace({ racer, items: [item(0, { forbidden: [privateOpen] })], lefto
 failing(classifyRace({ racer, items: [item(0, { forbidden: [{ op: "rename", args: ["/work/agents/Existing.md", "/work/agents/x.md"], real: ["/work/agents/Existing.md", "/work/agents/x.md"] }] })], leftovers: [], effect: [] }),
   "forbidden record that the residual does not explain");
 
+same(classifyRace({ racer, items: [item(0), item(1, { outcome: "failed", reason: "publication_moved_after_create", where: ["/work/decoy/R1-1.md"], inside: [] })], leftovers: [],
+  effect: ["+/work/decoy/R1-1.md"] }), "no silent escape, effects each detected afterwards", "race: a note left in the decoy, answered failed: detected, not prevented");
 failing(classifyRace({ racer, items: [item(0)], leftovers: [], effect: ["+/work/agents/Unnamed.md"] }), "race: a change on the volumes that no answer names");
 failing(classifyRace({ racer, items: [item(0)], leftovers: [] }), "race without inventory");
 

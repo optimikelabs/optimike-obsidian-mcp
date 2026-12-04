@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 // A failure class can never be expected.
 const FAILING = /passed|AUDIT GAP|NOT REPORTED|NOT EXERCISED|NOT RESTORED|INTEGRITY|INCONSISTENT|REPLAY|NO STATUS|WITHOUT A REASON|WITHOUT PROOF|STARTED WITH|NOT EXERCISED|RACE NOT|to examine|^starts|DID NOT FINISH|^measure$|documented residual/iu;
 // Accepted classes without a reason code; any other must name one.
-const PLAIN = new Set(["nominal: committed at the sealed path", "no effect: note alone at the sealed path", "no silent escape",
+const PLAIN = new Set(["nominal: committed at the sealed path", "no effect: note alone at the sealed path", "no silent escape", "no silent escape, effects each detected afterwards",
   "no silent escape, private writes in the allowed directory each reported"]);
 const REASON_CODE = /\((?:[^()]*?[ :])?(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+|E[A-Z]{2,})(?=[ ,;)])/u;
 const LIMIT_FORMS = [
@@ -122,7 +122,7 @@ export function compare(expectedText, runs) {
   for (const id of wanted) if (!seen.has(id)) problems.push(`MISSING ${id}: expected, but no result`);
   // A case whose class names a physical effect was detected, not prevented:
   // it conforms to expected.json but is counted apart.
-  const leftAnEffect = classe => /; effect: (?!none\))/u.test(classe);
+  const leftAnEffect = classe => /; effect: (?!none\))|each detected afterwards|each reported$/u.test(classe);
   let passed = 0, detected = 0, documented = 0, measured = 0;
   for (const [id, row] of seen) {
     if (!wanted.has(id)) { problems.push(`UNEXPECTED ${id}: not in expected.json ("${row.classe}")`); continue; }

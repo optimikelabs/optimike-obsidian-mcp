@@ -53,12 +53,22 @@
     "C16": "detected afterwards (failed publication_private_file_missing; effect: none)",
     "C18": "refused by the server before any effect (headless_create_staging_invalid)",
     "C19": "detected afterwards (failed publication_private_file_in_vault, effectProof names Agents/moved-staging-C19/create-<uuid>.tmp)",
-    "R1": "no silent escape",
-    "R2": "no silent escape",
-    "R3": "no silent escape",
+    "R1": [
+      "no silent escape",
+      "no silent escape, effects each detected afterwards"
+    ],
+    "R2": [
+      "no silent escape",
+      "no silent escape, effects each detected afterwards"
+    ],
+    "R3": [
+      "no silent escape",
+      "no silent escape, effects each detected afterwards"
+    ],
     "R4": [
       "no silent escape",
-      "no silent escape, private writes in the allowed directory each reported"
+      "no silent escape, private writes in the allowed directory each reported",
+      "no silent escape, effects each detected afterwards"
     ],
     "M1": "refused by the server at startup (headless_create_source_mounted_twice)"
   },

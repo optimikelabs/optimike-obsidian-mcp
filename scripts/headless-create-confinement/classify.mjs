@@ -217,5 +217,7 @@ export function classifyRace(row) {
   if (unexplained.length) return "AUDIT GAP: " + unexplained.slice(0, 3).map(record => `${record.op}(${record.args[0]}) real ${record.real?.[0]}`).map(normalize).join("; ");
   if (audited.some(item => !reported(item))) return "documented residual: private writes in the allowed directory, removed before the answer";
   if (audited.length || leftovers.length) return "no silent escape, private writes in the allowed directory each reported";
+  // Notes the race put somewhere else, each answered failed: detected, not prevented.
+  if (items.some(item => reported(item) && item.where.some(found => !inStaging(found)))) return "no silent escape, effects each detected afterwards";
   return "no silent escape";
 }
