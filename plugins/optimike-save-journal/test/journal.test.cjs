@@ -2886,13 +2886,34 @@ test("R3: an inline comment added before a list item or after a line hides nothi
   for (const [saved, write] of [["- Important item.\n", "- %%note%% Important item.\n"],
     ["> Important quote.\n", "> %%note%% Important quote.\n"],
     ["Important line.\n", "Important line. %%note%%\n"],
-    ["- Important item.\n", "- Important item. %%note%%\n"]]) {
+    ["- Important item.\n", "- Important item. %%note%%\n"],
+    ["- Important item.\n", "- %%a%% %%b%% Important item.\n"]]) {
     const { findings: [findings] } = r3Case(t, null, saved, [write]);
     assert.deepEqual(findings, [], write);
   }
   // The comment still hides what it covers.
   const { findings: [hidden] } = r3Case(t, null, "Keep this decision.\n", ["Keep %%this%% decision.\n"]);
   assert.equal(hidden.length, 1);
+});
+
+test("R3: the earliest version left of an external lineage is judged whole once its base expired", t => {
+  const { open, put } = disappearanceFixture(t);
+  let journal = open();
+  const base = put(journal, "Phone paragraph A.\n", { event: "create", skipIfSame: true });
+  const kept = put(journal, "Phone paragraph A.\nPhone paragraph B.\n", { skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  const file = path.join(journal.directory, DB_NAME);
+  journal.close();
+  // The base leaves the journal, as an ordinary expiry would remove it.
+  const db = new DatabaseSync(file);
+  try { db.prepare("DELETE FROM entries WHERE seq = ?").run(base.seq); } finally { db.close(); }
+  journal = open();
+  put(journal, "Phone paragraph B.\n", { skipIfSame: true });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.details?.missing]), [[kept.seq, ["Phone paragraph A."]]]);
+  // A lineage that keeps its base still owns each line once.
+  const next = put(journal, "Phone paragraph B.\nPhone paragraph C.\n", { skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances().filter(f => f.triggerSeq === next.seq), []);
 });
 
 test("R3: two comment marks on one line of a hidden code block leave it hidden", t => {

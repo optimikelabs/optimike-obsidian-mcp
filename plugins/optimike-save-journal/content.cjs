@@ -466,7 +466,7 @@ function markdownLines(body) {
         else {
           // A list or quote marker belongs to the first line read, not to a hidden comment.
           const start = prefix();
-          const first = Math.max(0, text.findIndex(line => line && !line.startsWith(COMMENT)));
+          const first = Math.max(0, text.findIndex(line => line.trim() && !line.startsWith(COMMENT)));
           text.forEach((line, i) => emit(i === first ? unit(start + unit(line)) : unit(line)));
         }
         break;
