@@ -471,6 +471,7 @@
   {
     "id": "purge-remplacement-verifie-sans-perte-31j",
     "class": "retention",
+    "pendingRelease": "en attente : règle de libération non qualifiée",
     "title": "Magasin saturé après 30 jours vérifiés : une version remplacée volontairement et jugée complètement sans perte (v0) est libérée pour accepter la nouvelle sauvegarde.",
     "sources": [
       "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge, Q1)"
@@ -1081,6 +1082,7 @@
   {
     "id": "purge-confirmer-suppression-purgeable-31j-apres",
     "class": "retention",
+    "pendingRelease": "en attente : règle de libération non qualifiée",
     "title": "Suppression confirmée à J10 puis magasin saturé à J41 (31 jours après confirmation) : v0 est libérée pour accepter de nouvelles sauvegardes.",
     "sources": [
       "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (choix G, Q6)",

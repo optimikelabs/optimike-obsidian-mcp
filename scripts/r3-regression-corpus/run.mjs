@@ -19,7 +19,7 @@ import { journalApplies, judgeJournal, loadJournal, runJournal } from "./compara
 import { judgeReconciler, loadReconciler, reconcilerApplies, runReconciler } from "./comparators/reconciler.mjs";
 import { alertsApplies, judgeAlerts, loadAlerts, runAlerts } from "./comparators/alerts.mjs";
 import { judgePurge, loadPurge, purgeApplies, runPurge } from "./comparators/purge.mjs";
-import { validateCorpus } from "./comparators/schema.mjs";
+import { PENDING_RELEASE, validateCorpus } from "./comparators/schema.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Options are strict: an unknown option, an option given twice, a value option without its value or a stray argument
@@ -88,10 +88,25 @@ await add("alerts", args.alerts, loadAlerts, alertsApplies, async (m, w) => ({ r
 await add("purge", args.purge, loadPurge, purgeApplies,
   async (m, w) => { const { result, finish } = await runPurge(m, w, scratch); return { result, finish }; }, judgePurge);
 
+// Voie B: a witness marked pendingRelease waits only for what needs a release. Its version expected purgeable
+// still being there is the awaited outcome; any other problem stays a failure, and a release that happens anyway
+// (the expected purge observed while releases are disabled) is a failure too.
+function releaseWait(witness, verdict) {
+  if (verdict.status === "réussite") {
+    return { ...verdict, status: "échec", problems: ["libération observée alors que la règle de libération n'est pas qualifiée"] };
+  }
+  if (verdict.status !== "échec") return verdict;
+  const awaited = (witness.expect.purgeable ?? []).map(id => `version ${id} non purgée alors que sa rétention vérifiée a expiré`);
+  const other = verdict.problems.filter(p => !awaited.includes(p));
+  if (other.length) return verdict;
+  return { ...verdict, status: PENDING_RELEASE, problems: [], notes: [...(verdict.notes ?? []), ...verdict.problems] };
+}
+
 const rows = [];
 for (const witness of selected) {
   const row = { id: witness.id, class: witness.class, calibration: Boolean(witness.calibration), documentary: witness.documentary ?? null,
-    observationLimit: witness.observationLimit ?? null, pendingDecision: witness.pendingDecision ?? null, results: {} };
+    observationLimit: witness.observationLimit ?? null, pendingDecision: witness.pendingDecision ?? null,
+    pendingRelease: witness.pendingRelease ?? null, results: {} };
   for (const c of comparators) {
     const inView = (witness.views ?? []).includes(c.name);
     if (!inView) { row.results[c.name] = { status: "—", why: "hors du périmètre visé par le témoin" }; continue; }
@@ -106,10 +121,12 @@ for (const witness of selected) {
       const out = await c.run(c.mod, witness);
       finish = out.finish;
       const verdict = c.judge(witness, out.result);
-      row.results[c.name] = verdict;
+      row.results[c.name] = witness.pendingRelease ? releaseWait(witness, verdict) : verdict;
       if (args.dump) console.error(`[${witness.id} / ${c.name}] ` + JSON.stringify(out.result, (k, v) => (typeof v === "function" ? undefined : v)));
     } catch (error) {
-      row.results[c.name] = { status: "erreur", problems: [String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")] };
+      row.results[c.name] = witness.pendingRelease && error?.code === "JOURNAL_CAPACITY"
+        ? { status: PENDING_RELEASE, problems: [], notes: [`capture refusée faute de libération : ${String(error.message).split("\n")[0]}`] }
+        : { status: "erreur", problems: [String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")] };
     } finally {
       try { finish?.(); } catch {}
     }
@@ -123,17 +140,19 @@ console.log(`# R3 corpus${label ? " — " + label : ""}: ${selected.length} witn
 for (const c of comparators) console.log(`${c.name}: ${c.mod ? c.checkout : "absent"}`);
 console.log(["id", "class", ...names].join("\t"));
 for (const row of rows) {
-  const mark = (row.calibration ? "[étalon] " : "") + (row.pendingDecision ? "[décision attendue] " : "");
+  const mark = (row.calibration ? "[étalon] " : "") + (row.pendingDecision ? "[décision attendue] " : "")
+    + (row.pendingRelease ? `[${PENDING_RELEASE}] ` : "");
   console.log([mark + row.id, row.class, ...names.map(n => row.results[n].status)].join("\t"));
   for (const n of names) {
     const r = row.results[n];
     for (const p of r.problems ?? []) console.log(`    ${n}: ${p}`);
+    if (r.status === PENDING_RELEASE) for (const p of r.notes ?? []) console.log(`    ${n} (en attente) : ${p}`);
     if (args.verbose) for (const p of r.notes ?? []) console.log(`    ${n} (note): ${p}`);
   }
 }
 // Separate counters: only grounded executable witnesses can make a head conforme. Pending witnesses are reported apart
 // and documentary ones are never run; neither is ever counted as passed.
-const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0 });
+const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0, [PENDING_RELEASE]: 0 });
 const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), documentary: 0, observationLimits: 0 }]));
 for (const row of rows) for (const n of names) {
   const status = row.results[n].status;
@@ -156,6 +175,8 @@ if (!comparators.length) reasons.push("aucun comparateur donné");
 if (args.only) reasons.push(`sélection partielle (--only ${args.only})`);
 if (missingCalibrations.length) reasons.push(`étalon(s) absent(s) ou non jouable(s) : ${missingCalibrations.join(", ")}`);
 if (calibrationMisses.length) reasons.push(`étalon(s) manqué(s) : ${calibrationMisses.join(", ")}`);
+// Never conforme by omission: a witness waiting for a release rule names itself in the verdict.
+const releaseWaits = rows.flatMap(r => names.filter(n => r.results[n].status === PENDING_RELEASE).map(n => `${r.id} (${n})`));
 for (const n of names) {
   const s = summary[n];
   if (!s.present) reasons.push(`${n} : comparateur absent de cette tête`);
@@ -163,25 +184,27 @@ for (const n of names) {
   if (s.present && !calibrationsCaught[n]) reasons.push(`${n} : aucun étalon de sa vue joué et attrapé`);
   for (const status of ["échec", "erreur", "non couvert"]) if (s.grounded[status]) reasons.push(`${n} : ${s.grounded[status]} témoin(s) fondé(s) ${status === "non couvert" ? "non couvert(s)" : "en " + status}`);
 }
-const verdict = reasons.length ? "non conforme" : "conforme";
+const verdict = reasons.length ? "non conforme" : releaseWaits.length ? "en attente" : "conforme";
 const QUALIFICATION = ["essais multi-appareils", "mobile", "3 000 sauvegardes de laboratoire", "300 sauvegardes réelles, dont 30 sur téléphone"]
   .map(criterion => ({ criterion, status: "non couvert par le corpus" }));
 console.log("\n## Verdict");
 for (const n of names) {
   const s = summary[n];
-  const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}`;
+  const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}, ${PENDING_RELEASE} ${b[PENDING_RELEASE]}`;
   console.log(`${n} — fondés : ${line(s.grounded)}`);
   console.log(`${n} — en attente de décision, hors verdict, jamais comptés comme réussis : ${line(s.pending)}`);
   console.log(`${n} — documentaires, non joués, jamais comptés comme réussis : ${s.documentary}${s.observationLimits ? ` (dont ${s.observationLimits} limite(s) d'observation)` : ""}`);
 }
 console.log(`Calibration losses missed: ${calibrationMisses.length ? calibrationMisses.join(", ") : "none"}`);
-console.log(`Verdict du corpus : ${verdict === "conforme" ? "CONFORME (témoins exécutables fondés seulement)" : "NON CONFORME"}`);
+console.log(`Verdict du corpus : ${verdict === "conforme" ? "CONFORME (témoins exécutables fondés seulement)"
+  : verdict === "en attente" ? `EN ATTENTE (${PENDING_RELEASE}), pas conforme` : "NON CONFORME"}`);
 for (const reason of reasons) console.log(`  - ${reason}`);
+if (releaseWaits.length) console.log(`  - ${releaseWaits.length} témoin(s) ${PENDING_RELEASE}, jamais comptés comme réussis : ${releaseWaits.join(", ")}`);
 console.log("Un corpus vert ne vaut pas qualification. Critères de qualification que le corpus ne couvre pas :");
 for (const q of QUALIFICATION) console.log(`  - ${q.criterion} : ${q.status}`);
 if (verdict !== "conforme") process.exitCode = 1;
 if (args.json) {
   writeFileSync(args.json, JSON.stringify({ label, comparators: comparators.map(c => ({ name: c.name, checkout: c.checkout, present: Boolean(c.mod), calibrationsCaught: calibrationsCaught[c.name] })),
-    verdict, reasons, summary, qualification: QUALIFICATION, rows }, null, 2));
+    verdict, reasons, releaseWaits, summary, qualification: QUALIFICATION, rows }, null, 2));
 }
 rmSync(scratch, { recursive: true, force: true });

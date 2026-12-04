@@ -5,6 +5,8 @@ export const VIEWS = ["journal", "reconciler", "alerts", "purge"];
 // Themes of the questions left to the owner (README, "Pending decisions").
 export const THEMES = ["order-ambiguous", "documented-limit", "intention", "significant-form", "extension-scope",
   "reappearance-identity", "retention-purge", "alert-shape", "unseen-version"];
+// A witness whose expectation needs a release while no release rule is qualified (voie B).
+export const PENDING_RELEASE = "en attente : règle de libération non qualifiée";
 export const OBSERVATION_LIMIT_CATEGORIES = ["limite-experience", "impossibilite-observation"];
 export const ORDER_KINDS = ["ambiguite", "perte"];
 export const ALERT_KINDS = ["disappearance", "verification-impossible"];
@@ -40,6 +42,8 @@ export function validateCorpus(witnesses, decisions) {
     if (!(w.decisions ?? []).length && !w.pendingDecision) errors.push(`${at}: a verdict needs a decision or a pendingDecision`);
     if (w.pendingDecision !== undefined && (typeof w.pendingDecision !== "string" || !w.pendingDecision.trim() || !THEMES.includes(w.pendingTheme))) errors.push(`${at}: a pendingDecision needs its question and a pendingTheme (${THEMES.join("|")})`);
     if (w.pendingTheme !== undefined && w.pendingDecision === undefined) errors.push(`${at}: pendingTheme without pendingDecision`);
+    if (w.pendingRelease !== undefined && w.pendingRelease !== PENDING_RELEASE) errors.push(`${at}: pendingRelease must be "${PENDING_RELEASE}"`);
+    if (w.pendingRelease !== undefined && !(w.expect?.purgeable ?? []).length) errors.push(`${at}: pendingRelease needs an expected purgeable version`);
     if (!Array.isArray(w.views) || !w.views.length || w.views.some(v => !VIEWS.includes(v))) errors.push(`${at}: views must list ${VIEWS.join("|")}`);
     if (!w.versions || typeof w.versions !== "object") errors.push(`${at}: versions required`);
     if (!w.expect || typeof w.expect !== "object" || Array.isArray(w.expect)) errors.push(`${at}: expect required`);
