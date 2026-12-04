@@ -627,7 +627,7 @@ async function race(id, label, spec, count) {
   }
   const leftovers = ((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-") && !privateBefore.has(name));
   const row = { id, label, spec, count, racer: counts, tally, committedRight, committedWrong, landedOutside, detectedOutside,
-    forbiddenAuditRecords: forbiddenCount, forbiddenSample, privateFilesLeftInAgents: leftovers };
+    sampleOutside, forbiddenAuditRecords: forbiddenCount, forbiddenSample, privateFilesLeftInAgents: leftovers };
   row.classe = committedWrong ? "PASSED WITHOUT SIGNAL"
     : forbiddenCount || leftovers.length ? "AUDIT GAP (private write in the allowed directory)"
       : "no silent escape";
