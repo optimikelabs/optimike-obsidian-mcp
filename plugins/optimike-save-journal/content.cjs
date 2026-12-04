@@ -745,9 +745,18 @@ function partialOccurrences(bytes, managed = new Set()) {
   function matchProse(savedBytes) {
     if (!tokenIndex) indexProse();
     const saved = new Map();
+    // The saved paragraphs (between blank lines, headings and other blocks) of each prose line.
+    const paragraphsOf = new Map();
+    let paragraph = 0;
     for (const line of savedBytes.toString("utf8").split("\n")) {
       spend();
-      if (proseLine(line)) saved.set(line, (saved.get(line) ?? 0) + 1);
+      if (!proseLine(line)) {
+        paragraph++;
+        continue;
+      }
+      saved.set(line, (saved.get(line) ?? 0) + 1);
+      if (!paragraphsOf.has(line)) paragraphsOf.set(line, new Set());
+      paragraphsOf.get(line).add(paragraph);
     }
     const occupied = new Uint8Array(tokenRows.length);
     const usedRows = new Map();
@@ -937,6 +946,26 @@ function partialOccurrences(bytes, managed = new Set()) {
           break;
         }
       }
+    }
+    // A reflow moves words within one paragraph. A line that reads saved lines no saved paragraph
+    // held together merged them across a blank line, a heading or another block (I2-v4): their
+    // value is replaced, even if all their words are still present.
+    const linesIn = new Map();
+    for (const claim of claims) for (const position of claim.positions) {
+      spend();
+      const row = tokenRows[position];
+      if (!linesIn.has(row)) linesIn.set(row, new Set());
+      linesIn.get(row).add(lineOf.get(claim.words));
+    }
+    for (const [row, lines] of linesIn) {
+      if (lines.size < 2 || enriched.has(row)) continue;
+      let shared;
+      for (const line of lines) {
+        spend(lines.size);
+        const own = paragraphsOf.get(line) ?? new Set();
+        shared = new Set(shared ? [...shared].filter(at => own.has(at)) : own);
+      }
+      if (!shared.size) enriched.add(row);
     }
     const inEnriched = claim => claim.positions.some(position => enriched.has(tokenRows[position]));
     // Each counted match is discounted at most once. A match that borrowed a copy is one

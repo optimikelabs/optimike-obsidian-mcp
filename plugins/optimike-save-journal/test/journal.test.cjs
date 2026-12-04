@@ -3299,6 +3299,23 @@ test("I6: the latest save protects its whole order, on a new note or set by an e
     [[latest.seq, ["[2]B!", "[1]A"], false]], "an order an earlier save set");
 });
 
+// I2-v4: a reflow moves words within one paragraph. Saved lines of two sections merged into one
+// line ("Approved." + "Not" -> "Not Approved.") are not a reflow: their value changed.
+test("I2: words of saved lines from different paragraphs merged into one line are a loss, a reflow is not", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const sections = save(journal, "# Section A\nApproved.\n\n# Section B\nNot\n", { path: "Sections.md", event: "create" });
+  put(journal, "# Section A\nNot Approved.\n\n# Section B\n", { path: "Sections.md" });
+  const paragraphs = save(journal, "Approved.\n\nNot\n", { path: "Paragraphs.md", event: "create" });
+  put(journal, "Not Approved.\n", { path: "Paragraphs.md" });
+  save(journal, "Approved by\nthe client\n", { path: "Reflow.md", event: "create" });
+  put(journal, "Approved by the client\n", { path: "Reflow.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, [...f.details.missing].sort()]), [
+    [sections.seq, ["Approved.", "Not"]],
+    [paragraphs.seq, ["Approved.", "Not"]],
+  ]);
+});
+
 test("R3: a saved order kept only inside a code block is lost, not ambiguous", t => {
   const { kept, findings: [findings] } = r3Case(t, "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
     "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n", ["# Work\nA\nB\n~~~md\n# literal\nB\nA\n~~~\n# End\n"]);
