@@ -1,3 +1,7 @@
+// Fails any call after which the journal lost an entry, a blob or an alert.
+const { rebaseline } = require("./monotonic-oracle.cjs");
+// Tests written for the earlier purge: their release expectation waits for a qualified release rule.
+const { awaitingRelease, expectsRelease, releaseCollector } = require("./release-pending.cjs");
 // Retention rules of the save journal, independent of how losses are judged:
 // - the last known version of a note stays, whatever wrote it;
 // - a version expires only 30 verified days after a newer version replaced it,
@@ -50,7 +54,7 @@ function write(journal, name, bytes, traits = {}) {
   });
 }
 
-test("the last version of a note stays whatever its origin, and older ones age from their replacement", t => {
+test("the last version of a note stays whatever its origin, and older ones age from their replacement", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();
   const reader = openReader(journal.directory);
@@ -81,7 +85,7 @@ test("the last version of a note stays whatever its origin, and older ones age f
     advance(1);
     journal.prune();
     // Its bytes may stay as the preimage of the next version; the version itself expired.
-    assert.equal(kept(reader, first), false, "30 verified days after its replacement");
+    expectsRelease(() => assert.equal(kept(reader, first), false, "30 verified days after its replacement"));
     assert.ok(kept(reader, second));
     advance(400 * DAY);
     journal.prune();
@@ -90,9 +94,9 @@ test("the last version of a note stays whatever its origin, and older ones age f
     assert.deepEqual(reader.restore(phone.sha256), Buffer.from("Written on another device\n"));
     assert.deepEqual(reader.restore(second.sha256), Buffer.from("Version 1\nVersion 2\n"));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("a new note at the path of an unconfirmed deletion does not release the previous note", t => {
+test("a new note at the path of an unconfirmed deletion does not release the previous note", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -116,10 +120,10 @@ test("a new note at the path of an unconfirmed deletion does not release the pre
     journal.confirmDeletion(deletion.seq);
     advance(30 * DAY);
     journal.prune();
-    assert.equal(reader.restore(confirmed.sha256), null);
+    expectsRelease(() => assert.equal(reader.restore(confirmed.sha256), null));
     assert.ok(reader.restore(successor.sha256));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 test("upgrading a journal detaches the pins of deletions recorded before deletion identity", t => {
   const { clock, open, advance } = clockedJournal(t);
@@ -146,7 +150,7 @@ test("upgrading a journal detaches the pins of deletions recorded before deletio
   } finally { reader.close(); journal.close(); }
 });
 
-test("a matched move carries the deleted note's versions to its destination, not older identities", t => {
+test("a matched move carries the deleted note's versions to its destination, not older identities", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -168,14 +172,14 @@ test("a matched move carries the deleted note's versions to its destination, not
       advance(31 * DAY);
       journal.prune();
     }
-    assert.equal(kept(reader, saved), false, "replaced at its new path, then expired");
+    expectsRelease(() => assert.equal(kept(reader, saved), false, "replaced at its new path, then expired"));
     assert.equal(kept(reader, deletion), false, "the matched deletion was a move");
     assert.ok(kept(reader, edited));
     assert.deepEqual(reader.restore(older.sha256), Buffer.from("An older note at this path\n"));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("at the size limit, expirable versions are freed first and a refusal stays as an alert", t => {
+test("at the size limit, expirable versions are freed first and a refusal stays as an alert", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
   let journal = open();
   const reader = openReader(journal.directory);
@@ -189,7 +193,8 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
     const v3 = write(journal, "Big.md", "Rewritten\n", { event: "create", observedMs: clock.wall });
     advance(31 * DAY);
     // No regular pruning ran since v1 and v2 became expirable: this capture needs their space.
-    const other = write(journal, "Other.md", big(2), { event: "create", observedMs: clock.wall });
+    let other;
+    expectsRelease(() => { other = write(journal, "Other.md", big(2), { event: "create", observedMs: clock.wall }); }, "capacity");
     assert.equal(kept(reader, v1), false);
     assert.equal(kept(reader, v2), false);
     assert.equal(reader.restore(v1.sha256), null);
@@ -220,7 +225,7 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
     assert.equal(journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 0);
     assert.equal(journal.capacityStatus().saturated, false, "handled, and no capture refused since");
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 // A journal in the earlier format (pins only for editor saves, no deletion identity),
 // compacted so that it fills its limit exactly, as an earlier release leaves it once full.
@@ -454,7 +459,52 @@ for (const [kind, judge] of [
   }
 }
 
-test("a replacement judged completely without loss becomes purgeable after 30 days", t => {
+// Voie B at the size limit: nothing is freed. The capture is refused frankly, every retained
+// version stays restorable, and the refusal stays visible: open until handled, then as history.
+test("a full journal refuses the capture, keeps every version and keeps the refusal visible", t => {
+  const { clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
+  let journal = open();
+  const reader = openReader(journal.directory);
+  // Two of these fit under the limit, a third does not.
+  const big = fill => Buffer.alloc(180_000, fill);
+  const refusals = () => journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
+  try {
+    const v1 = write(journal, "Big.md", big(1), { event: "create", observedMs: clock.wall });
+    const v2 = write(journal, "Big.md", null, { event: "delete", observedMs: clock.wall });
+    journal.confirmDeletion(v2.seq);
+    const v3 = write(journal, "Big.md", big(4), { event: "create", origin: "editor-save", observedMs: clock.wall });
+    advance(400 * DAY);
+    assert.equal(journal.prune().purged, 0);
+    assert.throws(() => write(journal, "Third.md", big(3), { event: "create", origin: "editor-save", observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY", message: /retained versions were preserved/ });
+    for (const version of [v1, v2, v3]) assert.ok(kept(reader, version));
+    assert.deepEqual(reader.restore(v1.sha256), big(1));
+    assert.deepEqual(reader.restore(v3.sha256), big(4));
+    assert.equal(journal.capacityStatus().saturated, true);
+    assert.equal(journal.capacityStatus().refusals, 1);
+    journal.close();
+    journal = open();
+    assert.equal(journal.capacityStatus().saturated, true, "a recorded refusal outlives a restart");
+    const [refused] = refusals();
+    assert.equal(refused.path, "Third.md");
+    assert.equal(refused.sha256, null);
+    journal.markNotified([refused]);
+    journal.resolveDisappearance(refused.seq, refused.triggerSeq, "ignored");
+    assert.deepEqual(refusals(), []);
+    assert.equal(journal.capacityStatus().saturated, false, "handled, and no capture refused since");
+    const history = journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
+    assert.deepEqual(history.map(finding => [finding.path, finding.resolution]), [["Third.md", "ignored"]]);
+    // A later refusal on the same note opens a new alert; the handled one stays as history.
+    assert.throws(() => write(journal, "Third.md", big(5), { event: "create", origin: "editor-save", observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY" });
+    assert.equal(refusals().length, 1);
+    assert.equal(journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 1);
+    assert.equal(journal.capacityStatus().saturated, true);
+    for (const version of [v1, v2, v3]) assert.ok(kept(reader, version));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a replacement judged completely without loss becomes purgeable after 30 days", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -467,10 +517,10 @@ test("a replacement judged completely without loss becomes purgeable after 30 da
     assert.ok(kept(reader, saved));
     advance(1);
     journal.prune();
-    assert.equal(kept(reader, saved), false);
+    expectsRelease(() => assert.equal(kept(reader, saved), false));
     assert.ok(kept(reader, addition));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 test("the history of a confirmed loss never disappears, whatever closed it", t => {
   const { clock, open, advance } = clockedJournal(t);
@@ -548,7 +598,7 @@ test("a deletion made in Obsidian without an attested gesture keeps the last ver
   } finally { reader.close(); journal.close(); }
 });
 
-test("only Confirm deletion starts the 30 days, from the alert or from the list", t => {
+test("only Confirm deletion starts the 30 days, from the alert or from the list", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();
   const reader = openReader(journal.directory);
@@ -584,12 +634,12 @@ test("only Confirm deletion starts the 30 days, from the alert or from the list"
     for (const version of [saved, phone, local]) assert.ok(kept(reader, version), "29 days after the confirmation");
     advance(1);
     journal.prune();
-    for (const version of [saved, phone, local]) assert.equal(reader.restore(version.sha256), null);
+    expectsRelease(() => { for (const version of [saved, phone, local]) assert.equal(reader.restore(version.sha256), null); });
     for (const deletion of [alerted, removed, trashed]) assert.equal(kept(reader, deletion), false);
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("confirming a deletion closes its open alert, which then expires with the version", t => {
+test("confirming a deletion closes its open alert, which then expires with the version", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -603,11 +653,11 @@ test("confirming a deletion closes its open alert, which then expires with the v
     advance(30 * DAY);
     journal.prune();
     assert.deepEqual(journal.closedDisappearances(), []);
-    assert.equal(kept(reader, saved), false);
+    expectsRelease(() => assert.equal(kept(reader, saved), false));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("an external version replaced by another external write stays unless its replacement keeps every line", t => {
+test("an external version replaced by another external write stays unless its replacement keeps every line", awaitingRelease(t => {
   // Owner decision 6 of 04/12: an unverified version does not become purgeable by ageing alone. The
   // judge's verdict on the exact pair (replaced version, replacement) is the proof that may let it age.
   const { clock, open, advance } = clockedJournal(t);
@@ -623,7 +673,7 @@ test("an external version replaced by another external write stays unless its re
     advance(31 * DAY);
     journal.prune();
     assert.ok(kept(reader, lost), "its replacement lost a line, and nothing else proves it");
-    assert.equal(kept(reader, grown), false, "its replacement keeps every line of it");
+    expectsRelease(() => assert.equal(kept(reader, grown), false, "its replacement keeps every line of it"));
     // A later observed write is judged for what it removed itself: the earlier replacement
     // stays unproved, so its version stays.
     write(journal, "Lost.md", "Base.\nAgain.\n", { observedMs: clock.wall, skipIfSame: true });
@@ -634,9 +684,9 @@ test("an external version replaced by another external write stays unless its re
     assert.ok(kept(reader, lost));
     assert.deepEqual(reader.restore(lost.sha256), Buffer.from("Base.\nLine from Sync.\n"));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("a replacement the judge checks completely still ages normally", t => {
+test("a replacement the judge checks completely still ages normally", awaitingRelease(t => {
   // The unverified pin applies only when no check judges the replacement.
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
@@ -647,9 +697,9 @@ test("a replacement the judge checks completely still ages normally", t => {
     assert.deepEqual(journal.checkDisappearances(), []);
     advance(30 * DAY);
     journal.prune();
-    assert.equal(kept(reader, first), false);
+    expectsRelease(() => assert.equal(kept(reader, first), false));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 test("an external version replaced on a note with earlier local saves stays until a complete verdict covers it", t => {
   // The local-history check that such a write queues judges only local versions, never the
@@ -687,7 +737,7 @@ test("a replacement whose preimage is unknown keeps the version it replaced", t 
   } finally { reader.close(); journal.close(); }
 });
 
-test("an external version a local plugin overwrote without a check stays, one a person replaced knowingly ages", t => {
+test("an external version a local plugin overwrote without a check stays, one a person replaced knowingly ages", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -710,10 +760,10 @@ test("an external version a local plugin overwrote without a check stays, one a 
     journal.prune();
     assert.ok(kept(reader, overwritten), "never judged, so never purgeable by ageing");
     assert.ok(kept(reader, linked), "an intentional gesture is not a proof that a person saw the version");
-    assert.equal(kept(reader, asked), false);
+    expectsRelease(() => assert.equal(kept(reader, asked), false));
     assert.equal(kept(reader, displayed), false);
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 // Earlier journal states: before #370 (only slot 1, no recorded facts), a revision with pins
 // but no per-version proofs (slot 6 absent), a lost slot 3 that rebuilds every pin from
@@ -740,7 +790,8 @@ function reopenAs(journal, open, earlier) {
   return open();
 }
 
-test("upgrading a journal pins the external versions earlier writes replaced unverified", t => {
+test("upgrading a journal pins the external versions earlier writes replaced unverified", awaitingRelease(t => {
+  const releases = releaseCollector();
   for (const earlier of EARLIER_JOURNALS) {
     const { clock, open, advance } = clockedJournal(t);
     let journal = open();
@@ -776,10 +827,14 @@ test("upgrading a journal pins the external versions earlier writes replaced unv
       assert.ok(kept(reader, older), "a defaulted unattestedEditor proves nothing: " + earlier);
       assert.ok(reader.restore(rewritten.sha256), "a local rewrite keeps the external bytes: " + earlier);
       // A journal from before the recorded proofs cannot show the editor displayed it: it stays.
-      assert.equal(kept(reader, displayed), earlier.includes("DROP COLUMN editorBaseSha256"), earlier);
+      const stays = earlier.includes("DROP COLUMN editorBaseSha256");
+      const check = () => assert.equal(kept(reader, displayed), stays, earlier);
+      if (stays) check();
+      else releases.expect(check);
     } finally { reader.close(); journal.close(); }
   }
-});
+  releases.settle();
+}));
 
 test("a version a local plugin rewrote with the same bytes, or moved, stays when an unverified write replaces it", t => {
   const { clock, open, advance } = clockedJournal(t);
@@ -802,7 +857,7 @@ test("a version a local plugin rewrote with the same bytes, or moved, stays when
   } finally { reader.close(); journal.close(); }
 });
 
-test("an editor save proves it saw a version only through an attested displayed base", t => {
+test("an editor save proves it saw a version only through an attested displayed base", awaitingRelease(t => {
   // No base, an unattested editor, or a base that is not the replaced version proves
   // nothing, whatever the event.
   const { clock, open, advance } = clockedJournal(t);
@@ -835,9 +890,9 @@ test("an editor save proves it saw a version only through an attested displayed 
     journal.prune();
     for (const [name, external] of cases) assert.ok(kept(reader, external), name);
     assert.ok(kept(reader, equivalent), "same content is not the same bytes");
-    assert.equal(kept(reader, shown), false);
+    expectsRelease(() => assert.equal(kept(reader, shown), false));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 test("a rename onto an occupied note, or an external rename that changed bytes, keeps what it replaced", t => {
   const { clock, open, advance } = clockedJournal(t);
@@ -932,7 +987,7 @@ test("a version moved by an editor rename stays after a rebuild or a replay when
   }
 });
 
-test("replaying the proofs twice changes nothing, and keeps the deletions a person confirmed", t => {
+test("replaying the proofs twice changes nothing, and keeps the deletions a person confirmed", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();
   const confirmed = write(journal, "Gone.md", "Deleted, then confirmed.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
@@ -964,12 +1019,12 @@ test("replaying the proofs twice changes nothing, and keeps the deletions a pers
   try {
     advance(31 * DAY);
     journal.prune();
-    assert.equal(kept(reader, confirmed), false, "a confirmed deletion ages");
+    expectsRelease(() => assert.equal(kept(reader, confirmed), false, "a confirmed deletion ages"));
     assert.ok(kept(reader, pending), "an unconfirmed one stays");
     assert.equal(kept(reader, shown), false);
     assert.ok(kept(reader, lost));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 test("a full disk during the schema upgrade of an earlier journal opens it to read", t => {
   for (const [statements, failing] of [
@@ -1089,7 +1144,7 @@ const W_KINDS = ["external", "observed", "local", "intentional", "restore",
 const CONTENTS = ["kept", "lost"];
 const ALERTS = ["none", "open", "ignored", "unverified"];
 
-test("property: the stored proof alone lets a replaced version age, identically live, rebuilt and upgraded", t => {
+test("property: the stored proof alone lets a replaced version age, identically live, rebuilt and upgraded", awaitingRelease(t => {
   const { config, clock, open, advance } = clockedJournal(t);
   let journal = open();
   const scenarios = [];
@@ -1147,6 +1202,8 @@ test("property: the stored proof alone lets a replaced version age, identically 
   const directory = journal.directory;
   journal.close();
 
+  // Scenarios whose expected outcome is a purge wait for a release rule; every other one is checked.
+  const releases = releaseCollector();
   // The predicate as the owner states it, from the scenario alone, plus the alerts the judge raised.
   function expected(s, referenced, facts) {
     const proof = (facts && s.kind === "editor-base") ||
@@ -1166,7 +1223,10 @@ test("property: the stored proof alone lets a replaced version age, identically 
       for (const s of scenarios) {
         const referenced = alerts.some(a => a.seq === s.version.seq ||
           [s.version.seq, s.replacement.seq].includes(a.triggerSeq));
-        assert.equal(!present.has(s.version.seq), expected(s, referenced, facts), label + ": " + s.label);
+        const purge = expected(s, referenced, facts);
+        const check = () => assert.equal(!present.has(s.version.seq), purge, label + ": " + s.label);
+        if (purge) releases.expect(check);
+        else check();
         assert.ok(present.has(s.replacement.seq), label + ": the last version stays: " + s.label);
         assert.ok(reader.restore(s.replacement.sha256), label + ": last bytes stay: " + s.label);
       }
@@ -1198,7 +1258,8 @@ test("property: the stored proof alone lets a replaced version age, identically 
     ["interrupted replay", interruptedReplay]]) assert.deepEqual(seqs, live, label + " keeps exactly what live keeps");
   assert.equal(scenarios.length, V_ORIGINS.length * RENAMES.length * W_KINDS.length * CONTENTS.length * ALERTS.length);
   for (const verdict of [true, false]) assert.ok(scenarios.some(s => expected(s, false, true) === verdict));
-});
+  releases.settle();
+}));
 
 function seeded(seed) {
   let state = seed >>> 0;
@@ -1210,7 +1271,7 @@ function seeded(seed) {
   };
 }
 
-test("property: random histories keep the same versions live and rebuilt, and every unproved one", t => {
+test("property: random histories keep the same versions live and rebuilt, and every unproved one", awaitingRelease(t => {
   // Renames that carry pins, renames onto occupied notes, case-only renames, unconfirmed
   // deletions, recreated paths, stale and bogus editor bases, restores and unknown preimages.
   const random = seeded(Number(process.env.RETENTION_PROPERTY_SEED ?? 6));
@@ -1323,5 +1384,5 @@ test("property: random histories keep the same versions live and rebuilt, and ev
     purged += total - live.length;
   }
   assert.ok(required > cases, "the generated histories replace unproved versions");
-  assert.ok(purged > 0, "the generated histories also let proved versions age");
-});
+  expectsRelease(() => assert.ok(purged > 0, "the generated histories also let proved versions age"));
+}));

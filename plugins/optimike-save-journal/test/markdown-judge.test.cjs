@@ -3,6 +3,8 @@
 // implementation, so the oracle does not repeat the code under test.
 // Run `npm ci` at the repository root first: micromark and the mdast
 // utilities are repository dependencies.
+// Fails any call after which the journal lost an entry, a blob or an alert.
+require("./monotonic-oracle.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");

@@ -1,3 +1,7 @@
+// Fails any call after which the journal lost an entry, a blob or an alert.
+const { rebaseline } = require("./monotonic-oracle.cjs");
+// Tests written for the earlier purge: their release expectation waits for a qualified release rule.
+const { awaitingRelease, expectsRelease } = require("./release-pending.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -36,6 +40,42 @@ function append(journal, bytes, traits = {}) {
     bytes: bytes == null ? null : Buffer.from(bytes), ...traits,
   });
 }
+
+// Voie B: the journal only adds rows. Its single release function stays disabled until a release
+// rule is qualified, and pruning never removes an entry, a blob or an alert, however old.
+test("the one release function refuses until a release rule is qualified, and pruning removes nothing", t => {
+  const config = fixture(t);
+  let wall = start;
+  const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
+  const first = append(journal, "Base\nSaved line\n", { origin: "editor-save", observedMs: wall });
+  append(journal, "Base\n", { observedMs: ++wall });
+  const [alert] = journal.checkDisappearances();
+  assert.equal(alert.seq, first.seq);
+  journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+  append(journal, "Replaced by the editor\n", { origin: "editor-save", observedMs: ++wall });
+  append(journal, "Other\n", { path: "Other.md", observedMs: ++wall });
+  append(journal, null, { path: "Other.md", event: "delete", observedMs: ++wall });
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+  const rows = () => ({
+    entries: db.prepare("SELECT seq FROM entries ORDER BY seq").all().map(row => row.seq),
+    blobs: db.prepare("SELECT sha256 FROM blobs ORDER BY sha256").all().map(row => row.sha256),
+    alerts: db.prepare("SELECT seq, triggerSeq FROM disappearances ORDER BY seq, triggerSeq").all().map(row => [row.seq, row.triggerSeq]),
+  });
+  try {
+    const before = rows();
+    assert.equal(before.alerts.length, 1);
+    const refusal = { code: "RELEASE_NOT_QUALIFIED", message: /règle de libération non qualifiée/ };
+    for (const days of [31, 400, 3650]) {
+      wall = start + days * DAY;
+      assert.throws(() => journal.releaseVersions(), refusal);
+      const result = journal.prune();
+      assert.equal(result.purged, 0);
+      assert.match(result.releaseRefused, /règle de libération non qualifiée/);
+      assert.deepEqual(rows(), before);
+    }
+    assert.deepEqual(journal.restoreDisappearance(first.seq), Buffer.from("Base\nSaved line\n"));
+  } finally { db.close(); journal.close(); }
+});
 
 test("exact binary bytes, rename lineage and read-only export survive restart", t => {
   const config = fixture(t);
@@ -88,7 +128,7 @@ test("exact binary bytes, rename lineage and read-only export survive restart", 
   }
 });
 
-test("only replaced versions expire, the last one stays; expiry never reuses a sequence", t => {
+test("only replaced versions expire, the last one stays; expiry never reuses a sequence", awaitingRelease(t => {
   const config = fixture(t);
   let now = start;
   const settings = { retentionDays: 2, maxBytes: 512 * 1024 };
@@ -127,7 +167,7 @@ test("only replaced versions expire, the last one stays; expiry never reuses a s
     journal.prune();
     // "Second" lost the line "First" held, with no other proof: "First" stays. The identical
     // repeat keeps every line of "Second", which ages.
-    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, repeat.seq], "the last version stays");
+    expectsRelease(() => assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, repeat.seq], "the last version stays"));
     assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     assert.deepEqual(reader.restore(c.sha256), Buffer.from("Second"));
     const expired = append(journal, null, { event: "delete", observedMs: now });
@@ -140,7 +180,7 @@ test("only replaced versions expire, the last one stays; expiry never reuses a s
     reader.close();
     journal.close();
   }
-});
+}));
 
 const retentionCases = [
   ["a 45-day forward clock correction", 45 * DAY, 0, false],
@@ -218,7 +258,7 @@ test("the last save survives expiry through a rename, and its ignored alert keep
   } finally { reader.close(); journal.close(); }
 });
 
-test("an Obsidian deletion starts the 30-day replacement window only once confirmed", t => {
+test("an Obsidian deletion starts the 30-day replacement window only once confirmed", awaitingRelease(t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -237,12 +277,12 @@ test("an Obsidian deletion starts the 30-day replacement window only once confir
     assert.deepEqual(reader.restore(saved.sha256), kept);
     wall += 1;
     journal.prune();
-    assert.equal(journal.watchedPaths().has(saved.path), false);
+    expectsRelease(() => assert.equal(journal.watchedPaths().has(saved.path), false));
     assert.equal(reader.restore(saved.sha256), null);
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("a 45-day clock jump cannot expire replaced editor saves", t => {
+test("a 45-day clock jump cannot expire replaced editor saves", awaitingRelease(t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
@@ -270,7 +310,7 @@ test("a 45-day clock jump cannot expire replaced editor saves", t => {
     assert.ok([...reader.entries()].some(e => e.seq === first.seq));
     advance(1);
     journal.prune();
-    assert.ok(![...reader.entries()].some(e => e.seq === first.seq));
+    expectsRelease(() => assert.ok(![...reader.entries()].some(e => e.seq === first.seq)));
     // The following receipt still needs A1 as the preimage.
     assert.deepEqual(reader.restore(first.sha256), Buffer.from("A1\n"));
     assert.ok([...reader.entries()].some(e => e.seq === second.seq));
@@ -280,7 +320,7 @@ test("a 45-day clock jump cannot expire replaced editor saves", t => {
     assert.equal(reader.restore(first.sha256), null);
     assert.deepEqual(reader.restore(latest.sha256), Buffer.from("A3\n"));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 test("ignoring external removals never releases the last editor saves", t => {
   const config = fixture(t);
@@ -343,7 +383,7 @@ test("ignoring a deletion does not release a save if the note is already back", 
 
 // Alerts a person ignored or marked restored stay as history. A confirmed deletion's alert
 // still ages on the verified clock, with the version it cites.
-test("a 45-day clock jump cannot expire the resolved alert for a confirmed deletion", t => {
+test("a 45-day clock jump cannot expire the resolved alert for a confirmed deletion", awaitingRelease(t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
@@ -370,13 +410,15 @@ test("a 45-day clock jump cannot expire the resolved alert for a confirmed delet
     wall += 30 * DAY;
     elapsed += 30 * DAY;
     journal.prune();
-    assert.equal(journal.restoreDisappearance(saved.seq), null);
+    expectsRelease(() => assert.equal(journal.restoreDisappearance(saved.seq), null));
     assert.equal(reader.restore(saved.sha256), null);
   } finally { reader.close(); journal.close(); }
-});
+}));
 
 for (const gap of [6 * DAY, 7 * DAY, 7 * DAY + 1, 8 * DAY]) {
-  test("resolved alert aging across a closed interval of " + gap + " ms", t => {
+  // At most 7 days the gap counts and the resolved alert is expected to be released.
+  const waits = gap <= 7 * DAY;
+  test("resolved alert aging across a closed interval of " + gap + " ms", (waits ? awaitingRelease : run => run)(t => {
     const config = fixture(t);
     let wall = start;
     let elapsed = 0;
@@ -395,12 +437,14 @@ for (const gap of [6 * DAY, 7 * DAY, 7 * DAY + 1, 8 * DAY]) {
     try {
       journal.prune();
       assert.equal(journal.takeClockWarning(), false);
-      assert.equal(!!journal.restoreDisappearance(saved.seq), gap > 7 * DAY);
+      const aged = () => assert.equal(!!journal.restoreDisappearance(saved.seq), gap > 7 * DAY);
+      if (waits) expectsRelease(aged);
+      else aged();
     } finally { journal.close(); }
-  });
+  }));
 }
 
-test("a corrected future clock warns once and sparse use and sleep do not block ordinary expiry", t => {
+test("a corrected future clock warns once and sparse use and sleep do not block ordinary expiry", awaitingRelease(t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
@@ -430,11 +474,11 @@ test("a corrected future clock warns once and sparse use and sleep do not block 
       assert.equal(journal.takeClockWarning(), false, "sparse use and reopening do not repeat the warning");
       if (day < 31) journal.close();
     }
-    assert.equal([...reader.entries()].some(e => e.seq === old.seq), false);
+    expectsRelease(() => assert.equal([...reader.entries()].some(e => e.seq === old.seq), false));
   } finally { reader.close(); journal.close(); }
-});
+}));
 
-test("startup compares retained saves before expiring other receipts after a long verified interval", async t => {
+test("startup compares retained saves before expiring other receipts after a long verified interval", awaitingRelease(async t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -466,26 +510,33 @@ test("startup compares retained saves before expiring other receipts after a lon
   const worker = new Worker(`require(${JSON.stringify(clock)})(${wall}); require(${JSON.stringify(script)});`,
     { eval: true, workerData: { ...config, reconcile: true } });
   const reader = openReader(directory);
+  let signaled = false;
   try {
-    let signaled = false;
-    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
-      if (message.type === "disappearances") {
-        assert.deepEqual(message.findings.map(f => f.seq), [saved.seq]);
-        assert.equal(message.findings[0].headSha256, hex(outside));
-        signaled = true;
+    // The purge report this test waits for needs a release rule; the comparison is still required.
+    await expectsRelease(async () => {
+      for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+        if (message.type === "disappearances") {
+          assert.deepEqual(message.findings.map(f => f.seq), [saved.seq]);
+          assert.equal(message.findings[0].headSha256, hex(outside));
+          signaled = true;
+        }
+        if (message.type === "retention-status" && message.purged) {
+          assert.equal(message.reason, null);
+          assert.ok(signaled, "the comparison must publish before the purge");
+          assert.deepEqual(reader.restore(saved.sha256), Buffer.from(text));
+          const retained = [...reader.entries()].map(entry => entry.seq);
+          assert.ok(!retained.includes(replaced.seq), "a version replaced 31 verified days ago expires");
+          assert.ok(retained.includes(spare.seq), "the last version of an unwatched note stays");
+          return;
+        }
       }
-      if (message.type === "retention-status" && message.purged) {
-        assert.equal(message.reason, null);
-        assert.ok(signaled, "the comparison must publish before the purge");
-        assert.deepEqual(reader.restore(saved.sha256), Buffer.from(text));
-        const retained = [...reader.entries()].map(entry => entry.seq);
-        assert.ok(!retained.includes(replaced.seq), "a version replaced 31 verified days ago expires");
-        assert.ok(retained.includes(spare.seq), "the last version of an unwatched note stays");
-        return;
-      }
-    }
-  } finally { reader.close(); await worker.terminate(); }
-});
+    }, "timeout");
+  } finally {
+    reader.close();
+    await worker.terminate();
+    assert.ok(signaled, "the comparison must publish before the purge");
+  }
+}));
 
 test("startup leaves a changed path to the queued editor capture without a false disappearance", async t => {
   const config = fixture(t);
@@ -568,7 +619,7 @@ test("startup waits for the actual renderer reply even after the periodic fence 
   } finally { await worker.terminate(); }
 });
 
-test("one unreadable note keeps its own history while healthy notes prune", async t => {
+test("one unreadable note keeps its own history while healthy notes prune", awaitingRelease(async t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -607,7 +658,7 @@ test("one unreadable note keeps its own history while healthy notes prune", asyn
           if (message.type === "reconciliation-recovered" && message.path === bad) recovered = true;
           if (message.type !== "retention-status" || message.purged === undefined) continue;
           prunes++;
-          assert.equal(reader.restore(savedGood.sha256), null);
+          expectsRelease(() => assert.equal(reader.restore(savedGood.sha256), null));
           assert.equal(notices, 1, "an ongoing incident is not announced again on restart");
           if (restarting && prunes === 2) {
             assert.ok(recovered);
@@ -625,7 +676,7 @@ test("one unreadable note keeps its own history while healthy notes prune", asyn
       } finally { await worker.terminate(); }
     }
   } finally { reader.close(); }
-});
+}));
 
 test("capacity refusal preserves retained saves and exposes an unavailable deletion", t => {
   const config = fixture(t);
@@ -2992,7 +3043,7 @@ test("pure order changes alert on exact reversal, while a corrupt note cannot bl
   const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
   try {
     db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("corrupted"), corrupt.sha256);
-  } finally { db.close(); }
+  } finally { db.close(); rebaseline(); }
   put(journal, "Initial\n", { path: "Corrupt.md" });
   put(journal, "a\nb\n");
   const reordered = save(journal, "b\na\n");
@@ -3102,7 +3153,7 @@ test("a pending external deletion survives restart and only one later destinatio
   assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [original.seq]);
 });
 
-test("a late exact external creation resolves only recent deletion alerts and keeps their evidence", t => {
+test("a late exact external creation resolves only recent deletion alerts and keeps their evidence", awaitingRelease(t => {
   const { open, put, save, advance, read } = disappearanceFixture(t);
   const journal = open();
   const source = save(journal, "Retained on a different path\n");
@@ -3138,8 +3189,8 @@ test("a late exact external creation resolves only recent deletion alerts and ke
   advance(30 * 86_400_000);
   assert.deepEqual(journal.closedDisappearances(), []);
   journal.prune();
-  assert.ok(![...reader.disappearances()].some(finding => finding.seq === source.seq));
-});
+  expectsRelease(() => assert.ok(![...reader.disappearances()].some(finding => finding.seq === source.seq)));
+}));
 
 test("the disk check uses the supplied freshness clock for the same unchanged snapshot", async t => {
   const config = fixture(t);
