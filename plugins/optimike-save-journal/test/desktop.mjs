@@ -764,7 +764,7 @@ async function remoteVaultWrites(session, reader) {
   console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and offline relocation");
 }
 
-async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, saveNote) {
+async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reader, saveNote) {
   const findings = path => [...reader.disappearances({ path })];
   const entries = path => [...reader.entries({ path })];
   const localReceipt = async (path, text, losses = []) => {
@@ -862,7 +862,7 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   const recovery = "File Recovery.md";
   await saveNote(recovery, "Text from this session\nDo not alert on an explicit restore\n");
   const prior = "Earlier version in File Recovery\n";
-  await evaluate(async ({ recovery, prior }) => {
+  const restoreButton = await evaluate(async ({ recovery, prior }) => {
     const core = app.internalPlugins.plugins["file-recovery"];
     if (!core.instance.db) {
       // Core's enable wrapper can return before its asynchronous IndexedDB open.
@@ -889,8 +889,13 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     version.click();
     const buttons = version.closest(".modal").querySelectorAll(".modal-setting-titlebar-actions button");
     if (buttons.length !== 2) throw new Error("Unexpected File Recovery buttons");
-    buttons[1].click();
+    const box = buttons[1].getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
   }, { recovery, prior });
+  // Only a person's click is a restore: element.click() is untrusted, CDP mouse input is trusted.
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await send("Input.dispatchMouseEvent", { type, ...restoreButton, button: "left", clickCount: 1 });
+  }
   await localReceipt(recovery, prior);
 
   const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
