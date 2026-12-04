@@ -565,7 +565,7 @@ insécable est donc retrouvé.
 | `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le fichier privé a disparu. Ceci a été vérifié après la suppression du fichier privé. |
 | `conflict` ou `rejected` | Rien n’a été lié et le fichier privé n’est pas dans le coffre. Ce plan a laissé le coffre intact. |
 | `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing`, `publication_private_file_in_vault` (le fichier privé, avec les octets de la note, est dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour ces deux derniers, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
-| `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. |
+| `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. `publication_private_file_search_incomplete` signifie qu’un dossier du coffre n’a pas pu être lu pendant que le serveur y cherchait le fichier privé. |
 
 Le statut règle une création interrompue à partir du journal privé. Il ne
 relance jamais la création et n’écrit jamais dans le coffre. Une clé
@@ -574,7 +574,10 @@ supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier priv�
 existe, même si son dossier a été déplacé : sauf si le serveur a supprimé
 lui-même le nom privé, la note ne doit avoir aucun autre nom. Avant de répondre
 `conflict` ou `rejected` pour un fichier privé qui n’est plus dans le dossier de
-préparation, le statut le cherche dans le coffre par son nom. Si Sync tourne quand le serveur le vérifie, avant ou après l’écriture du
+préparation, ou qui a un autre nom, ou quand le fichier supprimé n’est peut-être
+pas le sien, le statut le cherche dans le coffre par son nom. Si un dossier du
+coffre ne peut pas être lu pendant cette recherche, rien n’est conclu : la
+réponse reste `outcome_unknown`. Si Sync tourne quand le serveur le vérifie, avant ou après l’écriture du
 fichier privé, rien n’est lié et le plan reste valide : renvoyez le même apply
 quand Sync est au repos (`headless_markdown_sync_running_retry`).
 
@@ -590,7 +593,8 @@ second montage `bind`), comparés par périphérique et inode après résolution
 liens et avant toute création ; `headless_create_source_mounted_twice` avec
 `linux-mount` quand la source d’un dossier autorisé, ou une partie de celle-ci,
 est montée une seconde fois ailleurs dans le coffre (lu dans
-`/proc/self/mountinfo` ; revérifié avant chaque création) ; et
+`/proc/self/mountinfo` comme un arbre, si bien qu’un montage masqué par un
+montage ultérieur ne compte pas ; revérifié avant chaque création) ; et
 `headless_create_staging_other_volume` quand ce dossier n’est pas
 sur le même volume, ou le même montage Linux, que chaque dossier autorisé. Le
 dossier de préparation par défaut se trouve sous `%LOCALAPPDATA%` ou
@@ -630,7 +634,15 @@ copié par un outil de synchronisation.
   avec `publication_private_file_in_vault`, ou `outcome_unknown` jusqu’à ce que
   le dossier de préparation redevienne valide. Le statut ne retrouve un fichier
   privé dans le coffre que par son nom ; un fichier renommé par un autre
-  processus n’est pas retrouvé.
+  processus n’est pas retrouvé. La même fenêtre couvre la première création du
+  dossier de préparation et la suppression du fichier privé : un processus qui
+  remplace à cet instant un parent du dossier de préparation par un lien peut
+  faire créer ce dossier, ou supprimer le fichier privé, à travers ce lien.
+- Un fichier privé peut rester hors du coffre, dans le dossier de préparation,
+  quand ce dossier a été mis de côté puis remis en place pendant une création.
+  Le coffre est intact et la réponse est vraie, mais le serveur ne supprime pas
+  ce fichier ensuite. Son nom est `create-<uuid>.tmp` ; supprimez-le à la main
+  quand aucune création n’est en cours.
 - `committed` décrit la note lors de la dernière vérification, faite après la
   suppression du fichier privé (après une interruption, quand le statut règle
   la création). Un changement survenu après cette vérification, comme une

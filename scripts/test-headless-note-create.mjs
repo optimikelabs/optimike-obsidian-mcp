@@ -1122,6 +1122,35 @@ try {
       assert.match(refused.output, /headless_create_source_mounted_twice/u, refused.output.slice(-2000));
     }
     finally { spawnSync("umount", [second]); }
+    // Stacked mounts: a mount on a mount point hides the mount it covers and
+    // every mount below it, which stay listed in /proc/self/mountinfo.
+    const mount = (...args) => assert.equal(spawnSync("mount", args, { encoding: "utf8" }).status, 0, args.join(" "));
+    const parentView = path.join(vault, "Outside", "Work");
+    await mkdir(parentView, { recursive: true });
+    mount("--bind", path.dirname(source), parentView);
+    try {
+      // The source's parent at Outside/Work, its Agents part covered by a tmpfs: no visible second view.
+      mount("-t", "tmpfs", "tmpfs", path.join(parentView, "Agents"));
+      const covered = startup(settings);
+      assert.doesNotMatch(covered.output, /headless_create_source_mounted_twice/u, "a covered view is not a second view");
+      // The source's parent bound again on Outside/Work hides the tmpfs: Agents shows the source there again.
+      mount("--bind", path.dirname(source), parentView);
+      const stacked = startup(settings);
+      assert.notEqual(stacked.status, 0, "a second view stacked over a covered one must not start");
+      assert.match(stacked.output, /headless_create_source_mounted_twice/u, stacked.output.slice(-2000));
+    } finally {
+      for (const point of [parentView, path.join(parentView, "Agents"), parentView]) spawnSync("umount", [point]);
+      spawnSync("umount", ["-l", parentView]);
+    }
+    // A second view hidden by a mount made afterwards on one of its parents is not visible.
+    const hiddenView = path.join(vault, "Outside", "Hidden", "Mirror");
+    await mkdir(hiddenView, { recursive: true });
+    mount("--bind", source, hiddenView);
+    try {
+      mount("-t", "tmpfs", "tmpfs", path.dirname(hiddenView));
+      const hidden = startup(settings);
+      assert.doesNotMatch(hidden.output, /headless_create_source_mounted_twice/u, "a hidden view is not a second view");
+    } finally { spawnSync("umount", [path.dirname(hiddenView)]); spawnSync("umount", [hiddenView]); }
   });
 
   if (linuxMount && wanted("linux-mount")) await check("linux-mount: a staging directory replaced by a link to the mount source never leaves its private file there", async () => {

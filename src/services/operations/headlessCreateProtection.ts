@@ -23,30 +23,54 @@ function refusal(reasonCode: string, message: string, code = BaseErrorCode.CONFI
   return new McpError(code, message, { reasonCode, mutationMayHaveApplied: false, retryable: false });
 }
 
-type Mount = { id: number; device: string; root: string; point: string };
+type Mount = { id: number; parentId: number; device: string; root: string; point: string };
 
 /** /proc/self/mountinfo escapes space, tab, newline and backslash in octal. */
 const unescape = (value: string) => value.replace(/\\([0-7]{3})/gu, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
 
-/** The mounts this process sees, in kernel order: a later entry on the same
- * point is stacked over an earlier one. */
+/** The mounts this process sees, in kernel order, each with the mount it was
+ * made on: a mount made on a mount point is a child of the mount it covers. */
 export function readMounts(text = readFileSync("/proc/self/mountinfo", "utf8")): Mount[] {
   return text.split("\n").filter(Boolean).map(line => {
     const fields = line.split(" ");
-    return { id: Number(fields[0]), device: fields[2]!, root: unescape(fields[3]!), point: unescape(fields[4]!) };
+    return { id: Number(fields[0]), parentId: Number(fields[1]), device: fields[2]!, root: unescape(fields[3]!), point: unescape(fields[4]!) };
   });
 }
 
 const inside = (child: string, parent: string) =>
   child === parent || parent === "/" || child.startsWith(parent + "/");
 
-/** The mount whose point is the longest prefix of an absolute, resolved path. */
+/**
+ * The mount through which this process reaches an absolute, resolved path,
+ * walked down the mount tree as the kernel does: from the mounts whose parent
+ * this process does not see, at each level the child whose point comes first
+ * along the path, and on one point the last listed. A mount stacked on a
+ * point thus hides the mount it covers and every mount below that one, even
+ * though the hidden mounts stay listed with longer points.
+ */
 function mountOf(mounts: Mount[], resolved: string): Mount | undefined {
-  let found: Mount | undefined;
+  const ids = new Set(mounts.map(mount => mount.id));
+  const children = new Map<number | null, Mount[]>();
   for (const mount of mounts) {
-    if (inside(resolved, mount.point) && (!found || mount.point.length >= found.point.length)) found = mount;
+    const parent = ids.has(mount.parentId) && mount.parentId !== mount.id ? mount.parentId : null;
+    children.set(parent, [...children.get(parent) ?? [], mount]);
   }
-  return found;
+  const first = (candidates: Mount[] = []) => {
+    let found: Mount | undefined;
+    for (const mount of candidates) {
+      if (inside(resolved, mount.point) && (!found || mount.point.length <= found.point.length)) found = mount;
+    }
+    return found;
+  };
+  let current = first(children.get(null));
+  // Each step goes one mount deeper; a malformed table with a cycle names no mount.
+  for (let steps = 0; current; steps++) {
+    if (steps > mounts.length) return undefined;
+    const next = first(children.get(current.id));
+    if (!next) return current;
+    current = next;
+  }
+  return undefined;
 }
 
 const identity = (filename: string) => {
@@ -119,8 +143,9 @@ export function publicationSite(protection: CreateProtection | undefined, root: 
     throw refusal(PROTECTION_MISSING, "With linux-mount, each allowed directory must be at the first level of the vault.");
   }
   const table = (mounts ?? readMounts)();
-  const own = table.filter(mount => mount.point === grant).at(-1);
-  if (!own || mountOf(table, grant) !== own) {
+  // The mount this server reaches at the allowed directory, not hidden by a later one.
+  const own = mountOf(table, grant);
+  if (!own || own.point !== grant) {
     throw refusal(PROTECTION_MISSING, "With linux-mount, each allowed directory must be a mount point that this server sees.");
   }
   // No second view of the source, or of a part of it, elsewhere in the vault:

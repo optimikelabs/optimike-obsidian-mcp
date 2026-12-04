@@ -516,7 +516,7 @@ named in NFD or with a non-breaking space is found again.
 | `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
 | `conflict` or `rejected` | Nothing was linked and the private file is not in the vault. This plan left the vault unchanged. |
 | `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing`, `publication_private_file_in_vault` (the private file, with the note's bytes, is in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For the last two, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
-| `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. |
+| `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. `publication_private_file_search_incomplete` means that a vault directory could not be read while the server looked for the private file there. |
 
 Status settles an interrupted creation from the private journal. It never runs
 the creation again and never writes to the vault. A settled idempotency key
@@ -524,8 +524,10 @@ returns its recorded outcome, even if the note was deleted since.
 `committed` is never returned while the private file still exists, even if its
 directory was moved: unless the server removed the private name itself, the
 note must have no other name. Before it answers `conflict` or `rejected` for a
-private file that is no longer in the staging directory, status searches the
-vault for it by its name.
+private file that is no longer in the staging directory, or that has another
+name, or when the file it removed may not be its own, status searches the vault
+for it by its name. If a vault directory cannot be read during that search,
+nothing is concluded: the answer stays `outcome_unknown`.
 If Sync is running when the server checks it, before or after writing the
 private file, nothing is linked and the plan stays valid: send the same apply
 again once Sync is idle (`headless_markdown_sync_running_retry`).
@@ -541,7 +543,8 @@ other name of it (symbolic link, junction, second bind mount), compared by
 device and inode after links are resolved and before anything is created there;
 `headless_create_source_mounted_twice` with `linux-mount` when the source of an
 allowed directory, or a part of it, is mounted a second time elsewhere in the
-vault (read from `/proc/self/mountinfo`; checked again before each creation);
+vault (read from `/proc/self/mountinfo` as a tree, so a mount hidden by a
+later mount is not counted; checked again before each creation);
 and
 `headless_create_staging_other_volume` when the staging directory is not on the
 same volume, or Linux mount, as every allowed directory. The default staging
@@ -579,7 +582,16 @@ in a folder that a sync tool copies.
   is in the vault: the answer is `failed` with
   `publication_private_file_in_vault`, or `outcome_unknown` until the staging
   directory is valid again. Status finds a private file in the vault by its
-  name only; a file renamed by another process is not found.
+  name only; a file renamed by another process is not found. The same window
+  covers the first creation of the staging directory and the removal of the
+  private file: a process that replaces a parent of the staging directory with
+  a link at that instant can make the server create that directory, or remove
+  the private file, through the link.
+- A private file can stay outside the vault, in the staging directory, when
+  that directory was moved aside and put back during a creation. The vault is
+  unchanged and the answer is true, but the server does not remove such a
+  file later. Its name is `create-<uuid>.tmp`; remove it by hand once no
+  creation is in progress.
 - `committed` describes the note at the last check, made after the private
   file is removed (after an interruption, when status settles the creation).
   A change after that check, such as an edit, a move or a sibling name that
