@@ -361,7 +361,9 @@ for (const [label, setup] of [
     return { journal, protect: [saved] };
   }],
 ]) {
-  for (const ignored of [false, true]) {
+  // A judge stopped before judging raises no alert, so there is none to ignore: run that case once.
+  const variants = label === "the judge stopped between the capture and the judgment" ? [false] : [false, true];
+  for (const ignored of variants) {
     test("without a complete verdict, protection holds when " + label + (ignored ? ", alert ignored" : ""), t => {
       const { clock, open, advance } = clockedJournal(t);
       const { journal, protect, stopped, reason, ambiguous } = setup({ journal: open(), open, clock });
