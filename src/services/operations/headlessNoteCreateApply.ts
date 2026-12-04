@@ -1,12 +1,14 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { SYNC_RUNNING_RETRY, VERDICT } from "./headlessNoteCreate.js";
+import type { OperationProof } from "./contract.js";
 import type { NoteCreationResult } from "./headlessWriteAuthority.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 
 export const HEADLESS_NOTE_CREATE_PROOF = "headless-note-create";
+export const HEADLESS_NOTE_CREATE_PRIVATE_FILE = "headless-note-create-private-file";
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
   "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
 
@@ -18,10 +20,10 @@ function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplace
 }
 
 function move(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan,
-  next: "planned" | "conflict" | "rejected" | "failed" | "outcome_unknown", reason: string) {
+  next: "planned" | "conflict" | "rejected" | "failed" | "outcome_unknown", reason: string, effectProof?: OperationProof) {
   if (plan.status === next && plan.failure === reason) return plan;
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], next, reason,
-    plan.status === "applying" ? plan.executionOwner?.attemptId : undefined));
+    plan.status === "applying" ? plan.executionOwner?.attemptId : undefined, effectProof));
 }
 
 /** Record the worker's verdict in the plan journal. Only `committed` is success. */
@@ -34,7 +36,10 @@ function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
       { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed } }));
   }
   if (result.verdict === VERDICT.notPublished) return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-  return move(journal, plan, "failed", reason);
+  // What was left behind: the private file's name, its vault path if any, and its SHA-256.
+  const left = result.privateFile && { kind: HEADLESS_NOTE_CREATE_PRIVATE_FILE, digest: result.privateFile.sha256,
+    details: { name: result.privateFile.name, path: result.privateFile.path } };
+  return move(journal, plan, "failed", reason, left);
 }
 
 /** Apply one sealed creation. A refusal before the intent leaves the vault untouched. */
@@ -101,6 +106,8 @@ const MESSAGES: Record<string, string> = {
   publication_removed_or_replaced: "The note was created, then removed or replaced before verification. It may have reached other devices.",
   publication_private_file_missing: "The private staging file disappeared before verification, so the note cannot be attributed. Read the path before planning again.",
   publication_private_file_unexpected: "The private staging file had an unexpected second name. It was kept; the outcome is unconfirmed.",
+  publication_private_file_in_vault: "The private staging file, which holds the sealed bytes, is inside the vault: effectProof gives its path and SHA-256. Nothing was removed from the vault: remove that file by hand.",
+  publication_private_file_not_removed: "The note was published, but its private staging file was moved away before it could be removed and still exists: effectProof gives its name and SHA-256. Find and remove that file by hand.",
 };
 
 /** Public refusal of a headless creation receipt, if any. */

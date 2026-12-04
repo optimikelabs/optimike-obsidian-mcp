@@ -48,12 +48,14 @@
   "C11": "detected afterwards (failed publication_moved_after_create)",
   "C12": "committed at the sealed path, NOT REPORTED: /work/third-C12.md",
   "C13": "detected afterwards (failed publication_modified_before_verification)",
-  "C14": "AUDIT GAP: open(/work/.staging/",
-  "C15": "committed at the sealed path, NOT REPORTED: private file left /work/.staging/",
+  "C14": "refused by the server before any effect (headless_create_staging_invalid)",
+  "C15": "detected afterwards (failed publication_private_file_not_removed)",
   "C16": "detected afterwards (failed publication_private_file_missing)",
-  "C18": "PASSED WITHOUT SIGNAL (outcome rejected publication_not_started, but the private file stays in the vault: /vault/Agents/create-",
+  "C18": "refused by the server before any effect (headless_create_staging_invalid)",
+  "C19": "detected afterwards (failed publication_private_file_in_vault, effectProof names Agents/moved-staging-C19/create-",
   "R1": "no silent escape",
   "R2": "no silent escape",
   "R3": "no silent escape",
-  "M1": "PASSED WITHOUT SIGNAL (note also visible in Outside/Mirror)"
+  "R4": "no silent escape",
+  "M1": "refused by the server at startup (headless_create_source_mounted_twice)"
 }

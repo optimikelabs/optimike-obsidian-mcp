@@ -17,6 +17,7 @@ export const PROTECTION_UNSET = "headless_create_protection_unset";
 export const PROTECTION_UNAVAILABLE = "headless_create_protection_unavailable";
 export const PROTECTION_MISSING = "headless_create_protection_missing";
 export const STAGING_OTHER_VOLUME = "headless_create_staging_other_volume";
+export const SOURCE_MOUNTED_TWICE = "headless_create_source_mounted_twice";
 
 function refusal(reasonCode: string, message: string, code = BaseErrorCode.CONFIGURATION_ERROR) {
   return new McpError(code, message, { reasonCode, mutationMayHaveApplied: false, retryable: false });
@@ -121,6 +122,16 @@ export function publicationSite(protection: CreateProtection | undefined, root: 
   const own = table.filter(mount => mount.point === grant).at(-1);
   if (!own || mountOf(table, grant) !== own) {
     throw refusal(PROTECTION_MISSING, "With linux-mount, each allowed directory must be a mount point that this server sees.");
+  }
+  // No second view of the source, or of a part of it, elsewhere in the vault:
+  // a note would be visible there too, outside the allowed directory.
+  for (const mount of table) {
+    if (mount === own || mount.device !== own.device) continue;
+    const view = inside(own.root, mount.root) ? path.posix.join(mount.point, own.root.slice(mount.root === "/" ? 0 : mount.root.length))
+      : inside(mount.root, own.root) ? mount.point : undefined;
+    if (view !== undefined && inside(view, root) && !inside(view, grant) && mountOf(table, view) === mount) {
+      throw refusal(SOURCE_MOUNTED_TWICE, "With linux-mount, an allowed directory's source must not be visible a second time inside the vault.");
+    }
   }
   // The staging directory and the mount source must share one mount, so that
   // `link` can create the note through that source.
