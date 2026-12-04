@@ -1257,7 +1257,7 @@ test("a full journal suspends agent writes with a visible reason, keeps human sa
 const buttons = modal => modal.contentEl.children.filter(element => element.tag === "button");
 const texts = modal => modal.contentEl.children.map(element => element.text);
 
-test("the recovery view offers Confirm deletion apart from Ignore, and shows a recovery", t => {
+test("the recovery view offers Confirm deletion apart from Ignore, and shows a recovery", async t => {
   const { create } = pluginFixture(fixture(t));
   const plugin = create();
   const sent = [];
@@ -1268,7 +1268,8 @@ test("the recovery view offers Confirm deletion apart from Ignore, and shows a r
     details: { missing: ["Saved line"], revived: [] }, confirmableDeletion: 7 };
   const recovered = { seq: 5, triggerSeq: 8, path: "Back.md", savedAt, event: "modify", sha256: "b".repeat(64),
     details: { missing: ["Saved line"], revived: [] }, recoveredAt: savedAt, recoveredSeq: 9 };
-  plugin.reviewLosses([deleted, recovered], undefined, [], [{ seq: 11, path: "Phone.md", deletedAt: savedAt, versions: 1 }]);
+  // The view renders in short turns: wait until it is complete.
+  await plugin.reviewLosses([deleted, recovered], undefined, [], [{ seq: 11, path: "Phone.md", deletedAt: savedAt, versions: 1 }]);
   const view = plugin.lossReview;
   assert.deepEqual(buttons(view).map(button => button.text), [
     "Télécharger la version sauvegardée", "Marquer comme restaurée", "Ignorer l’alerte", "Confirmer la suppression",
@@ -1381,6 +1382,115 @@ test("an empty binary capture is durable even when its digest is new", async t =
   const reader = openReader(path.join(config.root, entry.vaultId));
   try { assert.deepEqual(reader.restore(entry.sha256), Buffer.alloc(0)); }
   finally { reader.close(); }
+});
+
+// I1-v4: a plugin that replaces the text of a view without CodeMirror never typed through the
+// editor. The person did not see that text as their own edit, so the next save is not proof.
+test("a plugin replacing a view's text through setViewData removes the editor proof of the next save", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const file = { path: "Note.md" };
+  let disk = "Original.\n";
+  const adapter = {
+    files: { [file.path]: { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; } },
+    getBasePath: () => "vault",
+    getFullPath: name => "vault/" + name,
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+  };
+  const vault = { adapter, modify: (target, data) => adapter.write(target.path, data) };
+  class View {
+    constructor() { this.app = { vault }; this.file = file; this.data = ""; }
+    setViewData(data) { this.data = data; }
+    getViewData() { return this.data; }
+    save() { return vault.modify(this.file, this.getViewData()); }
+  }
+  const proofs = [];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: Buffer.from(disk) }), release() {} }),
+    failed: assert.fail,
+    submit(entry, _bytes, _native, { editorBase } = {}) {
+      if (entry.origin === "editor-save") proofs.push(editorBase?.text);
+      return "c-" + Math.random();
+    },
+  }, { runAsyncLinkUpdate: callback => callback([]) });
+  t.after(() => hooks.uninstall());
+  const as = (caller, source, ...values) =>
+    new Function("view", "text", source + "\n//# sourceURL=" + caller)(...values);
+
+  // Obsidian loads the note and saves it: the save proves what the editor displayed.
+  const view = new View();
+  as("app.js", "return view.setViewData(text);", view, disk);
+  await as("app.js", "return view.save();", view);
+  assert.deepEqual(proofs, ["Original.\n"]);
+  // A plugin replaces the text; Obsidian's autosave must not present it as the person's edit.
+  as("plugin:bad-plugin", "return view.setViewData(text);", view, "Wiped by plugin.\n");
+  await as("app.js", "return view.save();", view);
+  assert.equal(disk, "Wiped by plugin.\n");
+  assert.deepEqual(proofs, ["Original.\n", undefined], "the plugin's text was saved with an editor proof");
+  // Obsidian loading the note again restores the proof.
+  as("app.js", "return view.setViewData(text);", view, disk);
+  await as("app.js", "return view.save();", view);
+  assert.deepEqual(proofs, ["Original.\n", undefined, "Wiped by plugin.\n"]);
+});
+
+// I6-v4: only a person's click on File Recovery's Restore button is a local restore. A plugin that
+// opens the modal and clicks the button, or calls its callback, is not.
+test("only a trusted click outside plugins counts as a File Recovery restore", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  let disk = "Current.\n";
+  const adapter = {
+    files: { "Note.md": { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; } },
+    getBasePath: () => "vault",
+    getFullPath: name => "vault/" + name,
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+  };
+  const vault = { adapter, modify: (target, data) => adapter.write(target.path, data) };
+  class View {
+    app = { vault };
+    file = { path: "Note.md" };
+    getViewData() { return disk; }
+    save() { return vault.modify(this.file, this.getViewData()); }
+  }
+  const actionsEl = { classList: { contains: name => name === "modal-setting-titlebar-actions" }, querySelectorAll: () => [{}, {}] };
+  const buttonEl = { parentElement: actionsEl };
+  let click;
+  class Button { buttonEl = buttonEl; onClick(callback) { click = callback; } }
+  class Modal {
+    textareaEl = { classList: { contains: name => name === "file-recovery-text" } };
+    modalEl = { isConnected: true, contains: element => element === buttonEl };
+    open() {}
+  }
+  const recovery = {
+    openModal() {
+      const modal = new Modal();
+      modal.plugin = recovery;
+      modal.currentVersion = { path: "Note.md", data: "Old snapshot.\n" };
+      modal.open();
+      new Button().onClick(() => adapter.write("Note.md", "Old snapshot.\n"));
+    },
+  };
+  const origins = [];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: Buffer.from(disk) }), release() {} }),
+    failed: assert.fail,
+    submit(entry) { if (!entry.gapOnly) origins.push(entry.origin); return "c-" + Math.random(); },
+  }, { runAsyncLinkUpdate: callback => callback([]) }, undefined, { recovery, modalPrototype: Modal.prototype, buttonPrototype: Button.prototype });
+  t.after(() => hooks.uninstall());
+  const as = (caller, source, event) =>
+    new Function("recovery", "click", "event", source + "\n//# sourceURL=" + caller)(recovery, () => click, event);
+
+  // A person opens the history and clicks Restore.
+  as("app.js", "recovery.openModal();");
+  await as("app.js", "return click()(event);", { isTrusted: true });
+  // A plugin clicks the button: the browser marks that click untrusted.
+  await as("plugin:evil-agent", "recovery.openModal(); return click()(event);", { isTrusted: false });
+  // A plugin calls the callback with a forged event object.
+  await as("plugin:evil-agent", "recovery.openModal(); return click()(event);", { isTrusted: true });
+  // An untrusted click, even when no plugin frame is visible.
+  as("app.js", "recovery.openModal();");
+  await as("app.js", "return click()(event);", { isTrusted: false });
+  assert.deepEqual(origins, ["local", "external", "external", "external"]);
 });
 
 test("a streamed editor base proves which version the editor was displaying", async t => {
@@ -1842,7 +1952,8 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   assert.deepEqual(journal.checkDisappearances(), []);
   await save("Version courante\nContribution\n");
   recovery.openModal("Version précédente\n");
-  await restore({});
+  // A person's click: the browser marks it trusted.
+  await restore({ isTrusted: true });
   assert.equal(latest.localWrite, true);
   // Only the restore a person clicked in File Recovery records that person's action.
   assert.equal(submitted.personAction, "restore");
