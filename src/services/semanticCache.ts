@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS semantic_vectors (
   source_id TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   read_hash TEXT,
+  vector_file TEXT,
+  model_fingerprint TEXT,
   encoded_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_semantic_vectors_dim ON semantic_vectors (dim);
@@ -127,7 +129,7 @@ function makeSourceSignature(
     createHash("sha1")
       // A reader-contract change must invalidate persisted snapshots even when
       // the vault files themselves have not changed.
-      .update("smart-env-v3:last-read-v2:float64le-base64-v1\n")
+      .update("smart-env-v3:last-read-v2:float64le-base64-v1:provenance-v1\n")
       .update(JSON.stringify(entries))
       .digest("hex")
   );
@@ -501,6 +503,7 @@ export class SemanticCacheService {
     const blocks = index?.blocks;
     const metadata = {
       model: blocks?.model ?? "",
+      fingerprint: blocks?.fingerprint ?? "",
       dimensions: blocks?.dimensions ?? 0,
       refs: blocks?.refs ?? [],
       tagsByNote: blocks?.tagsByNote ?? new Map<string, string[]>(),
@@ -508,7 +511,6 @@ export class SemanticCacheService {
     const refreshedAt = await runSemanticWorker("persistSections", {
       ...this.cacheWriteInput(signature, generation),
       ...metadata,
-      fingerprint: blocks?.fingerprint ?? "",
     });
     if (generation !== this.refreshGeneration) return this.refreshSections(context);
     if (refreshedAt === null) throw new McpError(BaseErrorCode.TIMEOUT, "Semantic section cache write expired.");

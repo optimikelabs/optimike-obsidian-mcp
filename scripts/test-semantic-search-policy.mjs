@@ -449,3 +449,66 @@ test("finding-8: empty OBSIDIAN_VAULT falls back to .smart-env parent and non-.s
     process.env.SMART_ENV_DIR = savedSmart;
   }
 });
+
+test("direct search identifies the source and separates hash freshness from encoder compatibility", async () => {
+  await writeVault("Fresh.md", "Current text");
+  await writeVault("Stale.md", "Edited text");
+  await writeVault("Unknown.md", "Identical hash", vectorTime + 2_000);
+  await setIndex(
+    [
+      record("Fresh.md", "Current text", 0),
+      record("Stale.md", "Older text", 1),
+      record("Unknown.md", "Identical hash", 2),
+    ],
+    [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
+  );
+  nextQueryVec = [1, 0, 0, 0];
+  const previousFingerprint = process.env.SMART_ENV_QUERY_FINGERPRINT;
+  const previousModel = process.env.QUERY_EMBEDDER_MODEL;
+  try {
+    const listed = (await client.listTools()).tools.find((tool) => tool.name === "smart_semantic_search");
+    assert.ok(listed?.outputSchema?.properties?.result_freshness);
+    assert.ok(listed?.outputSchema?.properties?.freshness_basis);
+    assert.ok(listed?.outputSchema?.properties?.compatibility_basis);
+
+    // SMART_ENV_QUERY_FINGERPRINT is reserved for external semantic generations and
+    // neither forges compatibility nor excludes Smart Connections vectors.
+    process.env.SMART_ENV_QUERY_FINGERPRINT = fingerprint;
+    const unverified = await search();
+    assert.equal(unverified.isError, false);
+    assert.equal(unverified.value.freshness_basis, "smart_connections_read_hash32_low_byte");
+    assert.equal(unverified.value.compatibility_basis, "unverified");
+    assert.deepEqual(unverified.value.result_freshness, { fresh: 1, stale: 1, unknown: 1 });
+    assert.match(unverified.value.freshness_warning, /must not be presented as freshly indexed/);
+    const byPath = Object.fromEntries(unverified.value.results.map((hit) => [hit.path, hit]));
+    assert.equal(byPath["Fresh.md"].vector_freshness, "fresh");
+    assert.equal(byPath["Stale.md"].vector_freshness, "stale");
+    assert.equal(byPath["Unknown.md"].vector_freshness, "unknown");
+    for (const result of unverified.value.results) {
+      assert.equal(result.vector_compatibility, "unknown");
+      assert.deepEqual(result.vector_provenance, {
+        store: "smart_connections",
+        file: `smart_sources/${fingerprint}`,
+        model_fingerprint: fingerprint,
+      });
+    }
+
+    process.env.SMART_ENV_QUERY_FINGERPRINT = "mf_different";
+    const stillServed = await search();
+    assert.equal(stillServed.isError, false);
+    assert.equal(stillServed.value.results.length, 3);
+    assert.equal(stillServed.value.incompatible_vectors_excluded, 0);
+
+    // A genuinely different query model excludes all matching vectors and refuses.
+    process.env.QUERY_EMBEDDER_MODEL = "other-policy-embed";
+    const mismatched = await search();
+    assert.equal(mismatched.isError, true);
+    assert.equal(mismatched.value.error.details.reasonCode, "semantic_vectors_incompatible");
+    assert.match(mismatched.value.error.message, /text search/i);
+  } finally {
+    if (previousFingerprint === undefined) delete process.env.SMART_ENV_QUERY_FINGERPRINT;
+    else process.env.SMART_ENV_QUERY_FINGERPRINT = previousFingerprint;
+    if (previousModel === undefined) delete process.env.QUERY_EMBEDDER_MODEL;
+    else process.env.QUERY_EMBEDDER_MODEL = previousModel;
+  }
+});

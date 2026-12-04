@@ -137,6 +137,13 @@ try {
   assert.equal(good.value.query_model, modelName);
   assert.equal(good.value.results[0].path, "Notes/Fixture.md");
   assert.equal(good.value.results[0].score, 1);
+  assert.equal(good.value.results[0].vector_freshness, "unknown");
+  assert.equal(good.value.results[0].vector_compatibility, "unknown");
+  assert.deepEqual(good.value.results[0].vector_provenance, {
+    store: "smart_connections",
+    file: "vectors.json",
+    model_fingerprint: null,
+  });
   assert.equal((await doctor()).reasonCode, "ready");
   for (const [mode, reason] of [
     ["failure", "semantic_query_embedding_failed"],

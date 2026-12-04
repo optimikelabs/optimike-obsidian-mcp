@@ -69,6 +69,9 @@ function upgradeFreshnessColumns(db: DatabaseSync): void {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('semantic_vectors') WHERE name = 'encoded_at'").get()) {
     db.exec("ALTER TABLE semantic_vectors ADD COLUMN read_hash TEXT; ALTER TABLE semantic_vectors ADD COLUMN encoded_at INTEGER");
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('semantic_vectors') WHERE name = 'vector_file'").get()) {
+    db.exec("ALTER TABLE semantic_vectors ADD COLUMN vector_file TEXT; ALTER TABLE semantic_vectors ADD COLUMN model_fingerprint TEXT");
+  }
   if (!db.prepare("SELECT 1 FROM pragma_table_info('semantic_sections') WHERE name = 'encoded_at'").get())
     db.exec("ALTER TABLE semantic_sections ADD COLUMN encoded_at INTEGER");
 }
@@ -98,6 +101,10 @@ function copyLegacyTable(
   if ((table === "semantic_vectors" || table === "semantic_sections") &&
       source.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'encoded_at'").get(table)) {
     columns += table === "semantic_vectors" ? ", read_hash, encoded_at" : ", encoded_at";
+  }
+  if (table === "semantic_vectors" &&
+      source.prepare("SELECT 1 FROM pragma_table_info('semantic_vectors') WHERE name = 'vector_file'").get()) {
+    columns += ", vector_file, model_fingerprint";
   }
   const placeholders = columns
     .split(", ")
@@ -229,9 +236,9 @@ export function persistNoteCache(
     db.prepare("DELETE FROM semantic_vectors").run();
     const insertStmt = db.prepare(`
         INSERT INTO semantic_vectors (
-          note_path, title, tags_json, model, dim, vec_json, source_id, updated_at, read_hash, encoded_at
+          note_path, title, tags_json, model, dim, vec_json, source_id, updated_at, read_hash, encoded_at, vector_file, model_fingerprint
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
     for (const item of items) {
@@ -246,6 +253,8 @@ export function persistNoteCache(
         refreshedAt,
         item.readHash ?? null,
         item.encodedAt ?? null,
+        item.vectorFile ?? null,
+        item.modelFingerprint ?? null,
       );
     }
 
@@ -433,6 +442,7 @@ export async function loadCachedSections(
   return {
     sourceSignature: manifest.source_signature,
     model: manifest.model,
+    fingerprint: manifest.fingerprint,
     dimensions: manifest.dim,
     refreshedAt: manifest.refreshed_at,
     tagsByNote,

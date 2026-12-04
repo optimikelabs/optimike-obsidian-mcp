@@ -244,6 +244,7 @@ const SAFE_LOG_ENUM_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
     "semantic_query_vector_invalid",
     "semantic_sections_unavailable",
     "semantic_vault_unavailable",
+    "semantic_vectors_incompatible",
     "atomic_write_creation_property_missing",
   ]),
   errorCode: new Set([
