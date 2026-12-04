@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { desktop } from "./desktop-harness.mjs";
 import readerModule from "../reader.cjs";
+import storeModule from "../store.cjs";
 
 const [exe, expectedVersion, appAsar, size = "9508"] = process.argv.slice(2);
 const id = "optimike-save-journal";
@@ -31,8 +32,8 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     return { directory: plugin.directory, markdown: app.vault.getMarkdownFiles().length };
   }, id);
   assert.equal(state.markdown, count + 1);
-  const db = new DatabaseSync(join(state.directory, "journal.sqlite"));
-  const device = new DatabaseSync(join(local, id, "device.sqlite"));
+  const db = new DatabaseSync(join(state.directory, storeModule.DB_NAME));
+  const device = new DatabaseSync(join(local, id, storeModule.DEVICE_NAME));
   try {
     const { id: deviceId, actorId } = device.prepare("SELECT id, actorId FROM device").get();
     const add = db.prepare(`INSERT INTO entries
@@ -59,7 +60,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     db.close();
   }
 
-  const journalBytes = (await stat(join(state.directory, "journal.sqlite"))).size;
+  const journalBytes = (await stat(join(state.directory, storeModule.DB_NAME))).size;
 
   const measure = async asOfMs => {
     const samples = [];
@@ -171,7 +172,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     plugin.send({ type: "prune" });
     await pruned;
   }, id);
-  const retainedJournalBytes = (await stat(join(state.directory, "journal.sqlite"))).size;
+  const retainedJournalBytes = (await stat(join(state.directory, storeModule.DB_NAME))).size;
   const reader = readerModule.openReader(state.directory);
   try {
     for (const index of [0, count - 1]) {
