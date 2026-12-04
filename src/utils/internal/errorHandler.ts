@@ -550,6 +550,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "semantic_query_embedding_failed",
   "semantic_query_vector_invalid",
   "semantic_sections_unavailable",
+  "semantic_vault_unavailable",
   "atomic_write_creation_property_missing",
   "date_preparation_unverified",
   "date_preparation_bridge_upgrade_required",
