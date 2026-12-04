@@ -694,7 +694,12 @@ test("an external version a local plugin overwrote without a check stays, one a 
     write(journal, "Plugin.md", "Plugin overwrite.\n", { origin: "local", observedMs: clock.wall });
     write(journal, "Plugin.md", "Plugin overwrite.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
     const asked = write(journal, "Asked.md", "External version.\n", { event: "create", observedMs: clock.wall });
-    write(journal, "Asked.md", "Restored by request.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
+    write(journal, "Asked.md", "Restored by request.\n",
+      { origin: "local", intentionalLocal: true, personAction: "restore", observedMs: clock.wall });
+    // An intentional local gesture that is not a person's restore (a link update, a property
+    // rename in notes nobody opened) proves nobody saw the version it replaced.
+    const linked = write(journal, "Linked.md", "External version, linked.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Linked.md", "Link updated.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
     const displayed = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
     write(journal, "Shown.md", "Shown version, edited.\n",
       { origin: "editor-save", editorBaseSha256: displayed.sha256, observedMs: clock.wall });
@@ -702,15 +707,38 @@ test("an external version a local plugin overwrote without a check stays, one a 
     advance(31 * DAY);
     journal.prune();
     assert.ok(kept(reader, overwritten), "never judged, so never purgeable by ageing");
+    assert.ok(kept(reader, linked), "an intentional gesture is not a proof that a person saw the version");
     assert.equal(kept(reader, asked), false);
     assert.equal(kept(reader, displayed), false);
   } finally { reader.close(); journal.close(); }
 });
 
+// Earlier journal states: before #370 (no slot 4 or 5, no proof columns), a revision with
+// slot 3 but no unverified pins, the narrower slot 4 of a revision without slot 5, and a
+// lost slot 3 that rebuilds every pin from history.
+const NO_PROOF = "ALTER TABLE entries DROP COLUMN editorBaseSha256; ALTER TABLE entries DROP COLUMN knowingProof;";
+const EARLIER_JOURNALS = [
+  "DELETE FROM retention_policy WHERE slot IN (3, 4, 5); DELETE FROM retention_active; " + NO_PROOF,
+  "DELETE FROM retention_policy WHERE slot IN (4, 5); DELETE FROM retention_active WHERE detached < 0; " + NO_PROOF,
+  "DELETE FROM retention_policy WHERE slot = 5; DELETE FROM retention_active WHERE detached < 0",
+  "DELETE FROM retention_policy WHERE slot = 3; DELETE FROM retention_active",
+];
+
+function reopenAs(journal, open, earlier) {
+  const directory = journal.directory;
+  journal.close();
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
+  for (const statement of earlier.split(";").map(part => part.trim()).filter(Boolean)) {
+    const dropped = /DROP COLUMN (\w+)$/.exec(statement)?.[1];
+    if (!dropped || columns.includes(dropped)) db.exec(statement);
+  }
+  db.close();
+  return open();
+}
+
 test("upgrading a journal pins the external versions earlier writes replaced unverified", t => {
-  for (const earlier of ["DELETE FROM retention_policy WHERE slot IN (3, 4); DELETE FROM retention_active",
-    "DELETE FROM retention_policy WHERE slot = 4; DELETE FROM retention_active WHERE detached < 0",
-    "DELETE FROM retention_policy WHERE slot = 3; DELETE FROM retention_active"]) {
+  for (const earlier of EARLIER_JOURNALS) {
     const { clock, open, advance } = clockedJournal(t);
     let journal = open();
     const synced = write(journal, "Upgraded.md", "Base.\nLine from Sync.\n", { event: "create", observedMs: clock.wall });
@@ -719,19 +747,237 @@ test("upgrading a journal pins the external versions earlier writes replaced unv
     const displayed = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
     write(journal, "Shown.md", "Shown version, edited.\n",
       { origin: "editor-save", editorBaseSha256: displayed.sha256, observedMs: clock.wall });
+    // A stale editor (it displayed an earlier save, not the version from Sync) replaced it.
+    const shown = write(journal, "Stale.md", "Base.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const phone = write(journal, "Stale.md", "Base.\nImportant phone text.\n", { observedMs: clock.wall });
+    write(journal, "Stale.md", "Base.\nPC edit.\n", { origin: "editor-save", editorBaseSha256: shown.sha256, observedMs: clock.wall });
+    write(journal, "Stale.md", "Base.\nPC edit.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    // An editor save from a journal before unattestedEditor existed carries no proof either.
+    const older = write(journal, "Older.md", "Important version from Sync.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Older.md", "Plugin-driven editor text.\n", { origin: "editor-save", unattestedEditor: true, observedMs: clock.wall });
+    write(journal, "Older.md", "Plugin-driven editor text.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    // A local plugin rewrote the same bytes, then an unobserved write replaced them.
+    const rewritten = write(journal, "Rewritten.md", "Important text from Sync.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Rewritten.md", "Important text from Sync.\n", { origin: "local", observedMs: clock.wall });
+    write(journal, "Rewritten.md", "Wiped.\n", { observedMs: clock.wall });
+    write(journal, "Rewritten.md", "Wiped.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
     assert.deepEqual(journal.checkDisappearances(), []);
-    const directory = journal.directory;
-    journal.close();
-    const db = new DatabaseSync(path.join(directory, DB_NAME));
-    db.exec(earlier);
-    db.close();
-    journal = open();
-    const reader = openReader(directory);
+    // Before the unattestedEditor column, every editor save read as attested (DEFAULT 0).
+    journal = reopenAs(journal, open, earlier + "; UPDATE entries SET unattestedEditor = 0 WHERE path = 'Older.md'");
+    const reader = openReader(journal.directory);
     try {
       advance(31 * DAY);
       journal.prune();
       assert.ok(kept(reader, synced), earlier);
-      assert.equal(kept(reader, displayed), false, earlier);
+      assert.ok(kept(reader, phone), "a stale editor proves nothing: " + earlier);
+      assert.ok(kept(reader, older), "a defaulted unattestedEditor proves nothing: " + earlier);
+      assert.ok(reader.restore(rewritten.sha256), "a local rewrite keeps the external bytes: " + earlier);
+      // A journal from before the recorded proofs cannot show the editor displayed it: it stays.
+      assert.equal(kept(reader, displayed), earlier.includes("DROP COLUMN"), earlier);
     } finally { reader.close(); journal.close(); }
   }
+});
+
+test("a version a local plugin rewrote with the same bytes, or moved, stays when an unverified write replaces it", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const rewritten = write(journal, "Same.md", "Important text from Sync.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Same.md", "Important text from Sync.\n", { origin: "local", observedMs: clock.wall });
+    write(journal, "Same.md", "Wiped.\n", { observedMs: clock.wall });
+    write(journal, "Same.md", "Wiped.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    const moved = write(journal, "A.md", "Important moved text.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "B.md", "Important moved text.\n", { origin: "local", event: "rename", fromPath: "A.md", observedMs: clock.wall });
+    write(journal, "B.md", "Wiped.\n", { observedMs: clock.wall });
+    write(journal, "B.md", "Wiped.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(31 * DAY);
+    journal.prune();
+    assert.deepEqual(reader.restore(rewritten.sha256), Buffer.from("Important text from Sync.\n"));
+    assert.deepEqual(reader.restore(moved.sha256), Buffer.from("Important moved text.\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("an editor save proves it saw a version only through an attested displayed base", t => {
+  // No base, an unattested editor, or a base that is not the replaced version proves
+  // nothing, whatever the event.
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const cases = [
+      ["NoBase.md", { event: "modify" }],
+      ["Create.md", { event: "create" }],
+      ["UnattestedCreate.md", { event: "create", unattestedEditor: true }],
+      ["UnattestedModify.md", { event: "modify", unattestedEditor: true }],
+      ["OtherBase.md", { event: "create", editorBaseSha256: "0".repeat(64) }],
+    ].map(([name, traits]) => {
+      const external = write(journal, name, "Important " + name + " from Sync.\n", { event: "create", observedMs: clock.wall });
+      write(journal, name, "Overwritten.\n", { origin: "editor-save", observedMs: clock.wall, ...traits });
+      write(journal, name, "Overwritten.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+      return [name, external];
+    });
+    const shown = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Shown.md", "Shown, edited.\n", { origin: "editor-save", event: "create",
+      editorBaseSha256: shown.sha256, observedMs: clock.wall });
+    // A displayed version with the same content keeps the judge silent (decision 8a), but the
+    // editor displayed other bytes: that proves nothing about the version it replaced.
+    const equivalentBase = write(journal, "Equivalent.md", "Important line.\n", { event: "create", observedMs: clock.wall });
+    const equivalent = write(journal, "Equivalent.md", "Important line.\r\n", { observedMs: clock.wall });
+    write(journal, "Equivalent.md", "Important line, edited.\n",
+      { origin: "editor-save", editorBaseSha256: equivalentBase.sha256, observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(31 * DAY);
+    journal.prune();
+    for (const [name, external] of cases) assert.ok(kept(reader, external), name);
+    assert.ok(kept(reader, equivalent), "same content is not the same bytes");
+    assert.equal(kept(reader, shown), false);
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a rename onto an occupied note, or an external rename that changed bytes, keeps what it replaced", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const target = write(journal, "Target.md", "Important target version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Other.md", "Other content.\n", { event: "create", observedMs: clock.wall });
+    const renamed = write(journal, "Target.md", "Other content.\n", { event: "rename", fromPath: "Other.md", observedMs: clock.wall });
+    // An editor that displayed the renamed bytes saw them, never the target's own version.
+    write(journal, "Target.md", "Other content, edited.\n",
+      { origin: "editor-save", editorBaseSha256: renamed.sha256, observedMs: clock.wall });
+    write(journal, "A.md", "Original A.\n", { event: "create", observedMs: clock.wall });
+    const changed = write(journal, "B.md", "Original A.\nAdded during rename.\n", { event: "rename", fromPath: "A.md", observedMs: clock.wall });
+    write(journal, "B.md", "Original A.\n", { observedMs: clock.wall, skipIfSame: true });
+    write(journal, "B.md", "Original A.\nLater.\n", { observedMs: clock.wall, skipIfSame: true });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(31 * DAY);
+    journal.prune();
+    assert.ok(kept(reader, target), "the rename replaced it unseen");
+    assert.ok(kept(reader, changed), "no check judges the bytes a rename changed");
+  } finally { reader.close(); journal.close(); }
+});
+
+// Closed by default (owner decision 6): random histories cover every combination of write
+// traits (present, absent, defaulted) and every earlier journal state. A version whose content
+// no attested editor save holds must not be purgeable at day 31 when the write that replaced
+// it carried no proof: an attested editor whose displayed base is that version, a person's
+// restore, or an observed external write whose check judges that version itself.
+function seeded(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let value = Math.imul(state ^ (state >>> 15), state | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test("property: no unproved replaced version is purgeable at day 31, live or after an upgrade", t => {
+  const random = seeded(Number(process.env.RETENTION_PROPERTY_SEED ?? 6));
+  const cases = Number(process.env.RETENTION_PROPERTY_CASES ?? 100);
+  const pick = list => list[Math.floor(random() * list.length)];
+  const states = ["live", ...EARLIER_JOURNALS];
+  let required = 0;
+  for (let n = 0; n < cases; n++) {
+    const { clock, open, advance } = clockedJournal(t);
+    let journal = open();
+    const heads = new Map();
+    const written = [];
+    const mustKeep = new Map();
+    const trace = [];
+    let current = "N.md";
+    let fresh = 0;
+    const text = () => "Case " + n + " line " + (++fresh) + ".\n";
+    const replaced = (before, after, proven) => {
+      if (before && before.sha256 !== after.sha256 && !before.attested && !proven) mustKeep.set(before.sha256, trace.join(" | "));
+    };
+    const state = states[n % states.length];
+    try {
+      const steps = 3 + Math.floor(random() * 6);
+      for (let step = 0; step < steps; step++) {
+        const head = heads.get(current);
+        const kind = pick(["external", "external", "local", "editor", "editor", "renameOnto", "move"]);
+        const preimageUnknown = Boolean(head) && random() < 0.15;
+        const unknown = preimageUnknown ? { preimageUnknown } : {};
+        if (kind === "external") {
+          const skipIfSame = random() < 0.5;
+          const event = head && random() < 0.8 ? "modify" : "create";
+          const bytes = text();
+          const entry = write(journal, current, bytes, { event, ...(skipIfSame ? { skipIfSame } : {}), ...unknown, observedMs: clock.wall });
+          trace.push("external " + event + " " + current + (skipIfSame ? " observed" : "") + (preimageUnknown ? " unknown" : ""));
+          const after = { sha256: entry.sha256, bytes, attested: false, judgeable: true };
+          replaced(head, after, skipIfSame && !preimageUnknown && head?.judgeable);
+          heads.set(current, after);
+          written.push(after);
+        } else if (kind === "local" && head) {
+          const same = random() < 0.35;
+          const intentionalLocal = random() < 0.5;
+          const restore = intentionalLocal && random() < 0.5;
+          const bytes = same ? head.bytes : text();
+          const entry = write(journal, current, bytes, { origin: "local", ...unknown, observedMs: clock.wall,
+            ...(intentionalLocal ? { intentionalLocal } : {}), ...(restore ? { personAction: "restore" } : {}) });
+          trace.push("local " + current + (same ? " same" : "") + (intentionalLocal ? " intentional" : "") +
+            (restore ? " restore" : "") + (preimageUnknown ? " unknown" : ""));
+          const after = { sha256: entry.sha256, bytes, attested: false, judgeable: false };
+          replaced(head, after, restore && !preimageUnknown);
+          heads.set(current, after);
+          written.push(after);
+        } else if (kind === "editor") {
+          const unattestedEditor = random() < 0.25;
+          const event = head && random() < 0.8 ? "modify" : "create";
+          const base = pick(["none", "head", "older", "bogus"]);
+          const editorBaseSha256 = base === "head" ? head?.sha256 : base === "older" ? pick(written)?.sha256
+            : base === "bogus" ? "f".repeat(64) : undefined;
+          const bytes = text();
+          const entry = write(journal, current, bytes, { origin: "editor-save", event, ...unknown, observedMs: clock.wall,
+            ...(unattestedEditor ? { unattestedEditor } : {}), ...(editorBaseSha256 ? { editorBaseSha256 } : {}) });
+          trace.push("editor " + event + " " + current + " base=" + base + (unattestedEditor ? " unattested" : "") +
+            (preimageUnknown ? " unknown" : ""));
+          const after = { sha256: entry.sha256, bytes, attested: !unattestedEditor, judgeable: false };
+          replaced(head, after, !unattestedEditor && !preimageUnknown && Boolean(head) && editorBaseSha256 === head.sha256);
+          heads.set(current, after);
+          written.push(after);
+        } else if (kind === "renameOnto" || kind === "move") {
+          const origin = pick(["external", "local"]);
+          const source = kind === "move" ? current : "S" + (++fresh) + ".md";
+          if (kind === "renameOnto") {
+            const bytes = text();
+            const entry = write(journal, source, bytes, { event: "create", observedMs: clock.wall });
+            const created = { sha256: entry.sha256, bytes, attested: false, judgeable: true };
+            heads.set(source, created);
+            written.push(created);
+          }
+          const from = heads.get(source);
+          if (!from) continue;
+          const target = kind === "move" ? "P" + (++fresh) + ".md" : current;
+          const changed = random() < 0.4;
+          const bytes = changed ? text() : from.bytes;
+          const entry = write(journal, target, bytes, { origin, event: "rename", fromPath: source, observedMs: clock.wall });
+          trace.push(origin + " " + kind + " " + source + " -> " + target + (changed ? " changed" : ""));
+          const after = { sha256: entry.sha256, bytes, attested: false, judgeable: false };
+          replaced(heads.get(target), after, false);
+          replaced(from, after, false);
+          heads.delete(source);
+          heads.set(target, after);
+          written.push(after);
+          current = target;
+        }
+        journal.checkDisappearances();
+      }
+      if (state !== "live") journal = reopenAs(journal, open, state);
+      const reader = openReader(journal.directory);
+      try {
+        advance(31 * DAY);
+        journal.checkDisappearances();
+        journal.prune();
+        for (const [sha256, history] of mustKeep) {
+          required++;
+          assert.notEqual(reader.restore(sha256), null, "case " + n + " (" + state + "): " + history);
+        }
+      } finally { reader.close(); }
+    } finally { journal.close(); }
+  }
+  assert.ok(required > cases, "the generated histories replace unproved versions");
 });

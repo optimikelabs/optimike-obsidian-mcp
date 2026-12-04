@@ -1168,6 +1168,7 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   let disk = "";
   let next = 0;
   let latest;
+  let submitted;
   const snapshots = new WeakMap();
   const adapter = {
     files: { [file.path]: { type: "file" } },
@@ -1225,7 +1226,10 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
       const base = evidence?.editorBase?.text;
       const row = put(journal, bytes, { ...entry, captureId: "native-" + ++next,
         ...(base === undefined ? {} : { editorBaseSha256: hex(base) }) });
-      if (!entry.gapOnly) latest = row;
+      if (!entry.gapOnly) {
+        latest = row;
+        submitted = entry;
+      }
       return "native-" + next;
     },
   }, undefined, undefined, { recovery, modalPrototype: Modal.prototype, buttonPrototype: Button.prototype,
@@ -1266,6 +1270,9 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   const native = source => new Function("vault", "file", "text", source + "\n//# sourceURL=app.js")(vault, file, disk);
   await native('return (function updateInternalLinks() { return vault.process(file, s => s.replace("Ancien", "Nouveau")); })();');
   assert.equal(latest.localWrite, true);
+  // A link update is intentional, but nobody chose the version it replaced: no person's action.
+  assert.equal(submitted.intentionalLocal, true);
+  assert.equal(submitted.personAction, undefined);
   assert.deepEqual(journal.checkDisappearances(), []);
   await save("Paragraphe sauvegardé\n");
   await native('return (function selectSuggestion() { return vault.modify(file, "Paragraphe sauvegardé ^bloc1\\n"); })();');
@@ -1275,6 +1282,8 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   recovery.openModal("Version précédente\n");
   await restore({});
   assert.equal(latest.localWrite, true);
+  // Only the restore a person clicked in File Recovery records that person's action.
+  assert.equal(submitted.personAction, "restore");
   assert.deepEqual(journal.checkDisappearances(), []);
 });
 

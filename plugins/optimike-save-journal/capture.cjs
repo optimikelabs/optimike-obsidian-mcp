@@ -534,6 +534,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               origin: fromEditor ? "editor-save" : scope.local ? "local" : "external",
               ...(fromEditor && !token?.editorBase ? { unattestedEditor: true } : {}),
               ...(scope.intentionalLocal ? { intentionalLocal: true } : {}),
+              ...(scope.restore ? { personAction: "restore" } : {}),
               event: scope.event,
               ...(latePreimage ? { preimageUnknown: true } : {}),
               ...(preimageCaptureId ? { preimageCaptureId } : {}),
@@ -575,7 +576,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const call = !recovered && editorData === undefined && consumeCall(method, name, args[0]);
         const local = editorData !== undefined || recovered || Boolean(call);
         return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace,
-          local, intentionalLocal: recovered || call?.intentional },
+          local, intentionalLocal: recovered || call?.intentional, restore: recovered },
           () => original.call(this, name, ...args));
       });
     }
