@@ -1132,6 +1132,41 @@ test("agent writes to notes are refused while captures are not guaranteed, never
   assert.equal(gate.repair(), false, "nothing left to repair");
 });
 
+test("each lost capture guarantee suspends agent writes with its own reason", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const healthy = () => Object.assign(plugin, {
+    closing: false, unavailable: false, directory: "journal", nativeCapture: {}, gapActive: false,
+    capacity: { saturated: false, refusals: 0, upgradeBlocked: false, storageFull: false, unreadable: false },
+    pending: new Map(), queuedBytes: 0, queueLimit: 64 * 1024 * 1024,
+  });
+  healthy();
+  assert.equal(plugin.agentWriteSuspension(), null);
+  const cases = [
+    [() => { plugin.closing = true; }, /stopping/],
+    [() => { plugin.unavailable = true; }, /cannot be read or written/],
+    [() => { plugin.directory = undefined; }, /not ready/],
+    [() => { plugin.nativeCapture = null; }, /native write capture is inactive/],
+    [() => { plugin.capacity = null; }, /has not reported its capacity/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, unreadable: true, reason: "SQLITE_CORRUPT" }; }, /cannot read its database \(SQLITE_CORRUPT\)/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, refusals: 1 }; }, /journal is full/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, storageFull: true }; }, /journal is full/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, upgradeBlocked: true }; }, /journal is full/],
+    [() => { plugin.gapActive = true; plugin.lastGap = "Journal worker unavailable"; }, /capture could not be confirmed: Journal worker unavailable/],
+    [() => { for (let i = 0; i < 256; i++) plugin.pending.set(i, {}); }, /capture queue is full/],
+    [() => { plugin.queuedBytes = plugin.queueLimit; }, /capture queue is full/],
+  ];
+  for (const [lose, reason] of cases) {
+    healthy();
+    lose();
+    assert.match(plugin.agentWriteSuspension() ?? "", reason);
+  }
+  healthy();
+  plugin.french = () => true;
+  plugin.capacity = { ...plugin.capacity, saturated: true };
+  assert.match(plugin.agentWriteSuspension(), /journal de sauvegarde est plein/);
+});
+
 test("a full journal suspends agent writes with a visible reason, keeps human saves and resumes once handled", async t => {
   const config = fixture(t);
   fs.mkdirSync(config.root, { recursive: true });
