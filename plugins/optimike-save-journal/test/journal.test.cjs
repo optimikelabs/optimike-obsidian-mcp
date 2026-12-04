@@ -3316,6 +3316,24 @@ test("I2: words of saved lines from different paragraphs merged into one line ar
   ]);
 });
 
+// M2-v4: a YAML comment and a link definition no link reads render nothing, yet hold text the
+// person wrote. Removing them is a loss; rewriting a link between inline and reference is not.
+test("M2: removing a YAML comment or an unused link definition is a loss, a link rewrite is not", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const comment = save(journal, "---\n# CRITICAL: do not delete\ntitle: Spec\n---\nBody.\n", { path: "Comment.md", event: "create" });
+  put(journal, "---\ntitle: Spec\n---\nBody.\n", { path: "Comment.md" });
+  const unused = save(journal, "Body.\n\n[ref]: https://example.invalid/kept\n", { path: "Unused.md", event: "create" });
+  put(journal, "Body.\n", { path: "Unused.md" });
+  save(journal, "See [the spec][ref].\n\n[ref]: https://example.invalid/spec\n", { path: "Used.md", event: "create" });
+  put(journal, "See [the spec](https://example.invalid/spec).\n", { path: "Used.md" });
+  save(journal, "---\n# Owner: Mike\ntitle: Spec\n---\nBody.\n", { path: "Kept.md", event: "create" });
+  put(journal, "---\ntitle: Spec\n# Owner: Mike\n---\nBody.\nMore.\n", { path: "Kept.md" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => f.seq), [comment.seq, unused.seq]);
+  assert.ok(findings.every(f => f.details.missing.length === 1), JSON.stringify(findings.map(f => f.details.missing)));
+});
+
 test("R3: a saved order kept only inside a code block is lost, not ambiguous", t => {
   const { kept, findings: [findings] } = r3Case(t, "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
     "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n", ["# Work\nA\nB\n~~~md\n# literal\nB\nA\n~~~\n# End\n"]);

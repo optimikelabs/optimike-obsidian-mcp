@@ -338,7 +338,9 @@ function inlineLines(content, context) {
     source = content.slice(close + 2);
   }
   const children = [];
-  markdown.inline.parse(source, markdown, context.env, children);
+  context.reading?.(true);
+  try { markdown.inline.parse(source, markdown, context.env, children); }
+  finally { context.reading?.(false); }
   context.spend(children.length);
   for (const token of children) {
     switch (token.type) {
@@ -395,7 +397,17 @@ function tokenizeBlocks(body, env, spend, project) {
 }
 
 function markdownLines(body) {
-  const env = {};
+  // A definition that no link reads renders nothing, yet holds text the person wrote: it stays a
+  // line of the version (M2-v4). Only inline parsing marks a definition as read.
+  const definitions = {};
+  const read = new Set();
+  let reading = false;
+  const env = { references: new Proxy(definitions, {
+    get(target, key) {
+      if (reading && typeof key === "string" && Object.hasOwn(target, key)) read.add(key);
+      return target[key];
+    },
+  }) };
   const budget = () => {
     let remaining = MAX_MARKDOWN_TOKENS;
     return amount => {
@@ -406,7 +418,7 @@ function markdownLines(body) {
   // A reference definition also applies to the links above it. Every
   // definition contains "]:", and a first pass collects them all.
   if (body.includes("]:")) tokenizeBlocks(body, env, budget(), () => {});
-  const context = { env, comment: false, spend: budget() };
+  const context = { env, comment: false, spend: budget(), reading: value => { reading = value; } };
 
   const lines = [];
   const containers = [];
@@ -490,6 +502,9 @@ function markdownLines(body) {
     if (token.type === "heading_close") heading = 0;
   };
   tokenizeBlocks(body, env, context.spend, project);
+  for (const [label, { href, title }] of Object.entries(definitions)) {
+    if (!read.has(label)) emit(MARK + "definition " + JSON.stringify([label, href, title]));
+  }
   return lines;
 }
 
@@ -505,7 +520,8 @@ function contentBytes(bytes, managed, keepManaged = false) {
       const rawHeader = remainder.slice(0, end.index);
       try {
         if (Buffer.byteLength(rawHeader) > HEADER_LIMIT) throw new ComparisonLimit();
-        properties = propertyLines(rawHeader, managed, keepManaged);
+        properties = propertyLines(rawHeader, managed, keepManaged) + rawHeader.split("\n")
+          .filter(line => /^\s*#/.test(line)).map(line => MARK + "YAML comment " + JSON.stringify(line.trim()) + "\n").join("");
       } catch (error) {
         // A resource limit leaves YAML unknown. Invalid YAML still has
         // literal content that can be compared line by line.
