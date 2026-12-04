@@ -94,6 +94,12 @@ if (dir) {
     }
     return unlink(filename);
   };
+  const readdir = fs.promises.readdir;
+  fs.promises.readdir = async (directory, ...rest) => {
+    const blocked = peek("readdir-error");
+    if (blocked && path.resolve(String(directory)) === path.resolve(blocked)) throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
+    return readdir(directory, ...rest);
+  };
   syncBuiltinESMExports();
 }
 `;
@@ -220,7 +226,7 @@ function creations() {
   authority ??= createFilesystemWriteAuthority(vault, defaultFilesystemAuthorityStateDirectory());
   const db = new DatabaseSync(authority.journal, { readOnly: true });
   db.exec("PRAGMA busy_timeout = 5000");
-  try { return db.prepare("SELECT id, path, state, verdict, reason FROM headless_note_creations ORDER BY created_at").all(); }
+  try { return db.prepare("SELECT id, path, state, verdict, reason, stage_name FROM headless_note_creations ORDER BY created_at").all(); }
   finally { db.close(); }
 }
 
@@ -281,6 +287,8 @@ async function paused(point, relative, during, content = "Paused note.\n") {
     const planned = (await plan(instance, relative, id, content)).body;
     assert.ok(planned.planRef, JSON.stringify(planned));
     const applying = apply(instance, planned, id);
+    // A failed step below closes the server: its error is the one reported.
+    applying.catch(() => {});
     for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the creation reached " + point); await delay(20); }
     await during();
     await unlink(marker);
@@ -378,7 +386,7 @@ try {
     // The mount table names a source that no longer exists.
     const grant = path.join(vault, "Allowed");
     const gone = `/optimike-vanished-source-${process.pid}`;
-    const mounts = () => [{ id: 1, device: "0:1", root: "/", point: "/" }, { id: 2, device: "0:1", root: gone, point: grant }];
+    const mounts = () => [{ id: 1, parentId: 0, device: "0:1", root: "/", point: "/" }, { id: 2, parentId: 1, device: "0:1", root: gone, point: grant }];
     assert.throws(() => publicationSite("linux-mount", vault, grant, "Allowed", staging, "linux", mounts),
       error => error?.details?.reasonCode === "headless_create_protection_missing", "a refusal, not a raw ENOENT");
   });
@@ -387,11 +395,11 @@ try {
     const { publicationSite } = await import("../dist/services/operations/headlessCreateProtection.js");
     // /data/work/agents is bound at /vault/Agents; `extra` binds the same volume once more.
     const table = extra => [
-      { id: 1, device: "0:1", root: "/", point: "/" },
-      { id: 2, device: "8:1", root: "/data/vault", point: "/vault" },
-      { id: 3, device: "8:2", root: "/data/work", point: "/work" },
-      { id: 4, device: "8:2", root: "/data/work/agents", point: "/vault/Agents" },
-      ...(extra ? [{ id: 5, device: "8:2", ...extra }] : []),
+      { id: 1, parentId: 0, device: "0:1", root: "/", point: "/" },
+      { id: 2, parentId: 1, device: "8:1", root: "/data/vault", point: "/vault" },
+      { id: 3, parentId: 1, device: "8:2", root: "/data/work", point: "/work" },
+      { id: 4, parentId: 2, device: "8:2", root: "/data/work/agents", point: "/vault/Agents" },
+      ...(extra ? [{ id: 5, parentId: extra.point.startsWith("/vault/") ? 2 : 1, device: "8:2", ...extra }] : []),
     ];
     const reason = extra => {
       try { publicationSite("linux-mount", "/vault", "/vault/Agents", "Agents", "/work/.staging", "linux", () => table(extra)); }
@@ -405,6 +413,55 @@ try {
     for (const extra of [undefined, { root: "/data/work/agents", point: "/mnt/elsewhere" }]) {
       assert.notEqual(reason(extra), "headless_create_source_mounted_twice", JSON.stringify(extra));
     }
+  });
+
+  if (wanted("guards")) await check("linux-mount: the mount table is read as a tree, so a stacked mount hides what it covers", async () => {
+    const { publicationSite, readMounts } = await import("../dist/services/operations/headlessCreateProtection.js");
+    // Parent ids are read, and octal escapes are undone once: \134 is a backslash, not the start of \040.
+    const [parsed] = readMounts("36 35 98:0 /mnt\\040root /my\\040vault/A\\134040b rw,noatime master:1 - ext3 /dev/root rw\n");
+    assert.deepEqual({ ...parsed }, { id: 36, parentId: 35, device: "98:0", root: "/mnt root", point: "/my vault/A\\040b" });
+    // /data/work/agents is bound at /vault/Agents. As the kernel lists them, a
+    // mount on a point that is already a mount point is a child of the mount it covers.
+    const base = [
+      { id: 1, parentId: 0, device: "0:1", root: "/", point: "/" },
+      { id: 2, parentId: 1, device: "8:1", root: "/data/vault", point: "/vault" },
+      { id: 3, parentId: 1, device: "8:2", root: "/data/work", point: "/work" },
+      { id: 4, parentId: 2, device: "8:2", root: "/data/work/agents", point: "/vault/Agents" },
+    ];
+    const outcome = extra => {
+      try { publicationSite("linux-mount", "/vault", "/vault/Agents", "Agents", "/work/.staging", "linux", () => [...base, ...extra]); return "started"; }
+      catch (error) { return `${error?.details?.reasonCode}: ${error?.message}`; }
+    };
+    // The last check reads the disk, where /work/agents does not exist: reaching it
+    // means every check of the mount table passed.
+    const healthy = /^headless_create_protection_missing: The allowed directory's mount source could not be reached/u;
+    const twice = /^headless_create_source_mounted_twice:/u;
+    const hidden = /^headless_create_protection_missing: With linux-mount, each allowed directory must be a mount point that this server sees/u;
+    const cases = [
+      ["no other mount", [], healthy],
+      ["a view outside the vault", [{ id: 5, parentId: 1, device: "8:2", root: "/data/work/agents", point: "/mnt/elsewhere" }], healthy],
+      // /vault/Outside shows /data/work, its agents part is covered by a tmpfs,
+      // then /data/work is mounted again on /vault/Outside: the tmpfs is hidden
+      // with the mount it was on, and /vault/Outside/agents shows the source.
+      ["a second view stacked over a covered one", [
+        { id: 5, parentId: 2, device: "8:2", root: "/data/work", point: "/vault/Outside" },
+        { id: 6, parentId: 5, device: "0:99", root: "/", point: "/vault/Outside/agents" },
+        { id: 7, parentId: 5, device: "8:2", root: "/data/work", point: "/vault/Outside" }], twice],
+      ["the same, both mounts listed under the vault", [
+        { id: 5, parentId: 2, device: "8:2", root: "/data/work", point: "/vault/Outside" },
+        { id: 6, parentId: 5, device: "0:99", root: "/", point: "/vault/Outside/agents" },
+        { id: 7, parentId: 2, device: "8:2", root: "/data/work", point: "/vault/Outside" }], twice],
+      // A view of the source at /vault/Outside/Mirror, hidden by a tmpfs mounted on /vault/Outside afterwards.
+      ["a view hidden by a mount on one of its parents", [
+        { id: 5, parentId: 2, device: "8:2", root: "/data/work/agents", point: "/vault/Outside/Mirror" },
+        { id: 6, parentId: 2, device: "0:99", root: "/", point: "/vault/Outside" }], healthy],
+      ["a view hidden by a mount stacked on it", [
+        { id: 5, parentId: 2, device: "8:2", root: "/data/work/agents", point: "/vault/Outside/Mirror" },
+        { id: 6, parentId: 5, device: "0:99", root: "/", point: "/vault/Outside/Mirror" }], healthy],
+      // A mount stacked on the vault hides the allowed directory's mount.
+      ["the allowed directory hidden by a mount on the vault", [{ id: 5, parentId: 2, device: "0:98", root: "/", point: "/vault" }], hidden],
+    ];
+    for (const [label, extra, expected] of cases) assert.match(outcome(extra), expected, label);
   });
 
   if (wanted("surface")) await check("a publication session exposes note creation and no other writer", async () => {
@@ -724,6 +781,218 @@ try {
     } finally { await rm(aside, { recursive: true, force: true }); }
   });
 
+  /** The settled answer names the private file found in the vault, which stays there. */
+  const assertInVault = async (settled, planted) => {
+    assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+    assert.equal(settled.refusal?.reasonCode, "publication_private_file_in_vault");
+    assert.equal(settled.refusal?.mutationMayHaveApplied, true);
+    assert.equal(settled.effectProof?.details?.path, path.relative(vault, planted).split(path.sep).join("/"), JSON.stringify(settled.effectProof));
+    assert.equal(settled.effectProof?.digest, sha(await readFile(planted)));
+    assert.ok(existsSync(planted), "nothing is removed from the vault");
+  };
+
+  if (wanted("private-in-vault")) await check("staged, then a second name of the private file in the vault: never an unchanged vault", async () => {
+    const relative = "Allowed/Staged-linked.md";
+    const { planned } = await interrupted("before_link", relative);
+    const stages = await residue();
+    assert.equal(stages.length, 1, "one private file before status");
+    const [binding, stageName] = stages[0].split(path.sep);
+    // Another process gives the recorded private file a name in the vault.
+    const planted = path.join(vault, "Allowed", stageName);
+    await link(path.join(staging, binding, stageName), planted);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      await assertInVault(settled, planted);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await rm(planted, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("intent, then the private file in the vault and another file under its private name: never an unchanged vault", async () => {
+    const relative = "Allowed/Intent-planted.md";
+    const { planned } = await interrupted("after_intent", relative);
+    const row = creations().find(item => item.path === relative);
+    assert.equal(row?.state, "intent", JSON.stringify(row));
+    const [binding] = await readdir(staging);
+    // The private file landed in the vault; an ordinary file holds its private name.
+    const planted = path.join(vault, "Allowed", row.stage_name);
+    await writeFile(planted, "Interrupted note.\n");
+    await writeFile(path.join(staging, binding, row.stage_name), "Unrelated.\n");
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      await assertInVault(settled, planted);
+      assert.deepEqual(second, settled, "status is idempotent");
+    } finally { await rm(planted, { force: true }); await rm(path.join(staging, binding, row.stage_name), { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("link refused while Sync runs, then a second name of the private file in the vault: never withdrawn", async () => {
+    await freshReceipt();
+    const marker = path.join(scratch, `pause-${++sequence}.marker`);
+    const relative = "Allowed/Refused-linked.md";
+    const id = key("refused-linked");
+    const instance = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE: "stage_written:" + marker });
+    let planted;
+    try {
+      const planned = (await plan(instance, relative, id)).body;
+      assert.ok(planned.planRef, JSON.stringify(planned));
+      const applying = apply(instance, planned, id);
+      for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the creation reached stage_written"); await delay(20); }
+      // Sync runs at the last admission, and the private file cannot be removed yet.
+      await freshReceipt({ state: "running" });
+      await writeFile(path.join(faults, "unlink-error"), "EBUSY");
+      await unlink(marker);
+      const pending = (await applying).body;
+      assert.equal(pending.outcome, "outcome_unknown", JSON.stringify(pending));
+      assert.equal(creations().find(item => item.path === relative)?.state, "link_refused");
+      const [stage] = await residue();
+      planted = path.join(vault, "Allowed", path.basename(stage));
+      await link(path.join(staging, stage), planted);
+      await unlink(path.join(faults, "unlink-error"));
+      await freshReceipt();
+      const settled = (await status(instance, planned)).body;
+      await assertInVault(settled, planted);
+      assert.deepEqual((await status(instance, planned)).body, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally {
+      await rm(marker, { force: true }); await rm(path.join(faults, "unlink-error"), { force: true });
+      if (planted) await rm(planted, { force: true });
+      await instance.close();
+      await freshReceipt();
+    }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("a vault directory that cannot be read: the creation stays unknown, never an unchanged vault", async () => {
+    const relative = "Allowed/Unreadable.md";
+    const { planned } = await interrupted("before_link", relative);
+    const [binding, stageName] = (await residue())[0].split(path.sep);
+    // The private directory is moved into the vault, under a directory the server cannot list.
+    const unreadable = path.join(vault, "Allowed", "Unreadable-dir");
+    await rename(path.join(staging, binding), unreadable);
+    await writeFile(path.join(faults, "readdir-error"), unreadable);
+    try {
+      const instance = await server();
+      try {
+        const unknown = (await status(instance, planned)).body;
+        assert.equal(unknown.outcome, "outcome_unknown", JSON.stringify(unknown));
+        assert.equal(unknown.refusal?.reasonCode, "publication_private_file_search_incomplete");
+        await unlink(path.join(faults, "readdir-error"));
+        await assertInVault((await status(instance, planned)).body, path.join(unreadable, stageName));
+      } finally { await instance.close(); }
+    } finally { await rm(path.join(faults, "readdir-error"), { force: true }); await rm(unreadable, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("a symbolic link named like the private file is never read as it", async () => {
+    const relative = "Allowed/Symlinked.md";
+    const { planned } = await interrupted("before_link", relative);
+    const [stage] = await residue();
+    const outside = path.join(scratch, "outside-" + path.basename(stage));
+    await rename(path.join(staging, stage), outside);
+    const planted = path.join(vault, "Allowed", path.basename(stage));
+    try {
+      try { await symlink(outside, planted, "file"); } catch (error) {
+        if (error.code !== "EPERM") throw error;
+        console.log("SKIP a symbolic link named like the private file: this account cannot create symbolic links");
+        await settleWithFreshServer(planned);
+        return;
+      }
+      const { first: settled } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "rejected", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_not_started");
+      assert.ok((await lstat(planted)).isSymbolicLink(), "nothing is removed from the vault");
+    } finally { await rm(planted, { force: true }); await rm(outside, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  /** Replace the private directory with a junction (Windows) or a symbolic link to `target`. */
+  const swapStaging = async target => {
+    const [binding] = await readdir(staging);
+    const directory = path.join(staging, binding);
+    await mkdir(target, { recursive: true });
+    await rename(directory, directory + ".moved");
+    await symlink(target, directory, windows ? "junction" : "dir");
+    return async () => { await unlink(directory); await rename(directory + ".moved", directory); };
+  };
+
+  if (wanted("staging-junction")) await check("a private directory replaced by a junction or link into an allowed directory before the intent: refused, nothing made there", async () => {
+    const target = path.join(vault, "Allowed", "Junction-intent");
+    let restore;
+    try {
+      const { applied, settled } = await paused("before_intent", "Allowed/Junction-intent.md", async () => { restore = await swapStaging(target); });
+      assert.equal(applied.outcome, "rejected", JSON.stringify(applied));
+      assert.equal(applied.refusal?.reasonCode, "headless_create_staging_invalid");
+      assert.equal(settled.outcome, "rejected");
+      assert.deepEqual(await readdir(target), [], "nothing was made in the allowed directory");
+      assert.equal(await bytes("Allowed/Junction-intent.md"), undefined);
+    } finally { await restore?.(); await rm(target, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("staging-junction")) await check("a private directory replaced by a junction or link into an allowed directory before the link: never linked, never committed", async () => {
+    const target = path.join(vault, "Allowed", "Junction-link");
+    const relative = "Allowed/Junction-link.md";
+    let restore;
+    try {
+      const { planned, applied } = await paused("before_exchange", relative, async () => { restore = await swapStaging(target); });
+      assert.notEqual(applied.outcome, "committed", JSON.stringify(applied));
+      assert.deepEqual(await readdir(target), [], "nothing was made in the allowed directory");
+      await restore();
+      restore = undefined;
+      const { first: settled } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "rejected", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "headless_create_staging_invalid");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await restore?.(); await rm(target, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("staging-junction")) await check("a private directory moved into the vault right after the private write: never an unchanged vault", async () => {
+    const moved = path.join(vault, "Allowed", "Written-moved");
+    let stageName, held = false;
+    try {
+      const { applied, settled } = await paused("stage_written", "Allowed/Written-moved.md", async () => {
+        const [binding] = await readdir(staging);
+        // Windows refuses to move a directory while the worker holds a file open in it.
+        try { await rename(path.join(staging, binding), moved); } catch (error) {
+          if (!windows || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+          held = true;
+          return;
+        }
+        [stageName] = await readdir(moved);
+      });
+      if (held) {
+        console.log("SKIP a private directory moved right after the private write: Windows keeps it in place while the file is open");
+        assert.equal(applied.outcome, "committed", JSON.stringify(applied));
+        return;
+      }
+      await assertInVault(applied, path.join(moved, stageName));
+      assert.equal(settled.outcome, "failed");
+      assert.equal(await bytes("Allowed/Written-moved.md"), undefined, "nothing was linked");
+    } finally { await rm(moved, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("staging-junction")) await check("a private directory moved into the vault before the cleanup: never committed", async () => {
+    const moved = path.join(vault, "Allowed", "Clear-moved");
+    const relative = "Allowed/Clear-moved.md";
+    let stageName;
+    try {
+      const { applied, settled } = await paused("publish_before_clear", relative, async () => {
+        const [binding] = await readdir(staging);
+        await rename(path.join(staging, binding), moved);
+        await mkdir(path.join(staging, binding));
+        [stageName] = await readdir(moved);
+      });
+      await assertInVault(applied, path.join(moved, stageName));
+      assert.equal(settled.outcome, "failed");
+      assert.equal((await stat(path.join(vault, relative))).nlink, 2, "the private file still exists in the vault");
+    } finally { await rm(moved, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
   if (wanted("after-link")) {
     const cases = [
       ["in-place rewrite, same size, time restored", async target => {
@@ -847,7 +1116,11 @@ try {
     const second = path.join(vault, "Outside", "Mirror");
     await mkdir(second, { recursive: true });
     assert.equal(spawnSync("mount", ["--bind", source, second]).status, 0);
-    try { assert.match(startup(settings).output, /headless_create_source_mounted_twice/u); }
+    try {
+      const refused = startup(settings);
+      assert.notEqual(refused.status, 0, "a second view of the source must not start");
+      assert.match(refused.output, /headless_create_source_mounted_twice/u, refused.output.slice(-2000));
+    }
     finally { spawnSync("umount", [second]); }
   });
 
