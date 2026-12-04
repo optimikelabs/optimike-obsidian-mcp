@@ -96,7 +96,7 @@ import { registerBasesUpsertConfigTool } from "./tools/basesUpsertConfigTool/ind
 import { registerListAllTasksTool } from "./tools/listAllTasksTool/index.js";
 import { registerQueryTasksTool } from "./tools/queryTasksTool/index.js";
 import { registerRuntimeTools } from "./tools/runtimeTools/index.js";
-import { configuredHeadlessMarkdownPlans } from "../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../services/operations/headlessMarkdownPlanPolicy.js";
 import type { GovernedNoteReplaceRuntime } from "./tools/governedNoteReplaceTools/index.js";
 import { registerExternalRootsTools } from "./tools/externalRootsTools/index.js";
 import {
@@ -1890,6 +1890,7 @@ async function createMcpServerInstance(
   );
   installLegacyToolCatalog(server.server);
   installToolSearchHints(server);
+  const publicationSession = headlessPublicationSession();
   const registrationMode = resolveToolRegistrationMode(obsidianService);
   const headlessNoteLinks = !obsidianService && registrationMode === "headless-readonly" &&
     config.obsidianHeadlessLinkIndex && config.obsidianCacheSource !== "rest" &&
@@ -1898,6 +1899,7 @@ async function createMcpServerInstance(
     registrationMode,
     ...(headlessNoteLinks && { headlessNoteLinks: true }),
     advertiseOnCatalogue: config.mcpTransportType === "http",
+    ...(publicationSession && { publicationSession: true }),
   });
   installVaultInstructionsGate(server, vaultInstructions);
 
@@ -1932,7 +1934,8 @@ async function createMcpServerInstance(
       );
       if (registry) installSkillsExtension(server.server, registry, { deferResourceRead: true });
     }
-    registerToolRoutingResource(server, governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined);
+    registerToolRoutingResource(server, governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
+      governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPublications() : [], publicationSession);
 
     // Register read/cache-friendly tools first. In headless-readonly, the REST
     // service is intentionally absent and these tools must use the shared cache.
@@ -1998,11 +2001,9 @@ async function createMcpServerInstance(
     );
 
     if (isHeadlessGuarded || isHeadlessFilesystem) {
-      registerHeadlessGuardedWriteTools(
-        server,
-        vaultCacheService,
-        isHeadlessFilesystem,
-      );
+      if (!publicationSession) {
+        registerHeadlessGuardedWriteTools(server, vaultCacheService, isHeadlessFilesystem);
+      }
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined);
       await registerBasesQueryTool(server, undefined, headlessBaseSelection);

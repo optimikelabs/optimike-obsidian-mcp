@@ -348,6 +348,31 @@ jobs:
       - uses: ./.github/actions/npm-ci
       - run: npm run test:http-headless-multiclient
 
+  # The headless note creation suite starts many server processes and takes
+  # about four minutes on Linux and more on Windows, beyond the per-script
+  # budget of the MCP 2026 matrix runner, which therefore delegates it here.
+  headless-note-create:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: npm run build
+      - run: node scripts/test-headless-note-create.mjs
+
   packaging:
     needs: changes
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}

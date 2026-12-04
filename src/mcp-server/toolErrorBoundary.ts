@@ -7,6 +7,9 @@ import {
   type RequestTypeMap,
 } from "@modelcontextprotocol/server";
 import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
+import { configuredHeadlessMarkdownPublications } from "../services/operations/headlessMarkdownPlanPolicy.js";
+import { allowedInPublicationSession, getToolSurfaceEntry } from "./toolSurfaceRegistry.js";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { withActiveToolName } from "../utils/internal/activeTool.js";
 import {
   classifyUnavailableTool,
@@ -50,6 +53,15 @@ function opaqueSdkFailure() {
   };
 }
 
+export function publicationToolRefusal(name: string) {
+  if (allowedInPublicationSession(getToolSurfaceEntry(name), configuredHeadlessMarkdownPublications())) return undefined;
+  const error = new McpError(BaseErrorCode.FORBIDDEN, "Only new Markdown notes may be published headlessly.",
+    { reasonCode: "headless_publication_create_only" });
+  return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(
+    publicMcpToolErrorPayload(error, { operation: "headlessPublicationAdmission", toolName: "headlessPublicationAdmission", params: {}, requestId: activeHttpRequestId() }),
+  ) }] };
+}
+
 /**
  * Install before any tools. Uses only public SDK registration APIs; no access
  * to createToolError, _registeredTools or _toolHandlersInitialized. The SDK's
@@ -59,8 +71,10 @@ function opaqueSdkFailure() {
  */
 export function installMcpSdkToolErrorPrivacyBoundary(
   server: McpServer,
-  { refuseUnavailable }: {
+  { refuseUnavailable, publicationSession = false }: {
     refuseUnavailable?: (name: string, modern: boolean) => ReturnType<typeof toolCallRefusal> | undefined;
+    /** The publication admission refusal precedes any other visibility check. */
+    publicationSession?: boolean;
   } = {},
 ): void {
   if (sdkBoundaries.has(server)) return;
@@ -85,7 +99,8 @@ export function installMcpSdkToolErrorPrivacyBoundary(
       ...args.slice(0, -1),
       async (request: RequestTypeMap["tools/call"], ...callbackArgs: any[]) => {
         const modern = server.server.getNegotiatedProtocolVersion() === "2026-07-28";
-        const refusal = refuseUnavailable?.(request.params.name, modern);
+        const refusal = (publicationSession ? publicationToolRefusal(request.params.name) : undefined) ??
+          refuseUnavailable?.(request.params.name, modern);
         if (refusal) return refusal;
 
         return toolInvocation.run({ applicationError: false }, async () => {
@@ -131,13 +146,13 @@ export function installMcpSdkToolErrorPrivacyBoundary(
 /** Preserve the established application error envelope before SDK handling. */
 export function installMcpToolPublicErrorBoundary(
   server: McpServer,
-  surface?: ToolCallSurface & { advertiseOnCatalogue?: boolean },
+  surface?: ToolCallSurface & { advertiseOnCatalogue?: boolean; publicationSession?: boolean },
 ): void {
   if (applicationBoundaries.has(server)) return;
   // The profile gate updates these same SDK handles, including their enabled state.
   const handles = new Map<string, RegisteredTool>();
   if (surface?.advertiseOnCatalogue) {
-    const { advertiseOnCatalogue: _, ...metadata } = surface;
+    const { advertiseOnCatalogue: _, publicationSession: __, ...metadata } = surface;
     const setHandler = server.server.setRequestHandler.bind(server.server) as Registrar;
     server.server.setRequestHandler = ((method: string, ...args: any[]) => {
       if (method !== "tools/list") return setHandler(method, ...args);
@@ -149,6 +164,7 @@ export function installMcpToolPublicErrorBoundary(
     }) as typeof server.server.setRequestHandler;
   }
   installMcpSdkToolErrorPrivacyBoundary(server, {
+    publicationSession: surface?.publicationSession,
     refuseUnavailable: surface && ((name, modern) => {
       const handle = handles.get(name);
       if (handle?.enabled) return;

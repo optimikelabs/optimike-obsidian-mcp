@@ -343,6 +343,15 @@ const start = async () => {
       obsidianService,
       vaultCacheService,
     );
+    try {
+      await governedNoteReplaceRuntime?.checkStartup();
+    } catch (error) {
+      // Stdio clients see only stderr when the server refuses to start.
+      const reason = (error as { details?: { reasonCode?: unknown } })?.details?.reasonCode;
+      process.stderr.write(`Note creation without Obsidian is not configured correctly${typeof reason === "string" ? ` (${reason})` : ""}: ${
+        error instanceof Error ? error.message : String(error)}\n`);
+      throw error;
+    }
     governedBaseFormulaRuntime =
       createGovernedBaseFormulaRuntime(obsidianService);
     governedCanvasRuntime = createGovernedCanvasRuntime(obsidianService);
