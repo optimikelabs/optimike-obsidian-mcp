@@ -482,8 +482,13 @@ test("a full journal refuses the capture, keeps every version and keeps the refu
     assert.deepEqual(reader.restore(v3.sha256), big(4));
     assert.equal(journal.capacityStatus().saturated, true);
     assert.equal(journal.capacityStatus().refusals, 1);
+    // The hourly pruning pass runs while the refusal is open, before and after a restart.
+    advance(DAY);
+    assert.equal(journal.prune().purged, 0);
+    assert.equal(journal.capacityStatus().refusals, 1, "pruning keeps an open refusal");
     journal.close();
     journal = open();
+    assert.equal(journal.prune().purged, 0);
     assert.equal(journal.capacityStatus().saturated, true, "a recorded refusal outlives a restart");
     const [refused] = refusals();
     assert.equal(refused.path, "Third.md");
@@ -494,6 +499,10 @@ test("a full journal refuses the capture, keeps every version and keeps the refu
     assert.equal(journal.capacityStatus().saturated, false, "handled, and no capture refused since");
     const history = journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
     assert.deepEqual(history.map(finding => [finding.path, finding.resolution]), [["Third.md", "ignored"]]);
+    advance(400 * DAY);
+    assert.equal(journal.prune().purged, 0);
+    assert.equal(journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 1,
+      "a handled refusal stays as history after pruning");
     // A later refusal on the same note opens a new alert; the handled one stays as history.
     assert.throws(() => write(journal, "Third.md", big(5), { event: "create", origin: "editor-save", observedMs: clock.wall }),
       { code: "JOURNAL_CAPACITY" });
