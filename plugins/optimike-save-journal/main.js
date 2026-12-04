@@ -601,7 +601,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
   }
 
-  reviewLosses(findings, name, history = []) {
+  reviewLosses(findings, name, history = [], deletions = []) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
@@ -627,6 +627,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       const label = (name ? "" : finding.path + " · ") + new Date(finding.savedAt).toLocaleString(french ? "fr" : "en");
       modal.contentEl.createEl("h3", { text: label });
       modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
+      if (finding.recoveredAt) modal.contentEl.createEl("p", { text: this.recoveredText(finding) });
       if (finding.sha256) {
         const button = modal.contentEl.createEl("button", { text: french ? "Télécharger la version sauvegardée" : "Download saved version" });
         button.addEventListener("click", () => this.requestRecovery(finding));
@@ -638,6 +639,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
           this.send({ type: "resolve-disappearance", seq: finding.seq, triggerSeq: finding.triggerSeq, reason }));
       }
+      if (finding.confirmableDeletion) this.confirmDeletionButton(modal.contentEl, finding.confirmableDeletion);
     }
     for (const [path, incidents] of byNote) {
       const heading = this.incidentCount(incidents.length);
@@ -659,11 +661,39 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         // Earlier journal rows used the more specific wording for the same check.
         const match = /^(?:identical content found in |renamed to )([\s\S]+)$/.exec(finding.resolution);
         const detail = match ? this.matchingContent(match[1]) : finding.resolution === "restored"
-          ? (french ? "Restaurée" : "Marked restored") : (french ? "Ignorée" : "Ignored");
+          ? (french ? "Restaurée" : "Marked restored") : finding.resolution === "deletion-confirmed"
+            ? (french ? "Suppression confirmée" : "Deletion confirmed") : (french ? "Ignorée" : "Ignored");
         modal.contentEl.createEl("p", { text: detail });
+        if (finding.recoveredAt) modal.contentEl.createEl("p", { text: this.recoveredText(finding) });
+      }
+    }
+    if (deletions.length) {
+      modal.contentEl.createEl("h2", { text: french ? "Suppressions non confirmées" : "Unconfirmed deletions" });
+      modal.contentEl.createEl("p", { text: french
+        ? "Le journal garde la dernière version de ces notes tant que leur suppression n’est pas confirmée. Confirmer lance 30 jours avant la purge ; ignorer une alerte ne le fait pas."
+        : "The journal keeps the last version of these notes until their deletion is confirmed. Confirming starts 30 days before purging; ignoring an alert does not." });
+      for (const deletion of deletions.slice(0, 100)) {
+        const when = deletion.deletedAt ? " · " + new Date(deletion.deletedAt).toLocaleString(french ? "fr" : "en") : "";
+        modal.contentEl.createEl("h3", { text: deletion.path + when });
+        this.confirmDeletionButton(modal.contentEl, deletion.seq);
+      }
+      if (deletions.length > 100) {
+        modal.contentEl.createEl("p", { text: (french ? "Et " : "And ") + (deletions.length - 100) + (french ? " autres." : " more.") });
       }
     }
     modal.open();
+  }
+
+  // Confirming is distinct from ignoring: only it starts the 30 days of the deleted note's last version.
+  confirmDeletionButton(parent, seq) {
+    parent.createEl("button", { text: this.french() ? "Confirmer la suppression" : "Confirm deletion" })
+      .addEventListener("click", () => this.send({ type: "confirm-deletion", seq }));
+  }
+
+  recoveredText(finding) {
+    const when = new Date(finding.recoveredAt).toLocaleString(this.french() ? "fr" : "en");
+    return this.french() ? "Récupérée : la note contient de nouveau la version sauvegardée (" + when + ")."
+      : "Recovered: the note holds the saved version again (" + when + ").";
   }
 
   requestRecovery(finding) {
@@ -752,7 +782,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           if (message.list && (!message.refresh || this.lossReview)) {
             const name = message.refresh ? this.lossReviewName : undefined;
             const forNote = finding => !name || finding.path === name;
-            this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote));
+            this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote),
+              (message.deletions ?? []).filter(forNote));
           }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);

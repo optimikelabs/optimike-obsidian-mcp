@@ -278,11 +278,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const clock = retentionClock(db, now, monotonicNow);
     // Retention rules (layer A), independent of how losses are judged:
     // - The last version of a note is pinned in retention_active, whatever wrote it.
-    // - Only a newer version at the same path, or a deletion made in Obsidian, replaces it.
+    // - Only a newer version at the same path, or a confirmed deletion, replaces it.
     //   A replaced version expires 30 verified days later unless an alert or check cites it.
-    // - Note identity is the path until a deletion that Obsidian did not make: that deletion
-    //   is unconfirmed, so its pins become detached from the path (detached = that deletion's
-    //   seq). A later note at the same path starts a new identity and cannot release them. A
+    // - Note identity is the path until a deletion. No capture attests that a person made a
+    //   deletion, even one made in Obsidian, so every deletion is unconfirmed: its pins become
+    //   detached from the path (detached = that deletion's seq). A later note at the same path
+    //   starts a new identity and cannot release them. Only confirmDeletion releases them. A
     //   recognized move carries the pins to the new path; a move matched to a deletion carries
     //   the pins that deletion detached. An alert resolution never releases anything.
     // Prepared on first use: a blocked upgrade may lack the detached column, and never tracks saves.
@@ -316,12 +317,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         }
         if (sha256) pin.run(name, seq);
       } else if (event === "delete") {
-        if (origin === "editor-save") {
-          replaceSave(name, capturedMs, ageMs, seq);
-          markDeletion.run(capturedMs, ageMs, seq);
-        } else {
-          detachSave.run(seq, name);
-        }
+        detachSave.run(seq, name);
       } else if (sha256) {
         replaceSave(name, capturedMs, ageMs, seq);
         pin.run(name, seq);
@@ -330,9 +326,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     if (!upgradeBlocked) try { transaction(db, () => {
       const initialize = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes;
       if (initialize) db.exec("UPDATE retention_clock SET uncertain = NULL");
-      // Slot 2: pins follow deletion identity. Earlier journals rebuild them from history,
+      // Slot 3: pins follow deletion identity, and no deletion confirms itself (slot 2 still
+      // took an Obsidian deletion as confirmed). Earlier journals rebuild them from history,
       // so a deletion recorded before the upgrade detaches its note's pins.
-      const identity = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (2)").run().changes;
+      const identity = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (3)").run().changes;
       const { ageMs } = clock.observe();
       if (identity) {
         db.exec("DELETE FROM retention_active");
@@ -405,8 +402,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const record = db.prepare("INSERT OR IGNORE INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)");
     const unannounced = db.prepare("SELECT report FROM disappearances WHERE notifiedAt IS NULL AND resolvedMs IS NULL ORDER BY seq, triggerSeq");
     const opened = db.prepare("SELECT report, notifiedAt FROM disappearances WHERE resolvedMs IS NULL ORDER BY seq, triggerSeq");
+    // Reports a person closed stay as history, and keep citing their versions. Only reports closed
+    // by evidence expire: a late move (identical content found elsewhere) or a confirmed deletion.
+    const KEPT = "resolution IN ('ignored', 'restored')";
     const closed = db.prepare(`SELECT report, notifiedAt, resolvedMs, resolution FROM disappearances
-      WHERE COALESCE(resolvedRetentionMs, resolvedMs) > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
+      WHERE resolvedMs IS NOT NULL AND (COALESCE(resolvedRetentionMs, resolvedMs) > ? OR ${KEPT})
+      ORDER BY resolvedMs DESC, seq, triggerSeq`);
     const acknowledge = db.prepare(`UPDATE disappearances SET notifiedAt = ?
       WHERE seq = ? AND (? IS NULL OR triggerSeq = ?) AND notifiedAt IS NULL`);
     const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
@@ -425,7 +426,23 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
       WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?)
         AND json_extract(d.report, '$.reasonCode') IS NOT 'preimage-unknown' LIMIT 1`);
-    const expireReports = db.prepare("DELETE FROM disappearances WHERE COALESCE(resolvedRetentionMs, resolvedMs) <= ?");
+    const expireReports = db.prepare(`DELETE FROM disappearances
+      WHERE COALESCE(resolvedRetentionMs, resolvedMs) <= ? AND NOT (${KEPT})`);
+    // A loss is recovered when its note holds the lost version's exact bytes again. Recovery
+    // is evidence, not an acknowledgment: it neither opens nor closes the alert.
+    const markRecovered = db.prepare(`UPDATE disappearances
+      SET report = json_set(report, '$.recoveredAt', ?1, '$.recoveredSeq', ?2)
+      WHERE seq IN (SELECT seq FROM entries WHERE sha256 = ?4) AND triggerSeq < ?2
+        AND json_extract(report, '$.kind') IS NULL AND json_extract(report, '$.recoveredSeq') IS NULL
+        AND json_extract(report, '$.path') = ?3`);
+    const laterCopy = db.prepare(`SELECT seq, savedAt FROM entries
+      WHERE path = ? AND seq > ? AND sha256 = ? AND event <> 'delete' ORDER BY seq LIMIT 1`);
+    // An alert whose trigger is an unconfirmed deletion offers to confirm it. A blocked
+    // upgrade may lack the detached column and confirms nothing.
+    let deletionPins;
+    const withDeletion = report => !upgradeBlocked && report.triggerSeq > 0 &&
+      (deletionPins ??= db.prepare("SELECT 1 FROM retention_active WHERE detached = ? LIMIT 1")).get(report.triggerSeq)
+      ? { ...report, confirmableDeletion: report.triggerSeq } : report;
     db.exec("CREATE TEMP TABLE prune_blocked(path TEXT PRIMARY KEY)");
     const blockPath = db.prepare("INSERT OR IGNORE INTO prune_blocked VALUES (?)");
     const outstanding = db.prepare(`SELECT e.path, e.fromPath FROM disappearance_checks c JOIN entries e ON e.seq = c.seq`);
@@ -501,8 +518,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
 
+    // A check whose judgment failed stays queued: its paths stay blocked from pruning until a
+    // complete verdict. It is tried again at the next start, not again in this session.
+    const failedChecks = new Set();
     function* checkSteps(reportError = () => {}) {
       for (const trigger of checks.all()) {
+        if (failedChecks.has(trigger.seq)) continue;
         yield;
         const findings = [];
         let entries = [];
@@ -591,17 +612,22 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           transaction(db, () => {
             clock.observe();
             for (const finding of findings) {
-              record.run(finding.seq, trigger.seq, JSON.stringify({ ...finding, checkedAt, triggerSeq: trigger.seq }));
+              const copy = !finding.kind && finding.sha256 && laterCopy.get(finding.path, trigger.seq, finding.sha256);
+              const recovered = copy ? { recoveredAt: copy.savedAt, recoveredSeq: copy.seq } : {};
+              record.run(finding.seq, trigger.seq, JSON.stringify({ ...finding, checkedAt, triggerSeq: trigger.seq, ...recovered }));
             }
-            finishCheck.run(trigger.seq);
+            if (!failure) finishCheck.run(trigger.seq);
           });
-          if (failure) reportError({ path: trigger.path, message: failure.message, persisted: findings.length > 0 });
+          if (failure) {
+            failedChecks.add(trigger.seq);
+            reportError({ path: trigger.path, message: failure.message, persisted: findings.length > 0 });
+          }
         } catch (error) {
           // Keep the queued trigger when the evidence itself could not be saved.
           reportError({ path: trigger.path, message: error.message });
         }
       }
-      return [...unannounced.all().map(row => JSON.parse(row.report)),
+      return [...unannounced.all().map(row => withDeletion(JSON.parse(row.report))),
         ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
         ...upgradeAlerts().filter(alert => !alert.notifiedAt)];
     }
@@ -612,7 +638,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     function openDisappearances() {
-      return [...opened.all().map(row => ({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt })),
+      return [...opened.all().map(row => withDeletion({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt })),
         ...refusals.all().map(refusalFinding), ...upgradeAlerts()];
     }
 
@@ -658,6 +684,33 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           else if (triggerSeq < 0) closeRefusal.run(-triggerSeq);
           else resolve.run(at, ageMs, reason, seq, triggerSeq);
         }
+      });
+    }
+
+    // The last versions each unconfirmed deletion (or unrecognized move) left, by deletion.
+    function unconfirmedDeletions() {
+      // A blocked upgrade may lack the detached column; its pins predate deletion identity.
+      if (upgradeBlocked) return [];
+      return db.prepare(`SELECT a.detached AS seq, MIN(a.path) AS path, d.savedAt AS deletedAt, COUNT(*) AS versions
+        FROM retention_active a LEFT JOIN entries d ON d.seq = a.detached
+        WHERE a.detached > 0 GROUP BY a.detached ORDER BY a.detached`).all().map(row => ({ ...row }));
+    }
+
+    // A person confirms a deletion: its last versions, and the deletion itself, start their
+    // 30 verified days now. Alerts about that deletion close as confirmed and expire with them.
+    function confirmDeletion(deletionSeq) {
+      if (!Number.isSafeInteger(deletionSeq) || deletionSeq <= 0) throw new Error("Unknown deletion");
+      if (upgradeBlocked) throw capacityError("Save journal is full and could not finish its upgrade");
+      return transaction(db, () => {
+        const { ageMs } = clock.observe();
+        const at = now();
+        db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2
+          WHERE seq IN (SELECT seq FROM retention_active WHERE detached = ?3) OR (seq = ?3 AND event = 'delete')`)
+          .run(at, ageMs, deletionSeq);
+        const { changes } = db.prepare("DELETE FROM retention_active WHERE detached = ?").run(deletionSeq);
+        db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = 'deletion-confirmed'
+          WHERE triggerSeq = ?`).run(at, ageMs, deletionSeq);
+        return changes;
       });
     }
 
@@ -812,24 +865,39 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // At the size limit, free what the retention rules allow and try once more.
     // If that is not enough, the refusal becomes a persistent alert, never a purge
     // of a protected version.
+    let refusedSinceCapture = false;
     function append(input) {
       if (upgradeBlocked) throw capacityError("Save journal is full and could not finish its upgrade");
       try {
-        return appendOnce(input);
+        return accepted(appendOnce(input));
       } catch (error) {
         if (error.code !== "JOURNAL_CAPACITY") throw error;
         let refusal = error;
         if (lastUnverified && prune(lastUnverified).purged) {
           try {
-            return appendOnce(input);
+            return accepted(appendOnce(input));
           } catch (retry) {
             if (retry.code !== "JOURNAL_CAPACITY") throw retry;
             refusal = retry;
           }
         }
+        refusedSinceCapture = true;
         refusal.persisted = recordRefusal(input);
         throw refusal;
       }
+    }
+    function accepted(entry) {
+      if (entry) refusedSinceCapture = false;
+      return entry;
+    }
+
+    // Saturated while a refusal is unhandled, the upgrade is blocked, or the last capture
+    // attempt was refused. A writer that needs the journal's guarantees (an agent write)
+    // must refuse to write while it is saturated; captures of human saves never wait on it.
+    function capacityStatus() {
+      const count = refusals.all().length;
+      return { saturated: Boolean(upgradeBlocked) || count > 0 || refusedSinceCapture, refusals: count,
+        upgradeBlocked: Boolean(upgradeBlocked), usedBytes: db.prepare("PRAGMA page_count").get().page_count * pageSize, maxBytes };
     }
 
     function appendOnce(input) {
@@ -926,6 +994,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           trackSave({ seq, path: name, fromPath, origin, event, sha256: hash, capturedMs: observedMs,
             contentSource, localWrite, previousSha256 }, ageMs);
+          if (event !== "delete" && hash) markRecovered.run(savedAt, seq, name, hash);
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
@@ -980,7 +1049,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
 
-    return { append, prune, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
+    return { append, prune, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       unreadablePaths: () => unreadable.all().map(row => row.path),

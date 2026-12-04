@@ -107,10 +107,11 @@ test("a new note at the path of an unconfirmed deletion does not release the pre
     assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Original note\n"));
     assert.deepEqual(reader.restore(fresh.sha256), Buffer.from("A different note\n"));
 
-    // An Obsidian deletion is confirmed: the deleted note's last version then ages normally.
+    // A confirmed deletion: the deleted note's last version then ages normally.
     const confirmed = write(journal, "Deleted.md", "Deleted in Obsidian\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
-    write(journal, "Deleted.md", null, { origin: "editor-save", event: "delete", observedMs: clock.wall });
+    const deletion = write(journal, "Deleted.md", null, { origin: "editor-save", event: "delete", observedMs: clock.wall });
     const successor = write(journal, "Deleted.md", "Successor\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    journal.confirmDeletion(deletion.seq);
     advance(30 * DAY);
     journal.prune();
     assert.equal(reader.restore(confirmed.sha256), null);
@@ -189,14 +190,19 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
     assert.ok(kept(reader, v3));
     assert.deepEqual(reader.restore(other.sha256), big(2));
 
+    assert.equal(journal.capacityStatus().saturated, false);
     // Only protected versions remain: the capture is refused, nothing protected is purged,
     // and the refusal is recorded where open alerts live.
     assert.throws(() => write(journal, "Third.md", big(3), { event: "create", origin: "editor-save", observedMs: clock.wall }),
       { code: "JOURNAL_CAPACITY" });
     assert.ok(kept(reader, v3));
     assert.deepEqual(reader.restore(other.sha256), big(2));
+    // Other components read the saturation, for example to refuse agent writes that need the journal.
+    assert.deepEqual(journal.capacityStatus(), { saturated: true, refusals: 1, upgradeBlocked: false,
+      usedBytes: journal.capacityStatus().usedBytes, maxBytes: 512 * 1024 });
     journal.close();
     journal = open();
+    assert.equal(journal.capacityStatus().saturated, true, "a recorded refusal outlives a restart");
     const refused = journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
     assert.equal(refused.length, 1);
     assert.equal(refused[0].path, "Third.md");
@@ -206,6 +212,7 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
     assert.equal(journal.checkDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 0);
     journal.resolveDisappearance(refused[0].seq, refused[0].triggerSeq, "ignored");
     assert.equal(journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 0);
+    assert.equal(journal.capacityStatus().saturated, false, "handled, and no capture refused since");
   } finally { reader.close(); journal.close(); }
 });
 
@@ -245,7 +252,7 @@ test("a journal full in the earlier format finishes its upgrade and pins every n
   try {
     assert.deepEqual(capacityAlerts(journal.openDisappearances()), []);
     const db = new DatabaseSync(file, { readOnly: true });
-    assert.ok(db.prepare("SELECT 1 FROM retention_policy WHERE slot = 2").get(), "the upgrade completed");
+    assert.ok(db.prepare("SELECT 1 FROM retention_policy WHERE slot = 3").get(), "the upgrade completed");
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM retention_active WHERE detached = 0").get().n, saved.length);
     db.close();
     for (const [i, entry] of saved.entries()) assert.deepEqual(reader.restore(entry.sha256), Buffer.from("Note " + i + "\n"));
@@ -262,6 +269,8 @@ test("a full journal that cannot finish its upgrade opens to read, alerts, and c
   try {
     const [alert, ...others] = capacityAlerts(journal.openDisappearances());
     assert.deepEqual(others, []);
+    assert.equal(journal.capacityStatus().upgradeBlocked, true);
+    assert.equal(journal.capacityStatus().saturated, true);
     assert.match(alert.reason, /could not finish its upgrade.*Increase maxBytes/);
     assert.equal(alert.sha256, null);
     assert.equal(capacityAlerts(journal.checkDisappearances()).length, 1, "announced at startup");
@@ -299,5 +308,231 @@ test("a schema change refused by a full disk still opens the journal to read, wi
     assert.throws(() => write(journal, "New.md", "New\n", { event: "create", observedMs: Date.now() }), { code: "JOURNAL_CAPACITY" });
     assert.equal(journal.prune().purged, 0);
     assert.deepEqual(reader.restore(saved[0].sha256), Buffer.from("Note 0\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+// Rules of 04/12. An absent alert is not a verification: a version that no complete
+// verdict cleared keeps its protection at 31 days, 60 days and a year of verified time.
+const AGES = [31, 60, 365];
+function survives(journal, reader, advance, versions, label) {
+  let age = 0;
+  for (const days of AGES) {
+    advance((days - age) * DAY);
+    age = days;
+    journal.prune();
+    for (const version of versions) assert.ok(kept(reader, version), label + ": seq " + version.seq + " at " + days + " days");
+  }
+}
+
+for (const [label, setup] of [
+  ["the judge stopped between the capture and the judgment", ({ journal, open, clock }) => {
+    const saved = write(journal, "Note.md", "Saved line\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Note.md", "Overwritten\n", { observedMs: clock.wall });
+    journal.close();
+    return { journal: open(), protect: [saved], stopped: true };
+  }],
+  ["the judge failed on the size bound", ({ journal, clock }) => {
+    const first = write(journal, "Note.md", "Line A\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const big = write(journal, "Note.md", "x".repeat(17 * 1024 * 1024) + "\n", { origin: "editor-save", observedMs: clock.wall });
+    write(journal, "Note.md", "Overwritten\n", { observedMs: clock.wall });
+    return { journal, protect: [first, big], reason: /16 MiB comparison limit/ };
+  }],
+  ["the judge failed on the line-order work bound", ({ journal, clock }) => {
+    const first = write(journal, "Note.md", "Line A\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const long = write(journal, "Note.md", "a\n".repeat(1_000_001), { origin: "editor-save", observedMs: clock.wall });
+    write(journal, "Note.md", "Overwritten\n", { observedMs: clock.wall });
+    return { journal, protect: [first, long], reason: /line-order comparison limit/ };
+  }],
+  ["the comparison was incomplete", ({ journal, clock }) => {
+    const body = "a\n\n".repeat(520_000);
+    const saved = write(journal, "Note.md", body + "Keep this\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Note.md", body, { origin: "local", observedMs: clock.wall });
+    return { journal, protect: [saved], reason: /Markdown structure comparison/ };
+  }],
+  ["the saved order stayed ambiguous", ({ journal, clock }) => {
+    write(journal, "Note.md", "A\nB\n", { event: "create", observedMs: clock.wall });
+    const saved = write(journal, "Note.md", "B\nA\n", { origin: "editor-save", observedMs: clock.wall });
+    write(journal, "Note.md", "A\nB\nA\nExternal line.\n", { observedMs: clock.wall });
+    return { journal, protect: [saved], ambiguous: true };
+  }],
+  ["a loss alert was raised", ({ journal, clock }) => {
+    const saved = write(journal, "Note.md", "Saved line\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Note.md", "Overwritten\n", { observedMs: clock.wall });
+    return { journal, protect: [saved] };
+  }],
+]) {
+  for (const ignored of [false, true]) {
+    test("without a complete verdict, protection holds when " + label + (ignored ? ", alert ignored" : ""), t => {
+      const { clock, open, advance } = clockedJournal(t);
+      const { journal, protect, stopped, reason, ambiguous } = setup({ journal: open(), open, clock });
+      const reader = openReader(journal.directory);
+      try {
+        if (stopped) {
+          // The worker stopped before judging: the start after it prunes before any judgment.
+          survives(journal, reader, advance, protect, label);
+          return;
+        }
+        const findings = journal.checkDisappearances();
+        if (reason) assert.ok(findings.some(f => f.kind === "verification-impossible" && reason.test(f.reason)), label);
+        if (ambiguous) assert.ok(findings.some(f => f.details?.orderAmbiguous), label);
+        if (ignored) {
+          for (const { seq, triggerSeq } of journal.openDisappearances()) journal.resolveDisappearance(seq, triggerSeq, "ignored");
+        }
+        survives(journal, reader, advance, protect, label);
+      } finally { reader.close(); journal.close(); }
+    });
+  }
+}
+
+test("a replacement judged completely without loss becomes purgeable after 30 days", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const saved = write(journal, "Note.md", "Saved line\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const addition = write(journal, "Note.md", "Saved line\nAdded elsewhere\n", { observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(30 * DAY - 1);
+    journal.prune();
+    assert.ok(kept(reader, saved));
+    advance(1);
+    journal.prune();
+    assert.equal(kept(reader, saved), false);
+    assert.ok(kept(reader, addition));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("the history of a confirmed loss never disappears, whatever closed it", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  try {
+    for (const name of ["Ignored.md", "Restored.md"]) {
+      write(journal, name, "Saved line\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+      write(journal, name, "Overwritten\n", { observedMs: clock.wall });
+    }
+    const losses = journal.checkDisappearances();
+    assert.equal(losses.length, 2);
+    for (const { seq, triggerSeq, path } of losses) {
+      journal.resolveDisappearance(seq, triggerSeq, path === "Ignored.md" ? "ignored" : "restored");
+    }
+    let age = 0;
+    for (const days of AGES) {
+      advance((days - age) * DAY);
+      age = days;
+      journal.prune();
+      assert.deepEqual(journal.closedDisappearances().map(f => [f.path, f.resolution]).sort(),
+        [["Ignored.md", "ignored"], ["Restored.md", "restored"]], days + " days");
+    }
+  } finally { journal.close(); }
+});
+
+test("a restored loss becomes recovered on its own, apart from acknowledging the incident", t => {
+  const { clock, open } = clockedJournal(t);
+  const journal = open();
+  try {
+    const text = "Saved line\n";
+    // Restored after the judgment: the open alert is marked recovered and stays to acknowledge.
+    write(journal, "After.md", text, { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "After.md", "Overwritten\n", { observedMs: clock.wall });
+    // A partial restoration does not establish the content.
+    write(journal, "Partial.md", text + "Second line\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Partial.md", "Overwritten\n", { observedMs: clock.wall });
+    // Marked restored by a person, content never established.
+    write(journal, "Marked.md", text, { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Marked.md", "Overwritten\n", { observedMs: clock.wall });
+    assert.equal(journal.checkDisappearances().length, 3);
+    const back = write(journal, "After.md", text, { observedMs: clock.wall });
+    write(journal, "Partial.md", text, { observedMs: clock.wall });
+    // Restored before the judgment ran.
+    write(journal, "Before.md", text, { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Before.md", "Overwritten\n", { observedMs: clock.wall });
+    const early = write(journal, "Before.md", text, { observedMs: clock.wall });
+    journal.checkDisappearances();
+    const alerts = Object.fromEntries(journal.openDisappearances().map(f => [f.path, f]));
+    assert.equal(alerts["After.md"].recoveredSeq, back.seq);
+    assert.equal(alerts["After.md"].recoveredAt, back.savedAt);
+    assert.equal(alerts["Before.md"].recoveredSeq, early.seq);
+    assert.equal(alerts["Partial.md"].recoveredAt, undefined);
+    assert.equal(alerts["Marked.md"].recoveredAt, undefined);
+    // Acknowledgment and recovery are independent.
+    journal.resolveDisappearance(alerts["After.md"].seq, alerts["After.md"].triggerSeq, "ignored");
+    journal.resolveDisappearance(alerts["Marked.md"].seq, alerts["Marked.md"].triggerSeq, "restored");
+    const closed = Object.fromEntries(journal.closedDisappearances().map(f => [f.path, f]));
+    assert.equal(closed["After.md"].resolution, "ignored");
+    assert.equal(closed["After.md"].recoveredSeq, back.seq);
+    assert.equal(closed["Marked.md"].resolution, "restored");
+    assert.equal(closed["Marked.md"].recoveredAt, undefined);
+    assert.deepEqual(journal.openDisappearances().map(f => f.path).sort(), ["Before.md", "Partial.md"]);
+  } finally { journal.close(); }
+});
+
+test("a deletion made in Obsidian without an attested gesture keeps the last version", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const saved = write(journal, "Deleted.md", "Deleted in Obsidian\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Deleted.md", null, { origin: "editor-save", event: "delete", observedMs: clock.wall });
+    const successor = write(journal, "Deleted.md", "Successor\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    survives(journal, reader, advance, [saved, successor], "Obsidian deletion");
+  } finally { reader.close(); journal.close(); }
+});
+
+test("only Confirm deletion starts the 30 days, from the alert or from the list", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    // Deleted elsewhere after a save on this computer: an alert names the deletion.
+    const saved = write(journal, "Alerted.md", "Saved here\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const alerted = write(journal, "Alerted.md", null, { event: "delete", observedMs: clock.wall });
+    // Written and deleted on a phone: no alert, only the list.
+    const phone = write(journal, "Phone.md", "Phone note\n", { event: "create", observedMs: clock.wall });
+    const removed = write(journal, "Phone.md", null, { event: "delete", observedMs: clock.wall });
+    // Deleted in Obsidian: also unconfirmed.
+    const local = write(journal, "Local.md", "Local note\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const trashed = write(journal, "Local.md", null, { origin: "editor-save", event: "delete", observedMs: clock.wall });
+    const [alert, ...others] = journal.checkDisappearances();
+    assert.deepEqual(others, []);
+    assert.equal(alert.confirmableDeletion, alerted.seq);
+    // Ignoring is not confirming.
+    journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+    assert.deepEqual(journal.unconfirmedDeletions().map(d => [d.seq, d.path]),
+      [[alerted.seq, "Alerted.md"], [removed.seq, "Phone.md"], [trashed.seq, "Local.md"]]);
+    advance(61 * DAY);
+    journal.prune();
+    for (const version of [saved, phone, local]) assert.ok(kept(reader, version));
+
+    for (const { seq } of journal.unconfirmedDeletions()) journal.confirmDeletion(seq);
+    assert.deepEqual(journal.unconfirmedDeletions(), []);
+    // The deletion was intended: its alert is no longer a loss to keep, and closes as confirmed.
+    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["deletion-confirmed"]);
+    journal.close();
+    journal = open();
+    advance(30 * DAY - 1);
+    journal.prune();
+    for (const version of [saved, phone, local]) assert.ok(kept(reader, version), "29 days after the confirmation");
+    advance(1);
+    journal.prune();
+    for (const version of [saved, phone, local]) assert.equal(reader.restore(version.sha256), null);
+    for (const deletion of [alerted, removed, trashed]) assert.equal(kept(reader, deletion), false);
+  } finally { reader.close(); journal.close(); }
+});
+
+test("confirming a deletion closes its open alert, which then expires with the version", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const saved = write(journal, "Alerted.md", "Saved here\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const deletion = write(journal, "Alerted.md", null, { event: "delete", observedMs: clock.wall });
+    journal.checkDisappearances();
+    journal.confirmDeletion(deletion.seq);
+    assert.deepEqual(journal.openDisappearances(), []);
+    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["deletion-confirmed"]);
+    advance(30 * DAY);
+    journal.prune();
+    assert.deepEqual(journal.closedDisappearances(), []);
+    assert.equal(kept(reader, saved), false);
   } finally { reader.close(); journal.close(); }
 });

@@ -180,7 +180,7 @@ for (const [scenario, closedGap, ageAtClose, warning] of retentionCases) {
   });
 }
 
-test("the last save survives expiry through a rename and expires only after a replacement", t => {
+test("the last save survives expiry through a rename, and its ignored alert keeps it after a replacement", t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -206,14 +206,15 @@ test("the last save survives expiry through a rename and expires only after a re
     assert.deepEqual(reader.restore(saved.sha256), bytes);
     wall++;
     journal.prune();
-    assert.equal(reader.restore(saved.sha256), null);
+    // Ignoring the alert released nothing: it still cites the save.
+    assert.deepEqual(reader.restore(saved.sha256), bytes);
     assert.ok(reader.restore(replacement.sha256));
     assert.deepEqual(journal.reconciliationHead("Renamed.md")?.sha256, replacement.sha256);
     assert.notEqual(baseline.sha256, saved.sha256);
   } finally { reader.close(); journal.close(); }
 });
 
-test("an Obsidian deletion starts the 30-day replacement window", t => {
+test("an Obsidian deletion starts the 30-day replacement window only once confirmed", t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -222,11 +223,15 @@ test("an Obsidian deletion starts the 30-day replacement window", t => {
   const reader = openReader(journal.directory);
   try {
     wall += 29 * DAY;
-    append(journal, null, { origin: "editor-save", event: "delete", observedMs: wall });
-    wall += DAY;
+    const deletion = append(journal, null, { origin: "editor-save", event: "delete", observedMs: wall });
+    wall += 60 * DAY;
+    journal.prune();
+    assert.deepEqual(reader.restore(saved.sha256), kept, "no capture attests that a person deleted it");
+    journal.confirmDeletion(deletion.seq);
+    wall += 30 * DAY - 1;
     journal.prune();
     assert.deepEqual(reader.restore(saved.sha256), kept);
-    wall += 29 * DAY;
+    wall += 1;
     journal.prune();
     assert.equal(journal.watchedPaths().has(saved.path), false);
     assert.equal(reader.restore(saved.sha256), null);
@@ -307,7 +312,7 @@ test("ignoring external removals never releases the last editor saves", t => {
     for (const { entry } of saved) assert.ok(reader.restore(entry.sha256));
     advance(1);
     journal.prune();
-    assert.deepEqual(journal.closedDisappearances(), []);
+    assert.equal(journal.closedDisappearances().length, saved.length, "ignored losses stay as history");
     assert.equal(journal.watchedPaths().size, saved.length);
     for (const { entry, text } of saved) assert.deepEqual(reader.restore(entry.sha256), Buffer.from(text));
   } finally { reader.close(); journal.close(); }
@@ -320,29 +325,31 @@ test("ignoring a deletion does not release a save if the note is already back", 
   const saved = append(journal, "Recovered before review\n", { origin: "editor-save" });
   const trigger = append(journal, null, { event: "delete" });
   journal.checkDisappearances();
-  append(journal, "Recovered before review\n", { event: "create" });
+  const back = append(journal, "Recovered before review\n", { event: "create" });
   journal.resolveDisappearance(saved.seq, trigger.seq, "ignored");
   const reader = openReader(journal.directory);
   try {
     wall += 31 * DAY;
     journal.prune();
-    assert.deepEqual(journal.closedDisappearances(), []);
+    assert.deepEqual(journal.closedDisappearances().map(f => [f.resolution, f.recoveredSeq]), [["ignored", back.seq]]);
     assert.ok(journal.watchedPaths().has(saved.path));
     assert.ok(reader.restore(saved.sha256));
   } finally { reader.close(); journal.close(); }
 });
 
-test("a 45-day clock jump cannot expire the resolved alert for a replaced save", t => {
+// Alerts a person ignored or marked restored stay as history. A confirmed deletion's alert
+// still ages on the verified clock, with the version it cites.
+test("a 45-day clock jump cannot expire the resolved alert for a confirmed deletion", t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
   const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
   let journal = open();
   const saved = append(journal, "A\n", { origin: "editor-save" });
-  const trigger = append(journal, "External overwrite\n");
+  const trigger = append(journal, null, { event: "delete" });
   journal.checkDisappearances();
-  journal.resolveDisappearance(saved.seq, trigger.seq, "ignored");
-  const replacement = append(journal, "B\n", { origin: "editor-save" });
+  journal.confirmDeletion(trigger.seq);
+  const replacement = append(journal, "B\n", { origin: "editor-save", event: "create" });
   const history = append(journal, "Unrelated old receipt\n", { path: "Other.md" });
   const directory = journal.directory;
   journal.close();
@@ -355,7 +362,7 @@ test("a 45-day clock jump cannot expire the resolved alert for a replaced save",
     assert.ok(reader.restore(history.sha256), "the last version of an unrelated note stays");
     assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from("A\n"));
     assert.ok(reader.restore(replacement.sha256));
-    assert.equal(journal.closedDisappearances()[0].resolution, "ignored");
+    assert.equal(journal.closedDisappearances()[0].resolution, "deletion-confirmed");
     wall += 30 * DAY;
     elapsed += 30 * DAY;
     journal.prune();
@@ -372,10 +379,9 @@ for (const gap of [6 * DAY, 7 * DAY, 7 * DAY + 1, 8 * DAY]) {
     const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
     let journal = open();
     const saved = append(journal, "Kept editor save\n", { origin: "editor-save" });
-    const trigger = append(journal, "External overwrite\n");
+    const trigger = append(journal, null, { event: "delete" });
     journal.checkDisappearances();
-    journal.resolveDisappearance(saved.seq, trigger.seq, "restored");
-    append(journal, "Replacement editor save\n", { origin: "editor-save" });
+    journal.confirmDeletion(trigger.seq);
     wall += 24 * DAY;
     elapsed += 24 * DAY;
     journal.close();
@@ -798,13 +804,26 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
     setMessage(message) { this.noticeEl.textContent = message; }
     hide() { this.noticeEl.isConnected = false; }
   }
+  // Enough of an element for the recovery view: text, children and click listeners.
+  class Element {
+    constructor(tag, text = "") { Object.assign(this, { tag, text, children: [], listeners: [] }); }
+    createEl(tag, { text } = {}) { const child = new Element(tag, text); this.children.push(child); return child; }
+    addEventListener(type, listener) { if (type === "click") this.listeners.push(listener); }
+    click() { for (const listener of this.listeners) listener({ stopPropagation() {} }); }
+  }
+  class Modal {
+    contentEl = new Element("div");
+    setTitle(title) { this.title = title; }
+    open() { this.opened = true; }
+    close() { this.onClose?.(); }
+  }
   const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
   const electron = { remote: {
     require: name => name.endsWith("worker.cjs") ? wrapWorker(require(name)) : require(name),
     getCurrentWebContents: () => owner,
   } };
   const pluginRequire = name => name === "obsidian"
-    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {} }
+    ? { Plugin, Notice, Modal, FileSystemAdapter, MarkdownView: class {}, TFile: class {} }
     : require(name);
   const window = {
     require(name) {
@@ -839,6 +858,111 @@ test("editor capacity refusal stays visible with localized recovery steps", t =>
   assert.equal(plugin.capacityNotice, notice);
   assert.match(notice.noticeEl.textContent,
     /Save journal is full.*Obsidian saved this change, but it has no copy in the journal.*1\..*maxBytes in settings\.json.*free disk space.*2\. Reload the plugin.*3\. Save the note again/);
+});
+
+// The native save hook calls capture.submit, which is plugin.submit, right after Obsidian's
+// own write. A full journal must not throw there nor hold the save.
+test("a full journal never blocks, delays or fails a human save in Obsidian", async t => {
+  const config = fixture(t);
+  fs.mkdirSync(config.root, { recursive: true });
+  fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ maxBytes: 128 * 1024 }));
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const settled = () => plugin.pending.size === 0;
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  plugin.onload();
+  try {
+    await until(() => plugin.directory, "the journal did not start");
+    const save = (name, size) => {
+      const started = performance.now();
+      const id = plugin.submit({ path: name, event: "modify", origin: "editor-save", observedMs: Date.now() },
+        Buffer.alloc(size, 65));
+      assert.ok(performance.now() - started < 50, "a save waits on the journal");
+      return id;
+    };
+    for (let i = 0; i < 8; i++) assert.ok(save("Large " + i + ".md", 40_000));
+    await until(() => settled() && plugin.capacityNotice, "no refusal reached the interface");
+    assert.match(plugin.capacityNotice.noticeEl.textContent, /Save journal is full/);
+    // Saves made while the journal is full keep the same path: accepted at once, refused later.
+    for (let i = 0; i < 20; i++) assert.ok(save("While full " + i + ".md", 40_000));
+    await until(settled, "saves stayed queued behind a full journal");
+    assert.ok(plugin.unconfirmedLosses > 0);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
+const buttons = modal => modal.contentEl.children.filter(element => element.tag === "button");
+const texts = modal => modal.contentEl.children.map(element => element.text);
+
+test("the recovery view offers Confirm deletion apart from Ignore, and shows a recovery", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const sent = [];
+  plugin.send = message => sent.push(message);
+  plugin.french = () => true;
+  const savedAt = new Date(start).toISOString();
+  const deleted = { seq: 4, triggerSeq: 7, path: "Gone.md", savedAt, event: "modify", sha256: "a".repeat(64),
+    details: { missing: ["Saved line"], revived: [] }, confirmableDeletion: 7 };
+  const recovered = { seq: 5, triggerSeq: 8, path: "Back.md", savedAt, event: "modify", sha256: "b".repeat(64),
+    details: { missing: ["Saved line"], revived: [] }, recoveredAt: savedAt, recoveredSeq: 9 };
+  plugin.reviewLosses([deleted, recovered], undefined, [], [{ seq: 11, path: "Phone.md", deletedAt: savedAt, versions: 1 }]);
+  const view = plugin.lossReview;
+  assert.deepEqual(buttons(view).map(button => button.text), [
+    "Télécharger la version sauvegardée", "Marquer comme restaurée", "Ignorer l’alerte", "Confirmer la suppression",
+    "Télécharger la version sauvegardée", "Marquer comme restaurée", "Ignorer l’alerte",
+    "Confirmer la suppression",
+  ]);
+  assert.ok(texts(view).some(text => /^Récupérée : la note contient de nouveau la version sauvegardée/.test(text)));
+  assert.ok(texts(view).includes("Suppressions non confirmées"));
+  const confirms = buttons(view).filter(button => button.text === "Confirmer la suppression");
+  for (const button of confirms) button.click();
+  buttons(view).find(button => button.text === "Ignorer l’alerte").click();
+  assert.deepEqual(sent, [{ type: "confirm-deletion", seq: 7 }, { type: "confirm-deletion", seq: 11 },
+    { type: "resolve-disappearance", seq: 4, triggerSeq: 7, reason: "ignored" }]);
+});
+
+test("confirming a deletion from the recovery view goes through the worker", async t => {
+  const config = fixture(t);
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  plugin.french = () => true;
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  plugin.onload();
+  try {
+    await until(() => plugin.directory, "the journal did not start");
+    plugin.submit({ path: "Phone.md", event: "create", origin: "external", observedMs: Date.now() }, "Phone note\n");
+    plugin.submit({ path: "Phone.md", event: "delete", origin: "external", observedMs: Date.now() }, null);
+    await until(() => plugin.pending.size === 0, "captures stayed queued");
+    plugin.send({ type: "open-disappearances" });
+    await until(() => plugin.lossReview, "the recovery view did not open");
+    const first = plugin.lossReview;
+    assert.ok(texts(first).includes("Suppressions non confirmées"));
+    assert.ok(texts(first).some(text => text.startsWith("Phone.md · ")));
+    buttons(first).find(button => button.text === "Confirmer la suppression").click();
+    await until(() => plugin.lossReview && plugin.lossReview !== first, "the recovery view was not refreshed");
+    assert.equal(texts(plugin.lossReview).includes("Suppressions non confirmées"), false);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
 });
 
 test("plugin persists real bytes outside the vault without launching any executable", async t => {
@@ -1662,8 +1786,9 @@ test("notification evidence survives interruption, deduplicates replay and follo
   assert.deepEqual(journal.restoreDisappearance(original.seq), Buffer.from("heading\noriginal\n"));
   advance(30 * DAY + 1);
   journal.prune();
-  assert.deepEqual([...reader.disappearances()], []);
-  assert.equal(journal.restoreDisappearance(original.seq), null);
+  // An ignored loss stays as history and keeps citing its version.
+  assert.deepEqual([...reader.disappearances()].map(finding => finding.seq), [original.seq]);
+  assert.deepEqual(journal.restoreDisappearance(original.seq), Buffer.from("heading\noriginal\n"));
 });
 
 test("a multi-MiB Markdown note keeps line multiplicity and bounds alert excerpts", t => {

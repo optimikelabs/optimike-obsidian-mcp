@@ -275,12 +275,18 @@ function start() {
         const findings = grouped ? request.findings : [{ seq: request.seq, triggerSeq: request.triggerSeq }];
         journal.resolveDisappearances(findings, request.reason);
         parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), list: true, refresh: grouped });
+          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: grouped });
+        return;
+      }
+      if (request.type === "confirm-deletion") {
+        journal.confirmDeletion(request.seq);
+        parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
+          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: true });
         return;
       }
       if (request.type === "open-disappearances") {
         parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), list: true, refresh: request.refresh });
+          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: request.refresh });
         return;
       }
       if (request.type === "restore-disappearance") {
