@@ -144,9 +144,9 @@ const SAFE_SCALAR = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s\-?:,[\]{}#&*!|
 
 function managedLine(line, managed) {
   const match = MANAGED_LINE.exec(line);
-  if (!match) return false;
+  if (!match) return null;
   const key = (/^["']/.test(match[1]) ? match[1].slice(1, -1) : match[1]).normalize("NFC");
-  return managed.has(key) && SAFE_SCALAR.test(match[2]);
+  return managed.has(key) && SAFE_SCALAR.test(match[2]) ? key : null;
 }
 
 function managedProperty(line) {
@@ -177,36 +177,47 @@ function opaqueHeader(rawHeader, managed, keepManaged) {
     nextIndented[i] = indented;
     if (lines[i].trim()) indented = /^[ \t]/.test(lines[i]);
   }
-  const kept = [];
-  const rows = [];
-  let open = false;
-  let blockIndent = -1;
-  for (const [i, line] of lines.entries()) {
-    if (open) {
-      kept.push(line);
-      continue;
-    }
-    const indent = /^ */.exec(line)[0].length;
-    if (blockIndent >= 0 && (!line.trim() || indent > blockIndent)) {
-      kept.push(line);
-      continue;
-    }
-    blockIndent = -1;
-    if (!nextIndented[i] && managedLine(line, managed)) {
-      // Managed dates leave the digest. The loss judge reads them one by one,
-      // so only their normal update is excused (owner decision 8a of 04/12).
-      const row = keepManaged ? managedProperty(line) : "";
-      if (row !== null) {
-        if (row) rows.push(row);
+  // A managed key written twice has no single value the full parse would
+  // accept: its lines stay in the digest, so the header stays unknown.
+  const scan = repeated => {
+    const kept = [];
+    const rows = [];
+    const keys = new Map();
+    let open = false;
+    let blockIndent = -1;
+    for (const [i, line] of lines.entries()) {
+      if (open) {
+        kept.push(line);
         continue;
       }
+      const indent = /^ */.exec(line)[0].length;
+      if (blockIndent >= 0 && (!line.trim() || indent > blockIndent)) {
+        kept.push(line);
+        continue;
+      }
+      blockIndent = -1;
+      const key = nextIndented[i] ? null : managedLine(line, managed);
+      if (key !== null && !repeated.has(key)) {
+        // Managed dates leave the digest. The loss judge reads them one by one,
+        // so only their normal update is excused (owner decision 8a of 04/12).
+        const row = keepManaged ? managedProperty(line) : "";
+        if (row !== null) {
+          keys.set(key, (keys.get(key) ?? 0) + 1);
+          if (row) rows.push(row);
+          continue;
+        }
+      }
+      kept.push(line);
+      const state = yamlLineState(line);
+      if (state === "open") open = true;
+      else if (state === "block") blockIndent = indent;
     }
-    kept.push(line);
-    const state = yamlLineState(line);
-    if (state === "open") open = true;
-    else if (state === "block") blockIndent = indent;
-  }
-  return OPAQUE + sha256(kept.join("\n")) + "\n" + rows.sort().join("");
+    return { kept, rows, keys };
+  };
+  let result = scan(new Set());
+  const repeated = new Set([...result.keys].filter(([, count]) => count > 1).map(([key]) => key));
+  if (repeated.size) result = scan(repeated);
+  return OPAQUE + sha256(result.kept.join("\n")) + "\n" + result.rows.sort().join("");
 }
 
 // The Markdown body is projected from markdown-it tokens. Each projected line
@@ -299,16 +310,21 @@ function inlineLines(content, context) {
   const atom = text => add(link ? text : ATOM + text + ATOM_END);
   // A line inside an Obsidian comment is no longer read: it never matches the
   // saved line it hides, even when its characters are unchanged.
-  const comment = text => {
+  // Text after a closing %% is read again: it starts its own line rather than
+  // joining the hidden comment line.
+  const comment = (text, closed) => {
     const parts = clean(text).split("\n");
+    let hidden = false;
     parts.forEach((part, i) => {
       if (link) link.text += (i ? " " : "") + part;
       else if (i === 0 && lines.at(-1)) add(part);
       else {
         if (i === 0) lines.pop();
         lines.push(COMMENT + part);
+        hidden = true;
       }
     });
+    if (closed && hidden) lines.push("");
   };
   let source = content;
   if (context.comment) {
@@ -317,7 +333,7 @@ function inlineLines(content, context) {
       comment(content);
       return lines;
     }
-    comment(content.slice(0, close + 2));
+    comment(content.slice(0, close + 2), true);
     context.comment = false;
     source = content.slice(close + 2);
   }
@@ -347,7 +363,7 @@ function inlineLines(content, context) {
       }
       case "image": atom("![" + prose(token.content) + "](" + destination(token.attrGet("src"), token.attrGet("title")) + ")"); break;
       case "wikilink": atom(clean(token.content)); break;
-      case "obsidian_comment": comment("%%" + token.content + "%%"); break;
+      case "obsidian_comment": comment("%%" + token.content + "%%", true); break;
       case "obsidian_comment_open":
         comment("%%" + token.content);
         context.comment = true;
@@ -412,11 +428,18 @@ function markdownLines(body) {
     }
     return result;
   };
+  // An open Obsidian comment also hides code, HTML and rules, up to the line
+  // that closes it: those lines are comment lines, never the saved block.
   const literalBlock = (kind, content) => {
-    if (context.comment && content.includes("%%")) context.comment = false;
     const rows = content.split("\n");
     if (rows.at(-1) === "") rows.pop();
-    for (const text of rows) lines.push(MARK + kind + text + "\n");
+    for (const text of rows) {
+      if (!context.comment) lines.push(MARK + kind + text + "\n");
+      else {
+        lines.push(COMMENT + clean(text) + "\n");
+        if (text.includes("%%")) context.comment = false;
+      }
+    }
   };
   const project = token => {
     switch (token.type) {
@@ -449,14 +472,16 @@ function markdownLines(body) {
       case "code_block":
         consume();
         if (lines.length && lines.at(-1) !== BREAK) lines.push(BREAK);
-        if (token.type === "fence" && token.info.trim()) emit(MARK + "info " + unit(clean(token.info)));
+        if (token.type === "fence" && token.info.trim()) {
+          emit(context.comment ? COMMENT + clean(token.markup + token.info) : MARK + "info " + unit(clean(token.info)));
+        }
         literalBlock("code ", token.content);
         break;
       case "html_block":
         consume();
         literalBlock("html ", token.content.replace(/[ \t]+$/gm, ""));
         break;
-      case "hr": consume(); emit(MARK + "hr"); break;
+      case "hr": consume(); emit(context.comment ? COMMENT + clean(token.markup) : MARK + "hr"); break;
     }
     if (BLOCK_ENDS.has(token.type) && lines.at(-1) !== BREAK) lines.push(BREAK);
     if (token.type === "heading_close") heading = 0;
@@ -560,25 +585,59 @@ function propertyRow(text) {
 
 // A managed date field may only move forward to another valid date of the
 // same kind (owner decision 8a of 04/12). Removal, a type change, free text,
-// an impossible date or a step back stay a lost value.
-const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+// an impossible date or a step back stay a lost value. Kinds: a date, a local
+// date-time and a date-time with an offset. Offsets and fractions of a second
+// are part of the instant, so a step back hidden in either is still a step back.
+const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:(Z)|([+-])(\d{2}):?(\d{2}))?)?$/;
 
 function dateInstant(value) {
-  if (typeof value === "number") return Number.isFinite(value) ? { kind: "number", at: value } : null;
+  // A number is a Unix timestamp only as a positive integer.
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? { kind: "number", at: BigInt(value) } : null;
   if (typeof value !== "string") return null;
   const match = DATE_VALUE.exec(value.trim());
   if (!match) return null;
   const [year, month, day, hour = 0, minute = 0, second = 0] = match.slice(1, 7).map(part => Number(part ?? 0));
-  const at = Date.UTC(year, month - 1, day, hour, minute, second);
-  const date = new Date(at);
+  const [, , , , time, , , fraction = "", utc, sign, offsetHours, offsetMinutes] = match;
+  const date = new Date(Date.UTC(year, month - 1, day));
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day ||
     hour > 23 || minute > 59 || second > 59) return null;
-  return { kind: "date", at };
+  if (sign && (Number(offsetHours) > 23 || Number(offsetMinutes) > 59)) return null;
+  const offset = sign ? (sign === "-" ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes)) : 0;
+  const ms = Date.UTC(year, month - 1, day, hour, minute - offset, second);
+  const at = BigInt(ms) * 1_000_000n + BigInt(fraction.padEnd(9, "0") || "0");
+  return { kind: time === undefined ? "date" : utc || sign ? "date-time-offset" : "date-time", at };
 }
 
 function laterManagedDate(saved, current) {
   const before = dateInstant(saved), after = dateInstant(current);
   return Boolean(before && after && before.kind === after.kind && after.at >= before.at);
+}
+
+// An editor that displayed `displayed` and saves over `prior` steps no managed
+// date back when each managed field of `prior` reads the same in `displayed`,
+// or as one valid date of the same kind, equal or later (owner decision 8a).
+function managedDatesKept(prior, displayed, managed) {
+  const fields = bytes => {
+    const found = new Map();
+    for (const line of contentBytes(bytes, managed, true).toString("utf8").split("\n")) {
+      const row = line.startsWith(MARK + "[") ? propertyRow(line) : null;
+      const key = row && String(row.path[0]).normalize("NFC");
+      if (!row || !managed.has(key)) continue;
+      if (!found.has(key)) found.set(key, []);
+      found.get(key).push(row);
+    }
+    return found;
+  };
+  const shown = fields(displayed);
+  for (const [key, rows] of fields(prior)) {
+    const next = shown.get(key) ?? [];
+    const same = JSON.stringify(rows.map(row => [row.path, row.value]).sort()) ===
+      JSON.stringify(next.map(row => [row.path, row.value]).sort());
+    if (same) continue;
+    if (rows.length !== 1 || next.length !== 1 || rows[0].path.length !== 1 || next[0].path.length !== 1 ||
+        !laterManagedDate(rows[0].value, next[0].value)) return false;
+  }
+  return true;
 }
 
 function propertyIndex(text) {
@@ -725,32 +784,18 @@ function partialOccurrences(bytes, managed = new Set()) {
       for (const row of tokenIndex.get(words[0]) ?? []) {
         spend();
         if (!usedRows.has(row) && (usedLines.get(row.line) ?? 0) >= surplus(row.line)) continue;
-        // Enumerate subsequences within an enriched line. Each position can
-        // supply one word, even if several saved lines contain that word.
-        const latest = new Array(words.length);
-        let unmatched = words.length;
-        for (let i = row.words.length - 1; i >= 0 && unmatched; i--) {
+        // A reflow moves whole runs of words: a saved line reads as one
+        // contiguous run within a line. Words of another saved line cannot
+        // be interleaved into it. Each position supplies one word.
+        for (let start = 0; start + words.length <= row.words.length; start++) {
           spend();
-          if (!occupied[row.offset + i] && row.words[i] === words[unmatched - 1]) latest[--unmatched] = i;
-        }
-        if (unmatched) continue;
-        const positions = [];
-        let offset = 0;
-        while (true) {
-          spend();
-          if (offset > latest[positions.length]) {
-            if (!positions.length) break;
-            offset = positions.pop() - row.offset + 1;
-            continue;
+          let matched = 0;
+          while (matched < words.length && !occupied[row.offset + start + matched] &&
+              row.words[start + matched] === words[matched]) {
+            spend();
+            matched++;
           }
-          if (!occupied[row.offset + offset] && row.words[offset] === words[positions.length]) {
-            positions.push(row.offset + offset);
-            if (positions.length === words.length) {
-              yield [...positions];
-              positions.pop();
-            }
-          }
-          offset++;
+          if (matched === words.length) yield words.map((_, i) => row.offset + start + i);
         }
       }
       // A soft wrap must cross a physical line ending in one paragraph.
@@ -832,19 +877,27 @@ function partialOccurrences(bytes, managed = new Set()) {
       }
       return groups.values();
     }
+    // A release lends a saved line's exact copy only if that line is read
+    // again elsewhere. Read only inside an enriched line, it lent nothing.
+    const releases = [];
     function addReleasing(words) {
       if (add(words)) return true;
       for (const lines of blockers(words)) {
         const before = claims.slice();
         const releasedBefore = new Map(released);
         for (const [line, count] of lines) released.set(line, (released.get(line) ?? 0) + count);
+        const owns = new Set();
         const ok = [...lines].every(([line, count]) => {
           const own = proseTokens(line, spend);
           lineOf.set(own, line);
+          owns.add(own);
           for (let i = 0; i < count; i++) if (!add(own)) return false;
           return true;
         });
-        if (ok && add(words)) return true;
+        if (ok && add(words)) {
+          releases.push({ borrower: lineOf.get(words), owns });
+          return true;
+        }
         for (const claim of claims) occupy(claim.positions, -1);
         claims.splice(0, claims.length, ...before);
         for (const claim of claims) occupy(claim.positions, 1);
@@ -879,10 +932,16 @@ function partialOccurrences(bytes, managed = new Set()) {
         }
       }
     }
+    const inEnriched = claim => claim.positions.some(position => enriched.has(tokenRows[position]));
     for (const claim of claims) {
-      if (!claim.positions.some(position => enriched.has(tokenRows[position]))) continue;
+      if (!inEnriched(claim)) continue;
       const line = lineOf.get(claim.words);
       counts.set(line, (counts.get(line) ?? 0) - 1);
+    }
+    for (const { borrower, owns } of releases) {
+      if (claims.some(claim => owns.has(claim.words) && inEnriched(claim))) {
+        counts.set(borrower, (counts.get(borrower) ?? 0) - 1);
+      }
     }
     return counts;
   }
@@ -976,6 +1035,6 @@ function contentLabel(line) {
 
 module.exports = {
   BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isManagedProperty, isPropertyLine,
-  managedFields,
+  managedDatesKept, managedFields,
   partialOccurrences, yamlProjection,
 };

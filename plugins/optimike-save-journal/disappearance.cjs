@@ -126,56 +126,84 @@ function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
   return matched !== shorter.length;
 }
 
+// Order of two lines in one version: 0 for each copy of the first, 1 for the
+// second, by position. Against a line with one copy, that order is only a
+// run of copies before it and a run after it: [before, after].
+const copies = value => Array.isArray(value) ? value : [value];
+function split(value, at) {
+  const all = copies(value);
+  let lo = 0, hi = all.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (all[mid] < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return [lo, all.length - lo];
+}
+// One run pair contains another as a subsequence.
+const includes = (outer, inner) => outer[0] >= inner[0] && outer[1] >= inner[1];
+function merge(left, right) {
+  const sequence = [];
+  const a = copies(left), b = copies(right);
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && (j === b.length || a[i] < b[j])) { sequence.push(0); i++; }
+    else { sequence.push(1); j++; }
+  }
+  return sequence;
+}
+function subsequence(sequence, pattern) {
+  let matched = 0;
+  for (let i = 0; i < sequence.length && matched < pattern.length; i++) if (sequence[i] === pattern[matched]) matched++;
+  return matched === pattern.length;
+}
+// Pair searches spend a budget linear in the work done, never one per pair
+// of lines of a long note: a benign write on such a note stays verifiable.
+function orderBudget() {
+  let work = 0;
+  return function* spend(amount = 1) {
+    const done = work;
+    work += amount;
+    if (Math.floor(done / 2048) !== Math.floor(work / 2048)) yield;
+    if (work > 64_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+  };
+}
+
 function* repeatedPair(previous, saved, before, after, separator = line => !line) {
   const shared = [];
   const repeated = [];
   const versions = [previous, saved, before, after];
-  let work = 0;
+  const spend = orderBudget();
   for (const [line] of saved) {
-    if ((++work & 2047) === 0) yield;
+    yield* spend();
     const positions = versions.map(version => version.get(line));
     if (positions.includes(undefined)) continue;
     const row = { line, rank: shared.length, positions, repeated: positions.some(Array.isArray) };
     shared.push(row);
     if (row.repeated) repeated.push(row);
   }
-  function* pair(left, right) {
-    const sequence = [];
-    const a = Array.isArray(left) ? left : [left];
-    const b = Array.isArray(right) ? right : [right];
-    let i = 0, j = 0;
-    while (i < a.length || j < b.length) {
-      if ((++work & 2047) === 0) yield;
-      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
-      if (i < a.length && (j === b.length || a[i] < b[j])) { sequence.push(0); i++; }
-      else { sequence.push(1); j++; }
-    }
-    return sequence;
-  }
-  function* contains(sequence, pattern) {
-    let matched = 0;
-    for (let i = 0; i < sequence.length && matched < pattern.length; i++) {
-      if ((++work & 2047) === 0) yield;
-      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
-      if (sequence[i] === pattern[matched]) matched++;
-    }
-    return matched === pattern.length;
-  }
   let ambiguous;
   for (const a of repeated) for (const b of shared) {
-    if ((++work & 2047) === 0) yield;
-    if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+    yield* spend();
     if (a === b || (b.repeated && a.rank > b.rank)) continue;
-    const old = yield* pair(a.positions[0], b.positions[0]);
-    const kept = yield* pair(a.positions[1], b.positions[1]);
-    if ((yield* contains(kept, old)) || (yield* contains(old, kept))) continue;
-    const prior = yield* pair(a.positions[2], b.positions[2]);
-    if (!(yield* contains(prior, kept)) || (yield* contains(prior, old))) continue;
-    const head = yield* pair(a.positions[3], b.positions[3]);
-    if (!(yield* contains(head, old))) continue;
-    const changed = old.findIndex((value, i) => value !== kept[i]);
-    const lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
-    if (!(yield* contains(head, kept))) return { lines };
+    let lines;
+    if (!b.repeated) {
+      // Same rule as below, on runs of copies of a around the single line b.
+      const [old, kept, prior, head] = a.positions.map((value, version) => split(value, b.positions[version]));
+      if (includes(kept, old) || includes(old, kept)) continue;
+      if (!includes(prior, kept) || includes(prior, old)) continue;
+      if (!includes(head, old)) continue;
+      lines = kept[0] > old[0] ? [a.line, b.line] : [b.line, a.line];
+      if (!includes(head, kept)) return { lines };
+    } else {
+      const [old, kept, prior, head] = a.positions.map((value, version) => merge(value, b.positions[version]));
+      yield* spend(3 * (old.length + kept.length + prior.length + head.length));
+      if (subsequence(kept, old) || subsequence(old, kept)) continue;
+      if (!subsequence(prior, kept) || subsequence(prior, old)) continue;
+      if (!subsequence(head, old)) continue;
+      const changed = old.findIndex((value, i) => value !== kept[i]);
+      lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
+      if (!subsequence(head, kept)) return { lines };
+    }
     // Both histories fit, even beside an intact saved block (owner rule Q3 of
     // 04/12). Prefer a confirmed loss if another pair proves it.
     const repeatsContent = [a, b].some(row => !separator(row.line) && Array.isArray(row.positions[3]));
@@ -261,29 +289,7 @@ function* savedOrderLost(previous, saved, before, after) {
   const positions = [previous, saved, before, after].map(version => version.positions);
   const unique = yield* reversedPair(...positions, before.lines.length);
   if (unique) return { lines: unique };
-  let work = 0;
-  function* step() {
-    if ((++work & 2047) === 0) yield;
-    if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
-  }
-  function* pair(left, right) {
-    const sequence = [];
-    const a = [left].flat(), b = [right].flat();
-    for (let i = 0, j = 0; i < a.length || j < b.length;) {
-      yield* step();
-      if (i < a.length && (j === b.length || a[i] < b[j])) { sequence.push(0); i++; }
-      else { sequence.push(1); j++; }
-    }
-    return sequence;
-  }
-  function* contains(sequence, pattern) {
-    let matched = 0;
-    for (let i = 0; i < sequence.length && matched < pattern.length; i++) {
-      yield* step();
-      if (sequence[i] === pattern[matched]) matched++;
-    }
-    return matched === pattern.length;
-  }
+  const step = orderBudget();
   // Only a pair with an occurrence where the write changed lines can change.
   let start = 0;
   while (start < before.lines.length && start < after.lines.length && before.lines[start] === after.lines[start]) {
@@ -298,7 +304,6 @@ function* savedOrderLost(previous, saved, before, after) {
   }
   const changed = (positions, length) => [positions].flat().some(at => at >= start && at < length - end);
   const rows = [];
-  let ambiguous;
   for (const [line, position] of saved.positions) {
     yield* step();
     const prior = before.positions.get(line), head = after.positions.get(line);
@@ -307,26 +312,92 @@ function* savedOrderLost(previous, saved, before, after) {
     rows.push({ line, position, old, prior, head,
       // Unique lines in all four versions were judged above.
       special: old === undefined || [position, old, prior, head].some(Array.isArray),
+      // A line with one occurrence in the saved version, before and after the write.
+      single: [position, prior, head].every(Number.isInteger),
       changed: changed(prior, before.lines.length) || changed(head, after.lines.length) });
   }
-  for (const x of rows.filter(row => row.changed)) for (const y of rows) {
-    yield* step();
-    if (x === y || !(x.special || y.special)) continue;
-    const kept = yield* pair(x.position, y.position);
-    if (x.old !== undefined && y.old !== undefined && (yield* pair(x.old, y.old)).join() === kept.join()) continue;
-    if (!(yield* contains(yield* pair(x.prior, y.prior), kept))) continue;
-    // A head that only lacks copies keeps the saved order: that is a
-    // multiplicity loss, judged as content.
-    const head = yield* pair(x.head, y.head);
-    if ((yield* contains(head, kept)) || (yield* contains(kept, head))) continue;
-    const lines = kept[0] === 0 ? [x.line, y.line] : [y.line, x.line];
-    // A new line now on the other side of a heading left its section without
-    // any older order coming back: a context question (owner rule Q3 of 04/12).
-    if ((x.old === undefined || y.old === undefined) && lines.some(line => HEADING.test(line))) {
-      ambiguous ??= { lines, ambiguous: true };
-      continue;
+  // Each pair below is judged by one rule: kept is the pair's saved order; a
+  // pair the save kept from the older version stays out; the order must read
+  // before the write, and the head must neither keep it nor only lack copies
+  // (a multiplicity loss, judged as content). A new line now on the other side
+  // of a heading left its section without any older order coming back: a
+  // context question (owner rule Q3 of 04/12). The pairs are searched without
+  // visiting every pair of a long note, so a benign write stays verifiable.
+  const contextual = (x, y) => (x.old === undefined || y.old === undefined) &&
+    (HEADING.test(x.line) || HEADING.test(y.line));
+  let ambiguous;
+  // 1. Pairs of single lines, at least one of them special. For them the rule
+  //    is: the same order in the saved version and before the write, the other
+  //    order after it. A sweep in saved order with prefix maxima over prior
+  //    positions finds such a pair in O(n log n).
+  const singles = rows.filter(row => row.single);
+  function* crossing(candidates) {
+    const size = before.lines.length + 1;
+    const all = new Int32Array(size).fill(-1);
+    const specials = new Int32Array(size).fill(-1);
+    const higher = (i, j) => j < 0 || (i >= 0 && candidates[i].head > candidates[j].head);
+    for (let j = 0; j < candidates.length; j++) {
+      yield* step();
+      const row = candidates[j];
+      const tree = row.special ? all : specials;
+      let best = -1;
+      for (let k = row.prior; k > 0; k -= k & -k) if (higher(tree[k], best)) best = tree[k];
+      if (best >= 0 && candidates[best].head > row.head) return [candidates[best], row];
+      for (let k = row.prior + 1; k < size; k += k & -k) {
+        if (higher(j, all[k])) all[k] = j;
+        if (row.special && higher(j, specials[k])) specials[k] = j;
+      }
     }
-    return { lines };
+    return null;
+  }
+  // A loss pair has no heading, or no new line; any other pair is contextual.
+  const loss = (yield* crossing(singles.filter(row => !HEADING.test(row.line)))) ??
+    (yield* crossing(singles.filter(row => row.old !== undefined)));
+  if (loss) return { lines: loss.map(row => row.line) };
+  const context = yield* crossing(singles);
+  if (context) ambiguous = { lines: context.map(row => row.line), ambiguous: true };
+  // 2. Pairs with a repeated line. Against a single line, an order is a run of
+  //    copies before it and a run after it, so the rule reduces to counts.
+  //    Two repeated lines compare their merged sequences.
+  const repeated = rows.filter(row => !row.single);
+  // A pair with no occurrence where the write changed lines kept its order.
+  const changedSingles = singles.filter(row => row.changed);
+  for (const r of repeated) {
+    for (const s of r.changed ? singles : changedSingles) {
+      yield* step();
+      const kept = split(r.position, s.position);
+      if (r.old !== undefined && Number.isInteger(s.old)) {
+        const old = split(r.old, s.old);
+        if (old[0] === kept[0] && old[1] === kept[1]) continue;
+      }
+      if (!includes(split(r.prior, s.prior), kept)) continue;
+      const head = split(r.head, s.head);
+      if (includes(head, kept) || includes(kept, head)) continue;
+      const lines = kept[0] > 0 ? [r.line, s.line] : [s.line, r.line];
+      if (!contextual(r, s)) return { lines };
+      ambiguous ??= { lines, ambiguous: true };
+    }
+  }
+  for (let i = 0; i < repeated.length; i++) for (let j = i + 1; j < repeated.length; j++) {
+    yield* step();
+    const x = repeated[i], y = repeated[j];
+    if (!x.changed && !y.changed) continue;
+    const kept = merge(x.position, y.position);
+    const prior = merge(x.prior, y.prior);
+    const head = merge(x.head, y.head);
+    yield* step(3 * (kept.length + prior.length + head.length));
+    // The same interleaving before and after the write keeps any order that read before it.
+    if (prior.join() === head.join()) continue;
+    if (x.old !== undefined && y.old !== undefined) {
+      const old = merge(x.old, y.old);
+      yield* step(old.length);
+      if (old.join() === kept.join()) continue;
+    }
+    if (!subsequence(prior, kept)) continue;
+    if (subsequence(head, kept) || subsequence(kept, head)) continue;
+    const lines = kept[0] === 0 ? [x.line, y.line] : [y.line, x.line];
+    if (!contextual(x, y)) return { lines };
+    ambiguous ??= { lines, ambiguous: true };
   }
   return ambiguous ?? null;
 }
@@ -512,7 +583,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (hash === entry.sha256 && hash && !from) continue;
       if (beforeHeads && (priorFrom || !prior)) continue;
       if (beforeHeads && !from && hash) {
-        const { before, after, depleted, old, current } = context(entry.path);
+        const { before, after, depleted, old, current, beforePartial, afterPartial } = context(entry.path);
         if (!depleted.size) continue;
         saved = bytes(entry.sha256);
         const savedContent = projection(entry.sha256, saved);
@@ -521,11 +592,24 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         if (unknownProperties && differentYaml(old, current)) comparisonWarning = YAML_LIMIT;
         if (unknownBody && differentBody(old, current)) comparisonWarning ??= MARKDOWN_LIMIT;
         // The rename may have survived a local properties update. Only bytes
-        // still shared with that renamed version can disappear now.
+        // still shared with that renamed version can disappear now. As for any
+        // save, partial occurrences count on both sides: a normal managed date
+        // update is excused, a later step back is not (owner decision 8a of 04/12).
+        const partial = (compare, line) => {
+          const count = compare(line, savedContent);
+          if (count === null) comparisonWarning ??= isPropertyLine(line) ? COLLECTION_LIMIT : PROSE_LIMIT;
+          return count;
+        };
         for (const [line, count] of lineCounts(savedContent)) {
           if (unknownProperties && isPropertyLine(line) && !knownProperty(line)) continue;
           if (unknownBody && !isPropertyLine(line)) continue;
-          if ((after.get(line) ?? 0) >= Math.min(count, before.get(line) ?? 0)) continue;
+          const kept = after.get(line) ?? 0;
+          const shared = before.get(line) ?? 0;
+          if (kept >= Math.min(count, shared) && (shared >= count || kept >= count)) continue;
+          const extraAfter = partial(afterPartial, line);
+          if (extraAfter === null || kept + extraAfter >= count) continue;
+          const extraBefore = shared < count ? partial(beforePartial, line) : 0;
+          if (extraBefore === null || kept + extraAfter >= Math.min(count, shared + extraBefore)) continue;
           missing.push(effectExcerpt(line));
           if (missing.length === EXCERPT_LINES) break;
         }
@@ -555,10 +639,18 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (state && whole) {
         const own = new Set(delta.filter(([, direction]) => direction > 0).map(([line]) => line));
         let savedCounts;
+        const versions = [savedContent, priorContentBytes, state.old, state.current];
+        const unknownYaml = versions.some(incompleteYaml);
+        const unknownMarkdown = versions.some(incompleteBody);
         for (const [line, count] of state.before) {
           if (line === BREAK || own.has(line) || (state.after.get(line) ?? 0) >= count) continue;
           savedCounts ??= lineCounts(savedContent);
-          if (savedCounts.has(line)) inherited.push(line);
+          if (!savedCounts.has(line)) continue;
+          // A saved digest of a part above its limit cannot be compared line by
+          // line: the write changed it, so the version is unverifiable.
+          if (unknownYaml && isPropertyLine(line) && !knownProperty(line)) comparisonWarning ??= YAML_LIMIT;
+          else if (unknownMarkdown && !isPropertyLine(line)) comparisonWarning ??= MARKDOWN_LIMIT;
+          else inherited.push(line);
         }
       } else if (state) {
         for (const [line, direction] of delta) if (direction > 0) ownedByOlder.add(entry.path + "\0" + line);

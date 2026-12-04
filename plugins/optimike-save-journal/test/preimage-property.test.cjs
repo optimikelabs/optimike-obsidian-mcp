@@ -401,7 +401,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     // The whole saved version is protected (owner rule of 04/12): removing a
     // saved line is a content loss, which this order check does not judge.
     const count = (lines, line) => lines.filter(value => value === line).length;
-    const removesSavedLine = ({ seq, details }) => !details?.orderAmbiguous && !details?.reordered &&
+    const removesSavedLine = ({ seq, details }) => !displayedCurrent && !details?.orderAmbiguous && !details?.reordered &&
       details?.missing.length && details.missing.every(line =>
         count(after, line) < count(bySave.get(seq)?.saved ?? [], line));
     const wholeOrder = ({ seq, details }) => details?.reordered &&
