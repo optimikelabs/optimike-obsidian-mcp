@@ -310,7 +310,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     //     'person-restore'     the replacing write is a File Recovery restore a person chose, over
     //                          exactly this version (its previousSha256);
     //     'preserved'          the version that replaced it holds each of its lines whole and in
-    //                          order (linesKept), and the judge found no loss (preservationSteps);
+    //                          order (linesKept), and the judge found no loss (preservationSteps).
+    //                          It shows lines kept, not meaning kept: an added line can reverse
+    //                          the sense. It never authorizes a release on its own;
     //     'deletion-confirmed' a person confirmed the deletion that detached it.
     //   Nothing else is a proof: not the origin of either write (editor, plugin, link update,
     //   rename, Sync), an attestation alone, an identical content elsewhere, a check that found no
@@ -524,7 +526,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // journal refuses new captures and keeps every version. The one place that could release saved
     // data is releaseVersions, and it refuses while no release rule is qualified. A future rule
     // must name each version by (seq, sha256) and never release on an age, a path, a shared digest
-    // or a judge's verdict alone.
+    // or a judge's verdict alone. A 'preserved' proof (each line kept whole and in order) never
+    // authorizes a release on its own either: it does not show that the meaning was kept, and an
+    // insufficient proof of preservation must never release saved data.
     const RELEASE_REFUSED = "Release rule not qualified (règle de libération non qualifiée): " +
       "saved versions, blobs and alerts are kept";
     function releaseVersions() {

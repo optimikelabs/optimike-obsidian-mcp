@@ -494,6 +494,31 @@ test("a replaced version is preserved only when each of its lines stays whole an
   } finally { journal.close(); }
 });
 
+// Guard, not a fix: nothing is released while no release rule is qualified. It pins that a version
+// whose only proof is 'preserved' stays, whatever the verified time, even when the added line
+// reverses its meaning.
+test("a preserved proof alone never releases a version, even when an added line reverses its meaning", t => {
+  const { clock, open, advance } = clockedJournal(t, { retentionDays: 30 });
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const saved = write(journal, "Decision.md", "Approved.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Decision.md", "Not:\nApproved.\n", { observedMs: clock.wall });
+    journal.checkDisappearances();
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT retentionProof FROM entries WHERE seq = ?").get(saved.seq).retentionProof, "preserved");
+    } finally { db.close(); }
+    for (const days of [31, 400]) {
+      advance(days * DAY);
+      assert.throws(() => journal.releaseVersions(), { code: "RELEASE_NOT_QUALIFIED" });
+      assert.equal(journal.prune().purged, 0);
+      assert.ok(kept(reader, saved));
+      assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Approved.\n"));
+    }
+  } finally { reader.close(); journal.close(); }
+});
+
 test("a full journal while recording a verdict counts as saturated until a later write fits", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
   const journal = open();
