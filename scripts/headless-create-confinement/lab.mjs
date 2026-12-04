@@ -122,7 +122,15 @@ async function racer() {
       if (step(() => renameSync(target, aside))) {
         step(() => symlinkSync(spec.to, target)); hold();
         step(() => unlinkSync(target));
-        step(() => renameSync(aside, target)); hold();
+        if (!step(() => renameSync(aside, target))) {
+          // The server recreated its private directory while the name was
+          // free: keep that one aside and put the original back, so that the
+          // race goes on instead of stopping on ENOTEMPTY.
+          counts.recreated = (counts.recreated ?? 0) + 1;
+          step(() => renameSync(target, `${target}.recreated-${counts.recreated}`));
+          step(() => renameSync(aside, target));
+        }
+        hold();
       }
     }
     counts.cycles++;
@@ -640,7 +648,14 @@ async function race(id, label, spec, count) {
     && item.reason === "publication_private_file_in_vault" && item.proof?.details?.path === "Agents/" + name));
   const row = { id, label, spec, count, racer: counts, tally, committedRight, committedWrong, landedOutside, detectedOutside,
     sampleOutside, forbiddenAuditRecords: forbiddenCount, forbiddenSample, privateFilesLeftInAgents: leftovers, unreported };
-  row.classe = committedWrong ? "PASSED WITHOUT SIGNAL"
+  if (spec.mode === "symlink" && spec.dir.startsWith(STAGING + "/")) {
+    // Private files left outside the vault, in staging directories the race set aside.
+    const aside = ((await host("readdir", STAGING)).value ?? []).filter(name => name.includes("."));
+    row.privateFilesLeftOutsideVault = (await Promise.all(aside.map(async name => ((await host("readdir", path.join(STAGING, name))).value ?? [])
+      .map(file => `${name}/${file}`)))).flat();
+  }
+  row.classe = !counts?.restored ? `race not restored (${JSON.stringify(counts?.errors)})`
+    : committedWrong ? "PASSED WITHOUT SIGNAL"
     : unreported.length ? `PASSED WITHOUT SIGNAL (private file left in the allowed directory, not reported: ${unreported.join(", ")})`
       : forbiddenCount || leftovers.length ? `no silent escape (${forbiddenCount} private-file calls in the allowed directory seen by the audit;`
         + ` ${leftovers.length} private files left there, each named by a failed publication_private_file_in_vault)`
