@@ -60,7 +60,7 @@ $DOCKER "${RUN[@]}" --rm --user 0 --mount "type=volume,src=$P-vault,dst=/vault,r
 
 # The host: root, its own mount namespace, the vault writable, no agent mounts.
 $DOCKER "${RUN[@]}" -d --name "$P-host" --user 0 --mount "type=volume,src=$P-vault,dst=/vault" --mount "type=volume,src=$P-work,dst=/work" \
-  --mount "type=volume,src=$P-ctl,dst=/ctl" "$IMAGE" node "$LAB" --role=host >/dev/null
+  --mount "type=volume,src=$P-state,dst=/state,readonly" --mount "type=volume,src=$P-ctl,dst=/ctl" "$IMAGE" node "$LAB" --role=host >/dev/null
 
 # The server's container: non-root, read-only root, no capabilities.
 client() {
