@@ -609,15 +609,20 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
 
     function markNotified(items) {
       const notifiedAt = new Date(now()).toISOString();
+      const refused = [];
       transaction(db, () => {
         clock.observe();
         for (const item of items) {
           const seq = item.seq ?? item;
           const triggerSeq = item.triggerSeq ?? null;
-          if (triggerSeq < 0) acknowledgeRefusal.run(notifiedAt, -triggerSeq);
+          if (triggerSeq < 0) refused.push(-triggerSeq);
           else acknowledge.run(notifiedAt, seq, triggerSeq, triggerSeq);
         }
       });
+      // Refusals live in the reserve. Without room there, they stay unannounced and are shown again.
+      if (refused.length) inReserve(() => transaction(db, () => {
+        for (const id of refused) acknowledgeRefusal.run(notifiedAt, id);
+      }));
     }
 
     function resolveDisappearance(seq, triggerSeq, reason) {
@@ -734,16 +739,28 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     function refusalFinding({ id, path, origin, event, lastMs, count, notifiedAt }) {
       return { kind: "verification-impossible", reasonCode: "journal-capacity",
         reason: "Save journal is full: " + count + (count === 1 ? " version was" : " versions were") +
-          " not copied. Increase maxBytes in settings.json or free disk space, then reload the plugin.",
+          " not copied, and other notes may also have uncopied versions." +
+          " Increase maxBytes in settings.json or free disk space, then reload the plugin.",
         seq: 0, triggerSeq: -id, path, origin, event, savedAt: new Date(lastMs).toISOString(), sha256: null, notifiedAt };
+    }
+    // Runs a refusal write with the reserve available; false when the reserve is exhausted.
+    function inReserve(run) {
+      try {
+        db.prepare("PRAGMA max_page_count = " + (maxPages + REFUSAL_RESERVE_PAGES)).get();
+        run();
+        return true;
+      } catch (error) {
+        if (error.errcode !== 13) throw error;
+        return false;
+      } finally {
+        db.prepare("PRAGMA max_page_count = " + maxPages).get();
+      }
     }
     function recordRefusal(input) {
       const name = journalPath(input.path);
       const origin = input.origin === "local" ? "external" : input.origin;
       try {
-        const pages = db.prepare("PRAGMA page_count").get().page_count;
-        db.prepare("PRAGMA max_page_count = " + (Math.max(maxPages, pages) + REFUSAL_RESERVE_PAGES)).get();
-        transaction(db, () => {
+        if (inReserve(() => transaction(db, () => {
           db.exec(`CREATE TABLE IF NOT EXISTS capture_refusals (id INTEGER PRIMARY KEY, path TEXT NOT NULL,
             origin TEXT NOT NULL, event TEXT NOT NULL, lastMs INTEGER NOT NULL, count INTEGER NOT NULL, notifiedAt TEXT)`);
           if (!db.prepare(`UPDATE capture_refusals SET origin = ?, event = ?, lastMs = ?, count = count + 1,
@@ -751,13 +768,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             db.prepare("INSERT INTO capture_refusals (path, origin, event, lastMs, count) VALUES (?, ?, ?, ?, 1)")
               .run(name, origin, input.event, input.observedMs);
           }
-        });
-        return true;
-      } catch {
-        return false;
-      } finally {
-        db.prepare("PRAGMA max_page_count = " + maxPages).get();
-      }
+        }))) return true;
+        // The reserve is exhausted: announce the latest recorded refusal again. That only
+        // shrinks its row, so a full journal never goes silent.
+        if (hasRefusals.get()) db.prepare(`UPDATE capture_refusals SET notifiedAt = NULL
+          WHERE id = (SELECT MAX(id) FROM capture_refusals)`).run();
+      } catch { /* the refusal still reaches the interface through the thrown error */ }
+      return false;
     }
 
     // At the size limit, free what the retention rules allow and try once more.

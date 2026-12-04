@@ -634,7 +634,22 @@ test("capacity refusal preserves retained saves and exposes an unavailable delet
     assert.equal(reader.restore(hex(Buffer.alloc(250_000, 23))), null);
     assert.deepEqual(journal.openDisappearances().map(finding => [finding.path, finding.reasonCode, finding.sha256]),
       [["Note.md", "journal-capacity", null]]);
-    // Only the refusal record may use the reserve of eight pages above the limit.
+    // Only refusal records may use the reserve of eight pages above the limit, however many
+    // notes are refused. Once it is exhausted, a recorded refusal is announced again.
+    const refusedName = index => "Refused/" + "long name ".repeat(18) + index + ".md";
+    let unrecorded;
+    for (let index = 0; index < 200; index++) {
+      assert.throws(() => append(journal, Buffer.alloc(250_000, 23), { path: refusedName(index) }), error => {
+        if (error.persisted === false) unrecorded ??= index;
+        return error.code === "JOURNAL_CAPACITY";
+      });
+      if (unrecorded === undefined) {
+        journal.markNotified(journal.checkDisappearances());
+        assert.deepEqual(journal.checkDisappearances(), []);
+      }
+    }
+    assert.ok(unrecorded > 0, "the reserve holds some refusals, then runs out");
+    assert.ok(journal.checkDisappearances().some(finding => finding.reasonCode === "journal-capacity"));
     assert.ok(fs.statSync(path.join(journal.directory, DB_NAME)).size <= 128 * 1024 + 8 * 4096);
   } finally {
     reader.close();
