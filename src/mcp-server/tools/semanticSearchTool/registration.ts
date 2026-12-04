@@ -9,7 +9,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import path from "path";
-import { config } from "../../../config/index.js";
+import { HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import { type SmartVec } from "../../../services/smartEnv.js";
 import {
   getSemanticCacheService,
@@ -99,6 +99,9 @@ const Out = z.object({
   filtered_count: z.number().optional(),
   section_count: z.number().optional(),
   section_filtered_count: z.number().optional(),
+  // Ranked candidates withheld because their indexed path is not a note the
+  // vault read policy serves; their paths are never returned.
+  excluded_results: z.number().optional(),
   timings_ms: z
     .object({
       total: z.number(),
@@ -109,6 +112,7 @@ const Out = z.object({
       filter: z.number().optional(),
       ranking: z.number().optional(),
       section_ranking: z.number().optional(),
+      identity_check: z.number().optional(),
       index_freshness: z.number().optional(),
       snippets: z.number().optional(),
     })
@@ -313,27 +317,58 @@ function locateSection(
   return undefined;
 }
 
+/** A folder matches whole path segments: "A" covers "A/x.md", not "AB/x.md". */
+function inFolder(notePath: string, folder: string): boolean {
+  const prefix = folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
+  return !prefix || notePath.startsWith(prefix + "/");
+}
+
 function matchesFilters(
   input: InType,
   notePath: string,
   tags: readonly string[] | undefined,
 ): boolean {
   const folderOk =
-    !input.folders || input.folders.some((folder) => notePath.startsWith(folder));
+    !input.folders || input.folders.some((folder) => inFolder(notePath, folder));
   const tagsOk =
     !input.tags || (tags ?? []).some((tag) => input.tags?.includes(tag));
   return folderOk && tagsOk;
 }
 
-function rankSections(
+// Above this many ranks, sorting every score is cheaper than inserting.
+const INSERTION_RANK_LIMIT = 256;
+
+/** The best `limit` entries, ties kept in input order. */
+function bestRanked<T>(
+  scored: Array<{ item: T; score: number }>,
+  limit: number,
+): Array<{ item: T; score: number }> {
+  if (limit > INSERTION_RANK_LIMIT || limit >= scored.length)
+    return [...scored].sort((left, right) => right.score - left.score).slice(0, limit);
+  const ranked: Array<{ item: T; score: number }> = [];
+  for (const candidate of scored) insertRankedTopK(ranked, candidate, limit);
+  return ranked;
+}
+
+let identityReader: { vault: string; reader: HeadlessVaultReader } | undefined;
+
+/** The direct-read path policy, with the configured MCP exclusions. */
+function semanticIdentityReader(vault: string): HeadlessVaultReader {
+  if (identityReader?.vault !== vault) {
+    identityReader = { vault, reader: new HeadlessVaultReader(vault) };
+  }
+  return identityReader.reader;
+}
+
+function scoreSections(
   sections: SemanticSectionSnapshot,
   input: InType,
   queryVector: number[],
   queryNorm: number,
-): { ranked: Array<{ item: number; score: number }>; filteredCount: number } {
+): { scored: Array<{ item: number; score: number }>; filteredCount: number } {
   const { refs, vectors, norms, dimensions, tagsByNote } = sections;
   const query = Float64Array.from(queryVector);
-  const ranked: Array<{ item: number; score: number }> = [];
+  const scored: Array<{ item: number; score: number }> = [];
   let filteredCount = 0;
   let lastPath: string | undefined;
   let lastMatch = false;
@@ -350,9 +385,9 @@ function rankSections(
     const offset = row * dimensions;
     for (let i = 0; i < dimensions; i++) dot += query[i]! * vectors[offset + i]!;
     const score = queryNorm && norm ? dot / (queryNorm * norm) : 0;
-    insertRankedTopK(ranked, { item: row, score }, input.top_k);
+    scored.push({ item: row, score });
   }
-  return { ranked, filteredCount };
+  return { scored, filteredCount };
 }
 
 function makeSuccessResult(payload: OutType) {
@@ -483,6 +518,17 @@ async function performSearch(input: InType): Promise<OutType> {
     );
   }
 
+  // Every result must be a note the vault read policy serves: without the
+  // vault, no indexed path can be checked.
+  const identities = OBSIDIAN_VAULT ? semanticIdentityReader(OBSIDIAN_VAULT) : undefined;
+  if (!identities || !(await identities.isAvailable())) {
+    throw new McpError(
+      BaseErrorCode.SERVICE_UNAVAILABLE,
+      "The vault is unavailable to check semantic results.",
+      { reasonCode: "semantic_vault_unavailable" },
+    );
+  }
+
   const openaiDimensions = Number.isFinite(Number(OPENAI_EMBEDDING_DIMENSIONS))
     ? Number(OPENAI_EMBEDDING_DIMENSIONS)
     : undefined;
@@ -539,45 +585,71 @@ async function performSearch(input: InType): Promise<OutType> {
 
   const rankingStartedAt = nowMs();
   const queryNorm = vectorNorm(queryVector);
-  const ranked: Array<{ item: SmartVec; score: number }> = [];
-
-  for (const item of wantNotes ? filtered : []) {
-    insertRankedTopK(
-      ranked,
-      {
-        item,
-        score: cosineWithCachedNorm(queryVector, queryNorm, item.vec),
-      },
-      input.top_k,
-    );
-  }
+  const noteScores = (wantNotes ? filtered : []).map((item) => ({
+    item,
+    score: cosineWithCachedNorm(queryVector, queryNorm, item.vec),
+  }));
   timings.ranking = elapsedSince(rankingStartedAt);
 
-  let rankedSections: Array<{ item: number; score: number }> = [];
+  let sectionScores: Array<{ item: number; score: number }> = [];
   let sectionFilteredCount: number | undefined;
   if (sections) {
     const sectionRankingStartedAt = nowMs();
-    const sectionRanking = rankSections(sections, input, queryVector, queryNorm);
-    rankedSections = sectionRanking.ranked;
+    const sectionRanking = scoreSections(sections, input, queryVector, queryNorm);
+    sectionScores = sectionRanking.scored;
     sectionFilteredCount = sectionRanking.filteredCount;
     timings.section_ranking = elapsedSince(sectionRankingStartedAt);
   }
 
-  // One list, best score first: notes and sections share the query model.
-  const merged: Array<
+  type Candidate =
     | { kind: "note"; item: SmartVec; score: number }
-    | { kind: "section"; item: number; score: number }
-  > = [
-    ...ranked.map((entry) => ({ kind: "note" as const, ...entry })),
-    ...rankedSections.map((entry) => ({ kind: "section" as const, ...entry })),
-  ]
-    .sort((left, right) => right.score - left.score)
-    .slice(0, input.top_k);
+    | { kind: "section"; item: number; score: number };
+  // One list, best score first: notes and sections share the query model.
+  const rankCandidates = (limit: number): Candidate[] =>
+    [
+      ...bestRanked(noteScores, limit).map((entry) => ({ kind: "note" as const, ...entry })),
+      ...bestRanked(sectionScores, limit).map((entry) => ({ kind: "section" as const, ...entry })),
+    ]
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit);
+  const notePathOf = (entry: Candidate) =>
+    entry.kind === "note" ? entry.item.notePath : sections!.refs[entry.item]!.notePath;
+
+  // Before the final top_k, withhold every candidate whose indexed path is not
+  // a note a direct read would serve, then fill the freed ranks from below.
+  const identityStartedAt = nowMs();
+  const verdicts = new Map<string, Promise<boolean>>();
+  const authorized = (notePath: string) => {
+    let verdict = verdicts.get(notePath);
+    if (!verdict) {
+      verdict = identities.isReadableNotePath(notePath);
+      verdicts.set(notePath, verdict);
+    }
+    return verdict;
+  };
+  let merged: Candidate[] = [];
+  let excludedResults = 0;
+  for (let limit = input.top_k; ; limit *= 4) {
+    const candidates = rankCandidates(limit);
+    merged = [];
+    excludedResults = 0;
+    for (let next = 0; next < candidates.length && merged.length < input.top_k; ) {
+      const batch = candidates.slice(next, next + input.top_k - merged.length);
+      next += batch.length;
+      const allowed = await Promise.all(batch.map((entry) => authorized(notePathOf(entry))));
+      batch.forEach((entry, index) => {
+        if (allowed[index]) merged.push(entry);
+        else excludedResults += 1;
+      });
+    }
+    if (merged.length >= input.top_k || candidates.length < limit) break;
+  }
+  timings.identity_check = elapsedSince(identityStartedAt);
 
   const results: OutType["results"] = [];
   const freshnessStartedAt = nowMs();
   const { files, sources, indexFreshness } = await inspectIndex(
-    snapshot, sections, OBSIDIAN_VAULT, config.obsidianRuntimeMode === "live",
+    snapshot, sections, OBSIDIAN_VAULT,
   );
   timings.index_freshness = elapsedSince(freshnessStartedAt);
 
@@ -676,6 +748,7 @@ async function performSearch(input: InType): Promise<OutType> {
           section_filtered_count: sectionFilteredCount,
         }
       : {}),
+    excluded_results: excludedResults,
     timings_ms: timings,
     results,
   };

@@ -388,6 +388,24 @@ export class HeadlessVaultReader {
     return retryChangedEntry(() => this.readSnapshot(requested));
   }
 
+  /**
+   * Whether `requested` is the exact vault path of an existing Markdown note
+   * that `readNote` would serve: visible, not excluded, inside the vault,
+   * reached without a symbolic link or junction, and a file with one link.
+   * Another spelling that only resolves to the note (letter case, slashes)
+   * is refused. The size limit is not a path rule and is not checked.
+   */
+  async isReadableNotePath(requested: string): Promise<boolean> {
+    try {
+      const { root, entry, diskPath } = await this.target(requested, false);
+      if (normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(requested)) return false;
+      const stat = await checkedStat(root, entry);
+      return stat.isFile() && stat.nlink === 1n;
+    } catch {
+      return false;
+    }
+  }
+
   readBase(requested: string): Promise<FileSnapshot> {
     return retryChangedEntry(() => this.readSnapshot(requested, "base"));
   }

@@ -13,7 +13,6 @@ import { resolveNoteAbsolutePath } from "./resolvePath.js";
 type FileState = "missing" | "unavailable";
 type Observation =
   | { state: FileState }
-  | { state: "linked"; entry: string }
   | { state: "observed"; mtime: number; entry: string; version: BigIntStats };
 type CurrentNote = {
   state: FileState | "observed";
@@ -62,10 +61,7 @@ async function readCompleteText(
 class IndexedFiles {
   private readonly root: Promise<string | undefined>;
 
-  constructor(
-    private readonly vault: string,
-    private readonly allowLinkedSnippets: boolean,
-  ) {
+  constructor(private readonly vault: string) {
     this.root = vault
       ? realpath(vault).catch(() => undefined)
       : Promise.resolve(undefined);
@@ -91,14 +87,13 @@ class IndexedFiles {
         realpath(entry),
         lstat(entry, { bigint: true }),
       ]);
-      if (version.isSymbolicLink() || (version.isFile() && version.nlink > 1n))
-        return { state: "linked", entry };
-      if (!version.isFile() || version.nlink !== 1n)
+      // Links are refused, as by direct note reads.
+      if (version.isSymbolicLink() || !version.isFile() || version.nlink !== 1n)
         return { state: "unavailable" };
       if (entry !== canonical) {
         // An APFS case or Unicode spelling can differ even for the same file.
         // Directory links still change the traversal, even if the inode matches.
-        if (await hasLinkedParent(entry, root)) return { state: "linked", entry };
+        if (await hasLinkedParent(entry, root)) return { state: "unavailable" };
         const target = path.relative(root, canonical);
         if (!target || target === ".." || target.startsWith(".." + path.sep) ||
             path.isAbsolute(target) ||
@@ -130,25 +125,6 @@ class IndexedFiles {
     },
   ): Promise<CurrentNote> {
     const obs = await this.observe(notePath);
-    if (obs.state === "linked") {
-      let text: string | undefined;
-      if (this.allowLinkedSnippets && needText) {
-        // Preserve the live snippet, while treating the vector comparison as
-        // unavailable for a linked path.
-        try {
-          const handle = await open(obs.entry, readFlags);
-          try {
-            const opened = await handle.stat({ bigint: true });
-            if (opened.isFile()) text = await readCompleteText(handle, opened.size, withSnippets);
-          } finally {
-            await handle.close();
-          }
-        } catch {
-          return { state: "unavailable" };
-        }
-      }
-      return { state: "unavailable", text };
-    }
     if (obs.state !== "observed") return obs;
     if (!needText && !needHash) return { state: obs.state, mtime: obs.mtime };
     if (!withSnippets && obs.version.size > MAX_NOTE_BYTES) return { state: "unavailable" };
@@ -275,9 +251,8 @@ export async function inspectIndex(
   snapshot: SemanticCacheSnapshot,
   sections: SemanticSectionSnapshot | undefined,
   vault: string,
-  allowLinkedSnippets: boolean,
 ) {
-  const files = new IndexedFiles(vault, allowLinkedSnippets);
+  const files = new IndexedFiles(vault);
   let cached = noteCounts.get(snapshot);
   if (!cached || cached.vault !== vault) {
     cached = { vault, pending: countNotes(snapshot, files) };
