@@ -91,19 +91,38 @@ function lostPairs({ old, saved, before, after }) {
     if ([original, change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
     if (contains(prior, change) && !contains(prior, original) && contains(final, original)) {
       const ambiguous = contains(final, change);
-      // The first affected line must belong to the intact block. A second
-      // copy after a competing old prefix is not evidence that it stayed put.
+      // Both orders read: an ambiguity, even beside an intact saved block
+      // (owner rule Q3 of 04/12). A repeated empty line alone settles nothing.
       if (ambiguous) {
-        const first = line => line === left || line === right;
-        const start = after.findIndex(first) - saved.findIndex(first);
-        const intact = start >= 0 && saved.every((line, index) => line === after[start + index]);
         const repeatedNonempty = [left, right].some(line => line && final.filter(value => value === line).length > 1);
-        if (intact || !repeatedNonempty) continue;
+        if (!repeatedNonempty) continue;
       }
       pairs.push({ names: [left, right], ambiguous,
         repeated: original.length > 2 || change.length > 2 || prior.length > 2 || final.length > 2,
         exact: contains(change, prior) && contains(original, final) });
     }
+  }
+  return pairs;
+}
+
+function wholeLostPairs({ old, saved, before, after }) {
+  // The latest save protects the order of its whole version (owner rule Q3 of
+  // 04/12): a saved pair readable before the write and no longer after it is
+  // lost, unless the save kept it exactly as the older version had it.
+  const pairs = [];
+  const names = [...new Set(saved)];
+  const contains = (sequence, expected) => {
+    let cursor = 0;
+    for (const name of sequence) if (name === expected[cursor]) cursor++;
+    return cursor === expected.length;
+  };
+  for (let i = 0; i < names.length; i++) for (const right of names.slice(i + 1)) {
+    const left = names[i];
+    const [original, change, prior, final] = [old, saved, before, after].map(lines =>
+      lines.filter(line => line === left || line === right));
+    if ([change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
+    if (original.join("\n") === change.join("\n")) continue;
+    if (contains(prior, change) && !contains(final, change) && !contains(change, final)) pairs.push([left, right]);
   }
   return pairs;
 }
@@ -350,8 +369,10 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     const displayedCurrent = route === "Mike" || (route === "stale editor" && initial.sha256 === immediate.sha256);
     const candidates = [[savedEntry, old, saved]];
     if (immediate.seq !== savedEntry.seq) candidates.push([immediate, saved, before]);
+    const latest = candidates.at(-1)[0].seq;
     const bySave = new Map(candidates.map(([entry, old, saved]) => [entry.seq, {
       pairs: displayedCurrent ? [] : lostPairs({ old, saved, before, after }), saved,
+      whole: displayedCurrent || entry.seq !== latest ? [] : wholeLostPairs({ old, saved, before, after }),
     }]));
     for (const [seq, { pairs, saved }] of bySave) {
       if (!pairs.length) continue;
@@ -377,7 +398,15 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     }
     const expectsSilence = ![...bySave.values()].some(({ pairs }) => pairs.length);
     if (expectsSilence) checks.orderSilent++;
-    const unexpected = findings.filter(finding => expectsSilence ||
+    // The whole saved version is protected (owner rule of 04/12): removing a
+    // saved line is a content loss, which this order check does not judge.
+    const count = (lines, line) => lines.filter(value => value === line).length;
+    const removesSavedLine = ({ seq, details }) => !details?.orderAmbiguous && !details?.reordered &&
+      details?.missing.length && details.missing.every(line =>
+        count(after, line) < count(bySave.get(seq)?.saved ?? [], line));
+    const wholeOrder = ({ seq, details }) => details?.reordered &&
+      bySave.get(seq)?.whole.some(pair => details.reordered.every(line => pair.includes(line)));
+    const unexpected = findings.filter(finding => !removesSavedLine(finding) && !wholeOrder(finding)).filter(finding => expectsSilence ||
       (finding.details?.orderAmbiguous && !bySave.get(finding.seq)?.pairs.some(pair => pair.ambiguous &&
         finding.details.orderAmbiguous.every(line => pair.names.includes(line)))));
     if (unexpected.length) {

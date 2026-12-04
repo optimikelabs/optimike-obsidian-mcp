@@ -1,7 +1,8 @@
 const { crc32 } = require("node:zlib");
 const { sha256 } = require("./paths.cjs");
 const {
-  BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isPropertyLine, managedFields,
+  BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isManagedProperty, isPropertyLine,
+  managedFields,
   partialOccurrences, yamlProjection,
 } = require("./content.cjs");
 
@@ -15,7 +16,14 @@ const PROSE_LIMIT = "A Markdown prose comparison exceeded its resource limit";
 const MARKDOWN_LIMIT = "A Markdown structure comparison exceeded its resource limit";
 
 function differentYaml(before, after) {
-  return !yamlProjection(before).equals(yamlProjection(after));
+  return !opaqueYaml(before).equals(opaqueYaml(after));
+}
+
+function opaqueYaml(bytes) {
+  // Managed dates read out of an oversized header follow the digest line and
+  // are judged one by one.
+  const yaml = yamlProjection(bytes);
+  return incompleteYaml(bytes) ? yaml.subarray(0, yaml.indexOf(10) + 1) : yaml;
 }
 
 function differentBody(before, after) {
@@ -118,7 +126,7 @@ function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
   return matched !== shorter.length;
 }
 
-function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
+function* repeatedPair(previous, saved, before, after, separator = line => !line) {
   const shared = [];
   const repeated = [];
   const versions = [previous, saved, before, after];
@@ -153,26 +161,6 @@ function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
     }
     return matched === pattern.length;
   }
-  const first = position => Array.isArray(position) ? position[0] : position;
-  const blocks = new Map();
-  function* intactBlock(a, b) {
-    // Anchor the block at the first affected occurrence. A later copy can
-    // coexist with an old order at the start and does not settle the question.
-    const start = Math.min(first(a.positions[3]), first(b.positions[3])) -
-      Math.min(first(a.positions[1]), first(b.positions[1]));
-    if (start < 0 || start + savedLines.length > headLines.length) return false;
-    if (blocks.has(start)) return blocks.get(start);
-    let matched = 0;
-    for (; matched < savedLines.length; matched++) {
-      if ((++work & 2047) === 0) yield;
-      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
-      if (savedLines[matched] !== headLines[start + matched]) break;
-    }
-    const intact = matched === savedLines.length;
-    blocks.set(start, intact);
-    return intact;
-  }
-
   let ambiguous;
   for (const a of repeated) for (const b of shared) {
     if ((++work & 2047) === 0) yield;
@@ -188,9 +176,10 @@ function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
     const changed = old.findIndex((value, i) => value !== kept[i]);
     const lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
     if (!(yield* contains(head, kept))) return { lines };
-    // Both histories fit. Prefer a confirmed loss if another pair proves it.
-    const repeatsContent = [a, b].some(row => row.line && Array.isArray(row.positions[3]));
-    if (repeatsContent && !(yield* intactBlock(a, b))) ambiguous ??= { lines, ambiguous: true };
+    // Both histories fit, even beside an intact saved block (owner rule Q3 of
+    // 04/12). Prefer a confirmed loss if another pair proves it.
+    const repeatsContent = [a, b].some(row => !separator(row.line) && Array.isArray(row.positions[3]));
+    if (repeatsContent) ambiguous ??= { lines, ambiguous: true };
   }
   return ambiguous ?? null;
 }
@@ -261,6 +250,87 @@ function* reversedPair(previous, saved, before, after, beforeLength) {
   return yield* search(0, rows.length);
 }
 
+const HEADING = /^\0h[1-6] /;
+const SEPARATOR = line => !line || line === "\0hr";
+
+function* savedOrderLost(previous, saved, before, after) {
+  // A pair of the saved version, readable before the write and no longer after
+  // it, is a lost order (owner rule Q3 of 04/12: the whole saved version is
+  // protected). Pairs kept as they were in the older version stay out: moving
+  // a whole section is a question of context, an ambiguity.
+  const positions = [previous, saved, before, after].map(version => version.positions);
+  const unique = yield* reversedPair(...positions, before.lines.length);
+  if (unique) return { lines: unique };
+  let work = 0;
+  function* step() {
+    if ((++work & 2047) === 0) yield;
+    if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+  }
+  function* pair(left, right) {
+    const sequence = [];
+    const a = [left].flat(), b = [right].flat();
+    for (let i = 0, j = 0; i < a.length || j < b.length;) {
+      yield* step();
+      if (i < a.length && (j === b.length || a[i] < b[j])) { sequence.push(0); i++; }
+      else { sequence.push(1); j++; }
+    }
+    return sequence;
+  }
+  function* contains(sequence, pattern) {
+    let matched = 0;
+    for (let i = 0; i < sequence.length && matched < pattern.length; i++) {
+      yield* step();
+      if (sequence[i] === pattern[matched]) matched++;
+    }
+    return matched === pattern.length;
+  }
+  // Only a pair with an occurrence where the write changed lines can change.
+  let start = 0;
+  while (start < before.lines.length && start < after.lines.length && before.lines[start] === after.lines[start]) {
+    yield* step();
+    start++;
+  }
+  let end = 0;
+  while (end < before.lines.length - start && end < after.lines.length - start &&
+      before.lines.at(-1 - end) === after.lines.at(-1 - end)) {
+    yield* step();
+    end++;
+  }
+  const changed = (positions, length) => [positions].flat().some(at => at >= start && at < length - end);
+  const rows = [];
+  let ambiguous;
+  for (const [line, position] of saved.positions) {
+    yield* step();
+    const prior = before.positions.get(line), head = after.positions.get(line);
+    if (prior === undefined || head === undefined) continue;
+    const old = previous.positions.get(line);
+    rows.push({ line, position, old, prior, head,
+      // Unique lines in all four versions were judged above.
+      special: old === undefined || [position, old, prior, head].some(Array.isArray),
+      changed: changed(prior, before.lines.length) || changed(head, after.lines.length) });
+  }
+  for (const x of rows.filter(row => row.changed)) for (const y of rows) {
+    yield* step();
+    if (x === y || !(x.special || y.special)) continue;
+    const kept = yield* pair(x.position, y.position);
+    if (x.old !== undefined && y.old !== undefined && (yield* pair(x.old, y.old)).join() === kept.join()) continue;
+    if (!(yield* contains(yield* pair(x.prior, y.prior), kept))) continue;
+    // A head that only lacks copies keeps the saved order: that is a
+    // multiplicity loss, judged as content.
+    const head = yield* pair(x.head, y.head);
+    if ((yield* contains(head, kept)) || (yield* contains(kept, head))) continue;
+    const lines = kept[0] === 0 ? [x.line, y.line] : [y.line, x.line];
+    // A new line now on the other side of a heading left its section without
+    // any older order coming back: a context question (owner rule Q3 of 04/12).
+    if ((x.old === undefined || y.old === undefined) && lines.some(line => HEADING.test(line))) {
+      ambiguous ??= { lines, ambiguous: true };
+      continue;
+    }
+    return { lines };
+  }
+  return ambiguous ?? null;
+}
+
 function fingerprint(line) {
   return crc32(Buffer.from(line, "latin1"));
 }
@@ -294,6 +364,11 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
   const structural = new Map();
   const destinations = new Map();
   const claimedExternalEffects = new Set();
+  // The latest save of a path protects its whole version (owner rule of 04/12).
+  // Lines an older save added stay that save's own evidence: one alert per loss.
+  const latestSave = new Set();
+  const ownedByOlder = new Set();
+  const deferred = [];
   let priorSaveHash;
   let priorSaveBytes;
   let priorContentHash;
@@ -310,7 +385,12 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
   }
   function projection(hash, source) {
     if (hash && hash === priorContentHash) return priorContent;
-    return contentBytes(source ?? bytes(hash), managed);
+    // Managed date fields stay in the judged version: only their normal
+    // update is excused, by the partial comparison (owner decision 8a of 04/12).
+    return contentBytes(source ?? bytes(hash), managed, true);
+  }
+  function knownProperty(line) {
+    return isManagedProperty(Buffer.from(line, "latin1").toString("utf8").replace(/\n$/, ""), managed);
   }
   function label(line) {
     return contentLabel(Buffer.from(line, "latin1").toString("utf8"));
@@ -333,7 +413,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if ((before.get(line) ?? 0) < count) revived.add(fingerprint(line));
     }
     const result = { before, after, depleted, revived, old, current,
-      beforePartial: partialOccurrences(old), afterPartial: partialOccurrences(current) };
+      beforePartial: partialOccurrences(old, managed), afterPartial: partialOccurrences(current, managed) };
     contexts.set(name, result);
     return result;
   }
@@ -348,21 +428,48 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     return orderContexts.get(name);
   }
 
-  function* orderLoss(entry, prior, hash, previous, saved) {
+  function* readOrder(projected) {
+    // Markdown reading of a version: code, comments and headings stay distinct
+    // from prose lines, while properties and blank lines carry no line order.
+    const lines = projected.toString("latin1").split("\n")
+      .filter(line => line && line + "\n" !== BREAK && !isPropertyLine(line));
+    return yield* linePositions(Buffer.from(lines.join("\n"), "latin1"));
+  }
+
+  function* orderLoss(entry, prior, hash, previous, saved, whole) {
     if (!entry.previousSha256 || entry.previousSha256 === entry.sha256 || entry.previousSha256 === prior) return null;
+    let evidence = null;
     const context = yield* headOrders(entry.path, prior, hash);
-    if (!context) return null;
-    const savedOrder = entry.sha256 === prior ? context.before : entry.sha256 === priorOrderHash
-      ? priorOrder : yield* linePositions(saved);
-    const previousOrder = entry.previousSha256 === hash ? context.after : yield* linePositions(previous);
-    priorOrderHash = entry.previousSha256;
-    priorOrder = previousOrder;
-    // If the save only inserted or removed occurrences, it cannot have
-    // established a pair that distinguishes its order from its preimage.
-    if (!(yield* orderMayBeAffected(previousOrder, savedOrder))) return null;
-    const positions = [previousOrder, savedOrder, context.before, context.after].map(version => version.positions);
-    const lines = yield* reversedPair(...positions, context.before.lines.length);
-    return lines ? { lines } : yield* repeatedPair(...positions, savedOrder.lines, context.after.lines);
+    if (context) {
+      const savedOrder = entry.sha256 === prior ? context.before : entry.sha256 === priorOrderHash
+        ? priorOrder : yield* linePositions(saved);
+      const previousOrder = entry.previousSha256 === hash ? context.after : yield* linePositions(previous);
+      priorOrderHash = entry.previousSha256;
+      priorOrder = previousOrder;
+      // If the save only inserted or removed occurrences, it cannot have
+      // established a pair that distinguishes its order from its preimage.
+      if (yield* orderMayBeAffected(previousOrder, savedOrder)) {
+        const positions = [previousOrder, savedOrder, context.before, context.after].map(version => version.positions);
+        const lines = yield* reversedPair(...positions, context.before.lines.length);
+        evidence = lines ? { lines } : yield* repeatedPair(...positions);
+      }
+    }
+    if ((evidence && !evidence.ambiguous) || !whole || !prior || !hash) return evidence;
+    // The latest save protects the order of its whole version, read in Markdown.
+    const versions = [projection(entry.previousSha256, previous), projection(entry.sha256, saved),
+      projection(prior), projection(hash)];
+    if (versions.some(incompleteBody)) return evidence;
+    const orders = [];
+    for (const version of versions) orders.push(yield* readOrder(version));
+    const labelled = found => found && { ...found, lines: found.lines.map(line => Buffer.from(label(line)).toString("latin1")) };
+    const lost = yield* savedOrderLost(...orders);
+    if (lost && !lost.ambiguous) return labelled(lost);
+    // As in the raw reading, a save that only inserted or removed occurrences
+    // cannot have made both orders readable.
+    const read = (yield* orderMayBeAffected(orders[0], orders[1]))
+      ? yield* repeatedPair(...orders.map(order => order.positions), SEPARATOR) : null;
+    if (read && !read.ambiguous) return labelled(read);
+    return labelled(lost ?? read);
   }
 
   for (const observed of externalHistory ? entries : [...entries].reverse()) {
@@ -384,6 +491,8 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (newer || entry.localWrite || !watch(entry)) continue;
     } else if (!externalHistory || !watch(entry)) continue;
 
+    const whole = !externalHistory && Boolean(beforeHeads) && !latestSave.has(entry.path);
+    if (!externalHistory) latestSave.add(entry.path);
     if (orderOnly && !contentOnly && entry.event !== "modify") continue;
     const hash = heads.get(entry.path) ?? null;
     const prior = beforeHeads?.get(entry.path) ?? null;
@@ -395,10 +504,11 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     let saved;
     let orderEvidence;
     let comparisonWarning;
-    if (entry.event === "delete") {
-      if (contentOnly) continue;
-      if (!hash || (beforeHeads && prior)) continue;
-    } else if (entry.event === "rename") {
+    // A note that comes back after a saved deletion loses nothing: the same
+    // note is the same content, and another content is another identity
+    // (owner decision 8b of 04/12). Its deleted bytes stay recoverable.
+    if (entry.event === "delete") continue;
+    if (entry.event === "rename") {
       if (hash === entry.sha256 && hash && !from) continue;
       if (beforeHeads && (priorFrom || !prior)) continue;
       if (beforeHeads && !from && hash) {
@@ -413,7 +523,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         // The rename may have survived a local properties update. Only bytes
         // still shared with that renamed version can disappear now.
         for (const [line, count] of lineCounts(savedContent)) {
-          if (unknownProperties && isPropertyLine(line)) continue;
+          if (unknownProperties && isPropertyLine(line) && !knownProperty(line)) continue;
           if (unknownBody && !isPropertyLine(line)) continue;
           if ((after.get(line) ?? 0) >= Math.min(count, before.get(line) ?? 0)) continue;
           missing.push(effectExcerpt(line));
@@ -431,7 +541,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       priorSaveHash = entry.previousSha256;
       priorSaveBytes = previous;
       if (!externalHistory && entry.origin === "editor-save") {
-        orderEvidence = yield* orderLoss(entry, prior, hash, previous, saved);
+        orderEvidence = yield* orderLoss(entry, prior, hash, previous, saved, whole);
       }
       const checkContent = !orderOnly || contentOnly;
       const state = checkContent ? context(entry.path) : null;
@@ -440,7 +550,21 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       priorContentHash = state ? entry.previousSha256 : undefined;
       priorContent = priorContentBytes;
       const delta = state ? changedLines(priorContentBytes, savedContent) : [];
-      if (delta.length && (!beforeHeads || !state.old.equals(state.current))) {
+      // Saved lines this write removed although this save did not change them.
+      const inherited = [];
+      if (state && whole) {
+        const own = new Set(delta.filter(([, direction]) => direction > 0).map(([line]) => line));
+        let savedCounts;
+        for (const [line, count] of state.before) {
+          if (line === BREAK || own.has(line) || (state.after.get(line) ?? 0) >= count) continue;
+          savedCounts ??= lineCounts(savedContent);
+          if (savedCounts.has(line)) inherited.push(line);
+        }
+      } else if (state) {
+        for (const [line, direction] of delta) if (direction > 0) ownedByOlder.add(entry.path + "\0" + line);
+      }
+      let lost;
+      if ((delta.length || inherited.length) && (!beforeHeads || !state.old.equals(state.current))) {
         const { before, after, revived: gained, beforePartial, afterPartial } = state;
         const unknownProperties = [savedContent, priorContentBytes, state.old, state.current].some(incompleteYaml);
         const unknownBody = [savedContent, priorContentBytes, state.old, state.current].some(incompleteBody);
@@ -456,7 +580,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         // Fingerprints shortlist potential losses. Exact keys and multiplicities
         // below decide them, including if two different lines hash alike.
         const relevant = delta.filter(([line, direction]) => {
-          if (line === BREAK || (unknownProperties && isPropertyLine(line))) return false;
+          if (line === BREAK || (unknownProperties && isPropertyLine(line) && !knownProperty(line))) return false;
           if (unknownBody && !isPropertyLine(line)) return false;
           if (direction > 0 || !beforeHeads) return true;
           return !contentOnly && gained.has(fingerprint(line)) &&
@@ -468,31 +592,35 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           if (!full && !thresholds.has(line)) thresholds.set(line, countLine(savedContent, line));
           return thresholds.get(line) ?? 0;
         };
-        for (const [line, direction] of relevant) {
+        lost = (line, direction) => {
           const limit = expected(line);
           const oldCount = before.get(line) ?? 0;
           const newCount = after.get(line) ?? 0;
           if (direction > 0) {
-            if (newCount >= limit) continue;
+            if (newCount >= limit) return false;
             const extraAfter = partial(afterPartial, line, savedContent);
-            if (extraAfter === null || newCount + extraAfter >= limit) continue;
+            if (extraAfter === null || newCount + extraAfter >= limit) return false;
             // Compare the saved occurrences that survived just before this
             // write with those left after it. An earlier write may already
             // have removed some, and its alert may have been closed since.
             if (beforeHeads && oldCount < limit) {
               const extraBefore = partial(beforePartial, line, savedContent);
-              if (extraBefore === null || newCount + extraAfter >= oldCount + extraBefore) continue;
+              if (extraBefore === null || newCount + extraAfter >= oldCount + extraBefore) return false;
             }
           } else {
-            if (contentOnly || newCount <= limit || oldCount > limit) continue;
+            if (contentOnly || newCount <= limit || oldCount > limit) return false;
             const extraBefore = partial(beforePartial, line, priorContentBytes);
-            if (extraBefore === null || oldCount + extraBefore > limit) continue;
+            if (extraBefore === null || oldCount + extraBefore > limit) return false;
           }
           if (externalHistory) {
             const effect = direction + ":" + expected(line) + ":" + line;
-            if (claimedExternalEffects.has(effect)) continue;
+            if (claimedExternalEffects.has(effect)) return false;
             claimedExternalEffects.add(effect);
           }
+          return true;
+        };
+        for (const [line, direction] of relevant) {
+          if (!lost(line, direction)) continue;
           const excerpts = direction > 0 ? missing : revived;
           if (excerpts.length < EXCERPT_LINES) {
             excerpts.push(effectExcerpt(line));
@@ -503,8 +631,28 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       // cannot explain it (for example, identical texts with different EOLs).
       const returnedToPreimage = exactReversal && !changedLines(previous, saved).length &&
         (!contentOnly || Boolean(orderEvidence));
+      if (lost && inherited.length) {
+        // Older saves are visited next. Decide once they have claimed their own lines.
+        const finding = () => missing.length || revived.length || orderEvidence || returnedToPreimage || comparisonWarning
+          ? disappearance(entry, hash, from, saved, missing, revived, orderEvidence, comparisonWarning) : null;
+        deferred.push({ path: entry.path, inherited, lost, missing, finding });
+        continue;
+      }
       if (!missing.length && !revived.length && !orderEvidence && !returnedToPreimage && !comparisonWarning) continue;
     }
+    yield disappearance(entry, hash, from, saved, missing, revived, orderEvidence, comparisonWarning);
+  }
+  for (const { path, inherited, lost, missing, finding } of deferred) {
+    yield;
+    for (const line of inherited) {
+      if (missing.length === EXCERPT_LINES) break;
+      if (!ownedByOlder.has(path + "\0" + line) && lost(line, 1)) missing.push(effectExcerpt(line));
+    }
+    const result = finding();
+    if (result) yield result;
+  }
+
+  function disappearance(entry, hash, from, saved, missing, revived, orderEvidence, comparisonWarning) {
     const evidence = comparisonWarning && (missing.length || revived.length || orderEvidence
       ? { comparisonWarning }
       : { kind: "verification-impossible", reason: comparisonWarning });
@@ -512,7 +660,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       [orderEvidence.ambiguous ? "orderAmbiguous" : "reordered"]: orderEvidence.lines.map(line =>
         Buffer.from(line.slice(0, EXCERPT_BYTES), "latin1").toString("utf8") + (line.length > EXCERPT_BYTES ? "…" : "")),
     };
-    yield {
+    return {
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
       seq: entry.seq, path: entry.path, savedAt: entry.savedAt, event: entry.event,
       sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256: from,
