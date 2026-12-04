@@ -2,7 +2,7 @@
 
 [English](README.md) · [Analyse mobile](MOBILE.md#français)
 
-Ce prototype facultatif pour Obsidian Desktop conserve des versions récupérables des notes Markdown hors du coffre. Chaque reçu désigne les octets exacts par SHA-256. Le lecteur liste les reçus, restitue les octets et exporte le journal d’un appareil pour le juge ou le réconciliateur.
+Ce prototype facultatif pour Obsidian Desktop conserve des versions récupérables des notes Markdown hors du coffre. Chaque reçu désigne les octets exacts par SHA-256. Les octets enregistrés ne sont rendus que s’ils correspondent à cette empreinte : une version qui échoue à cette vérification est refusée, et le journal garde une alerte de sauvegarde ouverte qui la nomme. Le lecteur liste les reçus, restitue les octets et exporte le journal d’un appareil pour le juge ou le réconciliateur.
 
 ## Installation dans un coffre de test
 
