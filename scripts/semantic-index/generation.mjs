@@ -4,6 +4,7 @@ import { lstat, open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
+import { sourceLine } from "../../dist/services/producedSemanticSource.js";
 import { isSha256, validateVector } from "./bitnet.mjs";
 import { sha256 } from "./vault.mjs";
 
@@ -21,31 +22,8 @@ export const vectorFiles = fingerprint => ({
   sections: `smart_blocks/${fingerprint}`,
 });
 
-export function sourceRecord(relative, source, fingerprint) {
-  function metadata(part) {
-    return {
-      last_read: { hash: part.readHash },
-      embedding: { default: { [fingerprint]: {
-        file: fingerprint, file_i: part.row, read_hash: part.readHash,
-      } } },
-    };
-  }
-  return {
-    path: relative,
-    metadata: { tags: source.tags },
-    ...metadata(source.note),
-    blocks_data: Object.fromEntries(Object.entries(source.blocks).map(([key, block]) => [
-      key, { lines: block.lines, ...metadata(block) },
-    ])),
-  };
-}
-
 function ajson(key, value) {
   return JSON.stringify(key) + ": " + JSON.stringify(value) + ",\n";
-}
-
-export function sourceLine(relative, source, fingerprint) {
-  return ajson("smart_sources:" + relative, sourceRecord(relative, source, fingerprint));
 }
 
 export async function writeSynced(filename, data) {
@@ -199,4 +177,5 @@ export async function readVector(handle, row, dimensions, { allowInvalid = false
   return bytes;
 }
 
-export { sourceFile };
+export { sourceFile, sourceLine };
+export { sourceRecord } from "../../dist/services/producedSemanticSource.js";

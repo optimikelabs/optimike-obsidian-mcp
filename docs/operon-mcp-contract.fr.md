@@ -125,7 +125,8 @@ l’API officielle exécute les filtres mais n’en publie pas le catalogue. Une
 capacité froide dans le dernier statut ne bloque pas l’appel : le Bridge négocie
 uniquement `tasks.filter-query` au premier usage exact. Les rafraîchissements de
 statut/index ne demandent aucun grant optionnel. Le MCP ne tente jamais de
-reproduire leur sémantique depuis le cache.
+reproduire leur sémantique depuis le cache, et la lecture locale sur le disque
+le refuse avec `operon_filesystem_desktop_required` (`retryable: false`).
 
 Les six lectures Developer API supplémentaires sont également live-only :
 diagnostics, recherche classée, résolution d’entité, graphe de relations borné,

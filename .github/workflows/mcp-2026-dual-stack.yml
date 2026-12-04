@@ -1,6 +1,7 @@
 name: MCP 2026 dual-stack
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       [
         "src/**",
@@ -12,8 +13,12 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   matrix:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,10 +34,21 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci
-      - run: npm --prefix plugins/obsidian-operon-bridge ci
-      - run: npm --prefix plugins/obsidian-atomic-write-bridge ci
-      - run: npm --prefix plugins/obsidian-bases-bridge ci
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+            plugins/obsidian-bases-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
       - run: npm run build:bridges
       - name: Record exact candidate
         run: node -e "const fs=require('fs'); const cp=require('child_process'); fs.mkdirSync(process.env.MCP_EVIDENCE_DIR,{recursive:true}); fs.writeFileSync(process.env.MCP_EVIDENCE_DIR+'/candidate-sha.txt',cp.execFileSync('git',['rev-parse','HEAD']));"
@@ -48,6 +64,7 @@ jobs:
           path: ${{ runner.temp }}/mcp-2026-evidence
           if-no-files-found: error
   gateway:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -58,7 +75,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm ci
+          cache: npm
+      - uses: ./.github/actions/npm-ci
       - name: Fetch exact upstream gateway asset
         shell: bash
         run: |

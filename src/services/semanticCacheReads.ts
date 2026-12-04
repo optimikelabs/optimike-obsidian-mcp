@@ -73,6 +73,7 @@ export type SemanticSourceRead = {
 };
 
 export type SemanticSectionSnapshot = Omit<SmartBlockIndex, "fingerprint"> & {
+  storeModifiedAt?: number;
   sourceSignature: string;
   refreshedAt: number;
 };

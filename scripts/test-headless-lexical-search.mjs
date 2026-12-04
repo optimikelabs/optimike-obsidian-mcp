@@ -52,9 +52,13 @@ before(async () => {
     if (request.url?.startsWith("/search/simple/")) {
       return reply([{ filename: "Desktop.md", matches: [{ context: "sourceword" }] }]);
     }
+    if (request.url === "/vault/") {
+      return reply({ files: ["Desktop.md"] });
+    }
     if (request.url === "/vault/Desktop.md") {
-      return reply({ content: "sourceword from simulated Desktop", frontmatter: {}, path: "Desktop.md",
-        stat: { ctime: 1735689600000, mtime: 1735689600000, size: 33 }, tags: [] });
+      const content = "sourceword\nMarker\nend";
+      return reply({ content, frontmatter: {}, path: "Desktop.md",
+        stat: { ctime: 1735689600000, mtime: 1735689600000, size: Buffer.byteLength(content) }, tags: [] });
     }
     if (request.url === "/search-worker-exited") {
       rest.emit("search-worker-exited");
@@ -72,9 +76,9 @@ after(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });
 });
 
-async function withClient(run, { mode = "headless-readonly", enabled = true, preload, env = {}, vaultPath = vault } = {}) {
+async function withClient(run, { mode = "headless-readonly", enabled = true, cacheEnabled, apiAvailable = true, preload, env = {}, vaultPath = vault } = {}) {
   const client = new Client({ name: "headless-search-fixture", version: "1" });
-  const usingRest = mode === "live" || mode === "hybrid";
+  const usingRest = apiAvailable && (mode === "live" || mode === "hybrid");
   const { OBSIDIAN_HEADLESS_SEARCH: _search, OBSIDIAN_HEADLESS_DIRECT_READS: _reader, ...environment } = process.env;
   try {
     await client.connect(new StdioClientTransport({
@@ -87,7 +91,7 @@ async function withClient(run, { mode = "headless-readonly", enabled = true, pre
         OBSIDIAN_VAULT: vaultPath,
         OBSIDIAN_API_KEY: usingRest ? "fixture" : "",
         OBSIDIAN_BASE_URL: usingRest ? restUrl : "http://127.0.0.1:1",
-        OBSIDIAN_ENABLE_CACHE: usingRest ? "true" : "false",
+        OBSIDIAN_ENABLE_CACHE: String(cacheEnabled ?? usingRest),
         OBSIDIAN_CACHE_SOURCE: "filesystem",
         OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(scratch, "cache.sqlite"),
         OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "Excluded/",
@@ -136,7 +140,8 @@ test("opt-in is inert by default in five modes and ignored outside headless-read
       return;
     }
     assert.ok(searchTool);
-    assert.equal(searchTool.inputSchema.properties.mode, undefined, mode);
+    if (mode === "live") assert.equal(searchTool.inputSchema.properties.mode, undefined, mode);
+    else assert.deepEqual(searchTool.inputSchema.properties.mode.enum, ["exact", "ranked"]);
     const response = await search(client, { query: "sourceword" });
     assert.equal(response.payload.headlessRead, undefined, mode);
     assert.equal(response.failed, false, JSON.stringify(response));
@@ -162,6 +167,65 @@ test("opt-in is inert by default in five modes and ignored outside headless-read
     });
   }
 });
+
+test("headless cache refuses ranked search without claiming hybrid results", async t => {
+  for (const mode of ["headless-filesystem", "headless-guarded", "headless-readonly"]) {
+    await t.test(mode, () => withClient(async client => {
+      const exact = await good(client, { query: "sourceword" });
+      assert.ok(exact.results.some(hit => hit.path.replace(/^\//u, "") === "Search.md"));
+      await refused(client, { query: "sourceword", mode: "ranked" },
+        "SERVICE_UNAVAILABLE", "headless_search_ranked_unavailable");
+    }, { mode, enabled: mode !== "headless-readonly", cacheEnabled: true,
+      env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true" } }));
+  }
+});
+
+test("cache search preserves requested semantics through MCP dispatch", async t => {
+  const options = { mode: "headless-readonly", enabled: false, cacheEnabled: true,
+    env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "false" } };
+  const ranked = { query: "tiephrase", mode: "ranked", searchInPath: "Page", page: 2, pageSize: 1 };
+  for (const mode of ["headless-readonly", "hybrid"]) {
+    await t.test("ranked without hybrid fusion in " + mode, () =>
+      withClient(client => refused(client, ranked, "SERVICE_UNAVAILABLE", "headless_search_ranked_unavailable"),
+        { ...options, mode, apiAvailable: false }));
+  }
+  await withClient(async client => {
+    await t.test("freshRead after replacement", async () => {
+      const file = path.join(vault, "Search.md");
+      assert.ok((await good(client, { query: "sourceword" })).totalFilesFound > 0);
+      try {
+        await writeFile(file, "replacementword");
+        await refused(client, { query: "replacementword", freshRead: true },
+          "SERVICE_UNAVAILABLE", "headless_search_fresh_read_unavailable");
+      } finally {
+        await writeFile(file, fixtures.get("Search.md"));
+      }
+    });
+    await t.test("line anchors", async () => {
+      const result = await good(client, { query: "^Marker$", useRegex: true, searchInPath: "Regex" });
+      assert.equal(result.totalFilesFound, 1);
+      assert.equal(result.totalMatchesFound, 2);
+    });
+    await t.test("invalid date", () => refused(client, { query: "sourceword", modified_since: "not a date" },
+      "VALIDATION_ERROR", "headless_search_invalid_input"));
+  }, options);
+});
+
+test("live REST search preserves regex anchors and unparseable dates", t => withClient(async client => {
+  await t.test("anchors match note boundaries", async () => {
+    const result = await good(client, { query: "^Marker$", useRegex: true });
+    assert.equal(result.success, true);
+    assert.match(result.message, /API search successful, returned 1 potential files/);
+    assert.equal(result.totalMatchesFound, 0);
+    assert.deepEqual(result.results, []);
+  });
+  await t.test("an unparseable date leaves results unfiltered", async () => {
+    const result = await good(client, { query: "sourceword", modified_since: "invalid-date-abcd" });
+    assert.equal(result.success, true);
+    assert.equal(result.totalMatchesFound, 1);
+    assert.deepEqual(result.results.map(hit => hit.path), ["Desktop.md"]);
+  });
+}, { mode: "live", enabled: false }));
 
 test("regex anchors match each line and explicit patterns can span lines", () => withClient(async client => {
   const options = { searchInPath: "Regex", useRegex: true, responseMode: "detailed", maxMatchesPerFile: 1 };
@@ -269,8 +333,18 @@ async function withScope(name, run) {
   }
 }
 
+test("literal and regex search serve a scope containing NUL in Markdown", () => withScope("EmbeddedNul", async directory => {
+  await writeFile(path.join(directory, "WithNul.md"), "\0Préface\r\nneedle\r\n\0");
+  await writeFile(path.join(directory, "Plain.md"), "needle");
+  await withClient(async client => {
+    for (const [query, useRegex] of [["needle", false], ["^needle$", true]]) {
+      const { results } = await good(client, { query, useRegex, searchInPath: "EmbeddedNul" });
+      assert.deepEqual(results.map(hit => hit.path).sort(), ["EmbeddedNul/Plain.md", "EmbeddedNul/WithNul.md"]);
+    }
+  });
+}));
+
 test("scope size is refused before a Markdown file is read", () => withScope("TooLarge", async directory => {
-  // If the aggregate preflight is removed, invalid UTF-8/NUL exposes the read.
   for (let i = 0; i < 9; i++) {
     const file = path.join(directory, i + ".md");
     await writeFile(file, "");
@@ -331,6 +405,143 @@ const stableClock = `
   const now = Date.now;
   Date.now = () => now() + 10_000;
 `;
+
+const directStatsEnv = {
+  OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+  OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: "false",
+};
+
+async function directStats(client, filePath) {
+  const result = await client.callTool({
+    name: "obsidian_read_note",
+    arguments: { filePath, format: "markdown", includeStat: true },
+  });
+  const payload = JSON.parse(result.content[0].text);
+  assert.equal(Boolean(result.isError), false, JSON.stringify(payload));
+  return payload.stats;
+}
+
+function timestampPreload(file, overrides) {
+  return preloadScript("timestamps", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { isMainThread } from "node:worker_threads";
+    if (!isMainThread) { ${stableClock} }
+    const target = ${JSON.stringify(file)};
+    const apply = (entry, options, stats) => {
+      if (entry === target && options?.bigint) { ${overrides} }
+      return stats;
+    };
+    const open = fs.promises.open;
+    fs.promises.open = async (entry, ...args) => {
+      const handle = await open(entry, ...args);
+      if (entry === target) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = async options => apply(entry, options, await stat(options));
+      }
+      return handle;
+    };
+    const lstat = fs.promises.lstat;
+    fs.promises.lstat = async (entry, options) => apply(entry, options, await lstat(entry, options));
+    const lstatSync = fs.lstatSync;
+    fs.lstatSync = (entry, options) => apply(entry, options, lstatSync(entry, options));
+    syncBuiltinESMExports();
+  `);
+}
+
+test("search reports the same filesystem creation time as a direct note read", async t => {
+  const { formatVaultTimestamp } = await import("../dist/utils/obsidian/timestampFormat.js");
+  const file = path.join(vault, "Path", "Note.md");
+  // This ctime is close enough to a half-millisecond that casting the epoch
+  // nanoseconds to Number before dividing changes the displayed second.
+  const ctime = 1_577_966_400_999_499_878n;
+  const birthtime = Date.UTC(2020, 0, 2, 12);
+  const copiedBirthtime = Date.UTC(2025, 5, 1, 8);
+  assert.ok(copiedBirthtime > (await lstat(file)).mtimeMs, "fixture models a copy with preserved mtime");
+  const cases = [
+    { name: "reported birthtime", birthtime, expected: birthtime },
+    { name: "birthtime newer than mtime, as after a copy", birthtime: copiedBirthtime, expected: copiedBirthtime },
+    {
+      name: process.platform === "win32" ? "Windows epoch birthtime" : "missing birthtime",
+      birthtime: 0,
+      expected: process.platform === "win32" ? 0 : Math.round(Number(ctime / 1_000_000_000n) * 1_000 + Number(ctime % 1_000_000_000n) / 1_000_000),
+    },
+  ];
+  for (const fixture of cases) {
+    await t.test(fixture.name, async () => {
+      const preload = await timestampPreload(file, `
+        stats.birthtimeNs = ${BigInt(fixture.birthtime) * 1_000_000n}n;
+        stats.ctimeNs = ${ctime}n;
+      `);
+      await withClient(async client => {
+        const stats = await directStats(client, "Path/Note.md");
+        assert.equal(stats.createdTime, formatVaultTimestamp(fixture.expected), "fixture creation time");
+        const args = { query: "scopeword", searchInPath: "Path", responseMode: "detailed" };
+        const cold = await good(client, args);
+        const warm = await good(client, args);
+        assert.equal(cold.headlessRead.freshness, "local-disk");
+        assert.equal(warm.headlessRead.freshness, "cached");
+        for (const result of [cold, warm]) {
+          assert.deepEqual(result.results.map(hit => hit.path), ["Path/Note.md"]);
+          assert.equal(result.results[0].createdTime, stats.createdTime, "search creation time");
+          assert.equal(result.results[0].modifiedTime, stats.modifiedTime, "search modification time");
+        }
+      }, { preload, env: directStatsEnv });
+    });
+  }
+});
+
+test("out-of-range filesystem timestamps leave the other search results intact", async t => {
+  for (const field of ["birthtimeNs", "mtimeNs"]) {
+    await t.test(field, () => withScope("InvalidDates", async directory => {
+      const file = path.join(directory, "Invalid.md");
+      await writeFile(file, "timestampword");
+      await writeFile(path.join(directory, "Healthy.md"), "timestampword");
+      const preload = await timestampPreload(file, `stats.${field} = 9_000_000_000_000_000_000_000n;`);
+      await withClient(async client => {
+        const stats = await directStats(client, "InvalidDates/Invalid.md");
+        assert.equal(stats.createdTime, "N/A");
+        assert.equal(stats.modifiedTime, "N/A");
+        const result = await good(client, { query: "timestampword", searchInPath: "InvalidDates" });
+        assert.equal(result.totalFilesFound, 2);
+        const invalid = result.results.find(hit => hit.path === "InvalidDates/Invalid.md");
+        const healthy = result.results.find(hit => hit.path === "InvalidDates/Healthy.md");
+        assert.equal(invalid.createdTime, stats.createdTime);
+        assert.equal(invalid.modifiedTime, stats.modifiedTime);
+        const healthyStats = await directStats(client, "InvalidDates/Healthy.md");
+        assert.notEqual(healthyStats.createdTime, "N/A");
+        assert.notEqual(healthyStats.modifiedTime, "N/A");
+        assert.equal(healthy.createdTime, healthyStats.createdTime);
+        assert.equal(healthy.modifiedTime, healthyStats.modifiedTime);
+      }, { preload, env: directStatsEnv });
+    }));
+  }
+});
+
+test("cached search refreshes when only the filesystem birthtime changes", () =>
+  withScope("BirthtimeChange", async directory => {
+    const file = path.join(directory, "Note.md");
+    const flag = path.join(scratch, "birthtime.txt");
+    await writeFile(file, "timestampword");
+    await writeFile(flag, String(BigInt(Date.UTC(2020, 0, 2, 12)) * 1_000_000n));
+    const preload = await timestampPreload(file,
+      `stats.birthtimeNs = BigInt(fs.readFileSync(${JSON.stringify(flag)}, "utf8"));`);
+    await withClient(async client => {
+      const args = { query: "timestampword", searchInPath: "BirthtimeChange" };
+      const cold = await good(client, args);
+      const warm = await good(client, args);
+      assert.equal(cold.headlessRead.freshness, "local-disk");
+      assert.equal(warm.headlessRead.freshness, "cached");
+      assert.equal(warm.results[0].createdTime, cold.results[0].createdTime);
+
+      await writeFile(flag, String(BigInt(Date.UTC(2022, 4, 5, 12)) * 1_000_000n));
+      const stats = await directStats(client, "BirthtimeChange/Note.md");
+      assert.notEqual(stats.createdTime, warm.results[0].createdTime);
+      const changed = await good(client, args);
+      assert.equal(changed.results[0].createdTime, stats.createdTime);
+      assert.equal(changed.headlessRead.freshness, "local-disk");
+    }, { preload, env: directStatsEnv });
+  }));
 
 test("warm ranked and exact search observe edits, replacements and new names", () => withScope("Changes", async directory => {
   const file = path.join(directory, "Version.md");

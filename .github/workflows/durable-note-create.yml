@@ -1,6 +1,7 @@
 name: M4 Durable Note Creation
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'src/**'
       - 'plugins/obsidian-atomic-write-bridge/**'
@@ -9,8 +10,12 @@ on:
       - '.github/workflows/durable-note-create.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -26,16 +31,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: node scripts/test-note-create-m4.mjs
       - run: node scripts/test-note-create-review-m4.mjs
       - run: node scripts/test-note-create-surface.mjs
       - run: node scripts/test-note-name-rules.mjs
       - run: node scripts/test-vault-file-create.mjs
-      - run: npm --prefix plugins/obsidian-atomic-write-bridge ci
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
       - run: npm --prefix plugins/obsidian-atomic-write-bridge run check
   standalone-bridge:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,5 +63,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm --prefix plugins/obsidian-atomic-write-bridge ci
+          cache: npm
+          cache-dependency-path: plugins/obsidian-atomic-write-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
       - run: npm --prefix plugins/obsidian-atomic-write-bridge run check

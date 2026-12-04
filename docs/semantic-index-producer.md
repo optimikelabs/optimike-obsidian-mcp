@@ -216,6 +216,62 @@ service readers and a separately retained copy for readers fixed to a directory.
   manually after readers drain. Stop the service before changing `CURRENT`
   to roll back.
 
+## Internal query encoder contract
+
+The reader derives `manifest.encoderProfile` from the producer's existing
+`model`, `identity` and `chunking` fields after verifying their SHA-256
+`lockHash`. The two roles record their device, runtime name, backend and
+binary SHA-256. CPU roles use `runtime_sha256` and the model weight digest.
+CUDA roles use `gpu_worker_sha256` and `gpu_model_sha256`. Each role includes
+`blasSha256`, the `openblas_dll_sha256` digest for CPU when reported and
+`null` otherwise. Both roles record `flashAttention` and `blasAttention`
+because these flags can change the computation path. An unreported flag is
+`null`. The producer still seals `threads`, `computeBatch` and `clearKvData`.
+The query compatibility check excludes these health settings. The client
+does not send them to the encoder or use them to select inputs or validate
+vectors. This does not establish numerical equivalence across server settings.
+Imported notes and sections keep their `sc-hash32` provenance.
+
+For each query, call
+`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
+before invoking the returned encoder. Configure the BitNet adapter with the
+origin, model and the independently configured model revision, matching the
+producer's `--revision`. The adapter uses the producer's health mapping and
+constants for the tokenizer, pooling, normalization and prefix. It reads
+`model`, `model_sha256`, `dims`, `max_tokens`, `query_context`,
+`document_device`, `query_device`, `gpu_model_sha256`, `gpu_worker_sha256`,
+`runtime_sha256`, `openblas_dll_sha256`, `flash_attention`, `blas_attention`,
+`runtime` and `backend` from `GET /health`. Compatibility
+compares the common model fields and the query role. Document encodings
+already exist in the generation.
+
+The adapter prepends the query prefix exactly once and sends `{ model, input }`
+to `POST /bitnet/embed`. Its single result must have `prefix_applied: false`
+and `truncated: false`, with a positive token count no greater than the query
+context and a finite vector with unit L2 norm within `1e-5`. The result's
+device must agree with the query role. As in the producer's native CPU path,
+a missing device means CPU. When present, `input_sha256` must match the SHA-256
+of the exact prefixed UTF-8 input. Health and encoding are separate calls to
+the trusted bridge.
+
+The query profile digest is SHA-256 of UTF-8 `JSON.stringify` in schema order,
+without spaces or a final newline. The top-level order is `version`,
+`provider`, `model`, `dimensions`, `revision`, `modelSha256`, `tokenizer`,
+`pooling`, `normalization`, `query`. Inside `query` the order is `prefix`,
+`prefixApplications`, `context`, `truncation`, `weightsSha256`, `runtime`.
+Inside `runtime` it is `runtime`, `backend`, `device`, `binarySha256`,
+`blasSha256`, `flashAttention`, `blasAttention`. Include keys with `null` values.
+Use the JSON string escapes produced by `JSON.stringify`. A bridge that
+supplies the optional `profile_sha256` must use this representation, including
+the order of the nested keys. A disagreement returns
+`query_encoder_profile_mismatch`.
+
+HTTP 429 and 503, timeouts and transient I/O return
+`query_encoder_unavailable` with `retryable: true`. Unknown and mismatched
+profiles, malformed replies, invalid vectors and truncation are non-retryable.
+All these refusals use the same `reasonCode` and `retryable` fields as
+generation acquisition.
+
 ## Standalone generation reader
 
 Code calling `resolveExternalSemanticGeneration` can opt in by setting
@@ -239,3 +295,19 @@ files. The reader opens the captured generation, checks the manifest, registry
 and vector checksums, and returns validated vectors to its caller. The MCP
 server continues using its existing search configuration and does not call
 this reader.
+
+The internal worker acquisition API, `withSnapshot`, keeps the selected
+generation pinned through its callback and returns `{ result, checkedAt,
+ageSeconds }`. The timestamp is UTC ISO 8601 and the age is computed at the
+response, after the callback completes. By default the age is informational.
+Callers that require freshness pass `{ requireFresh: true }` to apply the
+configured age limit at response time. A future build time and insufficient
+coverage still cause refusal. The existing resolver applies the age limit
+when it observes the generation.
+
+The acquisition requires the version 1 inventory hashes and stamps and checks
+each stored note and section vector for unit L2 norm within `1e-5`.
+`stats.imported` is written for bootstrap generations. Transient filesystem
+errors and timeouts return `semantic_publication_unavailable` with
+`retryable: true`. Integrity failures return `semantic_publication_invalid`
+with `retryable: false`.

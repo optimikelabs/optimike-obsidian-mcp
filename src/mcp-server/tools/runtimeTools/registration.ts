@@ -4,7 +4,7 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
-import { configuredHeadlessMarkdownPlans } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
@@ -23,10 +23,11 @@ import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultC
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/service.js";
 import {
   collectCapabilityManifest,
+  restrictCapabilityManifest,
   resolveToolRegistrationMode,
   type CapabilityProbeDependencies,
 } from "../../../services/capabilityManifest.js";
-import { resolveToolProfile } from "../../toolProfileRuntime.js";
+import { resolveToolProfile, restrictedToolNames } from "../../toolProfileRuntime.js";
 import {
   registerGovernedNoteReplaceTools,
   type GovernedNoteReplaceRuntime,
@@ -114,7 +115,9 @@ export async function registerRuntimeTools(
       const capabilityManifest = await collectCapabilityManifest({
         profile,
         registrationMode,
+        publicationSession: headlessPublicationSession(),
         headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
+        headlessMarkdownPublicationFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPublications() : undefined,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
@@ -129,6 +132,7 @@ export async function registerRuntimeTools(
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
         },
       });
+      const exposed = restrictedToolNames(server);
       return {
         content: [
           {
@@ -144,9 +148,15 @@ export async function registerRuntimeTools(
                   headlessSearch: { source: "filesystem-direct", available: Boolean(searchAvailable) },
                 }),
                 ...(governedNoteReplaceRuntime?.planningOnly && {
-                  headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(), publicationAvailable: false },
+                  headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(),
+                    publicationAvailable: configuredHeadlessMarkdownPublications().length > 0,
+                    ...(configuredHeadlessMarkdownPublications().length ? { publicationFamilies: configuredHeadlessMarkdownPublications(),
+                      // How created notes are kept in their directories (see the headless profile guide).
+                      createProtection: config.headlessCreateProtection ?? null } : {}) },
                 }),
-                capabilityManifest,
+                capabilityManifest: exposed
+                  ? restrictCapabilityManifest(capabilityManifest, exposed)
+                  : capabilityManifest,
               },
               null,
               2,

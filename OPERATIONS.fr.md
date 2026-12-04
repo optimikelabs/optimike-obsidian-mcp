@@ -189,12 +189,9 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
 
 - Fallback local Bases
 
-  - disponible en modes headless pour `bases_list`, `bases_get_schema` et `bases_query`
-  - renvoie `source: "local-fallback"`
-
-- supporte l’égalité directe, les arrays, `contains`, `in`, les comparaisons, le tri simple, la pagination et l’inspection de schéma
-
-  - n’évalue pas les formules, filtres plugin, propriétés calculées ni la sémantique exacte des vues UI
+  - disponible en modes headless pour `bases_list`, qui renvoie `source: "local-fallback"`
+  - `bases_get_schema` n’a pas de repli local : sans Obsidian, il renvoie `base_schema_requires_obsidian` (`retryable: false`), car un schéma lu dans le YAML du `.base` diffère de la réponse du Bridge Bases
+  - `bases_query` relit plutôt la Base et ses lignes Markdown sur disque et renvoie `source: "filesystem-selection"` ; le cache partagé ne sert jamais de lignes de Base. Une page que le [sélecteur sur disque](docs/headless-server-profile.fr.md#sélection-bases-sur-disque) ne peut pas prouver, y compris avec des formules évaluées, renvoie `base_query_requires_obsidian`.
 
 - Smart Connections
   - requis pour la recherche sémantique
@@ -786,6 +783,7 @@ ne modifie aucun document source.
 Vérifie :
 
 - `SMART_ENV_DIR`
+- l’accès local lisible au coffre via `OBSIDIAN_VAULT` (requis dans tous les modes, y compris en mode `live`, pour vérifier les candidats selon la politique de lecture directe ; renvoie `semantic_vault_unavailable` si le coffre est illisible ; les fichiers `.canvas` et les extraits des fichiers liés sont exclus de la recherche sémantique même en mode `live`)
 - la disponibilité du provider d’embedding
 - l’état runtime via `obsidian_runtime_status`
 

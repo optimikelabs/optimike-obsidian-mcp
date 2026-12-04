@@ -1,7 +1,8 @@
 import { lstatSync } from "node:fs";
-import { createFilesystemWriteAuthority, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
+import path from "node:path";
+import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
-import { configuredHeadlessMarkdownPlans, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
@@ -796,8 +797,13 @@ export type GovernedNoteReplacePlanView = {
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
 
-  authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
-    if (this.planningOnly) headlessMarkdownPolicy(family, path);
+  /** Startup refusal of a creation configuration that cannot work. */
+  async checkStartup() {
+    await this.backend.headlessPlanner?.checkCreation();
+  }
+
+  async authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
+    if (this.planningOnly) await headlessMarkdownPolicy(family, path);
   }
   readonly noteCreate: NoteCreateOperationAdapter | undefined;
   readonly baseCreate: VaultFileCreateOperationAdapter | undefined;
@@ -1093,7 +1099,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async planPublicDirect(
     input: ObsidianNoteReplacePlanInput,
   ): Promise<OperationReceipt> {
-    this.authorizeHeadlessPlan("note-replace", input.path);
+    await this.authorizeHeadlessPlan("note-replace", input.path);
     if (input.idempotencyKey.startsWith(PROJECTED_IDEMPOTENCY_KEY_PREFIX)) {
       throw new McpError(
         BaseErrorCode.VALIDATION_ERROR,
@@ -1297,7 +1303,11 @@ export function createGovernedNoteReplaceRuntime(
 ): GovernedNoteReplaceRuntime | undefined {
   const families = configuredHeadlessMarkdownPlans();
   const authority = !obsidianService && families.length
-    ? createFilesystemWriteAuthority(config.obsidianVaultPath!) : undefined;
+    ? createFilesystemWriteAuthority(config.obsidianVaultPath!, undefined,
+      configuredHeadlessMarkdownPublications().length ? {
+        prefixes: config.headlessMarkdownApplyAllowedPathPrefixes, protection: config.headlessCreateProtection,
+        staging: config.headlessCreateStagingDirectory ?? path.join(defaultFilesystemAuthorityStateDirectory(), "staging"),
+      } : undefined) : undefined;
   if (!obsidianService && !authority) return undefined;
   const planner = authority && new HeadlessMarkdownPlanner(authority);
   // Keep plan-only rows separate from a journal served by Desktop.

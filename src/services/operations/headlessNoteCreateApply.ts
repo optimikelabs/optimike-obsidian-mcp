@@ -1,0 +1,130 @@
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { SYNC_RUNNING_RETRY, VERDICT } from "./headlessNoteCreate.js";
+import type { NoteCreationResult } from "./headlessWriteAuthority.js";
+import {
+  ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
+} from "./obsidianNoteReplaceJournal.js";
+
+export const HEADLESS_NOTE_CREATE_PROOF = "headless-note-create";
+const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
+  "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
+
+function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, work: () => ObsidianNoteReplacePlan) {
+  try { return work(); } catch (error) {
+    if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+    return journal.get(plan.operationId) ?? plan;
+  }
+}
+
+function move(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan,
+  next: "planned" | "conflict" | "rejected" | "failed" | "outcome_unknown", reason: string) {
+  if (plan.status === next && plan.failure === reason) return plan;
+  return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], next, reason,
+    plan.status === "applying" ? plan.executionOwner?.attemptId : undefined));
+}
+
+/** Record the worker's verdict in the plan journal. Only `committed` is success. */
+function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, result: NoteCreationResult) {
+  if (result.state === "pending") return move(journal, plan, "outcome_unknown", result.reason ?? "publication_unverified");
+  if (result.state === "absent") return plan;
+  const reason = result.reason ?? "publication_not_started";
+  if (result.verdict === VERDICT.committed) {
+    return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
+      { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed } }));
+  }
+  if (result.verdict === VERDICT.notPublished) return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  return move(journal, plan, "failed", reason);
+}
+
+/** Apply one sealed creation. A refusal before the intent leaves the vault untouched. */
+export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
+  plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
+  if (plan.status !== "planned") return reconcileHeadlessNoteCreate(journal, planner, plan);
+  const admitted = await planner.creationCommand(plan);
+  if ("refusal" in admitted) {
+    const reason = "headless_markdown_seal_" + admitted.refusal;
+    return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
+  let applying: ObsidianNoteReplacePlan;
+  try { applying = journal.transition(plan.operationId, ["planned"], "applying"); } catch (error) {
+    if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+    return journal.get(plan.operationId) ?? plan;
+  }
+  try {
+    return record(journal, applying, await planner.createNote(applying, admitted.command));
+  } catch (error) {
+    // A worker that stopped without answering may have reached any step, and
+    // the vault may change before anyone looks: only status settles it.
+    if (!(error instanceof McpError && error.details?.mutationMayHaveApplied === false)) {
+      return move(journal, applying, "outcome_unknown", "publication_unverified");
+    }
+    const reason = typeof error.details?.reasonCode === "string"
+      && /^[a-z][a-z0-9_]{0,95}$/u.test(error.details.reasonCode) ? error.details.reasonCode : "publication_not_started";
+    let found: NoteCreationResult;
+    // A refusal: without a record, the worker never reached its intent.
+    try { found = await planner.reconcileNote(applying, false); }
+    catch { return move(journal, applying, "outcome_unknown", "publication_unverified"); }
+    if (found.state !== "absent") return record(journal, applying, found);
+    if (reason === SYNC_RUNNING_RETRY) {
+      // Nothing ran: the plan stays applicable. The retry reason belongs to this receipt only.
+      const planned = orReload(journal, applying, () => journal.transition(applying.operationId, ["applying"], "planned", undefined,
+        applying.executionOwner?.attemptId));
+      return { ...planned, failure: SYNC_RUNNING_RETRY };
+    }
+    try { await planner.reconcileNote(applying, true); }
+    catch { return move(journal, applying, "outcome_unknown", "publication_unverified"); }
+    return move(journal, applying, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
+}
+
+/** Status: settle an applying or interrupted creation, never by writing again. */
+export async function reconcileHeadlessNoteCreate(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
+  plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
+  if (plan.status !== "applying" && plan.status !== "outcome_unknown") return plan;
+  let result: NoteCreationResult;
+  // An applying plan may still have a worker waiting for the lock: never fence it.
+  try { result = await planner.reconcileNote(plan, plan.status === "outcome_unknown"); }
+  catch { return plan; }
+  return record(journal, plan, result);
+}
+
+const MESSAGES: Record<string, string> = {
+  [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not created. The plan stays valid: send the same apply again in a moment.",
+  publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
+  publication_unverified: "The creation was interrupted. Request status: it settles the creation from the journal without writing again.",
+  publication_moved_after_create: "Published, then moved: the note left its sealed path after creation. Its new location was not searched.",
+  publication_directory_moved: "Published, then moved: a directory of the note was moved or replaced after creation. The new location was not searched.",
+  publication_modified_before_verification: "Published, then changed by another writer before it could be verified. The note was not removed.",
+  publication_name_collision: "Published next to a name that Obsidian treats as the same note. Nothing was removed: resolve the duplicate by hand.",
+  publication_unconfirmed: "The creation may have happened, then the note was removed or replaced, or it never happened. It may have reached other devices.",
+  publication_removed_or_replaced: "The note was created, then removed or replaced before verification. It may have reached other devices.",
+  publication_private_file_missing: "The private staging file disappeared before verification, so the note cannot be attributed. Read the path before planning again.",
+  publication_private_file_unexpected: "The private staging file had an unexpected second name. It was kept; the outcome is unconfirmed.",
+};
+
+/** Public refusal of a headless creation receipt, if any. */
+export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
+  if (!plan.headlessMarkdown || !plan.failure) return undefined;
+  // A plan interrupted by a restart carries a sentence, not a reason code.
+  const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
+  if (plan.status === "planned") {
+    return failure === SYNC_RUNNING_RETRY
+      ? { reasonCode: SYNC_RUNNING_RETRY, message: MESSAGES[SYNC_RUNNING_RETRY]!, mutationMayHaveApplied: false, retryable: true }
+      : undefined;
+  }
+  if (plan.status === "outcome_unknown") {
+    return { reasonCode: failure, message: MESSAGES[failure] ?? MESSAGES.publication_unverified!,
+      mutationMayHaveApplied: true, retryable: true };
+  }
+  if (!["conflict", "rejected", "failed"].includes(plan.status)) return undefined;
+  const mutationMayHaveApplied = plan.status === "failed";
+  return { reasonCode: failure, mutationMayHaveApplied,
+    message: MESSAGES[failure] ?? (mutationMayHaveApplied
+      ? "The creation could not be confirmed. Read the path before planning again."
+      : "The sealed creation was not published. The vault is unchanged by this plan.") };
+}
+
+export function unavailable(): never {
+  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+}

@@ -26,10 +26,16 @@ export const OPERON_REFUSAL_MESSAGES = {
     "The vault owner declined this plan in Obsidian. Do not retry it without a new decision.",
   operon_index_not_settled:
     "Operon's index is still settling. Wait a few seconds, then retry the same request.",
+  operon_filesystem_desktop_required:
+    "This Operon operation requires the live Obsidian Desktop Bridge.",
   operon_filesystem_cache_unavailable:
     "Headless Operon reads require the shared vault cache.",
   operon_filesystem_cache_partial:
-    "The shared vault cache is incomplete. Retry when it is ready.",
+    "The shared vault cache is still building or changed during the read. Retry when it is ready.",
+  operon_filesystem_inventory_incomplete:
+    "The local Operon task inventory is incomplete for this scope (invalid frontmatter, unsupported task syntax, or custom vault exclusions). Run operon_validate or operon_status to inspect and fix the affected notes, narrow the request scope, or use the Desktop Bridge.",
+  operon_filesystem_note_unreadable:
+    "A note in this scope could not be read from the synchronized copy. Retry with forceRefresh: true. If the refusal persists, run operon_validate to find the unreadable notes, narrow the request scope, or use the Desktop Bridge.",
   operon_filesystem_cache_source_unverified:
     "Refresh the shared cache from the local filesystem before reading Operon.",
   operon_filesystem_configuration_invalid:
@@ -38,6 +44,8 @@ export const OPERON_REFUSAL_MESSAGES = {
     "Operon data.json is absent from this vault copy.",
   operon_filesystem_filter_unsupported:
     "This filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge.",
+  operon_filesystem_task_link_unsupported:
+    "This read can include tasks with ambiguous Markdown links. Use the Desktop Bridge or narrow the request to unaffected tasks.",
   operon_filesystem_duplicate_id:
     "Multiple filesystem sources declare this Operon ID. Use operon_validate to inspect the duplicate.",
   [OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]:

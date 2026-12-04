@@ -48,6 +48,7 @@ import {
   RequestContext,
   requestContextService,
 } from "../../utils/index.js";
+import { installShadowTransport, modernShadowObserver } from "./shadowTransport.js";
 import { withToolProfileContext } from "../toolProfileContext.js";
 import { TOOL_PROFILE_IDS, type ToolProfileId } from "../toolProfiles.js";
 import {
@@ -354,6 +355,40 @@ async function authenticatedIdentityRateLimitMiddleware(
   requestState.quotas.push(quotaState("client-identity", decision));
   if (!decision.allowed) {
     return rateLimitResponse(c, "client-identity", decision);
+  }
+  await next();
+}
+
+async function requiredScopesMiddleware(
+  c: Context<{ Bindings: HttpBindings }>,
+  next: Next,
+): Promise<void> {
+  const requiredScopes = httpProtectionConfig.requiredScopes;
+  if (requiredScopes.length === 0) {
+    await next();
+    return;
+  }
+  const authInfo = c.env.incoming.auth as AuthInfo | undefined;
+  const isRealIdentity = Boolean(
+    authInfo &&
+      authInfo.token !== "dev-mode-placeholder-token" &&
+      authInfo.clientId !== "dev-client-id" &&
+      !authInfo.scopes.includes("dev-scope"),
+  );
+  const granted = new Set(authInfo?.scopes ?? []);
+  const missing = requiredScopes.filter((scope) => !granted.has(scope));
+  if (!isRealIdentity || missing.length > 0) {
+    const state = getHttpRequestState(c.req.raw);
+    logger.warning(
+      "HTTP request rejected: token lacks required scopes.",
+      requestContextService.createRequestContext({
+        requestId: state.requestId,
+        operation: "httpRequiredScopesRejected",
+        clientIdentity: state.identity?.pseudonym,
+        missingScopeCount: missing.length,
+      }),
+    );
+    throw new McpError(BaseErrorCode.FORBIDDEN, "Insufficient permissions.");
   }
   await next();
 }
@@ -686,6 +721,7 @@ export async function startHttpTransport(
   _vaultCacheService?: VaultCacheService,
 ): Promise<ServerType> {
   const protocolMode = mcpProtocolMode();
+  const observeModernShadow = modernShadowObserver();
   const modern =
     protocolMode === "dual"
       ? createMcpHandler(
@@ -791,6 +827,7 @@ export async function startHttpTransport(
   app.use("/statusz", preAuthRateLimitMiddleware);
   app.use("/statusz", authMiddleware);
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);
+  app.use("/statusz", requiredScopesMiddleware);
   app.get("/statusz", observability.statusHandler);
 
   app.use(MCP_ENDPOINT_PATH, preAuthRateLimitMiddleware);
@@ -799,7 +836,9 @@ export async function startHttpTransport(
   app.use(MCP_ENDPOINT_PATH, authMiddleware);
   app.use(externalHandoffEndpoint, authMiddleware);
   app.use(MCP_ENDPOINT_PATH, authenticatedIdentityRateLimitMiddleware);
+  app.use(MCP_ENDPOINT_PATH, requiredScopesMiddleware);
   app.use(externalHandoffEndpoint, verifiedIdentityMiddleware);
+  app.use(externalHandoffEndpoint, requiredScopesMiddleware);
   app.use(MCP_ENDPOINT_PATH, httpBackpressureMiddleware);
   app.use(externalHandoffEndpoint, httpBackpressureMiddleware);
 
@@ -904,12 +943,10 @@ export async function startHttpTransport(
           },
         );
       }
-      return withActiveHttpRequestState(c.req.raw, () =>
-        modern.fetch(c.req.raw, {
-          authInfo: state.authInfo,
-          parsedBody: body,
-        }),
-      );
+      return withActiveHttpRequestState(c.req.raw, () => {
+        const dispatch = () => modern.fetch(c.req.raw, { authInfo: state.authInfo, parsedBody: body });
+        return observeModernShadow ? observeModernShadow(body, c.req.raw.signal, dispatch) : dispatch();
+      });
     }
     const sessionId = c.req.header("mcp-session-id");
     const session = sessionForRequest(c, sessionId);
@@ -999,6 +1036,7 @@ export async function startHttpTransport(
         const server = await withActiveHttpRequestState(c.req.raw, () =>
           withToolProfileContext(toolProfile, () => createServerInstanceFn()),
         );
+        installShadowTransport(newTransport);
         await server.connect(newTransport);
         transport = newTransport;
       } catch (error) {

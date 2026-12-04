@@ -18,6 +18,7 @@ const PublicationSchema = z.object({
   path: relativeDirectory,
   profiles: z.array(z.enum(PROFILE_IDS)).min(1).max(PROFILE_IDS.length).default(["full"]),
   listed: z.boolean().default(true),
+  requiredTools: z.array(z.string().max(128).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u)).max(128).optional(),
 }).strict();
 export const SkillsPublicationConfigSchema = z.object({
   version: z.literal(1),
@@ -26,6 +27,7 @@ export const SkillsPublicationConfigSchema = z.object({
 }).strict();
 type Publication = z.infer<typeof PublicationSchema>;
 type PublicationConfig = z.infer<typeof SkillsPublicationConfigSchema>;
+export type SkillToolSurfaceProvider = () => ReadonlySet<string> | undefined | Promise<ReadonlySet<string> | undefined>;
 export type SkillEntry = {
   uri: string;
   frontmatter: SkillFrontmatter;
@@ -33,7 +35,7 @@ export type SkillEntry = {
 };
 export type SkillRegistryReason = "configuration_invalid" | "not_found" | "cursor_invalid" |
   "source_denied" | "source_changed" | "source_limit" | "source_unavailable" |
-  "frontmatter_invalid" | "reference_invalid" | "validation_limit";
+  "frontmatter_invalid" | "reference_invalid" | "validation_limit" | "tool_surface_mismatch";
 export class SkillRegistryError extends Error {
   constructor(readonly reason: SkillRegistryReason) {
     super("The requested skill or resource is unavailable under the active publication policy.");
@@ -95,7 +97,8 @@ export class SkillRegistry {
   private readonly config: PublicationConfig;
   private readonly cursorBinding: string;
   constructor(private readonly roots: Pick<ExternalRootsService, "readSkillDirectorySnapshot">,
-    config: unknown, readonly profile: ToolProfileId) {
+    config: unknown, readonly profile: ToolProfileId,
+    private readonly toolSurface?: SkillToolSurfaceProvider) {
     const parsed = SkillsPublicationConfigSchema.safeParse(config);
     if (!parsed.success || !PROFILE_IDS.includes(profile)) throw new SkillRegistryError("configuration_invalid");
     this.config = parsed.data;
@@ -113,13 +116,18 @@ export class SkillRegistry {
     this.cursorBinding = digest(JSON.stringify({ profile, config: this.config })).slice(0, 32);
   }
 
-  private async load(pub: Publication): Promise<{ entry: SkillEntry; snapshot: SkillSourceSnapshot }> {
+  private async load(
+    pub: Publication, surface?: ReadonlySet<string>,
+  ): Promise<{ entry: SkillEntry; snapshot: SkillSourceSnapshot }> {
     try {
       const snapshot = await this.roots.readSkillDirectorySnapshot(pub.rootId, pub.path);
       const skill = snapshot.files.find(file => file.path === "SKILL.md");
       if (!skill) return reject("frontmatter_invalid");
       const frontmatter = validateSkillFrontmatter(skill.bytes, pub.path.split("/").at(-1)!);
       validateSkillReferences(snapshot.files);
+      if (surface && pub.requiredTools?.some((name) => !surface.has(name))) {
+        return reject("tool_surface_mismatch");
+      }
       return { snapshot, entry: {
         uri: fileUri(pub, "SKILL.md"), frontmatter,
         resources: snapshot.files.map(file => ({ uri: fileUri(pub, file.path),
@@ -150,9 +158,10 @@ export class SkillRegistry {
     const listed = this.publications.filter(pub => pub.listed);
     let offset = this.offset(cursor, listed.length);
     const skills: SkillEntry[] = [];
+    const surface = await this.toolSurface?.();
     while (offset < listed.length && skills.length < this.config.pageSize) {
       const pub = listed[offset++];
-      try { skills.push((await this.load(pub)).entry); }
+      try { skills.push((await this.load(pub, surface)).entry); }
       catch { /* Invalid/unavailable sources are omitted, never partially published. Use the readonly local audit for reasons. */ }
     }
     return { ...freshness, skills, ...(offset < listed.length
@@ -162,7 +171,7 @@ export class SkillRegistry {
   async get(uri: string) {
     const pub = this.publications.find(pub => uri === fileUri(pub, "SKILL.md"));
     if (!pub || uri.length > 4096) return reject("not_found");
-    return { ...freshness, skill: (await this.load(pub)).entry };
+    return { ...freshness, skill: (await this.load(pub, await this.toolSurface?.())).entry };
   }
 
   async read(uri: string) {
@@ -171,9 +180,10 @@ export class SkillRegistry {
     // normalize attacker-controlled URLs (URL would erase ../ and aliases).
     const candidates = this.publications.filter(pub => uri.startsWith(rootUri(pub) + "/"))
       .sort((a, b) => rootUri(b).length - rootUri(a).length);
+    const surface = await this.toolSurface?.();
     for (const pub of candidates) {
       let snapshot: SkillSourceSnapshot;
-      try { ({ snapshot } = await this.load(pub)); }
+      try { ({ snapshot } = await this.load(pub, surface)); }
       catch (error) {
         // A refused nested publication cannot shadow a complete, independently
         // authorized enclosing snapshot. Every candidate still passes load().
@@ -196,8 +206,9 @@ export class SkillRegistry {
   /** Operator-facing audit of configured logical URIs only. Not a new MCP tool. */
   async audit() {
     const results: Array<{ uri: string; state: "eligible" | "refused"; reason?: SkillRegistryReason }> = [];
+    const surface = await this.toolSurface?.();
     for (const pub of this.publications) {
-      try { await this.load(pub); results.push({ uri: fileUri(pub, "SKILL.md"), state: "eligible" }); }
+      try { await this.load(pub, surface); results.push({ uri: fileUri(pub, "SKILL.md"), state: "eligible" }); }
       catch (error) { results.push({ uri: fileUri(pub, "SKILL.md"), state: "refused",
         reason: error instanceof SkillRegistryError ? error.reason : "source_unavailable" }); }
     }

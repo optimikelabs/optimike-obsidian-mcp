@@ -4,11 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue: the required `runtime` checks must also report on the
   # temporary merge-group commit, otherwise queued pull requests never merge.
   # Under merge_group the pull_request fields are empty, so the `changes` job
   # sees no base and runs everything.
   merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # LICENSE and NOTICE are read by no test. A change limited to them still
@@ -17,6 +22,7 @@ jobs:
   # Any other path, an unknown base, a failed diff or a failed `changes` job
   # runs everything. Renames are listed under both names.
   changes:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -44,14 +50,14 @@ jobs:
 
   runtime:
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [22]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 20 }}
     env:
       RUN_SUITE: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
     steps:
@@ -69,7 +75,9 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - if: env.RUN_SUITE == 'true'
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+      - if: env.RUN_SUITE == 'true'
+        run: node .github/scripts/check-workflow-npm-ci.mjs
       - if: env.RUN_SUITE == 'true'
         run: npm run test:log-privacy
       - if: env.RUN_SUITE == 'true'
@@ -87,7 +95,7 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-direct-read.mjs
       - if: env.RUN_SUITE == 'true'
-        run: node --test scripts/test-headless-bases-selection.mjs
+        run: node --test scripts/test-headless-bases-selection.mjs scripts/test-headless-target-base-compiler.mjs scripts/test-headless-target-base-evaluator.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-read-provenance.mjs
       - if: env.RUN_SUITE == 'true'
@@ -98,6 +106,8 @@ jobs:
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
         run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs
+      - if: env.RUN_SUITE == 'true'
+        run: node --test --test-name-pattern "activation without the SQLite authorizer" scripts/test-shadow-parity.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
       - if: env.RUN_SUITE == 'true'
@@ -144,10 +154,40 @@ jobs:
         run: npm run test:launchers
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
+      # This exact node:sqlite version binds an empty binary value as NULL.
+      - name: Set up Node 22.13.1 for the journal regression
+        if: env.RUN_SUITE == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+      - name: Test the save journal on Node 22.13.1
+        if: env.RUN_SUITE == 'true'
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs
+
+  shadow-parity:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: npm run build
+      - run: npm run test:shadow-parity
 
   bridge-privacy:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -163,15 +203,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: |
+            plugins/obsidian-bases-bridge/package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
       - name: Install Bases Bridge dependencies
-        working-directory: plugins/obsidian-bases-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
       - name: Install Operon Bridge dependencies
-        working-directory: plugins/obsidian-operon-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - name: Install Atomic Write Bridge dependencies
-        working-directory: plugins/obsidian-atomic-write-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
       - name: Test Bases Bridge privacy boundary
         run: npm --prefix plugins/obsidian-bases-bridge run check
       - name: Test Operon Bridge privacy boundary
@@ -181,7 +229,7 @@ jobs:
 
   http-external-handoff:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -198,12 +246,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:http-external-handoff
 
   http-multiclient:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -220,12 +268,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:http-multiclient
 
   http-backpressure:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -242,12 +290,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:http-backpressure
 
   stdio-proxy-reliability:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -264,12 +312,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:stdio-proxy-reliability
 
   http-observability:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -286,12 +334,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:http-observability
 
   http-headless-multiclient:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -308,12 +356,37 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:http-headless-multiclient
+
+  # The headless note creation suite starts many server processes and takes
+  # about four minutes on Linux and more on Windows, beyond the per-script
+  # budget of the MCP 2026 matrix runner, which therefore delegates it here.
+  headless-note-create:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: npm run build
+      - run: node scripts/test-headless-note-create.mjs
 
   packaging:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -325,18 +398,26 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-bases-bridge/package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
       - name: Audit production dependencies
         run: npm run audit:production
       - name: Install Bases Bridge dependencies
-        working-directory: plugins/obsidian-bases-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
       - name: Install Operon Bridge dependencies
-        working-directory: plugins/obsidian-operon-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - name: Install Atomic Write Bridge dependencies
-        working-directory: plugins/obsidian-atomic-write-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
       - name: Test Bases Bridge
         run: npm run check:bases-bridge
       - name: Test Operon Bridge privacy boundary

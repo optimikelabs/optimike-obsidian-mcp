@@ -1,7 +1,7 @@
 import { parentPort, type MessagePort } from "node:worker_threads";
 import { getQueryEmbedder } from "../adapters/embed/index.js";
 import {
-  readExternalSemanticGeneration, resolveExternalSemanticGeneration, type SemanticGenerationObservation,
+  fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration, type SemanticGenerationObservation,
 } from "./externalSemanticGeneration.js";
 import { fallback, type SemanticInput, type SemanticReply } from "./headlessHybridSearch.js";
 import { validQueryVector } from "./semanticSearchHealth.js";
@@ -12,10 +12,6 @@ export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
 let loaded: { generation: SemanticGenerationObservation; index: Index; norms: Float64Array } | undefined;
 let observed: SemanticGenerationObservation | undefined;
-
-const MAX_VECTOR_BYTES = 160 * 1024 * 1024;
-const MAX_METADATA_BYTES = 48n * 1024n * 1024n;
-const MAX_VECTOR_ROWS = 60_000;
 
 function norm(vector: ArrayLike<number>): number {
   let sum = 0;
@@ -42,14 +38,15 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
       return { reason: "No external semantic index is configured." };
     }
     const { id, directory, cacheKey, manifest, manifestDigest, manifestVersion } = generation;
+    if (env.MCP_SHADOW_INTERNAL_WORKER === "1" && process.permission &&
+        !process.permission.has("fs.write") && (!env.MCP_SHADOW_MODEL_ROOT ||
+          !["transformers", "xenova"].includes(manifest.model.provider_key))) {
+      return { reason: "The shadow worker requires an offline Transformers model." };
+    }
     observed = { id, directory, cacheKey, manifest, manifestDigest, manifestVersion };
     if (loaded?.generation.cacheKey !== generation.cacheKey) {
       loaded = undefined;
-      const { model, vectors } = generation.manifest;
-      const rowCount = vectors.notes.count + vectors.sections.count;
-      if (rowCount > MAX_VECTOR_ROWS || model.dimensions > 4096 ||
-          rowCount * model.dimensions * 4 > MAX_VECTOR_BYTES ||
-          generation.metadataBytes > MAX_METADATA_BYTES)
+      if (!fitsSemanticGenerationBudget(generation))
         return { reason: "The external semantic generation exceeds the hybrid search memory budget.", cacheKey };
       if (rejected === cacheKey) {
         return { reason: "The external semantic generation failed validation.", cacheKey };

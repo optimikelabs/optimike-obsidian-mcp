@@ -16,11 +16,17 @@ import {
 
 export { CHATGPT_FILE_ROOT_ID } from "./assetImportContract.js";
 
-function deny(reason: string, code = BaseErrorCode.FORBIDDEN): never {
+function deny(
+  reason: string,
+  code = BaseErrorCode.FORBIDDEN,
+  refusedHost?: string,
+): never {
+  // reasonCode is the closed public refusal; refusedHost is only the hostname
+  // the caller supplied, never the temporary URL path, query or signature.
   throw new McpError(
     code,
     "The host-provided asset file could not be authorized or retrieved.",
-    { reason },
+    { reason, reasonCode: reason, ...(refusedHost ? { refusedHost } : {}) },
   );
 }
 function blockedIpv4(address: string): boolean {
@@ -99,10 +105,11 @@ export function validateAssetFileDownloadUrl(
     net.isIP(hostname) !== 0 ||
     !allowed.has(normalizedHost)
   ) {
+    if (allowed.has(normalizedHost)) deny("asset_file_url_forbidden");
     deny(
-      allowed.has(normalizedHost)
-        ? "asset_file_url_forbidden"
-        : "asset_file_host_not_allowed",
+      "asset_file_host_not_allowed",
+      BaseErrorCode.FORBIDDEN,
+      normalizedHost,
     );
   }
   return url;

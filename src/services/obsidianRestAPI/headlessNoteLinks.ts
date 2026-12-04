@@ -229,26 +229,30 @@ async function runSnapshot(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksR
       worker: new LinkWorker(new URL("./headlessLinkSnapshotWorker.js", import.meta.url), { role: "query" }, 30_000),
     };
     const result = await queryWorker.worker.request<LinkSnapshotResult>(query, 8_000);
-    if (!("error" in result)) return result;
-    if (result.error === "building") {
-      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The filesystem link index is building.",
-        { reasonCode: "link_index_building", retryable: true, indexFreshness: { status: "building", relativeTo: "filesystem_cache" } });
-    }
-    if (result.error === "newer") throw unavailable(NEWER_INDEX, false);
-    if (result.error === "missing") {
-      throw new McpError(BaseErrorCode.NOT_FOUND, "The note is absent from the filesystem index.");
-    }
-    if (result.error === "collision") {
-      throw new McpError(BaseErrorCode.CONFLICT, "Multiple paths share the note's filesystem identity.");
-    }
-    if (result.error === "capacity") {
-      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The filesystem link index inventory exceeds its limit of 50,000 notes or 8 MiB of paths.",
-        { reasonCode: "link_snapshot_capacity", retryable: false });
-    }
-    if (result.error === "corrupt") throw unavailable("link_snapshot_corrupt", false);
-    throw unavailable();
+    return requireLinkSnapshot(result);
   } catch (error) {
     if (error instanceof McpError) throw error;
     throw unavailable();
   }
+}
+
+export function requireLinkSnapshot(result: LinkSnapshotResult): HeadlessNoteLinksResponse {
+  if (!("error" in result)) return result;
+  if (result.error === "building") {
+    throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The filesystem link index is building.",
+      { reasonCode: "link_index_building", retryable: true, indexFreshness: { status: "building", relativeTo: "filesystem_cache" } });
+  }
+  if (result.error === "newer") throw unavailable(NEWER_INDEX, false);
+  if (result.error === "missing") {
+    throw new McpError(BaseErrorCode.NOT_FOUND, "The note is absent from the filesystem index.");
+  }
+  if (result.error === "collision") {
+    throw new McpError(BaseErrorCode.CONFLICT, "Multiple paths share the note's filesystem identity.");
+  }
+  if (result.error === "capacity") {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The filesystem link index inventory exceeds its limit of 50,000 notes or 8 MiB of paths.",
+      { reasonCode: "link_snapshot_capacity", retryable: false });
+  }
+  if (result.error === "corrupt") throw unavailable("link_snapshot_corrupt", false);
+  throw unavailable();
 }

@@ -13,6 +13,7 @@ export type SmartVec = {
   model?: string;
   vec: number[];
   readHash?: string;
+  encodedAt?: number;
 };
 
 // ---- Scan config ----

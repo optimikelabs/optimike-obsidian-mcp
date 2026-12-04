@@ -14,6 +14,11 @@ const root = await mkdtemp(path.join(os.tmpdir(), "vnext-semantic-"));
 const source = path.join(root, ".smart-env");
 const modelName = "TaylorAI/bge-micro-v2";
 await mkdir(source);
+// Results must be notes a direct read serves: the indexed files exist.
+for (const folder of ["Notes", "Other"]) {
+  await mkdir(path.join(root, folder));
+  await writeFile(path.join(root, folder, "Fixture.md"), "# Fixture", "utf8");
+}
 await writeFile(
   path.join(source, "vectors.json"),
   JSON.stringify([

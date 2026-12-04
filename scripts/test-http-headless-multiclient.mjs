@@ -224,6 +224,7 @@ async function createPilotVault(sandbox) {
       "---",
       "type: pilot",
       "status: active",
+      "score: 9",
       "---",
       "",
       "# Headless multi-client pilot",
@@ -715,12 +716,13 @@ try {
   const schema = await callTool(clientA, backend.baseUrl, "bases_get_schema", {
     base_id: "Pilot.base",
   });
-  assertToolIncludes(schema, "file.name", "Bases schema");
+  assert.equal(schema.result?.isError, true, "Bases schema must be refused without Obsidian");
+  assert.equal(JSON.parse(toolText(schema)).error?.details?.reasonCode, "base_schema_requires_obsidian");
 
   const baseQuery = await callTool(clientB, backend.baseUrl, "bases_query", {
     base_id: "Pilot.base",
     filter: { type: "pilot" },
-    sort: [{ prop: "file.name", dir: "asc" }],
+    sort: [{ prop: "note.score", dir: "asc" }],
     limit: 10,
     page: 1,
   });

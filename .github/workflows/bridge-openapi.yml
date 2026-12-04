@@ -1,6 +1,7 @@
 name: Bridge OpenAPI
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['src/**', 'scripts/make-executable.mjs', 'plugins/**', 'scripts/test-bridge-openapi.mjs', 'package*.json', 'tsconfig*.json', '.github/workflows/bridge-openapi.yml', 'docs/bridge-openapi*', 'docs/cycle-20260928/L3.md']
   push:
     branches: [main]
@@ -12,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,9 +29,20 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
-      - run: npm --prefix plugins/obsidian-atomic-write-bridge ci
-      - run: npm --prefix plugins/obsidian-bases-bridge ci
-      - run: npm --prefix plugins/obsidian-operon-bridge ci
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+            plugins/obsidian-bases-bridge/package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - run: npm run test:bridge-openapi
       - run: npm run test:bridge-lifecycle

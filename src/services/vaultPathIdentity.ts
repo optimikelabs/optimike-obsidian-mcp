@@ -9,10 +9,18 @@ export function normalizeVaultPathIdentity(value: string): string {
   return value.replace(/[\u00a0\u202f]/gu, " ").normalize("NFC");
 }
 
-function groupDiskNames(names: Iterable<string>): Map<string, Set<string>> {
+/**
+ * The path identity, lower-cased. Desktop may index two names that share it
+ * differently from the disk, as on NTFS with U+1E9E and U+00DF.
+ */
+function foldedVaultPathIdentity(value: string): string {
+  return normalizeVaultPathIdentity(value).toLowerCase();
+}
+
+function groupDiskNames(names: Iterable<string>, key: (name: string) => string): Map<string, Set<string>> {
   const identities = new Map<string, Set<string>>();
   for (const name of names) {
-    const identity = normalizeVaultPathIdentity(name);
+    const identity = key(name);
     let matches = identities.get(identity);
     if (!matches) {
       matches = new Set();
@@ -23,10 +31,14 @@ function groupDiskNames(names: Iterable<string>): Map<string, Set<string>> {
   return identities;
 }
 
-/** Find all physical spellings that collide in one directory. */
-export function findSiblingPathCollisions(names: Iterable<string>): Set<string> {
+/**
+ * Find all physical spellings that collide in one directory. With `foldCase`,
+ * names that differ only by letter case collide too.
+ */
+export function findSiblingPathCollisions(names: Iterable<string>, foldCase = false): Set<string> {
   const collisions = new Set<string>();
-  for (const matches of groupDiskNames(names).values()) {
+  const key = foldCase ? foldedVaultPathIdentity : normalizeVaultPathIdentity;
+  for (const matches of groupDiskNames(names, key).values()) {
     if (matches.size < 2) continue;
     for (const match of matches) collisions.add(match);
   }
@@ -48,8 +60,44 @@ export function uniqueVaultDiskName(names: Iterable<string>, requested: string):
   return match;
 }
 
+/** Resolve a directory using the vault identity and the containing filesystem's
+ * own case rules. Folding strings alone would conflate distinct directories on
+ * a case-sensitive volume. Only directories with a provable inode can alias. */
+export async function vaultDirectoryName(parent: string, names: string[], segment: string) {
+  const match = uniqueVaultDiskName(names, segment);
+  if (match !== undefined) return match;
+  const folded = foldedVaultPathIdentity(segment);
+  const candidates = names.filter(name => foldedVaultPathIdentity(name) === folded);
+  if (!candidates.length) return undefined;
+  let requested;
+  try { requested = await lstat(path.join(parent, segment), { bigint: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (!requested.isDirectory() || !requested.ino) return undefined;
+  for (const candidate of candidates) {
+    const entry = await lstat(path.join(parent, candidate), { bigint: true });
+    if (entry.isDirectory() && requested.dev === entry.dev && requested.ino === entry.ino) {
+      return uniqueVaultDiskName(names, candidate);
+    }
+  }
+  return undefined;
+}
+
+export interface ResolveVaultDiskPathOptions {
+  /** Called with the entry count of each directory read. */
+  onRead?: (entries: number) => void;
+  /** A segment that has a sibling differing only by letter case is a collision too. */
+  foldCase?: boolean;
+  /** Resolve a directory segment through `vaultDirectoryName` (same dev+ino). */
+  directoryAliases?: boolean;
+}
+
 /** Look up the spelling of an existing path. Callers must still prove containment. */
-export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
+export async function resolveUniqueVaultDiskPath(
+  root: string, relative: string, { onRead, foldCase = false, directoryAliases = false }: ResolveVaultDiskPathOptions = {},
+): Promise<string> {
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[:\\\x00-\x1f]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
@@ -58,9 +106,15 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
   let current = path.resolve(root);
   for (const part of parts) {
     const entries = await readdir(current);
-    const name = uniqueVaultDiskName(entries, part);
+    onRead?.(entries.length);
+    const name = directoryAliases ? await vaultDirectoryName(current, entries, part) : uniqueVaultDiskName(entries, part);
     if (name === undefined) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "Vault path could not be found.");
+    }
+    if (foldCase && findSiblingPathCollisions(entries, true).has(name)) {
+      throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries differ only by letter case.", {
+        reasonCode: PATH_NORMALIZATION_COLLISION,
+      });
     }
     current = path.join(current, name);
     if ((await lstat(current)).isSymbolicLink()) {

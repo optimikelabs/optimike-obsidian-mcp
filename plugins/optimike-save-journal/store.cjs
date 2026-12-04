@@ -291,8 +291,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
     const clearHead = db.prepare("DELETE FROM heads WHERE path = ?");
     const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
-    const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
-    const repairBlob = db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?");
+    // Some supported Node SQLite builds bind a zero-length byte view as
+    // NULL. A missing capture never reaches these statements (no digest).
+    const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, coalesce(?, X''))");
+    const repairBlob = db.prepare("UPDATE blobs SET bytes = coalesce(?, X'') WHERE sha256 = ?");
     const addEntry = db.prepare(`INSERT INTO entries
       (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource, localWrite)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);

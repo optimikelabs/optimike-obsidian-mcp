@@ -87,7 +87,7 @@ export function registerNoteCreateTools(
     (params) =>
       run("obsidian_note_create_plan", () => runtime.plan(Plan.parse(params))),
   );
-  if (!runtime.planningOnly) {
+  if (!runtime.planningOnly || runtime.publishable) {
     server.registerTool(
       "obsidian_note_create_apply",
       {

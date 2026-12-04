@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/services/operon/**"
       - "src/mcp-server/tools/operonTools/**"
@@ -34,8 +35,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   mcp:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: MCP contract and service (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -54,9 +60,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
       - name: Install Operon Bridge dependencies for manifest attestation
-        run: npm --prefix plugins/obsidian-operon-bridge ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - run: npm run test:runtime
       - run: npm run test:operon-contract
       - run: npm run test:operon-service
@@ -68,6 +79,7 @@ jobs:
       - run: npm pack --dry-run
 
   bridge:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: Bridge (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -90,7 +102,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: plugins/obsidian-operon-bridge/package-lock.json
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - run: npm run check
       - name: Upload installable Bridge artifact
         uses: actions/upload-artifact@v4

@@ -11,6 +11,8 @@ import {
   type VaultEventNotice,
 } from "./eventStreams.js";
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig } from "axios";
+import http from "node:http";
+import { Socket } from "node:net";
 import https from "node:https"; // Import the https module for Agent configuration
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -111,9 +113,39 @@ export class ObsidianRestConflictError extends McpError {
   }
 }
 
+type TcpPeer = { address: string; port: number };
+const leasePeers = new WeakMap<Socket, TcpPeer>();
+
+// Windows can omit the peer endpoint from an established socket. Record a
+// single numeric TCP dial on that exact socket, and only publish it on connect.
+// Ambiguous dials and proxy streams without a witnessed peer cannot supply it.
+function instructionsLeaseAgent(agent: http.Agent): http.Agent {
+  const createConnection = agent.createConnection.bind(agent);
+  agent.createConnection = (options, callback) => {
+    const socket = createConnection(options, callback);
+    if (socket instanceof Socket) {
+      let attempts = 0;
+      let peer: TcpPeer;
+      socket.on("connectionAttempt", (address, port) => {
+        attempts++;
+        peer = { address, port };
+      });
+      socket.once("connect", () => {
+        if (attempts === 1) leasePeers.set(socket, peer);
+      });
+    }
+    return socket;
+  };
+  return agent;
+}
+
 export class ObsidianRestApiService {
   private axiosInstance: AxiosInstance;
   private apiKey: string;
+  private readonly leaseHttpAgent = instructionsLeaseAgent(new http.Agent({ keepAlive: false, maxSockets: 1 }));
+  private readonly leaseHttpsAgent = instructionsLeaseAgent(new https.Agent({
+    rejectUnauthorized: config.obsidianVerifySsl, keepAlive: false, maxSockets: 1,
+  }));
 
   constructor() {
     const apiKey = config.obsidianApiKey; // Get from central config
@@ -671,6 +703,40 @@ export class ObsidianRestApiService {
   }
 
   // --- Vault Methods ---
+
+  /** A read-only Desktop root proof, valid while its direct REST connection is alive. */
+  async attestInstructionsRoot(challenge: string, signal: AbortSignal) {
+    const response = await this.axiosInstance.get<import("node:http").IncomingMessage>(
+      "/extensions/obsidian-atomic-write-bridge/status", {
+        headers: { "X-Optimike-Instructions-Challenge": challenge },
+        // Never occupy a slot in the ordinary REST pool with this long-lived response.
+        httpAgent: this.leaseHttpAgent, httpsAgent: this.leaseHttpsAgent, validateStatus: () => true,
+        signal, maxRedirects: 0, responseType: "stream", decompress: false, timeout: 0,
+      },
+    );
+    const stream = response.data;
+    const close = () => stream.destroy();
+    stream.on("error", close);
+    stream.once("data", close); // The proof is one header. A body invalidates it.
+    const socket = stream.socket;
+    const dial = leasePeers.get(socket);
+    const peerAddress = socket?.remoteAddress || dial?.address;
+    const peerPort = socket?.remotePort ?? dial?.port;
+    if (response.status < 200 || response.status >= 300 || !socket?.localAddress ||
+        !peerPort || socket.localAddress !== peerAddress ||
+        (dial && (dial.address !== peerAddress || dial.port !== peerPort))) {
+      close();
+      throw new Error("The local REST connection did not provide a vault instructions lease.");
+    }
+    socket.unref();
+    return {
+      proof: response.headers["x-optimike-instructions-proof"],
+      clientPort: socket.localPort, serverPort: peerPort,
+      connected: () => !stream.destroyed && !stream.complete && !socket.destroyed,
+      onClose: (callback: () => void) => { stream.once("close", callback); },
+      close,
+    };
+  }
 
   /**
    * Reads one small file as raw text for the vault instructions check: no
