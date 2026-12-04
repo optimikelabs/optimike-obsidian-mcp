@@ -802,6 +802,7 @@ async function settledCreation({ id, label, relative, pause, steps, proofRequire
   const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
   const key = `lab-${id}-${randomUUID()}`;
   const row = { id, label, path: relative, expected: relative, integrity: [] };
+  try { row.setup = await steps.setup?.(); } catch (error) { row.notExercised = "setup: " + error.message; }
   const before = await snapshot();
   const identity = directoryIdentity(relative);
   freshReceipt();
@@ -896,6 +897,15 @@ async function privateDirectoryMovedIntoAgents() {
   const moved = "/work/agents/moved-staging-C19";
   await settledCreation({ id: "C19", label: "staging directory moved into the Agents source after the private write, worker stopped before the link, status by a fresh server",
     relative: "Agents/C19.md", scenario: [moved], steps: {
+      // Private files that earlier cases left in the staging directory (a
+      // documented residual) would move into the vault with it: the host
+      // removes them first, so that the effect is this creation's own.
+      setup: async () => {
+        if (!binding) return [];
+        const stale = ((await must("readdir", binding)).value ?? []).filter(name => name.startsWith("create-"));
+        for (const name of stale) await must("unlink", path.join(binding, name));
+        return stale.map(normalize);
+      },
       afterCrash: async row => {
         if (!binding) { row.notExercised = "no single staging binding"; return; }
         if (row.apply === "committed") return;
