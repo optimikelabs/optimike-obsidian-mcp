@@ -1,4 +1,5 @@
 import ignore from "ignore";
+import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 
 export const DEFAULT_VAULT_EXCLUDE_PATTERNS = [
   ".obsidian/**",
@@ -27,7 +28,9 @@ export const DEFAULT_VAULT_EXCLUDE_PATTERNS = [
 ];
 
 function normalizePattern(pattern: string): string {
-  return pattern.trim().replace(/\\/gu, "/").replace(/^\/+/u, "");
+  return normalizeVaultPathIdentity(
+    pattern.trim().replace(/\\/gu, "/").replace(/^\/+/u, ""),
+  );
 }
 
 export function parseVaultExcludePatterns(value?: string): string[] {
@@ -43,13 +46,15 @@ export function normalizeVaultRelativePath(filePath: string): string {
 }
 
 export function createVaultExclusionMatcher(patterns: string[]) {
-  return ignore().add(patterns);
+  return ignore().add(patterns.map(normalizeVaultPathIdentity));
 }
 
 export function isVaultPathExcluded(
   filePath: string,
   matcher: ReturnType<typeof ignore>,
 ): boolean {
-  const normalized = normalizeVaultRelativePath(filePath);
+  const normalized = normalizeVaultPathIdentity(
+    normalizeVaultRelativePath(filePath),
+  );
   return normalized.length > 0 && matcher.ignores(normalized);
 }

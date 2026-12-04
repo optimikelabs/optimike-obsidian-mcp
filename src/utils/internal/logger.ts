@@ -233,6 +233,7 @@ const SAFE_LOG_ENUM_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
     "live_api_probe_unavailable",
     "live_api_probe_recovered",
     "log_events_suppressed",
+    "semantic_results_withheld",
   ]),
   reasonCode: new Set<string>([
     ...NOTE_NAME_REASON_CODES,
@@ -242,6 +243,7 @@ const SAFE_LOG_ENUM_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
     "semantic_query_embedding_failed",
     "semantic_query_vector_invalid",
     "semantic_sections_unavailable",
+    "semantic_vault_unavailable",
     "atomic_write_creation_property_missing",
   ]),
   errorCode: new Set([
