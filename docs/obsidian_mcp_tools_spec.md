@@ -344,6 +344,11 @@ note snapshot. A blank query has
 `freshness: "not_queried"`. An error includes `error.details.indexFreshness.status:
 "unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
 
+Smart Connections hits include `vector_provenance`, `vector_freshness` and
+`vector_compatibility`. See the [headless server profile](headless-server-profile.md)
+for the hash checks, query fingerprint attestation, exclusion count and response
+summary (`result_freshness` and `freshness_warning`).
+
 Each hit adds nullable `vector_at` (UTC ISO 8601), nullable `changed_since_vector`,
 and `change_method` (`read_hash`, `read_hash_match_mtime_newer`,
 `mtime_gt_vector_at_plus_1s`, or `unavailable` when a verified note exceeds the

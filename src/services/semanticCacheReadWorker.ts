@@ -26,6 +26,8 @@ type SemanticVectorRow = {
   vec_json: string;
   source_id: string;
   read_hash: string | null;
+  vector_file: string | null;
+  model_fingerprint: string | null;
   encoded_at: number | null;
 };
 
@@ -80,7 +82,7 @@ function readCache(
     const rows = db
       .prepare(
         `
-      SELECT note_path, title, tags_json, model, dim, vec_json, source_id, read_hash, encoded_at
+      SELECT note_path, title, tags_json, model, dim, vec_json, source_id, read_hash, encoded_at, vector_file, model_fingerprint
       FROM semantic_vectors
       ORDER BY note_path ASC
     `,
@@ -97,6 +99,8 @@ function readCache(
           : undefined,
         model: row.model ?? undefined,
         readHash: row.read_hash ?? undefined,
+        vectorFile: row.vector_file ?? undefined,
+        modelFingerprint: row.model_fingerprint ?? undefined,
         encodedAt: row.encoded_at ?? undefined,
         vec: decodeCachedVector(row.vec_json, row.dim),
       }),

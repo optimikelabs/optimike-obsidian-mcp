@@ -449,3 +449,55 @@ test("finding-8: empty OBSIDIAN_VAULT falls back to .smart-env parent and non-.s
     process.env.SMART_ENV_DIR = savedSmart;
   }
 });
+
+test("direct search identifies the source and separates hash freshness from encoder compatibility", async () => {
+  await writeVault("Fresh.md", "Current text");
+  await writeVault("Stale.md", "Edited text");
+  await writeVault("Unknown.md", "Identical hash", vectorTime + 2_000);
+  await setIndex(
+    [
+      record("Fresh.md", "Current text", 0),
+      record("Stale.md", "Older text", 1),
+      record("Unknown.md", "Identical hash", 2),
+    ],
+    [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
+  );
+  nextQueryVec = [1, 0, 0, 0];
+  const previous = process.env.SMART_ENV_QUERY_FINGERPRINT;
+  try {
+    process.env.SMART_ENV_QUERY_FINGERPRINT = fingerprint;
+    const listed = (await client.listTools()).tools.find((tool) => tool.name === "smart_semantic_search");
+    assert.ok(listed?.outputSchema?.properties?.result_freshness);
+    const matched = await search();
+    assert.equal(matched.isError, false);
+    assert.deepEqual(matched.value.result_freshness, { fresh: 1, stale: 1, unknown: 1 });
+    assert.match(matched.value.freshness_warning, /must not be presented as freshly indexed/);
+    const byPath = Object.fromEntries(matched.value.results.map((hit) => [hit.path, hit]));
+    assert.equal(byPath["Fresh.md"].vector_freshness, "fresh");
+    assert.equal(byPath["Stale.md"].vector_freshness, "stale");
+    assert.equal(byPath["Unknown.md"].vector_freshness, "unknown");
+    for (const result of matched.value.results) {
+      assert.equal(result.vector_compatibility, "compatible");
+      assert.deepEqual(result.vector_provenance, {
+        store: "smart_connections",
+        file: `smart_sources/${fingerprint}`,
+        model_fingerprint: fingerprint,
+      });
+    }
+
+    process.env.SMART_ENV_QUERY_FINGERPRINT = "mf_different";
+    const mismatched = await search();
+    assert.equal(mismatched.isError, false);
+    assert.deepEqual(mismatched.value.results, []);
+    assert.equal(mismatched.value.incompatible_vectors_excluded, 3);
+
+    delete process.env.SMART_ENV_QUERY_FINGERPRINT;
+    const unverified = await search();
+    assert.equal(unverified.isError, false);
+    assert.equal(unverified.value.results.length, 3);
+    assert.ok(unverified.value.results.every((hit) => hit.vector_compatibility === "unknown"));
+  } finally {
+    if (previous === undefined) delete process.env.SMART_ENV_QUERY_FINGERPRINT;
+    else process.env.SMART_ENV_QUERY_FINGERPRINT = previous;
+  }
+});

@@ -165,6 +165,7 @@ try {
     firstSections.refreshedAt,
     "a new process reuses the persisted section references",
   );
+  assert.equal(cachedSections.fingerprint, firstSections.fingerprint);
   assert.deepEqual([...cachedSections.vectors], [...firstSections.vectors]);
   fresh.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   // An existing dedicated cache from before the freshness columns must
@@ -174,6 +175,8 @@ try {
   const upgrade = new SemanticCacheService(source, upgradePath, 0);
   try {
     upgrade.db.exec(`
+      ALTER TABLE semantic_vectors DROP COLUMN model_fingerprint;
+      ALTER TABLE semantic_vectors DROP COLUMN vector_file;
       ALTER TABLE semantic_vectors DROP COLUMN read_hash;
       ALTER TABLE semantic_vectors DROP COLUMN encoded_at;
       ALTER TABLE semantic_sections DROP COLUMN encoded_at;
@@ -182,7 +185,10 @@ try {
     `);
     const upgraded = await upgrade.getSectionSnapshot();
     assert.equal(upgraded.refs[0].encodedAt, vectorTime + 500);
-    assert.equal((await upgrade.getSnapshot()).items[0].readHash, smartTextHash(alpha));
+    const restored = (await upgrade.getSnapshot()).items[0];
+    assert.equal(restored.readHash, smartTextHash(alpha));
+    assert.equal(restored.vectorFile, `smart_sources/${fingerprint}`);
+    assert.equal(restored.modelFingerprint, fingerprint);
   } finally {
     upgrade.db.close();
   }
@@ -260,6 +266,7 @@ try {
   )) {
     assert.equal(hit.changed_since_vector, null, "a newer file with a colliding hash is inconclusive");
     assert.equal(hit.change_method, "read_hash_match_mtime_newer");
+    assert.equal(hit.vector_freshness, "unknown");
     assert.match(hit.snippet, /thũs paragraph/);
   }
   assert.equal(collided.value.indexFreshness.staleNotes, 1);

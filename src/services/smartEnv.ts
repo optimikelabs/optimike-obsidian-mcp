@@ -13,6 +13,8 @@ export type SmartVec = {
   model?: string;
   vec: number[];
   readHash?: string;
+  vectorFile?: string;
+  modelFingerprint?: string;
   encodedAt?: number;
 };
 
@@ -375,7 +377,7 @@ export async function loadSmartEnv(baseDir: string): Promise<SmartVec[]> {
             record,
             file.replace(/\.(a)?json(l)?$/i, ""),
           );
-          if (item) collected.push(item);
+          if (item) collected.push({ ...item, vectorFile: path.posix.join(subdir, file) });
         }
       } catch {
         // ignore malformed file

@@ -81,7 +81,14 @@ const changeMethod = z.enum([
   "missing",
   "unavailable",
 ]);
+const vectorFreshness = z.enum(["fresh", "stale", "unknown"]);
+const vectorCompatibility = z.enum(["compatible", "incompatible", "unknown"]);
+
 const Out = z.object({
+  query_model_fingerprint: z.string().nullable().optional(),
+  result_freshness: z.object({ fresh: z.number(), stale: z.number(), unknown: z.number() }).optional(),
+  incompatible_vectors_excluded: z.number().optional(),
+  freshness_warning: z.string().optional(),
   indexFreshness: z.union([
     z.object({ freshness: z.literal("not_queried") }),
     z.object({
@@ -135,6 +142,13 @@ const Out = z.object({
       lines: z.tuple([z.number(), z.number()]).optional(),
       lines_verified: z.boolean().optional(),
       snippet: z.string().optional(),
+      vector_provenance: z.object({
+        store: z.literal("smart_connections"),
+        file: z.string().nullable(),
+        model_fingerprint: z.string().nullable(),
+      }),
+      vector_freshness: vectorFreshness,
+      vector_compatibility: vectorCompatibility,
       vector_at: z.string().nullable(),
       changed_since_vector: z.boolean().nullable(),
       change_method: changeMethod,
@@ -145,6 +159,12 @@ const Out = z.object({
     }),
   ),
 });
+
+function freshnessFromChange(change: ReturnType<typeof contentChange>): z.infer<typeof vectorFreshness> {
+  if (change.change_method !== "read_hash") return "unknown";
+  return change.changed_since_vector === false ? "fresh" :
+    change.changed_since_vector === true ? "stale" : "unknown";
+}
 
 type InType = z.infer<typeof In>;
 type OutType = z.infer<typeof Out>;
@@ -375,6 +395,7 @@ function scoreSections(
   queryVector: number[],
   queryNorm: number,
   isAllowed: (notePath: string) => boolean,
+  scoreCompatibleSections: boolean,
 ): { scored: Array<{ item: number; score: number }>; policyCount: number; filteredCount: number } {
   const { refs, vectors, norms, dimensions, tagsByNote } = sections;
   const query = Float64Array.from(queryVector);
@@ -395,6 +416,7 @@ function scoreSections(
     policyCount += 1;
     if (!lastMatch) continue;
     filteredCount += 1;
+    if (!scoreCompatibleSections) continue;
     const norm = norms[row]!;
     let dot = 0;
     const offset = row * dimensions;
@@ -407,6 +429,7 @@ function scoreSections(
 
 function makeSuccessResult(payload: OutType) {
   return {
+    structuredContent: payload,
     content: [
       {
         type: "text" as const,
@@ -571,6 +594,15 @@ async function performSearch(input: InType): Promise<OutType> {
   );
   timings.embedder_setup = elapsedSince(embedderSetupStartedAt);
 
+  // A model name and dimension cannot establish the encoder fingerprint.
+  // The operator may attest it using the same setting as external generations.
+  const queryFingerprint = process.env.SMART_ENV_QUERY_FINGERPRINT?.trim() || null;
+  const compatibility = (fingerprint?: string, vectorModel?: string): z.infer<typeof vectorCompatibility> => {
+    if (vectorModel && vectorModel !== selection.model) return "incompatible";
+    if (!fingerprint || !queryFingerprint) return "unknown";
+    return fingerprint === queryFingerprint ? "compatible" : "incompatible";
+  };
+
   const queryEmbeddingStartedAt = nowMs();
   let queryVector: number[];
   try {
@@ -604,7 +636,11 @@ async function performSearch(input: InType): Promise<OutType> {
 
   const rankingStartedAt = nowMs();
   const queryNorm = vectorNorm(queryVector);
-  const noteScores = (wantNotes ? filtered : []).map((item) => ({
+  const eligibleNotes = wantNotes
+    ? filtered.filter((item) => compatibility(item.modelFingerprint, item.model) !== "incompatible")
+    : [];
+  let incompatibleVectorsExcluded = wantNotes ? filtered.length - eligibleNotes.length : 0;
+  const noteScores = eligibleNotes.map((item) => ({
     item,
     score: cosineWithCachedNorm(queryVector, queryNorm, item.vec),
   }));
@@ -616,13 +652,16 @@ async function performSearch(input: InType): Promise<OutType> {
   let policyExcludedSections = 0;
   if (sections) {
     const sectionRankingStartedAt = nowMs();
+    const compatibleSections = compatibility(sections.fingerprint, sections.model) !== "incompatible";
     const sectionRanking = scoreSections(
       sections,
       input,
       queryVector,
       queryNorm,
       (notePath) => identities.isPolicyAllowedNotePath(notePath),
+      compatibleSections,
     );
+    if (!compatibleSections) incompatibleVectorsExcluded += sectionRanking.filteredCount;
     sectionScores = sectionRanking.scored;
     sectionCount = sectionRanking.policyCount;
     sectionFilteredCount = sectionRanking.filteredCount;
@@ -736,6 +775,13 @@ async function performSearch(input: InType): Promise<OutType> {
         path: item.notePath,
         score,
         title: item.title,
+        vector_provenance: {
+          store: "smart_connections",
+          file: item.vectorFile ?? null,
+          model_fingerprint: item.modelFingerprint ?? null,
+        },
+        vector_compatibility: compatibility(item.modelFingerprint, item.model),
+        vector_freshness: freshnessFromChange(change),
         vector_at: isoTime(item.encodedAt),
         ...change,
         snippet,
@@ -751,6 +797,13 @@ async function performSearch(input: InType): Promise<OutType> {
     const parentChange = noteChange(current, parent);
     const noteLines = current.text?.split("\n");
     const located = noteLines && locateSection(noteLines, ref, relocationBudget);
+    const sectionChange = contentChange(
+      current,
+      ref.encodedAt,
+      noteLines ? (located === null ? null : Boolean(located)) : undefined,
+    );
+    const sectionFreshness = freshnessFromChange(sectionChange);
+    const parentFreshness = freshnessFromChange(parentChange);
     results.push({
       kind: "section",
       path: ref.notePath,
@@ -761,11 +814,16 @@ async function performSearch(input: InType): Promise<OutType> {
       lines: located ?? [ref.lineStart, ref.lineEnd],
       lines_verified: Boolean(located),
       vector_at: isoTime(ref.encodedAt),
-      ...contentChange(
-        current,
-        ref.encodedAt,
-        noteLines ? (located === null ? null : Boolean(located)) : undefined,
-      ),
+      vector_provenance: {
+        store: "smart_connections",
+        file: `smart_blocks/${sections!.fingerprint}`,
+        model_fingerprint: sections!.fingerprint,
+      },
+      vector_compatibility: compatibility(sections!.fingerprint, sections!.model),
+      vector_freshness: sectionFreshness === "stale" || parentFreshness === "stale"
+        ? "stale"
+        : sectionFreshness === "fresh" && parentFreshness === "fresh" ? "fresh" : "unknown",
+      ...sectionChange,
       note_vector_at: isoTime(parent?.encodedAt),
       note_changed_since_vector: parentChange.changed_since_vector,
       note_change_method: parentChange.change_method,
@@ -797,8 +855,16 @@ async function performSearch(input: InType): Promise<OutType> {
     );
   }
 
+  const resultFreshness = { fresh: 0, stale: 0, unknown: 0 };
+  for (const result of results) resultFreshness[result.vector_freshness]++;
   return {
     indexFreshness,
+    query_model_fingerprint: queryFingerprint,
+    result_freshness: resultFreshness,
+    incompatible_vectors_excluded: incompatibleVectorsExcluded,
+    ...(resultFreshness.stale + resultFreshness.unknown > 0 && {
+      freshness_warning: "Stale and unknown semantic hits must not be presented as freshly indexed knowledge. Verify the current note or use text search.",
+    }),
     model,
     dim: dimension,
     query_provider: selection.provider,
@@ -942,6 +1008,7 @@ export const registerSemanticSearchTool = async (
       {
         description: description,
         inputSchema: mcpSchema(In.shape),
+        outputSchema: mcpSchema(Out.shape),
         annotations: READ_ONLY_OPEN_WORLD_TOOL_ANNOTATIONS,
       },
       async (params: InType, _extra: unknown) => {
@@ -958,7 +1025,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Semantic search powered by Smart Connections embeddings (query embedder auto-matches the vault model). Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports the index age for authorized notes and checks returned notes against their vectors. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Semantic search powered by Smart Connections embeddings (query embedder auto-matches the vault model). Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, freshness and query compatibility. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 
