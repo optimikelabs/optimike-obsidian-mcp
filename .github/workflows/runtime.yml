@@ -105,8 +105,6 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
-        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
-      - if: env.RUN_SUITE == 'true'
         run: node --test --test-name-pattern "activation without the SQLite authorizer" scripts/test-shadow-parity.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
@@ -154,15 +152,6 @@ jobs:
         run: npm run test:launchers
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
-      # This exact node:sqlite version binds an empty binary value as NULL.
-      - name: Set up Node 22.13.1 for the journal regression
-        if: env.RUN_SUITE == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22.13.1'
-      - name: Test the save journal on Node 22.13.1
-        if: env.RUN_SUITE == 'true'
-        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
 
   shadow-parity:
     needs: changes
@@ -184,6 +173,36 @@ jobs:
       - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: npm run test:shadow-parity
+
+  # The save journal plugin suite takes about seven minutes on Windows. It runs
+  # in its own job so that it no longer eats into the runtime job's budget.
+  save-journal:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
+      # This exact node:sqlite version binds an empty binary value as NULL.
+      - name: Set up Node 22.13.1 for the journal regression
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+      - name: Test the save journal on Node 22.13.1
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
 
   bridge-privacy:
     needs: changes

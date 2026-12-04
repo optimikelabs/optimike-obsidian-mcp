@@ -619,7 +619,8 @@ test("one unreadable note keeps its own history while healthy notes prune", awai
   const savedBad = append(journal, "Bad history\n", { path: bad, origin: "editor-save" });
   const savedGood = append(journal, "Good history\n", { path: good, origin: "editor-save" });
   for (const name of [bad, good]) {
-    append(journal, "Intermediate " + name, { path: name, origin: "local" });
+    append(journal, (name === bad ? "Bad history\n" : "Good history\n") + "Intermediate " + name,
+      { path: name, origin: "local" });
     append(journal, name, { path: name, origin: "editor-save" });
   }
   fs.mkdirSync(path.join(config.vault, bad));
@@ -1499,6 +1500,169 @@ test("only attributed CodeMirror document changes attest the displayed version o
   ]);
 });
 
+test("native writes preserve intentional actions and detect a plugin dispatch that removes saved words", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const { config, open, put, read } = disappearanceFixture(t);
+  const journal = open();
+  const reader = read(journal.directory);
+  const file = { path: "Note.md" };
+  let disk = "";
+  let next = 0;
+  let latest;
+  const snapshots = new WeakMap();
+  const adapter = {
+    files: { [file.path]: { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; } },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+    process(name, transform) { return this.fsPromises.writeFile(this.getFullPath(name), transform(disk)); },
+  };
+  const vault = {
+    adapter,
+    modify: (file, data) => adapter.write(file.path, data),
+    process: (file, transform) => adapter.process(file.path, transform),
+  };
+  class EditorView {
+    update(transactions) { this.text = transactions.at(-1).text; }
+    dispatch(transaction) { this.update([transaction]); }
+  }
+  class View {
+    app = { vault };
+    file = file;
+    editor = { cm: new EditorView() };
+    setViewData(text) { this.editor.cm.text = text; }
+    getViewData() { return this.editor.cm.text; }
+    save() { return vault.modify(file, this.getViewData()); }
+  }
+  let restore;
+  class Button {
+    buttonEl = { parentElement: { classList: { contains: cls => cls === "modal-setting-titlebar-actions" },
+      querySelectorAll: () => [1, 2] } };
+    onClick(callback) { restore = callback; }
+  }
+  class Modal { open() {} }
+  const recovery = { openModal(data) {
+    const button = new Button();
+    const modal = Object.assign(new Modal(), {
+      plugin: this, currentVersion: { path: file.path, data },
+      textareaEl: { classList: { contains: cls => cls === "file-recovery-text" } },
+      modalEl: { isConnected: true, contains: element => element === button.buttonEl },
+    });
+    modal.open();
+    button.onClick(() => adapter.write(file.path, data));
+  } };
+  const plugins = ["templater-obsidian", "obsidian-linter", "frontmatter-date-manager"];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot() {
+      const value = Buffer.from(disk);
+      const snapshot = { result: Promise.resolve({ value }), release() {} };
+      snapshots.set(snapshot, value);
+      return snapshot;
+    },
+    failed: assert.fail,
+    submit(entry, payload, _native, evidence) {
+      const bytes = entry.gapOnly ? snapshots.get(payload) : payload;
+      const base = evidence?.editorBase?.text;
+      const row = put(journal, bytes, { ...entry, captureId: "native-" + ++next,
+        ...(base === undefined ? {} : { editorBaseSha256: hex(base) }) });
+      if (!entry.gapOnly) latest = row;
+      return "native-" + next;
+    },
+  }, undefined, undefined, { recovery, modalPrototype: Modal.prototype, buttonPrototype: Button.prototype,
+    knownPlugin: id => plugins.includes(id) });
+  t.after(() => hooks.uninstall());
+  const view = new View();
+  const save = async text => {
+    view.setViewData(disk);
+    view.editor.cm.dispatch({ docChanged: true, text, isUserEvent: event => event === "input" });
+    await view.save();
+    return latest;
+  };
+  const original = "---\nmodification: 2026-12-01\nstatus: 'active'\n---\n\nCafé important\n[[Ancien]]\n";
+  const saved = await save(original);
+  const processFrontMatter = new Function("vault", "file",
+    "return function processFrontMatter(change) { return vault.process(file, change); };\n//# sourceURL=app.js")(vault, file);
+  for (const [id, source] of [
+    [plugins[0], 'return vault.modify(file, text.normalize("NFD"));'],
+    [plugins[1], 'return vault.process(file, text => text.replace("important", "important  "));'],
+    [plugins[2], 'return processFrontMatter(text => text.replace("modification: 2026-12-01", "modification: 2026-12-03"));'],
+  ]) {
+    const run = new Function("vault", "file", "text", "processFrontMatter", source + "\n//# sourceURL=plugin:" + id);
+    await run(vault, file, disk, processFrontMatter);
+    assert.equal(latest.localWrite, true, id);
+    assert.deepEqual(journal.checkDisappearances(), [], id);
+  }
+  view.setViewData(disk);
+  const dispatch = new Function("cm", "text",
+    "cm.dispatch({docChanged: true, text, isUserEvent: () => false});\n//# sourceURL=plugin:templater-obsidian");
+  dispatch(view.editor.cm, disk.replace("important", ""));
+  await view.save();
+  const reports = journal.checkDisappearances();
+  assert.deepEqual(reports.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, latest.seq, ["Café important"]]]);
+  assert.deepEqual(reader.restore(reports[0].sha256), Buffer.from(original));
+  journal.markNotified(reports);
+
+  const native = source => new Function("vault", "file", "text", source + "\n//# sourceURL=app.js")(vault, file, disk);
+  await native('return (function updateInternalLinks() { return vault.process(file, s => s.replace("Ancien", "Nouveau")); })();');
+  assert.equal(latest.localWrite, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  await save("Paragraphe sauvegardé\n");
+  await native('return (function selectSuggestion() { return vault.modify(file, "Paragraphe sauvegardé ^bloc1\\n"); })();');
+  assert.equal(latest.localWrite, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  await save("Version courante\nContribution\n");
+  recovery.openModal("Version précédente\n");
+  // A person's click: the browser marks it trusted.
+  await restore({ isTrusted: true });
+  assert.equal(latest.localWrite, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("an extraction that a plugin starts is a plugin write, not a person's gesture", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const config = fixture(t);
+  const file = { path: "Note.md" };
+  let disk = "## Section\nSaved paragraph.\n";
+  const adapter = {
+    files: { [file.path]: { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; } },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+    process(name, transform) { return this.fsPromises.writeFile(this.getFullPath(name), transform(disk)); },
+  };
+  const vault = {
+    adapter,
+    modify: (file, data) => adapter.write(file.path, data),
+    process: (file, transform) => adapter.process(file.path, transform),
+  };
+  class View {
+    app = { vault };
+    file = file;
+    getViewData() { return disk; }
+    save() { return vault.modify(file, this.getViewData()); }
+  }
+  const fileManager = { runAsyncLinkUpdate: callback => callback([]) };
+  // Note Composer removes the section from its source note from Obsidian's own code.
+  const composer = { extractSection: new Function("vault",
+    "return function extractSection(source) { return vault.process(source, text => text.replace('Saved paragraph.\\n', '')); };\n//# sourceURL=app.js")(vault) };
+  const entries = [];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: Buffer.from(disk) }), release() {} }),
+    failed: assert.fail,
+    submit(entry) { entries.push(entry); return "native-" + entries.length; },
+  }, fileManager, undefined, { composer });
+  t.after(() => hooks.uninstall());
+  const extract = caller => new Function("composer", "file", "return composer.extractSection(file);\n//# sourceURL=" + caller)(composer, file);
+  await extract("app.js");
+  assert.equal(entries.at(-1).intentionalLocal, true, "the command a person runs");
+  disk = "## Section\nSaved paragraph.\n";
+  await extract("plugin:some-automation");
+  assert.notEqual(entries.at(-1).intentionalLocal, true, "a plugin calling the same command");
+});
+
 test("file actions require matching file-manager, adapter and Vault events", async () => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");
   const events = new EventEmitter();
@@ -1904,10 +2068,12 @@ test("an additive external write after an editor rename leaves the rename intact
 test("a paired preimage adds no alert for a surviving external contribution", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
-  save(journal, "A\n");
+  const saved = save(journal, "A\n");
   put(journal, "A\nB\n", { gapOnly: true, captureId: "before" });
   put(journal, "B\n", { origin: "local", preimageCaptureId: "before" });
-  assert.deepEqual(journal.checkDisappearances(), []);
+  const losses = journal.checkDisappearances();
+  assert.deepEqual(losses.map(f => [f.seq, f.details.missing]), [[saved.seq, ["A"]]]);
+  journal.markNotified(losses);
   assert.equal(put(journal, "B\n", { gapOnly: true, captureId: "already-known" }), null);
   put(journal, "C\nB\n", { origin: "local", preimageCaptureId: "already-known" });
   assert.deepEqual(journal.checkDisappearances(), []);
@@ -2060,8 +2226,9 @@ test("a later intentional edit leaves the other effects of the same save eligibl
     [[first.seq, ["A"], []]]);
   const replacement = save(journal, "Heading\nD\n");
   put(journal, null, { event: "delete" });
+  // The latest save protects its whole version, including the line it kept (owner rule of 04/12).
   assert.deepEqual(journal.checkDisappearances().filter(f => f.headSha256 === null)
-    .map(f => [f.seq, f.details.missing]), [[replacement.seq, ["D"]]]);
+    .map(f => [f.seq, f.details.missing]), [[replacement.seq, ["D", "Heading"]]]);
 });
 
 test("attributed moves carry a recognized save through multiple names", t => {
@@ -2099,20 +2266,20 @@ test("a different author on the same device cannot excuse an intentional-looking
   assert.ok(findings.some(f => f.seq === original.seq && f.actorId === "first"));
 });
 
-test("a resurrected local deletion and a resurrected rename source both get evidence", t => {
+test("a resurrected rename source gets evidence, while a resurrected deletion loses nothing", t => {
+  // Owner decision 8b of 04/12: a note that comes back after a deletion is not a loss.
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
   const text = "heading\n";
-  const deleted = save(journal, text, { event: "delete", path: "Deleted.md" });
+  save(journal, text, { event: "delete", path: "Deleted.md" });
   put(journal, text, { event: "create", path: "Deleted.md" });
   const renamed = save(journal, text, { event: "rename", path: "New.md", fromPath: "Old.md" });
   put(journal, text, { event: "create", path: "Old.md" });
   const findings = journal.checkDisappearances();
   assert.deepEqual(findings.map(f => [f.seq, f.path, f.fromPath, f.details.sourcePresent]), [
-    [deleted.seq, "Deleted.md", null, false],
     [renamed.seq, "New.md", "Old.md", true],
   ]);
-  assert.equal(findings[1].headSha256, renamed.sha256, "the destination can still have exact bytes");
+  assert.equal(findings[0].headSha256, renamed.sha256, "the destination can still have exact bytes");
 });
 
 test("notification evidence survives interruption, deduplicates replay and follows retention", awaitingRelease(t => {
@@ -2184,7 +2351,7 @@ test("the ten ordinary editing cases leave no disappearance", t => {
   ]) {
     write("external", name, before);
     write("editor-save", name, edited);
-    write("local", name, followup);
+    write("local", name, followup, { intentionalLocal: ["F7-link-update", "F8-file-recovery"].includes(name) });
     write("external", name, followup + "\nSynced addition\n");
     assert.deepEqual(journal.checkDisappearances(), [], name);
   }
@@ -2249,28 +2416,344 @@ test("a pending late-retention check survives reopen and a restored effect can b
     Buffer.from("Title\nImportant\n"));
 });
 
+test("the configured managed date list replaces defaults and applies only to top-level YAML", t => {
+  const config = fixture(t);
+  fs.mkdirSync(config.root);
+  fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ managedDateFields: ["updated"] }));
+  const journal = openJournal(config);
+  try {
+    const initial = "---\ncréation: 2026-12-01\nupdated: 2026-12-01\nnested:\n  updated: retained\n---\nBody\n";
+    const saved = append(journal, initial, { origin: "editor-save" });
+    append(journal, initial.replace("updated: 2026-12-01", "updated: 2026-12-02"), { origin: "local" });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    append(journal, "---\ncréation: 2026-12-02\nupdated: 2026-12-03\nnested:\n  updated: removed\n---\nBody\n", { origin: "local" });
+    const [finding] = journal.checkDisappearances();
+    assert.equal(finding.seq, saved.seq);
+    assert.deepEqual(finding.details.missing, ['création: "2026-12-01"', 'nested.updated: "retained"']);
+    assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from(initial));
+  } finally { journal.close(); }
+});
+
+test("plugin writes preserve saved contributions through Markdown and YAML formatting", async t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const yaml = header => "---\n" + header + "\n---\nText\n";
+  const manyKeys = Array.from({ length: 11_000 }, (_, i) => "p" + i + ": v" + i).join("\n");
+  const cases = [
+    ["bullet-spacing", "*  Text\n", "-  Text\n"],
+    ["table-padding", "| Key | Qty |\n| --- | --- |\n| A | 12 |\n", "| Key | Qty |\n| --- | --- |\n| A   | 12  |\n"],
+    ["nonbreaking-space", "Prix : 12 EUR\n", "Prix\u00a0: 12 EUR\n"],
+    ["nonbreaking-space-in-heading", "## Prix : 12 EUR\n", "## Prix\u00a0: 12 EUR\n"],
+    ["wrapped-paragraph", "Ces mots restent ensemble.\n", "Ces mots restent\nensemble.\n"],
+    ["list-object-addition", yaml("items: [{nom: Alice}]"), yaml("items: [{nom: Alice, vu: true}]")],
+    ["empty-list-filled", yaml("tags: []"), yaml("tags: [un]")],
+    ["many-managed-date-keys", yaml("modification: 2026-12-01\n" + manyKeys), yaml("modification: 2026-12-03\n" + manyKeys)],
+    ["long-managed-date-header", yaml("modification: 2026-12-01\nbloc: " + "a".repeat(270_000)),
+      yaml("modification: 2026-12-03\nbloc: " + "a".repeat(270_000))],
+    ["managed-date-over-budget", yaml("modification: 2026-12-01\nbloc: " + "a".repeat(1024 * 1024)),
+      yaml("modification: 2026-12-03\nbloc: " + "a".repeat(1024 * 1024))],
+  ];
+  for (const [label, before, after] of cases) await t.test(label, () => {
+    const path = label + ".md";
+    save(journal, before, { path });
+    put(journal, after, { path, origin: "local" });
+    assert.deepEqual(journal.checkDisappearances(), []);
+  });
+});
+
+test("plugin writes report deactivated links and code indentation changes with exact recovery", async t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const cases = [
+    ["fenced-link", "A\n[[Client]]\nZ\n", "A\n```\n[[Client]]\n```\nZ\n", "[[Client]]"],
+    ["commented-link", "A\n[[Client]]\nZ\n", "A\n%%\n[[Client]]\n%%\nZ\n", "[[Client]]"],
+    ["inline-code-link", "Open [[Client]] here\n", "Open `[[Client]]` here\n", "Open [[Client]] here"],
+    ["code-indentation", "```python\nif ok:\n    act()\n```\n", "```python\nif ok:\nact()\n```\n", "    act()"],
+    ["indented-code", "    if ok:\n        act()\n", "    if ok:\n    act()\n", "    act()"],
+    ["distinct-list-items", "---\nitems: [{a: 1}, {b: 2}]\n---\n", "---\nitems: [{a: 1, b: 2}]\n---\n", 'items.[]: {"b":2}'],
+  ];
+  for (const [label, before, after, missing] of cases) await t.test(label, () => {
+    const path = label + ".md";
+    const saved = save(journal, before, { path });
+    const overwrite = put(journal, after, { path, origin: "local" });
+    const reports = journal.checkDisappearances();
+    assert.deepEqual(reports.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+      [[saved.seq, overwrite.seq, [missing]]]);
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, overwrite.seq), Buffer.from(before));
+    journal.markNotified(reports);
+  });
+});
+
+const reviewYaml = header => "---\n" + header + "\n---\nBody\n";
+const reviewTable = "| Object | State |\n| --- | --- |\n";
+const reviewFence = "```python\nif ok:\n    act()\n```\n";
+const reviewLargeValue = "large: " + "a".repeat(1024 * 1024);
+const reviewLongBody = "Decision data for each article in the new catalogue.\n".repeat(26_000);
+const reviewItems = Array.from({ length: 513 }, (_, id) => "  - {id: " + id + ", role: pilot}");
+
+for (const [label, before, after, expected] of [
+  ["1 overlapping wraps lose one saved occurrence", "alpha beta\nbeta gamma\n", "alpha\nbeta\ngamma\n", "beta gamma"],
+  ["1 exact lines also claim their words", "beta\nalpha beta\n", "beta\nalpha\n", "alpha beta"],
+  // Words added inside a saved line replace its value (owner rule of 04/12).
+  ["2 a Markdown link becomes multiline inline code", "Introduction\n[Client](target.md)\nConclusion\n",
+    "Introduction `code\n[Client](target.md)\nend` Conclusion\n", ["Introduction", "[Client](target.md)", "Conclusion"]],
+  ["2 a wikilink becomes multiline inline code", "Introduction\n[[Client]]\nConclusion\n",
+    "Introduction `code\n[[Client]]\nend` Conclusion\n", ["Introduction", "[[Client]]", "Conclusion"]],
+  ["2 an unmatched backtick stays literal", "Introduction\n[Client](target.md)\nConclusion\n",
+    "Introduction `code\n[Client](target.md)\nConclusion\n", ["Introduction"]],
+  ["3 an unmanaged value disappears in a large header", reviewYaml("status: approved\n" + reviewLargeValue),
+    reviewYaml(reviewLargeValue), 'status: "approved"'],
+  ["3 a managed date changes in a large header", reviewYaml("modification: 2026-12-01\n" + reviewLargeValue),
+    reviewYaml("modification: 2026-12-02\n" + reviewLargeValue), null],
+  ["3 a changed header exceeds the YAML budget", reviewYaml("status: approved\n" + reviewLargeValue + "a".repeat(2 * 1024 * 1024)),
+    reviewYaml(reviewLargeValue + "a".repeat(2 * 1024 * 1024)), /YAML frontmatter/],
+  ["3 an unchanged opaque header permits a body comparison",
+    reviewYaml(reviewLargeValue + "a".repeat(2 * 1024 * 1024)) + "Keep this\n",
+    reviewYaml(reviewLargeValue + "a".repeat(2 * 1024 * 1024)), "Keep this"],
+  ["4 enriched list exceeds the matching limit", reviewYaml("items:\n" + reviewItems.join("\n")),
+    reviewYaml("items:\n" + reviewItems.map((item, i) =>
+      i === 199 ? item.replace("role: pilot", "seen: true") : item.replace("}", ", seen: true}")).join("\n")), /collection/],
+  ["5 long prose exceeds the matching budget", reviewLongBody + "Decision important\n", reviewLongBody, /prose/],
+  ["6 shortening hyphens in a data cell removes content", reviewTable + "| A | ----- |\n",
+    reviewTable + "| A | --- |\n", "|A|-----|"],
+  ["6 lengthening the header delimiter is formatting", reviewTable + "| A | ----- |\n",
+    reviewTable.replaceAll("---", "------") + "| A | ----- |\n", null],
+  ["7 shifting an entire fence preserves the code", reviewFence,
+    reviewFence.replace(/^(?=.)/gm, "  "), null],
+  ["8 nonbreaking spaces between heading words are formatting", "## Final report\n",
+    "## Final\u00a0report\n", null],
+  ["9 repeated lines fit in one line", "Again\nAgain\n", "Again Again\n", null],
+  ["9 a reflow can choose between duplicate exact lines", "again\nagain tomorrow\n",
+    "again\ntomorrow\nagain\n", null],
+]) {
+  test("review 337." + label, t => {
+    const { open, put, save, read } = disappearanceFixture(t);
+    const journal = open();
+    const saved = save(journal, before);
+    const trigger = put(journal, after, { origin: "local" });
+    const findings = journal.checkDisappearances();
+    if (expected === null) {
+      assert.deepEqual(findings, []);
+      return;
+    }
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq]), [[saved.seq, trigger.seq]]);
+    const [finding] = findings;
+    if (typeof expected === "string" || Array.isArray(expected)) {
+      assert.deepEqual(finding.details?.missing, [expected].flat());
+      assert.equal(finding.comparisonWarning, undefined);
+    } else {
+      assert.equal(finding.kind, "verification-impossible");
+      assert.match(finding.reason, expected);
+    }
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq), Buffer.from(before));
+    assert.deepEqual([...read(journal.directory).disappearances()].map(f => f.triggerSeq), [trigger.seq]);
+  });
+}
+
+// Round 2: each case names the saved text, the plugin write and the expected
+// excerpt, or null when the write only changes formatting.
+const roundLink = "[Client](cible.md)";
+const roundFence = (indent, body, info = "python") => indent + "~~~" + info + "\n" + body + "\n" + indent + "~~~\n";
+const roundTabs = roundFence("", "if True:\n\tprint(1)\n\tprint(2)");
+const roundHeader = (date, status) => {
+  const start = "modification: " + date + "\nstatut: " + status + "\nbloc: ";
+  return reviewYaml(start + "a".repeat(2 ** 21 + 1 - Buffer.byteLength(start + "\n")));
+};
+// The YAML text between the delimiters, including its final line break, is one byte above the limit.
+assert.equal(Buffer.byteLength(roundHeader("lundi", "OK")) - Buffer.byteLength("---\n---\nBody\n"), 2 ** 21 + 1);
+const roundQuoted = date => reviewYaml('note: "début\nmodification: ' + date + '\nfin"\nbloc: ' + "a".repeat(2 ** 21));
+const roundContinued = date => reviewYaml("modification: " + date + "\n  suite\nbloc: " + "a".repeat(2 ** 21));
+
+for (const [label, before, after, expected] of [
+  ["1 a link becomes code across a horizontal rule", "avant `\n***\n" + roundLink + "\nfin`\n",
+    "avant `\n***\n``" + roundLink + "``\nfin`\n", roundLink],
+  ["1 a link becomes a comment across a horizontal rule", "avant `\n***\n" + roundLink + "\nfin`\n",
+    "avant `\n***\n%%" + roundLink + "%%\nfin`\n", roundLink],
+  ["2 a link becomes code in a list item", roundLink + "\n", "- lire `exemple\n  " + roundLink + "\n  fin`\n", roundLink],
+  ["2 a wikilink becomes code in a list item", "[[Client]]\n", "- lire `exemple\n  [[Client]]\n  fin`\n", "[[Client]]"],
+  ["3 mixed tabs and spaces change a Python block", roundTabs,
+    roundFence("  ", "  if True:\n\tprint(1)\n  \tprint(2)"), "\tprint(1)"],
+  ["3 shifting a fence before its tabs keeps the code", roundTabs,
+    roundFence("  ", "  if True:\n  \tprint(1)\n  \tprint(2)"), null],
+  ["4 an overindented fence line is code", "~~~\n    ~~~\n~~~\n", "~~~\n~~~\n", "    ~~~"],
+  ["4 an overindented fence line cannot close its block", "~~~\nx\n    ~~~\ny\n~~~\n", "~~~\nx\n~~~\ny\n~~~\n",
+    ["    ~~~", "y"]],
+  ["6 a nonbreaking space after the heading marker removes the heading", "## Plan\n", "##\u00a0Plan\n", "## Plan"],
+  ["7 a managed date changes in a header above the YAML limit", roundHeader("2026-12-01", "OK"),
+    roundHeader("2026-12-02", "OK"), null],
+  ["7 an unmanaged value changes in a header above the YAML limit", roundHeader("lundi", "OK"),
+    roundHeader("lundi", "KO"), /YAML frontmatter/],
+  ["7 a managed-looking line inside a quoted value stays unverifiable", roundQuoted("lundi"), roundQuoted("mardi"),
+    /YAML frontmatter/],
+  ["7 a managed date with an indented continuation stays unverifiable", roundContinued("lundi"), roundContinued("mardi"),
+    /YAML frontmatter/],
+  ["8 removing the fence language", roundFence("", "pass"), roundFence("", "pass", ""), "```python"],
+  ["G a reflow can leave a short line equal to a saved line whose words moved",
+    "un deux\nsierra\ntrois quatre\n\ncinq sierra six\n", "un deux sierra trois quatre\n\ncinq\nsierra\nsix\n", null],
+  ["G a reflow cannot lend one remaining word to two saved lines",
+    "un deux\nsierra\ntrois quatre\n\ncinq sierra six\n", "un deux trois quatre\n\ncinq\nsierra\nsix\n", "cinq sierra six"],
+]) {
+  test("review 337 round 2." + label, t => {
+    const { open, put, save } = disappearanceFixture(t);
+    const journal = open();
+    const saved = save(journal, before);
+    const trigger = put(journal, after, { origin: "local" });
+    const findings = journal.checkDisappearances();
+    if (expected === null) {
+      assert.deepEqual(findings, []);
+      return;
+    }
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq]), [[saved.seq, trigger.seq]]);
+    if (typeof expected === "string" || Array.isArray(expected)) {
+      assert.deepEqual(findings[0].details.missing, [expected].flat());
+    } else {
+      assert.equal(findings[0].kind, "verification-impossible");
+      assert.match(findings[0].reason, expected);
+    }
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq), Buffer.from(before));
+  });
+}
+
+// The Markdown parser reads the Obsidian dialect: footnote definitions are
+// content, a reference definition only carries the destination of its links,
+// and a callout is a quote.
+for (const [label, before, after, expected] of [
+  ["a removed footnote definition is content", "Texte[^1]\n\n[^1]: https://example.org/source\n", "Texte[^1]\n",
+    "[^1]: https://example.org/source"],
+  ["a wikilink that becomes code is no longer a link", "Voir [[Client]] demain\n", "Voir `[[Client]]` demain\n", "Voir [[Client]] demain"],
+  ["a reference link written inline is formatting", "Voir [Client][c]\n\n[c]: cible.md\n", "Voir [Client](cible.md)\n", null],
+  ["a changed reference destination changes the link", "Voir [Client][c]\n\n[c]: cible.md\n",
+    "Voir [Client][c]\n\n[c]: autre.md\n", "Voir [Client](cible.md)"],
+  ["a callout keeps its lines", "> [!warning] Attention\n> Ne pas publier\n", "> [!warning] Attention\n", "Ne pas publier"],
+]) {
+  test("Obsidian Markdown dialect: " + label, t => {
+    const { open, put, save } = disappearanceFixture(t);
+    const journal = open();
+    const saved = save(journal, before);
+    const trigger = put(journal, after, { origin: "local" });
+    const findings = journal.checkDisappearances();
+    if (expected === null) return assert.deepEqual(findings, []);
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq, f.details.missing]), [[saved.seq, trigger.seq, [expected]]]);
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq), Buffer.from(before));
+  });
+}
+
+test("review 337 round 2.5 each write is compared with the saved occurrences that survived just before it", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const saved = save(journal, "Encore\nEncore\n");
+  const first = put(journal, "Encore\n", { origin: "local" });
+  const [alert] = journal.checkDisappearances();
+  assert.deepEqual([alert.seq, alert.triggerSeq, alert.details.missing], [saved.seq, first.seq, ["Encore"]]);
+  journal.markNotified([alert]);
+  journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+  const second = put(journal, "Fin\n", { origin: "local" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq, f.details.missing]), [[saved.seq, second.seq, ["Encore"]]]);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq, second.seq), Buffer.from("Encore\nEncore\n"));
+  journal.markNotified(findings);
+  put(journal, "Fin\nSuite\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), [], "an occurrence already gone cannot disappear again");
+});
+
+test("a Markdown body above the structure budget is unverifiable only when it changes", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const body = "a\n\n".repeat(520_000);
+  const saved = save(journal, reviewYaml("modification: 2026-12-01") + body + "Keep this\n");
+  put(journal, reviewYaml("modification: 2026-12-03") + body + "Keep this\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), [], "an unchanged body and a managed date stay quiet");
+  const trigger = put(journal, reviewYaml("modification: 2026-12-03") + body, { origin: "local" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq, f.kind]), [[saved.seq, trigger.seq, "verification-impossible"]]);
+  assert.match(findings[0].reason, /Markdown structure/);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq),
+    Buffer.from(reviewYaml("modification: 2026-12-01") + body + "Keep this\n"));
+});
+
+test("a plugin that extends a saved line replaces its value, and the line cannot disappear twice", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "Envoyer le rapport\n";
+  const saved = save(journal, text);
+  // Words added inside a saved line are no longer tolerated (owner rule of 04/12).
+  const extension = put(journal, "Envoyer le rapport demain\n", { origin: "local" });
+  const reports = journal.checkDisappearances();
+  assert.deepEqual(reports.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, extension.seq, ["Envoyer le rapport"]]]);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq, extension.seq), Buffer.from(text));
+  journal.markNotified(reports);
+  put(journal, "Envoyer demain\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("text inserted by an unattested editor remains plugin content after restart", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  save(journal, "Mike's note\n");
+  put(journal, "Mike's note\nPlugin's line\n", { origin: "editor-save", unattestedEditor: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  journal.close();
+  journal = open();
+  put(journal, "Mike's note\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("adding order checks to a journal keeps pending plugin content checks", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  const saved = save(journal, "A\nKeep this word\n");
+  const trigger = put(journal, "A\nKeep this\n", { origin: "local" });
+  const directory = journal.directory;
+  const database = path.join(directory, DB_NAME);
+  journal.close();
+  // There is no in-place upgrade any more (owner decision of 04/12). A journal without the order
+  // column is a file under an earlier name (here a copy): kept byte for byte, announced, readable.
+  // Earlier expectation, after an in-place upgrade of that file:
+  //   assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing]),
+  //     [[saved.seq, trigger.seq, ["Keep this word"]]]);
+  const earlier = path.join(directory, "journal.sqlite");
+  fs.copyFileSync(database, earlier);
+  const db = new DatabaseSync(earlier);
+  try { db.exec("ALTER TABLE disappearance_checks DROP COLUMN orderOnly"); }
+  finally { db.close(); }
+  const before = sha256(fs.readFileSync(earlier));
+  journal = open();
+  const found = journal.checkDisappearances();
+  assert.deepEqual(found.filter(f => f.reasonCode === "earlier-journal").map(f => f.path), ["journal.sqlite"]);
+  assert.deepEqual(found.filter(f => !f.reasonCode).map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, trigger.seq, ["Keep this word"]]], "the current journal keeps its pending content check");
+  assert.equal(sha256(fs.readFileSync(earlier)), before);
+  const reader = openReader(directory, { file: "journal.sqlite" });
+  try { assert.deepEqual(reader.restore(saved.sha256), Buffer.from("A\nKeep this word\n")); } finally { reader.close(); }
+});
+
 test("a later write leaves persistent evidence for a lost or ambiguous saved order", async t => {
   await orderCases(t, [
     ["exact E1 replay with an unrelated addition", "A\nB\n", "B\nA\n", "A\nB\nExternal line.\n", "reordered"],
     ["extra occurrence fits both orders", "A\nB\n", "B\nA\n", "A\nB\nA\nExternal line.\n", "orderAmbiguous"],
     ["repeated lines fit both orders", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
     ["unrelated addition preserves the saved order", "A\nB\n", "B\nA\n", "B\nA\nExternal line.\n"],
+    // Both orders read, even beside the intact saved block (owner rule Q3 of 04/12).
     ["the saved block precedes the competing duplicate", "A\nB\n", "B\nA\n",
-      "B\nA\nB\nExternal line.\n"],
-    ["the saved order survives an updated frontmatter date", "---\nm: 1\n---\nA\nB\n",
-      "---\nm: 1\n---\nB\nA\n", "---\nm: 2\n---\nB\nA\nB\nExternal line.\n"],
-    ["the saved order survives an insertion above it", "Title\nA\nB\n", "Title\nB\nA\n",
-      "Title\nInserted\nB\nA\nB\nExternal line.\n"],
-    ["the saved order survives an edit to a neighboring line", "A\nB\nC\n", "B\nA\nC\n",
-      "B\nA\nC2\nB\n"],
-    ["the saved sections survive a date change and an appended section", "m: 1\nA\n---\nB\n---\n",
-      "m: 1\nB\n---\nA\n---\n", "m: 2\nB\n---\nA\n---\nC\n---\n"],
-    ["the saved order precedes a full copy in the old order", "A\nB\n", "B\nA\n",
-      "B\nA\nA\nB\n"],
+      "B\nA\nB\nExternal line.\n", "orderAmbiguous"],
+    // The cases below keep an intact saved span beside the old order: both
+    // orders read (owner rule Q3 of 04/12). Lines the write removed from the
+    // saved version are content losses (the whole saved version is protected).
+    ["an updated frontmatter value does not settle both orders", "---\nm: 1\n---\nA\nB\n",
+      "---\nm: 1\n---\nB\nA\n", "---\nm: 2\n---\nB\nA\nB\nExternal line.\n", "orderAmbiguous", { missing: ["m: 1"] }],
+    ["an insertion above does not settle both orders", "Title\nA\nB\n", "Title\nB\nA\n",
+      "Title\nInserted\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
+    ["an edit to a neighboring line does not settle both orders", "A\nB\nC\n", "B\nA\nC\n",
+      "B\nA\nC2\nB\n", "orderAmbiguous", { missing: ["C"] }],
+    ["a changed setext heading is a content loss, not an order loss", "m: 1\nA\n---\nB\n---\n",
+      "m: 1\nB\n---\nA\n---\n", "m: 2\nB\n---\nA\n---\nC\n---\n", "missing", { missing: ["## m: 1 B"] }],
+    ["a full copy in the old order after the saved order reads both orders", "A\nB\n", "B\nA\n",
+      "B\nA\nA\nB\n", "orderAmbiguous"],
     ["a full copy of the saved order follows the old order", "A\nB\n", "B\nA\n",
       "A\nB\nB\nA\n", "orderAmbiguous"],
     ["a changed line inside the saved span leaves the order uncertain", "A\nC\nB\n", "B\nC\nA\n",
-      "B\nC2\nA\nB\n", "orderAmbiguous"],
+      "B\nC2\nA\nB\n", "orderAmbiguous", { missing: ["C"] }],
     ["all saved repetitions must fit inside the intact span", "A\nB\nB\n", "B\nA\nB\n",
       "B\nA\nC\nB\nB\n", "orderAmbiguous"],
     ["two full sections still form a block before the appended paragraph",
@@ -2290,7 +2773,9 @@ test("a copy in another section does not stand in for the saved section", async 
       "# Archive\n# Work\nA\nB\n", "# Archive\n# Work\nB\nA\n", "# Archive\nB\nA\n# Work\nA\nB\n", "orderAmbiguous"],
     ["a copy with a new line in an earlier section does not stand in for the saved section",
       "# Archive\n# Work\nA\nB\n", "# Archive\n# Work\nB\nNew\nA\n", "# Archive\nB\nNew\nA\n# Work\nA\nB\n",
-      "orderAmbiguous"],
+      // The saved new line now sits on the other side of a heading: a context
+      // question, the first ambiguous pair found (owner rule Q3 of 04/12).
+      "orderAmbiguous", { pair: ["# Work", "New"] }],
     ["a copy in a later section does not stand in for the saved section",
       "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nA\nB\n# Archive\nB\nA\n", "orderAmbiguous"],
     ["mixed line endings do not hide a copy in an earlier section",
@@ -2298,18 +2783,19 @@ test("a copy in another section does not stand in for the saved section", async 
   ]);
 });
 
-test("a saved section stays quiet beside old copies outside it", async t => {
+test("an intact saved section beside old copies outside it still reads both orders", async t => {
+  // Owner rule Q3 of 04/12: an intact saved block does not settle the order.
   await orderCases(t, [
-    ["the saved section survives an old copy in a later section",
-      "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nB\nA\n# Archive\nA\nB\n"],
-    ["the saved section survives a conflict copy after it",
+    ["an old copy in a later section",
+      "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nB\nA\n# Archive\nA\nB\n", "orderAmbiguous"],
+    ["a conflict copy after the saved section",
       "# Archive\n## Work\nA\nB\n# Annex\n", "# Archive\n## Work\nB\nA\n# Annex\n",
-      "# Archive\n## Work\nB\nA\nA\nB\n# Annex\n"],
+      "# Archive\n## Work\nB\nA\nA\nB\n# Annex\n", "orderAmbiguous"],
   ]);
 });
 
 async function orderCases(t, cases) {
-  for (const [label, before, saved, after, component] of cases) await t.test(label, t => {
+  for (const [label, before, saved, after, component, expected = {}] of cases) await t.test(label, t => {
     const path = "Order.md";
     const opts = { ...fixture(t), now: () => start, monotonicNow: () => 0,
       settings: { retentionDays: 30, maxBytes: 128 * 1024, actorId: "e1-client" } };
@@ -2330,23 +2816,27 @@ async function orderCases(t, cases) {
       if (component) {
         const { missing, reordered, orderAmbiguous } = alerts[0].details;
         assert.deepEqual({ missing, reordered, orderAmbiguous }, {
-          missing: [], reordered: component === "reordered" ? ["B", "A"] : undefined,
-          orderAmbiguous: component === "orderAmbiguous" ? ["B", "A"] : undefined,
+          missing: expected.missing ?? [], reordered: component === "reordered" ? expected.pair ?? ["B", "A"] : undefined,
+          orderAmbiguous: component === "orderAmbiguous" ? expected.pair ?? ["B", "A"] : undefined,
         });
       }
     } finally { reader.close(); }
   });
 }
 
-test("removing the last saved copy after a quiet conflict copy reports the lost order once", async t => {
+test("removing the last saved copy after a conflict copy reports the lost order once", async t => {
   for (const [label, last] of [["old order only", "A\nB\n"], ["old order and an addition", "A\nB\nZ\n"]]) {
     await t.test(label, t => {
       const { open, put, save } = disappearanceFixture(t);
       const journal = open();
       put(journal, "A\nB\n");
       const saved = save(journal, "B\nA\n");
-      put(journal, "B\nA\nA\nB\n");
-      assert.deepEqual(journal.checkDisappearances(), [], "the saved block is intact before the copy");
+      const copy = put(journal, "B\nA\nA\nB\n");
+      // Both orders read beside the intact saved block (owner rule Q3 of 04/12).
+      const uncertain = journal.checkDisappearances();
+      assert.deepEqual(uncertain.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]),
+        [[saved.seq, copy.seq, ["B", "A"]]]);
+      journal.markNotified(uncertain);
       const removal = put(journal, last);
       const alerts = journal.checkDisappearances();
       assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.reordered]),
@@ -2358,15 +2848,20 @@ test("removing the last saved copy after a quiet conflict copy reports the lost 
   }
 });
 
-test("a quiet conflict copy stays quiet through later unrelated writes", t => {
+test("a conflict copy is reported once; a later unrelated write adds no order alert", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
   put(journal, "m: 1\n# Work\nA\nB\n");
-  save(journal, "m: 1\n# Work\nB\nA\n");
-  put(journal, "m: 1\n# Work\nB\nA\nA\nB\n");
-  assert.deepEqual(journal.checkDisappearances(), []);
-  put(journal, "m: 2\n# Work\nB\nA\nA\nB\n");
-  assert.deepEqual(journal.checkDisappearances(), []);
+  const saved = save(journal, "m: 1\n# Work\nB\nA\n");
+  const copy = put(journal, "m: 1\n# Work\nB\nA\nA\nB\n");
+  // Both orders read beside the intact saved block (owner rule Q3 of 04/12).
+  const alerts = journal.checkDisappearances();
+  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]), [[saved.seq, copy.seq, ["B", "A"]]]);
+  journal.markNotified(alerts);
+  const date = put(journal, "m: 2\n# Work\nB\nA\nA\nB\n");
+  // The removed saved line is a content loss; the order is not reported again.
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing,
+    f.details.reordered, f.details.orderAmbiguous]), [[saved.seq, date.seq, ["m: 1"], undefined, undefined]]);
 });
 
 test("an uncertain saved order is reported at the write that made it uncertain, not again later", t => {
@@ -2379,8 +2874,11 @@ test("an uncertain saved order is reported at the write that made it uncertain, 
   assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]), [[saved.seq, copy.seq, ["B", "A"]]]);
   journal.markNotified(alerts);
   // This write also adds an occurrence, so the order comparison runs again.
-  put(journal, "m: 2\n# Work\nA\nB\nB\nA\nA\n");
-  assert.deepEqual(journal.checkDisappearances(), []);
+  // The removed saved line is a content loss (the whole saved version is
+  // protected); the order is not reported again.
+  const later = put(journal, "m: 2\n# Work\nA\nB\nB\nA\nA\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing,
+    f.details.reordered, f.details.orderAmbiguous]), [[saved.seq, later.seq, ["m: 1"], undefined, undefined]]);
 });
 
 test("retaining one moved pair does not hide a different lost pair", t => {
@@ -2550,7 +3048,8 @@ test("order follows repeated and blank lines without confusing additional copies
     ["duplicate with addition", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\nX\n", ["B", "A"]],
     ["added duplicate", "A\nB\n", "B\nA\n", "A\nA\nB\n", ["B", "A"]],
     ["blank", "A\n\n", "\nA\n", "A\n\n", ["", "A"]],
-    ["spaced", " A\nB\n", "B\nA\n", " A\nB\n", undefined],
+    // A leading space is form: Markdown reads the same line, so the saved order is lost (owner rule Q2 of 04/12).
+    ["spaced", " A\nB\n", "B\nA\n", " A\nB\n", ["B", "A"]],
     ["distinct-space", "A\nA \n", "A \nA\n", "A\nAddition\nA \n", ["A ", "A"]],
   ];
   for (const [name, before, saved, after, expectation] of cases) {
@@ -2588,14 +3087,16 @@ test("adding or removing one of many empty lines after a reordering save stays w
   }
 });
 
-test("an edited line has no exact identity to connect its earlier move to a later reversal", t => {
+test("a line moved then edited keeps its saved order, which a later reversal loses", t => {
+  // Witness ordre-ligne-deplacee-puis-editee: the latest save protects its whole order (owner rule Q3 of 04/12).
   const { open, put, save, read } = disappearanceFixture(t);
   const journal = open();
   put(journal, "[1]A\n[2]B\n");
   const moved = save(journal, "[2]B\n[1]A\n");
-  save(journal, "[2]B!\n[1]A\n", { editorBaseSha256: moved.sha256 });
+  const edited = save(journal, "[2]B!\n[1]A\n", { editorBaseSha256: moved.sha256 });
   put(journal, "[1]A\n[2]B!\nX\n");
-  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]),
+    [[edited.seq, ["[2]B!", "[1]A"]]]);
   assert.deepEqual(read(journal.directory).restore(moved.sha256), Buffer.from("[2]B\n[1]A\n"));
 });
 
@@ -2812,6 +3313,393 @@ test("a missing quiet-state reply still releases a deletion at the durable two-m
   } finally { await worker.terminate(); }
 });
 
+// Owner rules of 04/12 for the loss judge: whole saved version, Markdown reading, order loss versus ambiguity.
+// Each case writes `before` (external), the person's save, then each external write, judged one by one.
+function r3Case(t, before, saved, writes) {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  if (before !== null) put(journal, before);
+  const kept = save(journal, saved);
+  const findings = [];
+  for (const text of writes) {
+    put(journal, text);
+    const found = journal.checkDisappearances();
+    findings.push(found);
+    journal.markNotified(found);
+  }
+  return { journal, kept, findings };
+}
+
+test("R3: an added whole line that opens an Obsidian comment hides saved content", t => {
+  const saved = "# Plan\nDécision validée : garder 30 jours.\nSuite du document.\n";
+  const { journal, kept, findings: [findings] } = r3Case(t, null, saved,
+    ["# Plan\n%%\nDécision validée : garder 30 jours.\nSuite du document.\n"]);
+  assert.deepEqual(findings.map(f => [f.seq, f.details.missing]),
+    [[kept.seq, ["Décision validée : garder 30 jours.", "Suite du document."]]]);
+  assert.deepEqual(journal.restoreDisappearance(kept.seq), Buffer.from(saved));
+});
+
+test("R3: a closed comment around a saved line hides it, an added comment hides nothing", t => {
+  const { findings: [hidden] } = r3Case(t, null, "A\nB\nC\n", ["A\n%%\nB\n%%\nC\n"]);
+  assert.deepEqual(hidden.map(f => f.details.missing), [["B"]]);
+  const { findings: [added] } = r3Case(t, null, "A\n\nB\n", ["A\n\n%%\nremarque\n%%\n\nB\n"]);
+  assert.deepEqual(added, []);
+});
+
+test("R3: the whole saved version is protected, not only the lines the save changed", t => {
+  const cases = [
+    ["A\nB\nC\n", "B\nA\nC\n", "B\nA\nC2\nB\n", ["C"]],
+    ["---\nm: 1\n---\nA\nB\n", "---\nm: 1\n---\nB\nA\n", "---\nm: 2\n---\nB\nA\nX\n", ["m: 1"]],
+    ["# T\nA\n", "# T\nA\nmore\n", "# T2\nA\nmore\n", ["# T"]],
+  ];
+  for (const [before, saved, write, missing] of cases) {
+    const { kept, findings: [findings] } = r3Case(t, before, saved, [write]);
+    assert.deepEqual(findings.map(f => [f.seq, f.details.missing]), [[kept.seq, missing]], write);
+  }
+});
+
+test("R3: an inherited line lost after two saves is reported once, by the latest save", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Keep\nA\n");
+  save(journal, "Keep\nA\nB\n");
+  const latest = save(journal, "Keep\nA\nB\nC\n");
+  put(journal, "A\nB\nC\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.missing]), [[latest.seq, ["Keep"]]]);
+});
+
+test("R3: words added inside a saved line replace its value, a reflow does not", t => {
+  const { findings: [enriched] } = r3Case(t, "A\n", "A\nLecture.\n", ["A\nLecture du soir.\n"]);
+  assert.deepEqual(enriched.map(f => f.details.missing), [["Lecture."]]);
+  const { findings: [appended] } = r3Case(t, "A\n", "A\ndate: 12\n", ["A\ndate: 12 updated\n"]);
+  assert.deepEqual(appended.map(f => f.details.missing), [["date: 12"]]);
+  const { findings: [reflowed] } = r3Case(t, "A\n", "A\nLecture du soir\net du matin.\n",
+    ["A\nLecture du soir et du matin.\n"]);
+  assert.deepEqual(reflowed, []);
+});
+
+test("R3: a saved order that no longer reads is a loss, also after an insertion-only or edited save", t => {
+  const cases = [
+    ["A\nB\n", "B\nA\nB\n", "A\nB\nB\nX\n"],
+    ["A\nB\nA\n", "B\nA\n", "A\nB\nX\n"],
+  ];
+  for (const [before, saved, write] of cases) {
+    const { kept, findings: [findings] } = r3Case(t, before, saved, [write]);
+    assert.deepEqual(findings.map(f => [f.seq, Boolean(f.details.reordered), Boolean(f.details.orderAmbiguous)]),
+      [[kept.seq, true, false]], saved);
+  }
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "[1]A\n[2]B\n");
+  save(journal, "[2]B\n[1]A\n");
+  const edited = save(journal, "[2]B!\n[1]A\n");
+  put(journal, "[1]A\n[2]B!\nX\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]),
+    [[edited.seq, ["[2]B!", "[1]A"]]]);
+});
+
+// I6 (owner rule of 04/12): the latest save protects the order of its whole version, even on a
+// new note and even when an earlier save set that order.
+test("I6: the latest save protects its whole order, on a new note or set by an earlier save", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const created = save(journal, "First\nSecond\n", { path: "New.md", event: "create" });
+  put(journal, "Second\nFirst\n", { path: "New.md" });
+  const first = journal.checkDisappearances();
+  assert.deepEqual(first.map(f => [f.seq, f.details.reordered, Boolean(f.details.orderAmbiguous)]),
+    [[created.seq, ["First", "Second"], false]], "a new note's order");
+  journal.markNotified(first);
+  put(journal, "[1]A\n[2]B\n[3]C\n", { path: "Old.md", event: "create" });
+  const reordered = save(journal, "[2]B\n[1]A\n[3]C\n", { path: "Old.md" });
+  const edited = save(journal, "[2]B!\n[1]A\n[3]C\n", { path: "Old.md", editorBaseSha256: reordered.sha256 });
+  const latest = save(journal, "[2]B!\n[1]A\n[3]C!\n", { path: "Old.md", editorBaseSha256: edited.sha256 });
+  put(journal, "[1]A\n[2]B!\n[3]C!\nX\n", { path: "Old.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered, Boolean(f.details.orderAmbiguous)]),
+    [[latest.seq, ["[2]B!", "[1]A"], false]], "an order an earlier save set");
+});
+
+// I2-v4: a reflow moves words within one paragraph. Saved lines of two sections merged into one
+// line ("Approved." + "Not" -> "Not Approved.") are not a reflow: their value changed.
+test("I2: words of saved lines from different paragraphs merged into one line are a loss, a reflow is not", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const sections = save(journal, "# Section A\nApproved.\n\n# Section B\nNot\n", { path: "Sections.md", event: "create" });
+  put(journal, "# Section A\nNot Approved.\n\n# Section B\n", { path: "Sections.md" });
+  const paragraphs = save(journal, "Approved.\n\nNot\n", { path: "Paragraphs.md", event: "create" });
+  put(journal, "Not Approved.\n", { path: "Paragraphs.md" });
+  save(journal, "Approved by\nthe client\n", { path: "Reflow.md", event: "create" });
+  put(journal, "Approved by the client\n", { path: "Reflow.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, [...f.details.missing].sort()]), [
+    [sections.seq, ["Approved.", "Not"]],
+    [paragraphs.seq, ["Approved.", "Not"]],
+  ]);
+});
+
+// M2-v4: a YAML comment and a link definition no link reads render nothing, yet hold text the
+// person wrote. Removing them is a loss; rewriting a link between inline and reference is not.
+test("M2: removing a YAML comment or an unused link definition is a loss, a link rewrite is not", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const comment = save(journal, "---\n# CRITICAL: do not delete\ntitle: Spec\n---\nBody.\n", { path: "Comment.md", event: "create" });
+  put(journal, "---\ntitle: Spec\n---\nBody.\n", { path: "Comment.md" });
+  const unused = save(journal, "Body.\n\n[ref]: https://example.invalid/kept\n", { path: "Unused.md", event: "create" });
+  put(journal, "Body.\n", { path: "Unused.md" });
+  save(journal, "See [the spec][ref].\n\n[ref]: https://example.invalid/spec\n", { path: "Used.md", event: "create" });
+  put(journal, "See [the spec](https://example.invalid/spec).\n", { path: "Used.md" });
+  save(journal, "---\n# Owner: Mike\ntitle: Spec\n---\nBody.\n", { path: "Kept.md", event: "create" });
+  put(journal, "---\ntitle: Spec\n# Owner: Mike\n---\nBody.\nMore.\n", { path: "Kept.md" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => f.seq), [comment.seq, unused.seq]);
+  assert.ok(findings.every(f => f.details.missing.length === 1), JSON.stringify(findings.map(f => f.details.missing)));
+});
+
+test("R3: a saved order kept only inside a code block is lost, not ambiguous", t => {
+  const { kept, findings: [findings] } = r3Case(t, "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
+    "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n", ["# Work\nA\nB\n~~~md\n# literal\nB\nA\n~~~\n# End\n"]);
+  assert.deepEqual(findings.map(f => [f.seq, f.details.reordered, f.details.orderAmbiguous]),
+    [[kept.seq, ["B", "A"], undefined]]);
+});
+
+test("R3: an intact saved order next to a copy of the old order is one ambiguity, then a loss when the copy wins", t => {
+  const { kept, findings } = r3Case(t, "A\nB\n", "B\nA\n", ["B\nA\nA\nB\n", "B\nC\nA\nA\nB\n", "A\nB\n"]);
+  assert.deepEqual(findings.map(found => found.map(f => [f.seq,
+    f.details.orderAmbiguous ? "ambiguity" : f.details.reordered ? "loss" : "other"])),
+  [[[kept.seq, "ambiguity"]], [], [[kept.seq, "loss"]]]);
+  const { findings: [section] } = r3Case(t, "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n",
+    ["# Work\nB\nA\n# Archive\nA\nB\n"]);
+  assert.deepEqual(section.map(f => Boolean(f.details.orderAmbiguous)), [true]);
+});
+
+test("R3: a deleted note that comes back is never a loss, with the same or another content", t => {
+  for (const back of ["Ancienne note.\nContenu.\n", "Nouvelle note.\n"]) {
+    const { open, put, save } = disappearanceFixture(t);
+    const journal = open();
+    save(journal, "Ancienne note.\nContenu.\n", { event: "create" });
+    save(journal, "Ancienne note.\nContenu.\n", { event: "delete" });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    put(journal, back, { event: "create" });
+    assert.deepEqual(journal.checkDisappearances(), [], back);
+  }
+});
+
+test("R3: only a normal update of a managed date field is excused", t => {
+  const header = value => "---\n" + value + "statut: actif\n---\nCorps\n";
+  const quiet = [
+    ["modification: 2026-12-01\n", "modification: 2026-12-04\n"],
+    ["modification: 2026-12-01T09:00\n", "modification: 2026-12-01T09:01\n"],
+    ["création: 2026-12-01\nmodification: 2026-12-01\n", "création: 2026-12-01\nmodification: 2026-12-02\n"],
+    ["", "modification: 2026-12-02\n"],
+  ];
+  for (const [before, after] of quiet) {
+    const { findings: [findings] } = r3Case(t, null, header(before), [header(after)]);
+    assert.deepEqual(findings, [], after);
+  }
+  const abnormal = [
+    ["removed", "modification: 2026-12-01\n", ""],
+    ["backwards", "modification: 2026-12-01\n", "modification: 2025-01-01\n"],
+    ["invalid date", "modification: 2026-12-01\n", "modification: 2026-13-45\n"],
+    ["free text", "modification: 2026-12-01\n", "modification: bientôt\n"],
+    ["type change", "modification: 2026-12-01\n", "modification: [2026-12-02]\n"],
+  ];
+  for (const [label, before, after] of abnormal) {
+    const { kept, findings: [findings] } = r3Case(t, null, header(before), [header(after)]);
+    assert.deepEqual(findings.map(f => [f.seq, f.details.missing]),
+      [[kept.seq, ['modification: "2026-12-01"']]], label);
+  }
+});
+
+test("R3: a managed date in a header above the YAML limit is excused only for a normal update", t => {
+  const big = "bloc: " + "a".repeat(2 ** 21) + "\n";
+  for (const [label, after, missing] of [
+    ["forward", "modification: 2026-12-02\n" + big, null],
+    ["removed", big, ['modification: "2026-12-01"']],
+    ["backwards", "modification: 2025-01-01\n" + big, ['modification: "2026-12-01"']],
+    ["free text", "modification: bientôt\n" + big, ['modification: "2026-12-01"']],
+  ]) {
+    const { kept, findings: [findings] } = r3Case(t, null, reviewYaml("modification: 2026-12-01\n" + big),
+      [reviewYaml(after)]);
+    assert.deepEqual(findings.map(f => [f.seq, f.details.missing]), missing ? [[kept.seq, missing]] : [], label);
+  }
+});
+
+test("R3: a repeated thematic break alone does not make a saved order ambiguous", t => {
+  // Witness bruit-ordre-sections-separateur-ajout: sections swapped, then a section appended elsewhere.
+  const { findings: [findings] } = r3Case(t, "A\n\n---\nB\n\n---\n", "B\n\n---\nA\n\n---\n",
+    ["B\n\n---\nA\n\n---\nC\n\n---\n"]);
+  assert.deepEqual(findings, []);
+});
+
+test("R3: a new saved line carried across a heading with its block is an ambiguity, not a loss", t => {
+  // Witness ordre-copie-section-anterieure-ligne-nouvelle: a line out of its context (owner rule Q3 of 04/12).
+  const { kept, findings: [findings] } = r3Case(t, "# Archive\n# Travail\nA\nB\n", "# Archive\n# Travail\nB\nNew\nA\n",
+    ["# Archive\nB\nNew\nA\n# Travail\nA\nB\n"]);
+  assert.deepEqual(findings.map(f => [f.seq, f.details.orderAmbiguous, f.details.reordered]),
+    [[kept.seq, ["# Travail", "New"], undefined]]);
+});
+
+test("R3: a managed date step back is not hidden by an offset, a fraction or another precision", t => {
+  const header = value => "---\nmodification: " + value + "\n---\nCorps\n";
+  for (const [label, before, after, alert] of [
+    ["offset step back", "2026-12-04T10:00:00Z", "2026-12-04T10:00:00+02:00", true],
+    ["impossible offset", "2026-12-04T10:00:00Z", "2026-12-04T10:00:00+99:99", true],
+    ["fraction step back", "2026-12-04T10:00:00.900Z", "2026-12-04T10:00:00.100Z", true],
+    ["date-time to date", "2026-12-04T10:30:00", "2026-12-05", true],
+    ["offset to local time", "2026-12-04T10:00:00Z", "2026-12-04T11:00:00", true],
+    ["not a timestamp", "0", "5", true],
+    ["forward across offsets", "2026-12-04T10:00:00+02:00", "2026-12-04T09:00:00Z", false],
+    ["forward fraction", "2026-12-04T10:00:00.1Z", "2026-12-04T10:00:00.25Z", false],
+  ]) {
+    const { kept, findings: [findings] } = r3Case(t, null, header(before), [header(after)]);
+    assert.deepEqual(findings.map(f => f.seq), alert ? [kept.seq] : [], label);
+  }
+});
+
+test("R3: a stale editor that would step a managed date back is checked, a later date is not", t => {
+  for (const [displayedDate, alert] of [["2026-12-01", true], ["2026-12-06", false]]) {
+    const { open, save } = disappearanceFixture(t);
+    const journal = open();
+    const shown = save(journal, "---\nmodification: " + displayedDate + "\n---\nBody\n", { event: "create" });
+    const newer = save(journal, "---\nmodification: 2026-12-05\n---\nBody\n", { editorBaseSha256: shown.sha256 });
+    save(journal, "---\nmodification: " + displayedDate + "\n---\nBody\nMore\n", { editorBaseSha256: shown.sha256 });
+    assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.missing]),
+      alert ? [[newer.seq, ['modification: "2026-12-05"']]] : [], displayedDate);
+  }
+});
+
+test("R3: a normal managed date update after a rename stays silent", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "---\nmodification: 2026-12-01\n---\nBody\n";
+  save(journal, text, { event: "create", path: "Old.md" });
+  save(journal, text, { event: "rename", path: "New.md", fromPath: "Old.md" });
+  put(journal, "---\nmodification: 2026-12-02\n---\nBody\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  put(journal, "---\nmodification: 2026-11-01\n---\nBody\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.details.missing), [['modification: "2026-12-01"']]);
+});
+
+test("R3: an oversized header a write changed is unverifiable, never a digest or a doubled date", t => {
+  const big = "bloc: " + "a".repeat(2 ** 21) + "\n";
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, reviewYaml("status: ok\n" + big));
+  const body = save(journal, reviewYaml("status: ok\n" + big) + "Edit\n");
+  put(journal, reviewYaml("status: ko\n" + big) + "Edit\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.kind, f.reason]),
+    [[body.seq, "verification-impossible", "A YAML frontmatter comparison exceeded its resource limit"]]);
+  const { kept, findings: [doubled] } = r3Case(t, null, reviewYaml("modification: 2026-12-01\n" + big),
+    [reviewYaml("modification: 2026-12-02\nmodification: bientôt\n" + big)]);
+  assert.deepEqual(doubled.map(f => [f.seq, f.details.missing, f.comparisonWarning]),
+    [[kept.seq, ['modification: "2026-12-01"'], "A YAML frontmatter comparison exceeded its resource limit"]]);
+});
+
+test("R3: a comment hides saved code, HTML and rules, and text after a closing comment still reads", t => {
+  for (const [saved, write, missing] of [
+    ["# Plan\n\n```js\nimportant();\n```\n", "# Plan\n\n%%\n```js\nimportant();\n```\n%%\n", ["```js", "important();"]],
+    ["# Plan\n\n<div>\nimportant\n</div>\n", "# Plan\n\n%%\n\n<div>\nimportant\n</div>\n\n%%\n", ["<div>", "important", "</div>"]],
+    ["A\n\n---\n\nB\n", "A\n\n%%\n\n---\n\n%%\n\nB\n", ["---"]],
+    ["A\n\nImportant line.\n", "A\n\n%%\nnote\n%% Important line.\n", null],
+    ["A\n\nImportant line.\n", "A\n\n%%note%% Important line.\n", null],
+    ["A\n\nImportant line.\n", "A\n\n%%\n\nnote\n\n%% Important line.\n", null],
+  ]) {
+    const { kept, findings: [findings] } = r3Case(t, null, saved, [write]);
+    assert.deepEqual(findings.map(f => [f.seq, f.details.missing]), missing ? [[kept.seq, missing]] : [], write);
+  }
+});
+
+test("R3: words of another saved line cannot fill a saved line, and a copy read only in an enriched line lends nothing", t => {
+  const { kept: interleaved, findings: [negation] } = r3Case(t, null, "Il faut agir.\n\nne pas\n", ["Il ne faut pas agir.\n"]);
+  assert.deepEqual(negation.map(f => [f.seq, f.details.missing]), [[interleaved.seq, ["Il faut agir.", "ne pas"]]]);
+  const { kept: released, findings: [enriched] } = r3Case(t, null, "foo\nfoo bar\n", ["foo\nbar\nfoo baz\n"]);
+  assert.deepEqual(enriched.map(f => [f.seq, f.details.missing]), [[released.seq, ["foo bar"]]]);
+  const { findings: [reflowed] } = r3Case(t, null, "foo\nfoo bar\n", ["foo\nfoo\nbar\n"]);
+  assert.deepEqual(reflowed, []);
+});
+
+test("R3: a saved line lent through a release is discounted once, and the line it lent never", t => {
+  // The borrower read in an enriched line and the lent copy read in an enriched line are one
+  // unfaithful match, not two: a negative count would hide the later loss of the last copy.
+  const { kept, findings: [first, second] } = r3Case(t, null, "foo\nfoo bar\nfoo bar\n",
+    ["foo bar\n\nfoo\nbar baz\n\nfoo qux\n", "foo\nbar baz\n"]);
+  assert.deepEqual(first.map(f => [f.seq, f.details.missing]), [[kept.seq, ["foo bar"]]]);
+  assert.deepEqual(second.map(f => [f.seq, f.details.missing]), [[kept.seq, ["foo bar"]]]);
+});
+
+test("R3: merging two paragraphs after a rename stays silent", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  save(journal, "Alpha.\n\nBeta.\n", { event: "create", path: "Old.md" });
+  save(journal, "Alpha.\n\nBeta.\n", { event: "rename", path: "New.md", fromPath: "Old.md" });
+  put(journal, "Alpha.\nBeta.\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("R3: an inline comment added before a list item or after a line hides nothing", t => {
+  for (const [saved, write] of [["- Important item.\n", "- %%note%% Important item.\n"],
+    ["> Important quote.\n", "> %%note%% Important quote.\n"],
+    ["Important line.\n", "Important line. %%note%%\n"],
+    ["- Important item.\n", "- Important item. %%note%%\n"],
+    ["- Important item.\n", "- %%a%% %%b%% Important item.\n"]]) {
+    const { findings: [findings] } = r3Case(t, null, saved, [write]);
+    assert.deepEqual(findings, [], write);
+  }
+  // The comment still hides what it covers.
+  const { findings: [hidden] } = r3Case(t, null, "Keep this decision.\n", ["Keep %%this%% decision.\n"]);
+  assert.equal(hidden.length, 1);
+});
+
+test("R3: the earliest version left of an external lineage is judged whole once its base expired", t => {
+  const { open, put } = disappearanceFixture(t);
+  let journal = open();
+  const base = put(journal, "Phone paragraph A.\n", { event: "create", skipIfSame: true });
+  const kept = put(journal, "Phone paragraph A.\nPhone paragraph B.\n", { skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  const file = path.join(journal.directory, DB_NAME);
+  journal.close();
+  // The base leaves the journal, as an ordinary expiry would remove it. A deliberate alteration
+  // while the journal is closed: the oracle compares the file at the next open, so it is declared.
+  const db = new DatabaseSync(file);
+  try { db.prepare("DELETE FROM entries WHERE seq = ?").run(base.seq); } finally { db.close(); rebaseline(); }
+  journal = open();
+  put(journal, "Phone paragraph B.\n", { skipIfSame: true });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.details?.missing]), [[kept.seq, ["Phone paragraph A."]]]);
+  // A lineage that keeps its base still owns each line once.
+  const next = put(journal, "Phone paragraph B.\nPhone paragraph C.\n", { skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances().filter(f => f.triggerSeq === next.seq), []);
+});
+
+test("R3: two comment marks on one line of a hidden code block leave it hidden", t => {
+  const { kept, findings: [findings] } = r3Case(t, null, "# Plan\n\n```\nimportant();\n```\n",
+    ["# Plan\n\n%%\n```\n// %% %%\nimportant();\n```\n%%\n"]);
+  assert.deepEqual(findings.map(f => f.seq), [kept.seq]);
+});
+
+test("R3: a benign write around many repeated lines stays verifiable", t => {
+  const block = Array.from({ length: 2000 }, (_, i) => "Repeated item " + i + ".").join("\n") + "\n";
+  const { findings: [findings] } = r3Case(t, block + block, block + block + "Saved line.\n",
+    ["Top addition.\n" + block + block + "Saved line.\nBottom addition.\n"]);
+  assert.deepEqual(findings, []);
+});
+test("R3: a benign write at both ends of a long note stays verifiable, as does a later lost order", t => {
+  const lines = Array.from({ length: 6000 }, (_, i) => i % 50 === 0 ? "## Section " + i
+    : i % 7 === 0 ? "- [ ] todo" : i % 3 === 0 ? "\n```js\n}\n```\n" : "Line " + i + " text.");
+  const base = lines.join("\n") + "\n";
+  const moved = [...lines];
+  moved.splice(5990, 0, ...moved.splice(10, 1));
+  for (const [label, saved, write, expected] of [
+    ["appended line", base + "Saved.\n", "Top.\n" + base + "Saved.\nBottom.\n", []],
+    ["moved line", moved.join("\n") + "\n", "Top.\n" + moved.join("\n") + "\nBottom.\n", []],
+    ["moved line restored", moved.join("\n") + "\n", base + "X\n", ["reordered"]],
+  ]) {
+    const { findings: [findings] } = r3Case(t, base, saved, [write]);
+    assert.deepEqual(findings.map(f => f.kind ?? Object.keys(f.details).filter(key => key === "reordered")).flat(),
+      expected, label);
+  }
+});
+
+// CI runs this file, so the independent Markdown judge runs with it.
+require("./markdown-judge.test.cjs");
 // ---------------------------------------------------------------------------------------------
 // Counter-examples of the 04/12 review (Neon), kept as permanent non-regression tests.
 // ---------------------------------------------------------------------------------------------

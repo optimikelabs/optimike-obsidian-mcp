@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
+const { contentBytes, incompleteYaml, managedDatesKept, managedFields } = require("./content.cjs");
 const { notePath, noteKey, caseInsensitiveVault, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
 
 const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
@@ -16,7 +17,7 @@ const LIVE_DELETION_WAIT_MS = 120_000;
 // by an earlier build (another name below) is never opened for writing, upgraded, moved or removed.
 // It stays byte for byte where it is, reader.cjs reads it (--file), and a lasting notice names it.
 // A new journal in this format starts beside it.
-const FORMAT = 2;
+const FORMAT = 3;
 const DB_NAME = "journal-format-" + FORMAT + ".sqlite";
 const DEVICE_NAME = "device-format-1.sqlite";
 const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
@@ -96,7 +97,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
   let directory = validateLocation(path.join(root, vaultId), vault, syncRoots);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   directory = validateLocation(directory, vault, syncRoots);
-  const { retentionDays, maxBytes, actorId: configuredActor } = settings ?? settingsFor(root);
+  const { retentionDays, maxBytes, actorId: configuredActor, managedDateFields } = settings ?? settingsFor(root);
+  const managed = managedFields(managedDateFields);
   const device = openDurable(safeFile(root, DEVICE_NAME));
   let db;
   try {
@@ -140,13 +142,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             origin TEXT NOT NULL CHECK (origin IN ('editor-save','external')),
             event TEXT NOT NULL CHECK (event IN ('modify','create','rename','delete')),
             actorId TEXT NOT NULL DEFAULT 'unknown', captureId TEXT, contentSource TEXT,
-            replacedMs INTEGER, replacedRetentionMs INTEGER, localWrite INTEGER NOT NULL DEFAULT 0
+            replacedMs INTEGER, replacedRetentionMs INTEGER, localWrite INTEGER NOT NULL DEFAULT 0,
+            unattestedEditor INTEGER NOT NULL DEFAULT 0
           );
           CREATE INDEX entries_path_seq ON entries(path, seq);
           CREATE INDEX entries_from_seq ON entries(fromPath, seq) WHERE fromPath IS NOT NULL;
           CREATE TABLE disappearance_checks (
             seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE,
-            orderOnly INTEGER NOT NULL DEFAULT 0
+            orderOnly INTEGER NOT NULL DEFAULT 0,
+            contentOnly INTEGER NOT NULL DEFAULT 0
           );
           CREATE TABLE overwritten_preimages (
             seq INTEGER PRIMARY KEY REFERENCES disappearance_checks(seq) ON DELETE CASCADE,
@@ -277,14 +281,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, coalesce(?, X''))");
     const repairBlob = db.prepare("UPDATE blobs SET bytes = coalesce(?, X'') WHERE sha256 = ?");
     const addEntry = db.prepare(`INSERT INTO entries
-      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource, localWrite)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256,
+        origin, event, actorId, captureId, contentSource, localWrite, unattestedEditor)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
-    const queueCheck = db.prepare("INSERT INTO disappearance_checks (seq, orderOnly) VALUES (?, ?)");
+    const queueCheck = db.prepare("INSERT INTO disappearance_checks (seq, orderOnly, contentOnly) VALUES (?, ?, ?)");
     const queuePreimage = db.prepare("INSERT INTO overwritten_preimages VALUES (?, ?)");
     const readPreimage = db.prepare("SELECT sha256 FROM entries WHERE seq = ?");
     const lineageEntry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, fromPath, savedAt, event, origin,
@@ -304,7 +309,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
       AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
     const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite,
-      p.preimageSeq, c.orderOnly
+      p.preimageSeq, c.orderOnly, c.contentOnly
       FROM disappearance_checks c JOIN entries e ON e.seq = c.seq
       LEFT JOIN overwritten_preimages p ON p.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
       WHERE d.seq IS NULL ORDER BY c.seq`);
@@ -313,7 +318,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
       sha256, previousSha256, localWrite FROM entries
       WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')
-        AND seq < ? AND (path = ? OR fromPath = ?)`);
+        AND unattestedEditor = 0 AND seq < ? AND (path = ? OR fromPath = ?)`);
     const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
       WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
@@ -397,6 +402,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
 
+    function lineageRow(path, seq, hash) {
+      const row = hash && lineageEntry.get(path, seq);
+      return row && row.sha256 === hash && row.event !== "delete" &&
+        (lineageMoveAway.get(path, seq)?.seq ?? 0) <= row.seq ? row : null;
+    }
     // Runs inside the capture that repaired the bytes, so the repair and its alert commit together.
     const noteRepair = db.prepare(`UPDATE disappearances SET report = json_set(report, '$.repairedSeq', ?, '$.repairedAt', ?)
       WHERE seq = ? AND triggerSeq = ?`);
@@ -412,20 +422,22 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     function* externalHistory(path, seq, hash) {
       // Follow the exact preceding bytes on this path and through moves. A
       // recreated path or a gap in retained history cannot establish lineage.
+      // The earliest version left of a lineage whose older versions expired (or were
+      // never recorded) is judged whole: no older version is left to own its lines,
+      // so a missing history never reads as a complete verdict without loss.
       const currentPath = path;
-      while (hash) {
-        const row = lineageEntry.get(path, seq);
-        if (!row || row.sha256 !== hash || row.event === "delete" ||
-            (lineageMoveAway.get(path, seq)?.seq ?? 0) > row.seq) return;
+      let row = lineageRow(path, seq, hash);
+      while (row) {
+        const previousPath = row.fromPath ?? path;
+        const earlier = lineageRow(previousPath, row.seq - 1, row.previousSha256);
         if (row.origin === "external" && !row.localWrite && row.event !== "rename" &&
             row.contentSource !== "observed-before-first-write") {
-          yield { ...row, path: currentPath };
+          yield { ...row, path: currentPath, ...(row.previousSha256 && !earlier ? { previousSha256: null } : {}) };
         } else {
           yield null;
         }
-        seq = row.seq - 1;
-        hash = row.previousSha256;
-        path = row.fromPath ?? path;
+        row = earlier;
+        path = previousPath;
       }
     }
 
@@ -449,7 +461,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             }
             try {
               for (const finding of disappearanceSteps(candidates(), heads, restore, {
-                beforeHeads, externalHistory: true,
+                beforeHeads, externalHistory: true, managed,
               })) {
                 if (finding) findings.push(finding);
                 yield;
@@ -465,7 +477,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           // A paired preimage can be checked even for an intentional local
           // edit. Do not treat that edit as an external overwrite of older saves.
-          if (trigger.orderOnly || trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
+          if (trigger.orderOnly || trigger.contentOnly || trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
             const touched = new Set([trigger.path]);
             if (trigger.fromPath) touched.add(trigger.fromPath);
             const histories = new Map();
@@ -474,7 +486,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               for (const entry of localHistory.iterate(trigger.seq, name, name)) {
                 histories.set(entry.seq, entry);
                 names.add(entry.path);
-                if (isAttributedMove(entry)) names.add(entry.fromPath);
+                if (isAttributedMove(entry, trigger.contentOnly)) names.add(entry.fromPath);
               }
             }
             entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
@@ -494,7 +506,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
             }
             for (const finding of disappearanceSteps(entries, heads, restore, {
-              beforeHeads, orderOnly: trigger.orderOnly,
+              beforeHeads, managed, orderOnly: trigger.orderOnly, contentOnly: trigger.contentOnly,
               watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
             })) {
               if (finding) findings.push(finding);
@@ -779,7 +791,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const savedAt = new Date(observedMs).toISOString();
           const actorId = origin === "editor-save" ? localActor : "unknown";
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
+            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId,
+            contentSource, Number(localWrite), Number(origin === "editor-save" && Boolean(input.unattestedEditor)));
           if (repaired) recordRepair(digest, seq, savedAt);
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
@@ -809,16 +822,30 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const overwritesPreimage = !displaysPreimage && preimage?.contentSource !== "observed-before-first-write" &&
             preimage?.event !== "delete" && preimage?.sha256 && hash && preimage.sha256 !== hash &&
             possibleExternalHistory.get(name, preimage.seq);
-          // Keep the content-loss policy for plugin writes. An order change
-          // can also be undone by a plugin or an editor on a stale base.
-          const untrustedEditor = origin === "editor-save" && (input.unattestedEditor ||
-            (input.editorBaseSha256 && input.editorBaseSha256 !== previousSha256));
+          const editorBase = input.editorBaseSha256;
+          const uncertainEditor = origin === "editor-save" && event === "modify" && previousSha256 &&
+            (input.unattestedEditor || (editorBase && editorBase !== previousSha256));
+          let contentOnly = !scan && (localWrite && !input.intentionalLocal && (event === "modify" || event === "delete") || uncertainEditor);
+          if (contentOnly && uncertainEditor && editorBase && !input.unattestedEditor) {
+            // Formatting edits, and managed dates the displayed version holds at the
+            // same or a later value, do not make a displayed editor stale. An editor
+            // that would step a managed date back stays stale (owner decision 8a).
+            const displayed = storedBlob.get(editorBase)?.bytes;
+            const prior = storedBlob.get(previousSha256)?.bytes;
+            if (displayed && prior && Math.max(displayed.length, prior.length) <= 16 * 1024 * 1024) {
+              const projected = contentBytes(Buffer.from(displayed), managed);
+              if (!incompleteYaml(projected) && projected.equals(contentBytes(Buffer.from(prior), managed)) &&
+                  managedDatesKept(Buffer.from(prior), Buffer.from(displayed), managed)) {
+                contentOnly = false;
+              }
+            }
+          }
           const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&
-            (localWrite || untrustedEditor);
-          const watchSave = (scan || orderOnly) && [name, fromPath].some(target =>
+            ((localWrite && !input.intentionalLocal) || uncertainEditor);
+          const watchSave = (scan || orderOnly || contentOnly) && [name, fromPath].some(target =>
             target && localHistory.get(seq, target, target));
           if (!matchedRelocation && (overwritesPreimage || watchSave)) {
-            queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)));
+            queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)), Number(Boolean(contentOnly && watchSave)));
             if (overwritesPreimage) queuePreimage.run(seq, preimage.seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
                 previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);

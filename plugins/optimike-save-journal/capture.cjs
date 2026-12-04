@@ -270,12 +270,17 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           customFiles.includes(script)) && vault.getFileByPath?.(script);
     })) return true;
     const section = extraction.getStore();
+    // As for the core gestures below, a plugin frame anywhere in the stack makes it a plugin write.
     if (method === "process" && section?.path === name && !section.used &&
-        /\bapp\.js:\d+:\d+\)?$/.test(frame)) {
+        /\bapp\.js:\d+:\d+\)?$/.test(frame) && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) {
       section.used = true;
-      return true;
+      return "intentional";
     }
-    return CORE_WRITES[method]?.test(frame) && /\bapp\.js:\d+:\d+\)?$/.test(frame);
+    if (!CORE_WRITES[method]?.test(frame) || !/\bapp\.js:\d+:\d+\)?$/.test(frame)) return false;
+    const coreGesture = method === "modify" ||
+      (method === "process" && /\b(?:updateInternalLinks|renameProperty|saveFrontmatter)\b/.test(frame));
+    if (coreGesture && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) return "intentional";
+    return true;
   }
 
   function consumeCall(method, name, data) {
@@ -283,7 +288,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     if (!call || call.used || call.method !== method || call.path !== name || isRemote()) return false;
     if (method !== "delete" && call.data !== data) return false;
     call.used = true;
-    return true;
+    return call;
   }
   function replace(target, key, factory) {
     let own = Object.getOwnPropertyDescriptor(target, key);
@@ -517,8 +522,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const modifyHook = replace(vault, "modify", modify => function modifyWithProvenance(file, data, ...args) {
       const token = editor.getStore();
       if (!token || token.file !== file || token.data !== data || token.used || isRemote()) {
-        const claim = knownLocalCaller(modifyWithProvenance, "modify", file?.path)
-          ? { method: "write", path: file?.path, data } : null;
+        const provenance = knownLocalCaller(modifyWithProvenance, "modify", file?.path);
+        const claim = provenance
+          ? { method: "write", path: file?.path, data, intentional: provenance === "intentional" } : null;
         return localCall.run(claim, () => modify.call(this, file, data, ...args));
       }
       token.used = true;
@@ -538,8 +544,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       if (typeof original !== "function") continue;
       replace(vault, method, original => function vaultWithProvenance(file, data, ...args) {
         const name = typeof file === "string" ? file : file?.path;
-        const claim = knownLocalCaller(vaultWithProvenance, method, name)
-          ? { method: target, path: name === undefined ? undefined : normalizePath(name),
+        const provenance = knownLocalCaller(vaultWithProvenance, method, name);
+        const claim = provenance
+          ? { method: target, intentional: provenance === "intentional", path: name === undefined ? undefined : normalizePath(name),
             data: target === "rename" && typeof data === "string" ? normalizePath(data) : data } : null;
         return localCall.run(claim, () => original.call(this, file, data, ...args));
       });
@@ -587,6 +594,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               path: relative,
               origin: fromEditor ? "editor-save" : scope.local ? "local" : "external",
               ...(fromEditor && !token?.editorBase ? { unattestedEditor: true } : {}),
+              ...(scope.intentionalLocal ? { intentionalLocal: true } : {}),
               event: scope.event,
               ...(latePreimage ? { preimageUnknown: true } : {}),
               ...(preimageCaptureId ? { preimageCaptureId } : {}),
@@ -625,8 +633,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const recovered = !remote && method === "write" && recovery?.path === name &&
           recovery.data === args[0] && !recovery.used;
         if (recovered) recovery.used = true;
-        const local = editorData !== undefined || recovered || consumeCall(method, name, args[0]);
-        return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace, local },
+        const call = !recovered && editorData === undefined && consumeCall(method, name, args[0]);
+        const local = editorData !== undefined || recovered || Boolean(call);
+        return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace,
+          local, intentionalLocal: recovered || call?.intentional },
           () => original.call(this, name, ...args));
       });
     }
