@@ -192,14 +192,15 @@
       "review contre-285-v4/VERDICT.md §4 (W3, W3b) et §5 F2"
     ],
     "decisions": [
-      "2026-12-04/representational",
-      "2026-12-04/additions-preserved",
-      "2026-12-03/extensions"
+      "2026-12-03/extensions",
+      "2026-12-02/line-order"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
+    "pendingDecision": "Is an extension sorting frontmatter keys a purely representational change (04/12, Q2: no alert) or a lost change of order (02/12)? The 04/12 answer does not mention YAML key order and no simple rule is validated yet.",
+    "pendingTheme": "significant-form",
     "reviewerVerdict": "W3b : fausse alerte à éviter et réparation invalide ; W3 : alerte correcte mais réparation invalide.",
     "versions": {
       "v1": "---\nstatut: actif\npriorite: 3\n---\nCorps.\n",

@@ -27,9 +27,11 @@ type check) and resolve packages from this checkout's `node_modules`. Each witne
 **réussite** (pass), **échec** (fail), **non couvert** (the comparator is absent from that head, cannot replay the
 witness's events, or `expect` holds nothing it can judge), **—** (the witness does not target that comparator) or
 **erreur**. The run ends with a verdict (see "Verdict and qualification" below) and exits with code 1 unless it is
-**conforme**. `selftest.mjs` checks this machinery itself (verdict and exit code, separate counters, missing
-calibrations, closed delay members, unconfirmed writes, managed date keys, "non couvert" when nothing can be judged)
-with fake checkouts and a synthetic corpus; it never looks at a head under test.
+**conforme**. Options are strict: an unknown or repeated option, or a value option without its value, exits with code 2
+before anything runs. `selftest.mjs` checks this machinery itself (verdict and exit code, strict options, separate
+counters, missing or unplayed calibrations, expectations that check nothing, lines an alert must cite, closed delay
+members, unconfirmed writes, managed date keys, "non couvert" when nothing can be judged) with fake checkouts and a
+synthetic corpus; it never looks at a head under test.
 
 For example, with worktrees of the branches and pull requests:
 
@@ -47,7 +49,8 @@ The reconciler's modules check the runtime environment when imported; the launch
 ## Verdict and qualification
 
 The verdict is **conforme** only when, for every comparator given, the comparator is present on the head, at least
-one grounded executable witness ran, and every grounded executable witness in its view passed (none in **échec**,
+one grounded executable witness ran, at least one calibration in its view ran and was caught, and every grounded
+executable witness in its view passed (none in **échec**,
 **erreur** or **non couvert**); every calibration listed in [`calibrations.json`](calibrations.json) is in the corpus,
 runnable, and caught; and the whole corpus ran (no `--only`). Anything else is **non conforme**, with its reasons.
 Pending witnesses are counted apart and documentary witnesses are never run: neither is ever counted as passed, and
@@ -67,8 +70,8 @@ Each file in [`corpus/`](corpus) is a JSON array of witnesses:
 | `id`, `class`, `title` | Stable identifier, class (below), one-line description. |
 | `sources` | Review, comment or report the witness comes from. |
 | `decisions` | Identifiers in `decisions.json` that ground the verdict. |
-| `pendingDecision`, `pendingTheme` | The question, in one sentence, that the owner has not settled, and its theme (below). The expected verdict is then the reviewer's, and the witness is reported apart: its failures do not count against a head. |
-| `calibration` | `true` for a loss introduced on purpose: every comparator in view must catch it. Its id is listed in `calibrations.json`. |
+| `pendingDecision`, `pendingTheme` | The question that the owner has not settled (never empty), and its theme (below). The expected verdict is then the reviewer's, and the witness is reported apart: its failures do not count against a head. |
+| `calibration` | `true` for a loss introduced on purpose (`expect.alert` must be `true`): every comparator in view must catch it. Its id is listed in `calibrations.json`. |
 | `documentary` | Reason the witness cannot run yet (rename tracking, process crash, 8-day horizon…). Reported **non couvert**; `expect.statement` keeps the reviewer's verdict. |
 | `reviewerVerdict` | The reviewer's verdict, quoted (French for the journal witnesses, whose `title` is the reviewer's summary). |
 | `views` | Comparators the witness targets: `journal`, `reconciler`, `alerts`, `purge`. |
@@ -98,9 +101,9 @@ Expectations:
 
 | Field | Meaning |
 | --- | --- |
-| `alert` | `true`: the loss must be reported; `false`: nothing may be reported. |
-| `lost`, `lines` | Versions whose contribution is lost; lines the alert must cite. |
-| `recoverable` | Versions that must stay recoverable byte for byte after all events. |
+| `alert` | `true`: the loss must be reported; `false`: nothing may be reported. Any other value is refused. |
+| `lost`, `lines` | Versions whose contribution is lost; lines the alert must cite (`journal` and `reconciler` fail an alert that does not cite them; `[]` when the loss removes no line). |
+| `recoverable` | Versions that must stay recoverable byte for byte after all events (never an empty list). |
 | `timing` | `on-detection` (a real loss) or `after-confirmation` (a delay or an ambiguous case). |
 | `grouping` | `{ "incidents", "individual" }` for Sync delays: incident notes and individual alert notes; each alert must stay reachable alone. |
 | `alertsTotal` | `alerts`: number of individual alerts that may cite the lost lines (one identifier per loss). `journal`: number of distinct alerts, open or closed, over the whole run (a second loss after a handled first one needs its own). |
@@ -117,15 +120,17 @@ word. Otherwise the witness carries a `pendingDecision`.
   of a value is a loss even when the text does not get shorter) by another author (another device, Sync, an external
   write, an extension outside pure formatting and managed date fields, an agent), with no newer save of the same
   author replacing it.
-- **"No alert" is grounded** only when (1) the change is purely representational, whoever its author (04/12: line
-  endings, BOM, YAML quoting, list style or key order), or a managed date field changed by an extension; or (2) nothing
-  saved is gone and no significant ambiguity remains (04/12): all saved content is there with its multiplicity, the
-  saved order is intact and is the only one readable (no copy of the former order beside it, no block moved under
-  another section), and the other changes are additions; or (3) the change is voluntary and established (04/12): the
-  person's ordinary editing (successive saves with editor input) or a governed server write (an explicitly authorized
-  governed change).
+- **"No alert" is grounded** only when (1) the change is purely representational, whoever its author (04/12; the
+  answer gives no list: the corpus grounds on it only line endings and a BOM, which leave the text identical), or a
+  managed date field changed by an extension; or (2) nothing saved is gone and no significant ambiguity remains
+  (04/12): all saved content is there with its multiplicity, the saved order is intact and is the only one readable (no
+  copy of the former order beside it, no block moved under another section), and the other changes are additions; or
+  (3) the change is voluntary and established, explicitly authorized governed changes included (04/12). What
+  establishes it is not settled (theme `intention`): no witness is grounded on (3) yet.
 - Everything else is pending. Intent is never inferred from the mere fact that a write comes from Obsidian, a human
-  device or an extension (04/12, theme `intention`). Python indentation, a heading level, a link change or a task state
+  device or an extension (04/12, theme `intention`). Whether another author replacing a line the person never edited
+  (`# T` to `# T2`, `m: 1` to `m: 2`) is an unauthorized replacement of a value or a voluntary change is not settled
+  (theme `intention`). Python indentation, a heading level, a link change or a task state
   are not pure formatting by default (04/12, theme `significant-form`). Lost or ambiguous order and residual windows
   are under separate study (04/12: "to be reviewed structurally", "no agreement as it stands"): their witnesses stay
   pending without a verdict.
@@ -137,9 +142,9 @@ A calibration witness is a grounded loss introduced on purpose: every comparator
 | Theme | What is not settled |
 | --- | --- |
 | `order-ambiguous` | Both orders readable, a saved block surviving only under another section, a copy that undoes a move: lost order or not, and which signal. Under separate study (04/12: to be reviewed structurally). |
-| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, pre-image window). Under separate study (04/12: no agreement as it stands on residual windows). |
-| `intention` | A removal or change whose voluntary character would only be inferred from its origin: an Obsidian gesture (file recovery, deletion, block id), a script or sort the person runs in an extension, a deletion from the person's other device. |
-| `significant-form` | A change that may alter meaning without removing words: code indentation, a heading level, a link updated after a rename, a ticked task, case and accents rewritten by a linter. Pending a simple rule. |
+| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, a copy typed within the 12 s window, pre-image window). Under separate study (04/12: no agreement as it stands on residual windows). |
+| `intention` | A removal or change whose voluntary character would only be inferred from its origin: an Obsidian gesture (file recovery, deletion, block id), a script or sort the person runs in an extension, a deletion from the person's other device, successive uploads of a human device, another author replacing a line the person never edited; and whether every governed server write is an explicitly authorized change (nothing in the ledger records the authorization). |
+| `significant-form` | A change that may alter meaning without removing words: code indentation, a heading level, a link updated after a rename, a ticked task, case and accents rewritten by a linter; and whether YAML key order, quoting or list style are purely representational (the 04/12 answer names none of them). Pending a simple rule. |
 | `extension-scope` | Whether a field such as `m`, not known to be a date, falls under the managed-date exclusion. |
 | `reappearance-identity` | When a note that reappears has its identity sufficiently established to close the alert. |
 | `retention-purge` | A purge on the Sync side, a purge of the headless journal while a Sync alert may concern the note, whether a deletion in Obsidian counts as confirmed. |
@@ -165,8 +170,8 @@ A calibration witness is a grounded loss introduced on purpose: every comparator
 
 297 witnesses: 81 `line-order`, 60 `disappearance`, 34 `extension-exclusion`, 24 `extension-removal`,
 21 `identical-insertions`, 20 `reappearance`, 19 `retention`, 16 `sync-overwrite`, 7 `sync-delay`,
-7 `confirmation-delay`, 5 `path-purge`, 3 `alert-identity`. 157 run with a grounded verdict (12 of them calibration
-losses), 50 run with a verdict pending a decision of the owner, 90 are documentary (20 of them also pending). The
+7 `confirmation-delay`, 5 `path-purge`, 3 `alert-identity`. 146 run with a grounded verdict (12 of them calibration
+losses), 61 run with a verdict pending a decision of the owner, 90 are documentary (22 of them also pending). The
 generators that turned the review extractions into these files are not part of the repository; the JSON files are the
 source of truth.
 

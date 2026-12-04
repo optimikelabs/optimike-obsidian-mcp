@@ -252,13 +252,14 @@
       "PR #335 description §Noise"
     ],
     "decisions": [
-      "2026-12-04/nothing-lost-no-alert",
-      "2026-12-04/additions-preserved"
+      "2026-12-03/every-disappearance"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
+    "pendingDecision": "A copy typed 8 s after the server's line arrives, under the 12 s window: nothing saved is gone, but the Sync history cannot tell it from an offline edit overwriting that line. Does a significant ambiguity remain (04/12, general principle), and what noise is acceptable while residual windows are under separate study (04/12, Q5)?",
+    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Fausses alertes : 5 ouvertes pour 50 éditions actives, identiques sur les deux têtes. C'est le coût documenté de la règle de #285, pas un ajout de #335 (les +30 constats de #335 sont des lignes de plus dans des propositions déjà notifiées).",
     "versions": {
       "v1": "Note Projet 0.\nLigne humaine d'origine.\n",

@@ -2431,13 +2431,15 @@
       "review contre-285 VERDICT.md, D1 (18/18 on real Sync, case U1)"
     ],
     "decisions": [
-      "2026-12-04/voluntary-change",
-      "2026-12-02/last-version-kept"
+      "2026-12-02/last-version-kept",
+      "2026-12-03/every-disappearance"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base.",
+    "pendingDecision": "Quand une personne complète ou efface sa propre ligne, l'ancienne forme qui disparaît doit-elle être signalée ? Le 04/12 exclut une modification « volontaire et établie » (Q1) sans dire ce qui l'établit ; le réconciliateur Sync, où ce faux positif a été observé, ne voit que des envois successifs d'un appareil humain, et l'intention ne se déduit pas de cette seule origine (Q1).",
+    "pendingTheme": "intention",
     "documentary": "the false alert is the Sync reconciler's (server writes and Sync history, review of #285, case U1); the journal view only sees three saves of the person and cannot reproduce it",
     "versions": {
       "v1": "## Notes\n",

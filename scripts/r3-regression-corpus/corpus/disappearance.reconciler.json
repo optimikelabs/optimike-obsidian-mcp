@@ -71,12 +71,14 @@
       "PR #335 « Follow-up: review of be7e197a » N2"
     ],
     "decisions": [
-      "2026-12-04/voluntary-change"
+      "2026-12-03/every-disappearance"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
+    "pendingDecision": "When the server's own governed write removes a line, is that an explicitly authorized governed change (04/12, Q1: not a loss), given that neither the ledger nor the witness records an explicit authorization for each governed write?",
+    "pendingTheme": "intention",
     "reviewerVerdict": "Aucune alerte attendue (gravité moyenne) : une place vidée par une écriture gouvernée confirmée ultérieure est relâchée, comme pour une écriture confirmée (témoin confirmé : 0 alerte).",
     "versions": {
       "v1": "Project inventory.\n",
@@ -453,12 +455,14 @@
       "review contre-285-v6/VERDICT.md §Nouveaux cas (N22) et §Vérification du chemin"
     ],
     "decisions": [
-      "2026-12-04/voluntary-change"
+      "2026-12-03/every-disappearance"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
+    "pendingDecision": "When the server's own governed write removes a line during the grace window, is that an explicitly authorized governed change (04/12, Q1: not a loss), given that neither the ledger nor the witness records an explicit authorization for each governed write?",
+    "pendingTheme": "intention",
     "reviewerVerdict": "Fausse alerte ; la grâce ne doit pas masquer une écriture déjà visible.",
     "versions": {
       "v1": "Note.\n",

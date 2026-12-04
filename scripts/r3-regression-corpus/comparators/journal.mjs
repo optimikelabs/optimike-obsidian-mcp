@@ -161,9 +161,12 @@ export function judgeJournal(witness, result) {
     else if (lostSeqs.length && !alerts.concat(result.closed).some(a => lostSeqs.includes(a.seq))) {
       problems.push(`alerte(s) ${JSON.stringify(alerts.map(a => a.seq))} sans la sauvegarde perdue ${JSON.stringify(lostSeqs)}`);
     }
+    // A line the witness names must be cited by an alert, as in the reconciler: an alert about something else (another
+    // line, an ambiguous order) does not prove that this loss is reported. Only "verification impossible" is exempt.
+    const raised = alerts.concat(result.closed);
     for (const line of e.lines ?? []) {
-      const cited = alerts.concat(result.closed).some(a => (a.missing ?? []).some(m => m.startsWith(line.slice(0, 150))));
-      if (!cited && alerts.length) notes.push(`ligne non citée dans l'extrait : ${JSON.stringify(line)}`);
+      const cited = raised.some(a => (a.missing ?? []).some(m => m.startsWith(line.slice(0, 150))));
+      if (!cited && raised.length && !alerts.some(a => a.kind === "verification-impossible")) problems.push(`ligne perdue non citée : ${JSON.stringify(line)}`);
     }
     if (alerts.some(a => a.kind === "verification-impossible")) notes.push("signalée comme vérification impossible");
   } else if (e.alert === false) {

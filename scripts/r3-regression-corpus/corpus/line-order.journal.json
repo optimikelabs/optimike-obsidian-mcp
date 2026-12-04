@@ -831,14 +831,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-04/value-replacement",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-02/line-order"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe remplace `m: 1` par `m: 2` dans le frontmatter (champ que ce témoin ne déclare pas comme date gérée) et recopie B après le bloc, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\nm: 1\n---\nA\nB\n",
       "v1": "---\nm: 1\n---\nB\nA\n",
@@ -865,16 +865,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
-      "recoverable": [
-        "v1"
-      ],
-      "lines": [
-        "m: 1"
-      ]
+      "alert": false
     }
   },
   {
@@ -934,14 +925,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-04/value-replacement",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-02/line-order"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe remplace la ligne sauvegardée C par C2 et recopie B après, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
       "v1": "B\nA\nC\n",
@@ -968,16 +959,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
-      "recoverable": [
-        "v1"
-      ],
-      "lines": [
-        "C"
-      ]
+      "alert": false
     }
   },
   {
@@ -990,14 +972,14 @@
       "PR #334 tableau « Saved span by section » (ligne 1)"
     ],
     "decisions": [
-      "2026-12-04/value-replacement",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-02/line-order"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand les sections sauvegardées B/A restent intactes mais qu'une écriture externe remplace `m: 1` par `m: 2` dans le frontmatter (champ que ce témoin ne déclare pas comme date gérée) et ajoute une section, faut-il alerter pour la valeur retirée ? Le 04/12 ne dit pas si le remplacement, par un autre auteur, d'une ligne que A n'a jamais modifiée est un « remplacement non autorisé d'une valeur » (Q4) ou une modification volontaire (Q1).",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "---\nm: 1\n---\nA\n\n---\nB\n\n---\n",
       "v1": "---\nm: 1\n---\nB\n\n---\nA\n\n---\n",
@@ -1024,16 +1006,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
-      "recoverable": [
-        "v1"
-      ],
-      "lines": [
-        "m: 1"
-      ]
+      "alert": false
     }
   },
   {
@@ -1088,14 +1061,14 @@
       "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
     ],
     "decisions": [
-      "2026-12-04/value-replacement",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-02/line-order"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
+    "pendingDecision": "Une écriture externe qui garde l'ordre sauvegardé mais remplace une ligne sauvegardée (le titre « # T » devenu « # T2 ») fait-elle disparaître un contenu à signaler ? Le 04/12 ne dit pas si le remplacement, par un autre auteur, d'une ligne que A n'a jamais modifiée est un « remplacement non autorisé d'une valeur » (Q4) ou une modification volontaire (Q1).",
+    "pendingTheme": "intention",
     "versions": {
       "v0": "# T\n|a|\n|-|\n|1|\n|2|\n",
       "v1": "# T\n|a|\n|-|\n|2|\n|1|\n",
@@ -1122,16 +1095,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
-      "recoverable": [
-        "v1"
-      ],
-      "lines": [
-        "# T"
-      ]
+      "alert": false
     }
   },
   {
@@ -2732,14 +2696,15 @@
       "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (changed-middle)"
     ],
     "decisions": [
-      "2026-12-04/value-replacement",
-      "2026-12-03/every-disappearance",
+      "2026-12-02/line-order",
       "2026-12-03/alert-versions-recoverable"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
+    "pendingDecision": "Quand la ligne du milieu est modifiée et que les deux ordres restent lisibles, quel signal faut-il ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nC\nB\n",
       "v1": "B\nC\nA\n",
@@ -2772,9 +2737,6 @@
       ],
       "recoverable": [
         "v1"
-      ],
-      "lines": [
-        "C"
       ]
     }
   },
@@ -2999,8 +2961,7 @@
       "review journal-ordre/editor-order-witness.mjs"
     ],
     "decisions": [
-      "2026-12-02/line-order",
-      "2026-12-04/voluntary-change"
+      "2026-12-02/line-order"
     ],
     "views": [
       "journal"
@@ -3633,14 +3594,14 @@
       "review recheck-334-345/scripts/sections.cjs (familles undo-in-work-saved-copy-in-annex et changed-metadata-and-append, seed 0x5e371a09)"
     ],
     "decisions": [
-      "2026-12-04/value-replacement",
-      "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-02/line-order"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "(a) alerte ; (b) silence.",
+    "pendingDecision": "Quand # Travail garde le bloc sauvegardé mais qu'une écriture externe change la ligne « date: 12 » et recopie l'ancien ordre sous # Annexe, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
       "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
@@ -3667,16 +3628,7 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "lost": [
-        "v1"
-      ],
-      "recoverable": [
-        "v1"
-      ],
-      "lines": [
-        "date: 12"
-      ]
+      "alert": false
     }
   },
   {

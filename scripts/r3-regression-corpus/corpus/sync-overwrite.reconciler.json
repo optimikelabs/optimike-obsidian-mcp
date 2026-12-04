@@ -91,12 +91,14 @@
       "review contre-285/VERDICT.md §Défauts confirmés D5 (rafale serveur)"
     ],
     "decisions": [
-      "2026-12-04/voluntary-change"
+      "2026-12-03/every-disappearance"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
+    "pendingDecision": "When the server replaces its own line, is that an explicitly authorized governed change (04/12, Q1: not a loss), given that neither the ledger nor the witness records an explicit authorization for each governed write?",
+    "pendingTheme": "intention",
     "reviewerVerdict": "Fausse alerte (3 cas) ; la proposition remet l'ancienne ligne à côté de la corrigée.",
     "versions": {
       "v1": "Ligne S v1.\n",

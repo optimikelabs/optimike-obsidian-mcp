@@ -5,7 +5,9 @@
 //
 // Each test fails on the machinery it guards before its fix: the launcher calling a head conforme (or exiting 0) while a
 // grounded witness fails or is not covered, a calibration is missing or the comparator is absent, or counting a
-// documentary or pending witness as passed; the launcher exiting 0 with a calibration loss missed
+// documentary or pending witness as passed; the launcher ignoring a misspelt or empty comparator option, or calling a
+// comparator conforme that caught no calibration; the schema accepting an empty pendingDecision or an expect that
+// checks nothing; the journal comparator passing an alert that does not cite the expected line; the launcher exiting 0 with a calibration loss missed
 // or crashed on; the alerts comparator counting a Sync delay member closed before any note as an alert or a false
 // alert, or dropping `serverWrite.unconfirmed`, `managedKeys` and `alerts.alertStableMs`; the reconciler comparator
 // passing a witness it has nothing to judge on.
@@ -148,6 +150,39 @@ rmSync(path.join(realCopy, "corpus", holder));
 const realRun = spawnSync(process.execPath, [path.join(realCopy, "run.mjs"), "--validate-only"], { encoding: "utf8" });
 check(`guard: the real corpus without ${holder} fails validation (calibration ${firstCalibration.id} missing)`,
   realRun.status !== 0 && (realRun.stdout + realRun.stderr).includes(firstCalibration.id), `exit ${realRun.status}\n${realRun.stdout}${realRun.stderr}`);
+
+// --- Bypasses found by the counter-check of 3ef010be: each one made a head "conforme" (exit 0) without proof --------
+const invalid = run => run.status === 2 && /Invalid (options|corpus)/.test(run.text) && !/Verdict du corpus : CONFORME/.test(run.text);
+// Options: a comparator option without its path, or misspelt, was ignored and the other comparator decided alone.
+const noPath = launchCopy(corpusCopy(all), "tagged", ["--reconciler"]);
+check("options: a comparator option without its path is refused (exit 2), never ignored", invalid(noPath), `exit ${noPath.status}\n${noPath.text}`);
+const typo = launchCopy(corpusCopy(all), "tagged", ["--reconcile", fakeCheckout("empty")]);
+check("options: an unknown option (misspelt --reconcile) is refused (exit 2), never ignored", invalid(typo), `exit ${typo.status}\n${typo.text}`);
+// Calibrations: a comparator that caught none proves nothing; a silent journal passes every "no alert" witness.
+W.calOtherView = { ...W.cal, views: ["reconciler"] };
+const otherView = launchCopy(corpusCopy(["calOtherView", "quiet"]), "silent");
+check("guard: a comparator that played no calibration of its view → non conforme", notConforme(otherView) && /aucun étalon/.test(otherView.text), `exit ${otherView.status}\n${otherView.text}`);
+// Schema: an empty pendingDecision, or an expect that checks nothing, was judged as a grounded pass.
+W.emptyPending = { ...W.pendingPass, id: "st-empty-pending", pendingDecision: "" };
+const emptyPending = launchCopy(corpusCopy([...all, "emptyPending"]), "tagged");
+check("schema: an empty pendingDecision is refused (exit 2), never counted as grounded", invalid(emptyPending), `exit ${emptyPending.status}\n${emptyPending.text}`);
+W.nullAlert = { ...W.fail, id: "st-null-alert", expect: { alert: null } };
+const nullAlert = launchCopy(corpusCopy([...all, "nullAlert"]), "tagged");
+check("schema: expect { alert: null } is refused (exit 2)", invalid(nullAlert), `exit ${nullAlert.status}\n${nullAlert.text}`);
+W.emptyRecoverable = { ...W.fail, id: "st-empty-recoverable", expect: { recoverable: [] } };
+const emptyRecoverable = launchCopy(corpusCopy([...all, "emptyRecoverable"]), "tagged");
+check("schema: expect { recoverable: [] } is refused (exit 2)", invalid(emptyRecoverable), `exit ${emptyRecoverable.status}\n${emptyRecoverable.text}`);
+W.calNoAlert = { ...W.cal, expect: { recoverable: ["v0"] } };
+const calNoAlert = launchCopy(corpusCopy(["calNoAlert", "quiet"]), "silent");
+check("schema: a calibration without expect.alert true is refused (exit 2), even against a silent journal", invalid(calNoAlert), `exit ${calNoAlert.status}\n${calNoAlert.text}`);
+// Journal: an alert that does not cite the line the witness names (another line, an ambiguous order) is not the loss.
+W.wrongLine = { ...base, id: "st-wrong-line", title: "alert citing another line", versions: { v0: "LOSS line\nm: 1\n", v1: "\n" }, events: quietEvents,
+  expect: { alert: true, lost: ["v0"], lines: ["m: 1"] } };
+W.rightLine = { ...W.wrongLine, id: "st-right-line", title: "alert citing the line", expect: { alert: true, lost: ["v0"], lines: ["LOSS line"] } };
+const wrongLine = launchCopy(corpusCopy([...all, "wrongLine"]), "tagged");
+check("journal: an alert that does not cite expect.lines → échec, non conforme", notConforme(wrongLine) && /ligne perdue non citée/.test(wrongLine.text), `exit ${wrongLine.status}\n${wrongLine.text}`);
+const rightLine = launchCopy(corpusCopy([...all, "rightLine"]), "tagged");
+check("journal: an alert that cites expect.lines passes (control)", conforme(rightLine), `exit ${rightLine.status}\n${rightLine.text}`);
 
 // --- Alerts comparator: closed members never notified are neither alerts nor false alerts ------------------------
 const row = (over) => ({ alertId: "a" + Math.random(), path: "Note.md", kind: "local_copy_diverged", grouping: 0, state: "open",

@@ -757,8 +757,7 @@
       "property-base.out (« F4: equivalent formatting stays silent », i=16, mode « same », origine externe)"
     ],
     "decisions": [
-      "2026-12-04/representational",
-      "2026-12-04/nothing-lost-no-alert"
+      "2026-12-03/extensions"
     ],
     "views": [
       "journal"
@@ -768,6 +767,8 @@
       "modification",
       "création"
     ],
+    "pendingDecision": "Une écriture externe qui garde les valeurs mais change les guillemets, le style de liste et l'ordre des clés du frontmatter fait-elle un changement purement représentationnel (Q2 du 04/12 : aucune alerte, quel que soit l'auteur) ? Le 04/12 ne cite aucun de ces exemples, en particulier pas l'ordre des clés YAML, et aucune règle simple n'est encore validée.",
+    "pendingTheme": "significant-form",
     "versions": {
       "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-02\nstatus: 'active'\ntags: [one, two]\npriority: 1\n---\n\nCafé important\nAnother line\n[[Destination|link]]",
       "v1": "---\npriority: 1\nstatus: active\ntags:\n  - one\n  - two\ncréation: 2026-12-01\nmodification: 2026-12-02\n---\n\nCafé important\nAnother line\n[[Destination|link]]"

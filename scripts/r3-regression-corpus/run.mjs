@@ -7,8 +7,9 @@
 //
 // A checkout is any directory with this repository's layout (a worktree of a branch or pull request).
 // The journal needs no build; the reconciler's TypeScript is transpiled into --work (default: the OS temp dir).
-// Exit code: 2 for an invalid corpus, 1 when the verdict is "non conforme" (a grounded witness fails, errs or is not
-// covered, a calibration is missing or missed, a comparator is absent, or the run is partial), 0 when "conforme".
+// Exit code: 2 for an invalid corpus or invalid options, 1 when the verdict is "non conforme" (a grounded witness fails, errs or is not
+// covered, a calibration is missing or missed, a comparator is absent or caught no calibration, or the run is partial),
+// 0 when "conforme".
 // "Conforme" covers the grounded executable witnesses only: it is never a qualification (see the list printed).
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -21,10 +22,27 @@ import { judgePurge, loadPurge, purgeApplies, runPurge } from "./comparators/pur
 import { validateCorpus } from "./comparators/schema.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, arg, i, all) => {
-  if (arg.startsWith("--")) pairs.push([arg.slice(2), all[i + 1] && !all[i + 1].startsWith("--") ? all[i + 1] : true]);
-  return pairs;
-}, []));
+// Options are strict: an unknown option, an option given twice, a value option without its value or a stray argument
+// makes the run invalid (exit 2), so a misspelt or empty comparator option can never be ignored silently.
+const VALUE_OPTIONS = ["journal", "reconciler", "alerts", "purge", "work", "json", "only", "label"];
+const FLAG_OPTIONS = ["validate-only", "verbose", "dump"];
+const args = {};
+const usageErrors = [];
+for (let i = 2; i < process.argv.length; i++) {
+  const arg = process.argv[i];
+  const name = arg.startsWith("--") ? arg.slice(2) : null;
+  if (name === null) usageErrors.push(`argument inattendu : ${arg}`);
+  else if (name in args) usageErrors.push(`option donnée deux fois : --${name}`);
+  else if (FLAG_OPTIONS.includes(name)) args[name] = true;
+  else if (!VALUE_OPTIONS.includes(name)) usageErrors.push(`option inconnue : --${name}`);
+  else if (i + 1 >= process.argv.length || process.argv[i + 1].startsWith("--") || !process.argv[i + 1]) usageErrors.push(`--${name} attend une valeur`);
+  else args[name] = process.argv[++i];
+}
+if (usageErrors.length) {
+  console.error(["Invalid options:", ...usageErrors,
+    `Options: ${VALUE_OPTIONS.map(o => `--${o} <value>`).join(" ")} ${FLAG_OPTIONS.map(o => "--" + o).join(" ")}`].join("\n"));
+  process.exit(2);
+}
 
 const decisions = JSON.parse(readFileSync(path.join(here, "decisions.json"), "utf8"));
 const corpusDir = path.join(here, "corpus");
@@ -52,14 +70,14 @@ if (args["validate-only"]) {
   process.exit(0);
 }
 
-const workRoot = path.resolve(args.work && args.work !== true ? args.work : os.tmpdir());
+const workRoot = path.resolve(args.work ? args.work : os.tmpdir());
 mkdirSync(workRoot, { recursive: true });
 const scratch = mkdtempSync(path.join(workRoot, "r3-corpus-"));
 const selected = witnesses.filter(w => !args.only || w.id === args.only || w.class === args.only || (args.only === "calibration" && w.calibration));
 
 const comparators = [];
 async function add(name, checkout, load, applies, run, judge) {
-  if (!checkout || checkout === true) return;
+  if (!checkout) return;
   const mod = await load(path.resolve(checkout), scratch);
   comparators.push({ name, checkout: path.resolve(checkout), mod, applies, run, judge });
 }
@@ -95,7 +113,7 @@ for (const witness of selected) {
   rows.push(row);
 }
 
-const label = args.label && args.label !== true ? args.label : "";
+const label = args.label ?? "";
 const names = comparators.map(c => c.name);
 console.log(`# R3 corpus${label ? " — " + label : ""}: ${selected.length} witnesses`);
 for (const c of comparators) console.log(`${c.name}: ${c.mod ? c.checkout : "absent"}`);
@@ -121,7 +139,10 @@ for (const row of rows) for (const n of names) {
 }
 // A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head.
 const calibrationMisses = rows.filter(r => r.calibration).flatMap(r => names
-  .filter(n => ["échec", "erreur"].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
+  .filter(n => ["échec", "erreur", "non couvert"].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
+// Every comparator given must catch at least one calibration loss in its view: a comparator that played none proves
+// nothing, even when its grounded witnesses all pass (a silent comparator passes every "no alert" witness).
+const calibrationsCaught = Object.fromEntries(names.map(n => [n, rows.filter(r => r.calibration && r.results[n].status === "réussite").length]));
 const reasons = [];
 if (!comparators.length) reasons.push("aucun comparateur donné");
 if (args.only) reasons.push(`sélection partielle (--only ${args.only})`);
@@ -131,6 +152,7 @@ for (const n of names) {
   const s = summary[n];
   if (!s.present) reasons.push(`${n} : comparateur absent de cette tête`);
   else if (!Object.values(s.grounded).some(Boolean)) reasons.push(`${n} : aucun témoin fondé exécutable, rien n'est vérifié`);
+  if (s.present && !calibrationsCaught[n]) reasons.push(`${n} : aucun étalon de sa vue joué et attrapé`);
   for (const status of ["échec", "erreur", "non couvert"]) if (s.grounded[status]) reasons.push(`${n} : ${s.grounded[status]} témoin(s) fondé(s) ${status === "non couvert" ? "non couvert(s)" : "en " + status}`);
 }
 const verdict = reasons.length ? "non conforme" : "conforme";
@@ -150,8 +172,8 @@ for (const reason of reasons) console.log(`  - ${reason}`);
 console.log("Un corpus vert ne vaut pas qualification. Critères de qualification que le corpus ne couvre pas :");
 for (const q of QUALIFICATION) console.log(`  - ${q.criterion} : ${q.status}`);
 if (verdict !== "conforme") process.exitCode = 1;
-if (args.json && args.json !== true) {
-  writeFileSync(args.json, JSON.stringify({ label, comparators: comparators.map(c => ({ name: c.name, checkout: c.checkout, present: Boolean(c.mod) })),
+if (args.json) {
+  writeFileSync(args.json, JSON.stringify({ label, comparators: comparators.map(c => ({ name: c.name, checkout: c.checkout, present: Boolean(c.mod), calibrationsCaught: calibrationsCaught[c.name] })),
     verdict, reasons, summary, qualification: QUALIFICATION, rows }, null, 2));
 }
 rmSync(scratch, { recursive: true, force: true });
