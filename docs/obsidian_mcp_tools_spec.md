@@ -349,8 +349,10 @@ Smart Connections hits include `vector_provenance`, `vector_freshness` and
 (`"smart_connections_read_hash32_low_byte"`), `compatibility_basis`,
 `query_model_fingerprint`, `result_freshness`, `incompatible_vectors_excluded`,
 and warnings (`freshness_warning`, `compatibility_warning` with
-`incompatible_exclusion_reasons`). When all matching vectors are excluded as
-incompatible, the tool refuses with `semantic_vectors_incompatible` and points
+`incompatible_exclusion_reasons`). The response-level `compatibility_basis` is
+the strongest observed among returned hits; a profile match or a one-note canary
+does not establish that the query and document encoders share a vector space.
+When all matching vectors fail the compatibility checks, the tool refuses with `semantic_vectors_incompatible` and points
 to text search. See the [headless server profile](headless-server-profile.md)
 for the 32-bit low-byte hash limits, `/health` and canary compatibility checks,
 legacy filename redaction, and section freshness rules.

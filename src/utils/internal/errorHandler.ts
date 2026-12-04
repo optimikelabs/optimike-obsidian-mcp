@@ -823,7 +823,7 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
   if (reasonCode === "semantic_vectors_incompatible")
-    return "All matching Smart Connections vectors are incompatible with the active query encoder and were excluded. Use text search instead, or align the query encoder with the Smart Connections store.";
+    return "All matching Smart Connections vectors were excluded by the compatibility checks. Use text search instead, or align the query encoder with the Smart Connections store.";
   if (reasonCode === "asset_file_host_not_allowed")
     return "The download URL that the host gave for this file is on a host this server does not accept (MCP_ASSET_CHATGPT_FILE_HOSTS). Nothing was planned or written, and retrying will not change it. Tell the vault owner the refusedHost so they can check it and add that exact host.";
   if (reasonCode === "asset_file_url_forbidden")

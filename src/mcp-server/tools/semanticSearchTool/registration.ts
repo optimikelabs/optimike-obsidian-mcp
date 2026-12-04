@@ -669,7 +669,7 @@ async function performSearch(input: InType): Promise<OutType> {
     recordSemanticSearch(selection.embed, dimension, false);
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
-      "Semantic query vector is incompatible.",
+      "The query encoder returned an invalid vector for the index dimension.",
       { reasonCode: "semantic_query_vector_invalid" },
     );
   }
@@ -786,7 +786,7 @@ async function performSearch(input: InType): Promise<OutType> {
   if (incompatibleVectorsExcluded > 0 && eligibleNotes.length === 0 && sectionScores.length === 0) {
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
-      "All matching Smart Connections vectors are incompatible with the active query encoder and were excluded. Use text search instead.",
+      "All matching Smart Connections vectors were excluded by the compatibility checks. Use text search instead.",
       { reasonCode: "semantic_vectors_incompatible" },
     );
   }
@@ -1007,7 +1007,7 @@ async function performSearch(input: InType): Promise<OutType> {
     incompatible_vectors_excluded: incompatibleVectorsExcluded,
     ...(incompatibleVectorsExcluded > 0 && {
       incompatible_exclusion_reasons: sortedExclusionReasons,
-      compatibility_warning: `Excluded ${incompatibleVectorsExcluded} incompatible Smart Connections vector(s) before ranking (${sortedExclusionReasons.join(", ")}). Complement with text search if matching notes may be missing.`,
+      compatibility_warning: `Excluded ${incompatibleVectorsExcluded} Smart Connections vector(s) before ranking based on compatibility checks (${sortedExclusionReasons.join(", ")}). Complement with text search if matching notes may be missing.`,
     }),
     ...(resultFreshness.stale + resultFreshness.unknown > 0 && {
       freshness_warning: "Stale and unknown semantic hits must not be presented as freshly indexed knowledge. Verify the current note or use text search.",
@@ -1172,7 +1172,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Semantic search powered by Smart Connections embeddings (query embedder auto-matches the vault model). Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, freshness and query compatibility. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Searches stored Smart Connections embeddings. In auto mode, the query embedder is selected from the vault's recorded model settings. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, hash-based freshness and compatibility assessments. The response-level compatibility basis is the strongest observed among returned hits. A profile match or a one-note canary does not establish that the query and document encoders share a vector space. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 
