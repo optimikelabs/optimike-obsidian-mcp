@@ -383,6 +383,30 @@ try {
       error => error?.details?.reasonCode === "headless_create_protection_missing", "a refusal, not a raw ENOENT");
   });
 
+  if (wanted("guards")) await check("linux-mount: a second view of an allowed directory's source inside the vault is refused", async () => {
+    const { publicationSite } = await import("../dist/services/operations/headlessCreateProtection.js");
+    // /data/work/agents is bound at /vault/Agents; `extra` binds the same volume once more.
+    const table = extra => [
+      { id: 1, device: "0:1", root: "/", point: "/" },
+      { id: 2, device: "8:1", root: "/data/vault", point: "/vault" },
+      { id: 3, device: "8:2", root: "/data/work", point: "/work" },
+      { id: 4, device: "8:2", root: "/data/work/agents", point: "/vault/Agents" },
+      ...(extra ? [{ id: 5, device: "8:2", ...extra }] : []),
+    ];
+    const reason = extra => {
+      try { publicationSite("linux-mount", "/vault", "/vault/Agents", "Agents", "/work/.staging", "linux", () => table(extra)); }
+      catch (error) { return error?.details?.reasonCode; }
+    };
+    for (const extra of [{ root: "/data/work/agents", point: "/vault/Outside/Mirror" }, { root: "/data/work", point: "/vault/Outside/Work" },
+      { root: "/data/work/agents/Sub", point: "/vault/Outside/Sub" }]) {
+      assert.equal(reason(extra), "headless_create_source_mounted_twice", JSON.stringify(extra));
+    }
+    // A view outside the vault is not a second view in the vault.
+    for (const extra of [undefined, { root: "/data/work/agents", point: "/mnt/elsewhere" }]) {
+      assert.notEqual(reason(extra), "headless_create_source_mounted_twice", JSON.stringify(extra));
+    }
+  });
+
   if (wanted("surface")) await check("a publication session exposes note creation and no other writer", async () => {
     const instance = await server({ OPERON_MUTATIONS_ENABLED: "true" });
     try {
@@ -657,6 +681,49 @@ try {
     });
   }
 
+  if (wanted("staging-moved")) await check("a private file moved into the vault is never reported as an unchanged vault", async () => {
+    const relative = "Allowed/Staging-moved.md";
+    const { planned } = await interrupted("before_link", relative);
+    const stages = await residue();
+    assert.equal(stages.length, 1, "one private file before status");
+    const [binding, stageName] = stages[0].split(path.sep);
+    // Another process moves the private directory into an allowed directory.
+    const moved = path.join(vault, "Allowed", "Moved-staging");
+    await rename(path.join(staging, binding), moved);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_private_file_in_vault");
+      assert.equal(settled.refusal?.mutationMayHaveApplied, true);
+      assert.equal(settled.effectProof?.details?.path, `Allowed/Moved-staging/${stageName}`, JSON.stringify(settled.effectProof));
+      assert.equal(settled.effectProof?.digest, sha(await readFile(path.join(moved, stageName))));
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.ok(existsSync(path.join(moved, stageName)), "nothing is removed from the vault");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await rm(moved, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("staging-moved")) await check("a private file moved away before its removal: never committed", async () => {
+    const relative = "Allowed/Cleanup-moved.md";
+    const aside = path.join(scratch, "staging-aside");
+    let stageName;
+    const { applied, settled } = await paused("publish_before_clear", relative, async () => {
+      const [binding] = await readdir(staging);
+      await rename(path.join(staging, binding), aside);
+      await mkdir(path.join(staging, binding));
+      [stageName] = await readdir(aside);
+    });
+    try {
+      assert.equal(applied.outcome, "failed", JSON.stringify(applied));
+      assert.equal(applied.refusal?.reasonCode, "publication_private_file_not_removed");
+      assert.equal(applied.effectProof?.details?.name, stageName, JSON.stringify(applied.effectProof));
+      assert.equal(applied.effectProof?.details?.path, null);
+      assert.equal(settled.outcome, "failed");
+      assert.equal((await stat(path.join(vault, relative))).nlink, 2, "the private file still exists");
+    } finally { await rm(aside, { recursive: true, force: true }); }
+  });
+
   if (wanted("after-link")) {
     const cases = [
       ["in-place rewrite, same size, time restored", async target => {
@@ -775,6 +842,54 @@ try {
         assert.equal(existsSync(path.join(source, ".staging")), false, "nothing was made in the mount source");
       }
     } finally { spawnSync("umount", [mirror]); }
+    // The mount source bound a second time inside the vault: the note would
+    // be visible outside the allowed directory. Refused at startup.
+    const second = path.join(vault, "Outside", "Mirror");
+    await mkdir(second, { recursive: true });
+    assert.equal(spawnSync("mount", ["--bind", source, second]).status, 0);
+    try { assert.match(startup(settings).output, /headless_create_source_mounted_twice/u); }
+    finally { spawnSync("umount", [second]); }
+  });
+
+  if (linuxMount && wanted("linux-mount")) await check("linux-mount: a staging directory replaced by a link to the mount source never leaves its private file there", async () => {
+    const source = path.join(scratch, "source", "Agents");
+    const settings = { OBSIDIAN_HEADLESS_CREATE_PROTECTION: "linux-mount", OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Agents,Allowed",
+      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents" };
+    const relative = "Agents/Staging-link.md";
+    const marker = path.join(scratch, `pause-${++sequence}.marker`);
+    const id = key("staging-link");
+    await freshReceipt();
+    const planner = await server(settings);
+    let planned;
+    try { planned = (await plan(planner, relative, id)).body; } finally { await planner.close(); }
+    assert.ok(planned.planRef, JSON.stringify(planned));
+    const [binding] = await readdir(staging);
+    const directory = path.join(staging, binding);
+    // After the first admission, the private directory becomes a link to the
+    // mount source; the worker stops before the link; the directory is put back.
+    const crashing = await server({ ...settings, OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE: "before_intent:" + marker,
+      OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "before_link" });
+    try {
+      const applying = apply(crashing, planned, id).then(result => result.body, error => ({ crashed: String(error) }));
+      for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the creation reached before_intent"); await delay(20); }
+      await rename(directory, directory + ".moved");
+      await symlink(source, directory);
+      await unlink(marker);
+      await applying;
+    } finally {
+      await rm(marker, { force: true });
+      await crashing.close();
+      await unlink(directory).catch(() => {});
+      await rename(directory + ".moved", directory).catch(() => {});
+    }
+    await delay(1_200);
+    const settler = await server(settings);
+    let settled;
+    try { settled = (await status(settler, planned)).body; } finally { await settler.close(); }
+    assert.deepEqual((await readdir(source)).filter(name => name.startsWith("create-")), [], "no private file in the mount source");
+    assert.equal(settled.outcome, "rejected", JSON.stringify(settled));
+    assert.equal(settled.refusal?.reasonCode, "headless_create_staging_invalid");
+    assert.equal(await bytes(relative), undefined);
   });
 
   await check("system-call audit: the only vault mutation is link(private file, new note)", async () => {

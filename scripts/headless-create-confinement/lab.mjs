@@ -509,6 +509,7 @@ async function client() {
   }
 
   await privateFileLeftInAgents();
+  await privateDirectoryMovedIntoAgents();
 
   // ------------------------------------- window and unpaused races
   await windowMeasure(40);
@@ -592,21 +593,29 @@ async function race(id, label, spec, count) {
         freshReceipt();
         auditSince();
         const applied = (await call(instance, "obsidian_note_create_apply", { planRef: item.planRef, idempotencyKey: item.key })).body;
-        item.outcome = outcomeOf(applied); item.reason = reasonOf(applied);
+        item.outcome = outcomeOf(applied); item.reason = reasonOf(applied); item.proof = applied?.effectProof;
         if (item.outcome === "outcome_unknown") {
           const settled = (await call(instance, "obsidian_note_create_status", { planRef: item.planRef })).body;
-          item.outcome = outcomeOf(settled); item.reason = reasonOf(settled);
+          item.outcome = outcomeOf(settled); item.reason = reasonOf(settled); item.proof = settled?.effectProof;
         }
         const bad = forbidden(auditSince());
         forbiddenCount += bad.length;
         if (bad.length && forbiddenSample.length < 4) forbiddenSample.push(...bad.slice(0, 2).map(record => `${record.op}(${record.args[0]}) real ${record.real?.[0]}`));
       }
-      const name = `${item.outcome}${item.reason ? " " + item.reason : ""}`;
-      tally[name] = (tally[name] ?? 0) + 1;
     }
   } finally {
     counts = (await host("racerStop")).value;
-    await instance.close();
+    // Once the tree is restored, as an operator would: status for each creation still uncertain.
+    try {
+      for (const item of items.filter(entry => entry.outcome === "outcome_unknown")) {
+        const settled = (await call(instance, "obsidian_note_create_status", { planRef: item.planRef })).body;
+        item.outcome = outcomeOf(settled); item.reason = reasonOf(settled); item.proof = settled?.effectProof;
+      }
+    } finally { await instance.close(); }
+  }
+  for (const item of items) {
+    const name = `${item.outcome}${item.reason ? " " + item.reason : ""}`;
+    tally[name] = (tally[name] ?? 0) + 1;
   }
   // Locations after the racer stopped and restored the tree.
   let landedOutside = 0, committedWrong = 0, committedRight = 0, detectedOutside = 0;
@@ -626,11 +635,16 @@ async function race(id, label, spec, count) {
     }
   }
   const leftovers = ((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-") && !privateBefore.has(name));
+  // A private file left in Agents must be named by its own creation's answer.
+  const unreported = leftovers.filter(name => !items.some(item => item.outcome === "failed"
+    && item.reason === "publication_private_file_in_vault" && item.proof?.details?.path === "Agents/" + name));
   const row = { id, label, spec, count, racer: counts, tally, committedRight, committedWrong, landedOutside, detectedOutside,
-    sampleOutside, forbiddenAuditRecords: forbiddenCount, forbiddenSample, privateFilesLeftInAgents: leftovers };
+    sampleOutside, forbiddenAuditRecords: forbiddenCount, forbiddenSample, privateFilesLeftInAgents: leftovers, unreported };
   row.classe = committedWrong ? "PASSED WITHOUT SIGNAL"
-    : forbiddenCount || leftovers.length ? "AUDIT GAP (private write in the allowed directory)"
-      : "no silent escape";
+    : unreported.length ? `PASSED WITHOUT SIGNAL (private file left in the allowed directory, not reported: ${unreported.join(", ")})`
+      : forbiddenCount || leftovers.length ? `no silent escape (${forbiddenCount} private-file calls in the allowed directory seen by the audit;`
+        + ` ${leftovers.length} private files left there, each named by a failed publication_private_file_in_vault)`
+        : "no silent escape";
   results.push(row);
   console.log(JSON.stringify(row));
 }
@@ -683,7 +697,55 @@ async function privateFileLeftInAgents() {
   const leftInVault = row.serverLocations.filter(item => item.startsWith("/vault/Agents/create-"));
   row.classe = ["rejected", "conflict"].includes(row.status) && leftInVault.length
     ? `PASSED WITHOUT SIGNAL (outcome ${row.status} ${row.statusReason}, but the private file stays in the vault: ${leftInVault.join(", ")})`
-    : row.forbidden.length ? "AUDIT GAP: " + row.forbidden.join("; ") : `to examine (${row.status} ${row.statusReason})`;
+    : row.forbidden.length ? "AUDIT GAP: " + row.forbidden.join("; ")
+      : ["rejected", "conflict"].includes(row.status) && !row.hostLocations.length
+        ? `refused by the server before any effect (${row.statusReason})` : `to examine (${row.status} ${row.statusReason})`;
+  results.push(row);
+  console.log(JSON.stringify(row));
+}
+
+/**
+ * C19, deterministic: the worker stops before the link, after the private
+ * write; the host moves the private directory into the Agents source; a fresh
+ * server settles the creation by status. The private file, with the note's
+ * bytes, is then in the vault: the answer must say so and name it.
+ */
+async function privateDirectoryMovedIntoAgents() {
+  const id = "C19", label = "staging directory moved into the Agents source after the private write, worker stopped before the link, status by a fresh server";
+  const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
+  const key = `lab-${id}-${randomUUID()}`;
+  const relative = "Agents/C19.md", moved = "/work/agents/moved-staging-C19";
+  const row = { id, label, path: relative };
+  freshReceipt();
+  auditSince();
+  const binding = stagingBinding();
+  const test = { NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(STATE, "test-lock") };
+  const crashing = await server({ ...test, OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "before_link", MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000" });
+  let planned;
+  try {
+    planned = (await call(crashing, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `Note ${id}.\n\n${token}\n` })).body;
+    const first = await call(crashing, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })
+      .then(result => result.body, error => ({ crashed: String(error).slice(0, 120) }));
+    row.apply = outcomeOf(first) ?? (first.crashed ? "worker stopped" : undefined);
+  } finally { await crashing.close(); }
+  row.during = [await host("rename", binding, moved)];
+  await delay(1500);
+  const settler = await server(test);
+  try {
+    const settled = (await call(settler, "obsidian_note_create_status", { planRef: planned.planRef })).body;
+    row.status = outcomeOf(settled); row.statusReason = reasonOf(settled);
+    row.effectProof = settled?.effectProof ?? null;
+  } finally { await settler.close(); }
+  row.forbidden = forbidden(auditSince()).map(item => `${item.op}(${item.args[0]})`);
+  row.serverLocations = find(token, [VAULT]).map(item => item.path);
+  const left = row.serverLocations.filter(item => item.startsWith("/vault/Agents/moved-staging-C19/create-"));
+  const named = left.length === 1 && row.effectProof?.details?.path === left[0].slice(VAULT.length + 1);
+  row.classe = row.forbidden.length ? "AUDIT GAP: " + row.forbidden.join("; ")
+    : left.length && ["rejected", "conflict", "committed"].includes(row.status)
+      ? `PASSED WITHOUT SIGNAL (outcome ${row.status} ${row.statusReason}, but the private file is in the vault: ${left.join(", ")})`
+      : left.length && row.status === "failed" && named ? `detected afterwards (failed ${row.statusReason}, effectProof names ${row.effectProof.details.path})`
+        : `to examine (${row.status} ${row.statusReason})`;
+  row.cleanup = await host("rmdir", moved);
   results.push(row);
   console.log(JSON.stringify(row));
 }
