@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { alertsApplies, judgeAlerts, runAlerts } from "./comparators/alerts.mjs";
 import { judgePurge } from "./comparators/purge.mjs";
 import { judgeReconciler } from "./comparators/reconciler.mjs";
+import { PENDING_RELEASE } from "./comparators/schema.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workArg = process.argv.indexOf("--work");
@@ -279,6 +280,45 @@ const purgeOk = launchPurgeCopy(["pCal", "pClean"]);
 check("purge v3.2: executable purge comparator passes calibration, recoverable, purgeable and humanSaveIntact (control)", conforme(purgeOk), `exit ${purgeOk.status}\n${purgeOk.text}`);
 const purgeKeptFail = launchPurgeCopy(["pCal", "pNotPurged"]);
 check("purge v3.2: a version expected purgeable that stayed kept → échec, non conforme", notConforme(purgeKeptFail) && /non purgée/.test(purgeKeptFail.text), `exit ${purgeKeptFail.status}\n${purgeKeptFail.text}`);
+
+// Voie B: a pendingRelease witness waits only for the release itself. A partial release, a refusal before the
+// capture that needs a release, or a calibration marked pendingRelease must never read as "en attente".
+const pendingStore = fakeCustomPurgeCheckout("pending", STORE.purgeStore.replace("    append(e) {\n", `    append(e) {
+      if (e.bytes && String(e.bytes).includes("FULL")) {
+        alerts.push({ seq: 0, triggerSeq: -1, kind: "verification-impossible", reasonCode: "journal-capacity" });
+        throw Object.assign(new Error("Journal is full; retained versions were preserved"), { code: "JOURNAL_CAPACITY" });
+      }
+`));
+const pendingBase = { ...purgeBase, pendingRelease: PENDING_RELEASE };
+W.pPartial = { ...pendingBase, id: "st-p-partial-release", title: "two versions awaiting release, one released anyway",
+  versions: { v0: "OLD zero\n", v1: "KEPT one\n", v2: "fresh\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 1500, device: "A", write: "v2", by: "A" }, { at: 2000, purge: true }],
+  expect: { alert: false, purgeable: ["v0", "v1"], recoverable: ["v2"] } };
+W.pRefusedEarly = { ...pendingBase, id: "st-p-refused-early", title: "store refuses the first capture, before any release is needed",
+  versions: { v0: "FULL from the start\n", v1: "second\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A", path: "Other.md", awaitsRelease: true }],
+  expect: { alert: false, purgeable: ["v0"], recoverable: ["v1"] } };
+W.pAwaited = { ...pendingBase, id: "st-p-awaited-refusal", title: "store refuses the capture that needs a release",
+  versions: { v0: "Version zero.\n", v1: "FULL needs room\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A", path: "Other.md", awaitsRelease: true }],
+  expect: { alert: false, purgeable: ["v0"], recoverable: ["v1"] } };
+const pendingOnly = run => run.status === 1 && run.data?.verdict === "en attente" && run.data?.summary?.purge?.grounded?.[PENDING_RELEASE] === 1
+  && run.data?.rows?.find(r => r.id === "st-p-awaited-refusal")?.results?.purge?.status === PENDING_RELEASE && /EN ATTENTE/.test(run.text) && !/Verdict du corpus : CONFORME/.test(run.text);
+const awaited = launchCustomPurge(["pCal", "pAwaited"], pendingStore);
+check("voie B: a refusal at the awaitsRelease capture, with every expected version kept, is en attente, never réussite (control)",
+  pendingOnly(awaited), `exit ${awaited.status}\n${awaited.text}`);
+const partialRelease = launchCustomPurge(["pCal", "pPartial"], pendingStore);
+check("voie B: a partial release (v0 released, v1 kept) on a pendingRelease witness → échec, non conforme",
+  notConforme(partialRelease) && /libération partielle/.test(partialRelease.text), `exit ${partialRelease.status}\n${partialRelease.text}`);
+const early = launchCustomPurge(["pCal", "pRefusedEarly"], pendingStore);
+check("voie B: JOURNAL_CAPACITY at an event not marked awaitsRelease → erreur, non conforme",
+  notConforme(early) && early.data?.rows?.find(r => r.id === "st-p-refused-early")?.results?.purge?.status === "erreur", `exit ${early.status}\n${early.text}`);
+W.pCalPending = { ...W.pCal, id: "st-p-cal-pending", pendingRelease: PENDING_RELEASE, expect: { ...W.pCal.expect, purgeable: ["v1"] } };
+check("schema: a calibration witness marked pendingRelease is refused (exit 2)",
+  invalid(launchCustomPurge(["pCal", "pCalPending"], pendingStore, ["st-p-cal", "st-p-cal-pending"])));
+W.pAwaitsNoPending = { ...W.pClean, id: "st-p-awaits-no-pending", events: W.pClean.events.map((e, i) => (i === 1 ? { ...e, awaitsRelease: true } : e)) };
+check("schema: awaitsRelease outside a pendingRelease witness is refused (exit 2)",
+  invalid(launchCustomPurge(["pCal", "pAwaitsNoPending"], pendingStore)));
 
 // --- Alerts comparator: closed members never notified are neither alerts nor false alerts ------------------------
 const row = (over) => ({ alertId: "a" + Math.random(), path: "Note.md", kind: "local_copy_diverged", grouping: 0, state: "open",

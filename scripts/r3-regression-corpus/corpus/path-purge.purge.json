@@ -520,6 +520,7 @@
       },
       {
         "at": 2678403000,
+        "awaitsRelease": true,
         "device": "A",
         "write": "v3",
         "by": "A",
@@ -1134,6 +1135,7 @@
       },
       {
         "at": 3542402000,
+        "awaitsRelease": true,
         "device": "A",
         "write": "v1",
         "by": "A",
@@ -1141,6 +1143,7 @@
       },
       {
         "at": 3542403000,
+        "awaitsRelease": true,
         "device": "A",
         "write": "v2",
         "by": "A",

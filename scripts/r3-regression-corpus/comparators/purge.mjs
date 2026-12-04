@@ -100,6 +100,9 @@ export async function runPurge(mod, witness, workRoot) {
   const disk = new Map();
   const saves = new Map();
   const capacityRefusals = [];
+  // Voie B: refusals at the event a pendingRelease witness marks awaitsRelease (the capture that needs a release).
+  // The run goes on, so the recovery and alert checks still judge the store; any other refusal stops the run.
+  const releaseRefusals = [];
   const log = [];
   const text = id => versionText(witness, id);
 
@@ -169,6 +172,11 @@ export async function runPurge(mod, witness, workRoot) {
             log.push(`${event.at} capacity-refused ${name}`);
             continue;
           }
+          if (err?.code === "JOURNAL_CAPACITY" && event.awaitsRelease && witness.pendingRelease) {
+            releaseRefusals.push({ at: event.at, path: name, write: event.write, message: String(err.message).split("\n")[0] });
+            log.push(`${event.at} capacity-refused-awaiting-release ${name}`);
+            continue;
+          }
           throw err;
         }
         if (entry && event.write !== null) {
@@ -226,6 +234,7 @@ export async function runPurge(mod, witness, workRoot) {
       closed: closed.map(mapAlert),
       saves: Object.fromEntries(saves),
       capacityRefusals,
+      releaseRefusals,
       faultyJudgeCalls: getFaultyCalls(),
       restore,
       entryKept,

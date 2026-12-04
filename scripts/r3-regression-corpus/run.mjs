@@ -88,18 +88,30 @@ await add("alerts", args.alerts, loadAlerts, alertsApplies, async (m, w) => ({ r
 await add("purge", args.purge, loadPurge, purgeApplies,
   async (m, w) => { const { result, finish } = await runPurge(m, w, scratch); return { result, finish }; }, judgePurge);
 
-// Voie B: a witness marked pendingRelease waits only for what needs a release. Its version expected purgeable
-// still being there is the awaited outcome; any other problem stays a failure, and a release that happens anyway
-// (the expected purge observed while releases are disabled) is a failure too.
-function releaseWait(witness, verdict) {
+// Voie B: a witness marked pendingRelease waits only for what needs a release. Every version it expects purgeable
+// still being there is the awaited outcome: all of them, so a partial release is a failure, and a release that
+// happens anyway (the expected purge observed while releases are disabled) is a failure too. A capture refused at
+// an event marked awaitsRelease may leave its own version unrecoverable and a journal-capacity alert open; any
+// other problem (a version that must stay recoverable, another alert) stays a failure.
+function releaseWait(witness, verdict, result) {
   if (verdict.status === "réussite") {
     return { ...verdict, status: "échec", problems: ["libération observée alors que la règle de libération n'est pas qualifiée"] };
   }
   if (verdict.status !== "échec") return verdict;
-  const awaited = (witness.expect.purgeable ?? []).map(id => `version ${id} non purgée alors que sa rétention vérifiée a expiré`);
-  const other = verdict.problems.filter(p => !awaited.includes(p));
-  if (other.length) return verdict;
-  return { ...verdict, status: PENDING_RELEASE, problems: [], notes: [...(verdict.notes ?? []), ...verdict.problems] };
+  const required = (witness.expect.purgeable ?? []).map(id => `version ${id} non purgée alors que sa rétention vérifiée a expiré`);
+  const refused = result?.releaseRefusals ?? [];
+  const allowed = [...required, ...refused.map(r => `version ${r.write} non récupérable octet pour octet`)];
+  const open = result?.open ?? [];
+  if (witness.expect.alert === false && refused.length && open.length && open.every(a => a.reason === "journal-capacity")) {
+    allowed.push(`fausse alerte : ${JSON.stringify(open.map(a => ({ seq: a.seq, reason: a.reason })))}`);
+  }
+  if (verdict.problems.some(p => !allowed.includes(p))) return verdict;
+  const missing = required.filter(p => !verdict.problems.includes(p));
+  if (missing.length) {
+    return { ...verdict, status: "échec", problems: [`libération partielle observée alors que la règle de libération n'est pas qualifiée : ${missing.join(" ; ")}`, ...verdict.problems] };
+  }
+  const refusalNotes = refused.map(r => `capture refusée faute de libération (${r.at}, ${r.write}) : ${r.message}`);
+  return { ...verdict, status: PENDING_RELEASE, problems: [], notes: [...(verdict.notes ?? []), ...verdict.problems, ...refusalNotes] };
 }
 
 const rows = [];
@@ -121,12 +133,12 @@ for (const witness of selected) {
       const out = await c.run(c.mod, witness);
       finish = out.finish;
       const verdict = c.judge(witness, out.result);
-      row.results[c.name] = witness.pendingRelease ? releaseWait(witness, verdict) : verdict;
+      row.results[c.name] = witness.pendingRelease ? releaseWait(witness, verdict, out.result) : verdict;
       if (args.dump) console.error(`[${witness.id} / ${c.name}] ` + JSON.stringify(out.result, (k, v) => (typeof v === "function" ? undefined : v)));
     } catch (error) {
-      row.results[c.name] = witness.pendingRelease && error?.code === "JOURNAL_CAPACITY"
-        ? { status: PENDING_RELEASE, problems: [], notes: [`capture refusée faute de libération : ${String(error.message).split("\n")[0]}`] }
-        : { status: "erreur", problems: [String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")] };
+      // A refusal the witness does not await (the comparator lets only an awaitsRelease event's refusal through)
+      // is never a wait: the store stopped before the run could judge it.
+      row.results[c.name] = { status: "erreur", problems: [String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")] };
     } finally {
       try { finish?.(); } catch {}
     }
@@ -166,7 +178,7 @@ for (const row of rows) for (const n of names) {
 }
 // A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head.
 const calibrationMisses = rows.filter(r => r.calibration).flatMap(r => names
-  .filter(n => ["échec", "erreur", "non couvert"].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
+  .filter(n => ["échec", "erreur", "non couvert", PENDING_RELEASE].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
 // Every comparator given must catch at least one calibration loss in its view: a comparator that played none proves
 // nothing, even when its grounded witnesses all pass (a silent comparator passes every "no alert" witness).
 const calibrationsCaught = Object.fromEntries(names.map(n => [n, rows.filter(r => r.calibration && r.results[n].status === "réussite").length]));

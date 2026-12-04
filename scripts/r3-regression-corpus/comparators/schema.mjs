@@ -21,7 +21,7 @@ const EXPECT_KEYS = new Set([
   "recoverable", "recovered", "statement", "timing",
 ]);
 const EVENT_KEYS = new Set([
-  "at", "author", "by", "clockJump", "clockJumpMs", "closedMs", "confirmDeletion",
+  "at", "author", "awaitsRelease", "by", "clockJump", "clockJumpMs", "closedMs", "confirmDeletion",
   "device", "editorBase", "expectCapacityRefusal", "from", "historyOutage", "path",
   "programmatic", "purge", "resolve", "restart", "resumeCheck", "serverWrite",
   "skipCheck", "unreadable", "unverified", "upload", "write",
@@ -44,6 +44,8 @@ export function validateCorpus(witnesses, decisions) {
     if (w.pendingTheme !== undefined && w.pendingDecision === undefined) errors.push(`${at}: pendingTheme without pendingDecision`);
     if (w.pendingRelease !== undefined && w.pendingRelease !== PENDING_RELEASE) errors.push(`${at}: pendingRelease must be "${PENDING_RELEASE}"`);
     if (w.pendingRelease !== undefined && !(w.expect?.purgeable ?? []).length) errors.push(`${at}: pendingRelease needs an expected purgeable version`);
+    // A calibration must be caught for its comparator to be trusted; one that may wait for a release proves nothing.
+    if (w.calibration && w.pendingRelease !== undefined) errors.push(`${at}: a calibration witness cannot be pendingRelease`);
     if (!Array.isArray(w.views) || !w.views.length || w.views.some(v => !VIEWS.includes(v))) errors.push(`${at}: views must list ${VIEWS.join("|")}`);
     if (!w.versions || typeof w.versions !== "object") errors.push(`${at}: versions required`);
     if (!w.expect || typeof w.expect !== "object" || Array.isArray(w.expect)) errors.push(`${at}: expect required`);
@@ -135,6 +137,9 @@ export function validateCorpus(witnesses, decisions) {
       if ("confirmDeletion" in ev && ev.confirmDeletion !== true) errors.push(`${at}: event ${i} confirmDeletion must be true`);
       if ("resolve" in ev && !RESOLUTIONS.includes(ev.resolve)) errors.push(`${at}: event ${i} resolve must be ${RESOLUTIONS.join("|")}`);
       if ("expectCapacityRefusal" in ev && ev.expectCapacityRefusal !== true) errors.push(`${at}: event ${i} expectCapacityRefusal must be true`);
+      if ("awaitsRelease" in ev && (ev.awaitsRelease !== true || typeof ev.write !== "string" || w.pendingRelease === undefined || ev.expectCapacityRefusal)) {
+        errors.push(`${at}: event ${i} awaitsRelease must be true, on a write of a version, in a pendingRelease witness`);
+      }
       if ("purge" in ev && ev.purge !== true) errors.push(`${at}: event ${i} purge must be true`);
       if ("skipCheck" in ev && ev.skipCheck !== true) errors.push(`${at}: event ${i} skipCheck must be true`);
       if ("resumeCheck" in ev && ev.resumeCheck !== true) errors.push(`${at}: event ${i} resumeCheck must be true`);
