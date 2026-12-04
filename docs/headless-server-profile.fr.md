@@ -576,14 +576,21 @@ d’idempotence déjà réglée renvoie son issue enregistrée, même si la note
 supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
 existe, même si son dossier a été déplacé : quand la note a un autre nom, le
 serveur cherche le fichier privé dans le coffre par son nom, et sauf s’il a
-supprimé lui-même le nom privé, la note ne doit avoir aucun autre nom. Avant de répondre
-`conflict` ou `rejected` pour un fichier privé qui n’est plus dans le dossier de
-préparation, ou qui a un autre nom, ou quand le fichier supprimé n’est peut-être
-pas le sien, le statut le cherche dans le coffre par son nom. Si un dossier du
-coffre ne peut pas être lu pendant cette recherche, rien n’est conclu : la
-réponse reste `outcome_unknown`. Si Sync tourne quand le serveur le vérifie, avant ou après l’écriture du
-fichier privé, rien n’est lié et le plan reste valide : renvoyez le même apply
-quand Sync est au repos (`headless_markdown_sync_running_retry`).
+supprimé lui-même le nom privé, la note ne doit avoir aucun autre nom. Avant de
+répondre `conflict` ou `rejected` (« coffre intact »), le serveur exige une
+preuve positive : même après avoir supprimé le fichier privé du dossier de
+préparation, il parcourt le coffre en cherchant le fichier privé par son nom,
+par son identité (`périphérique:inode`, lorsqu’elle est enregistrée) et par le
+SHA-256 du contenu scellé (jusqu’à 16 Mio), afin qu’un fichier privé renommé
+dans le coffre ou lié physiquement juste avant sa suppression soit signalé en
+`failed` avec `publication_private_file_in_vault` et son chemin actuel dans
+`effectProof`. Si un dossier ou une entrée du coffre ne peut pas être lu
+pendant cette recherche — y compris sur un `ENOENT` ou `ENOTDIR` transitoire dû
+à un renommage concurrent — rien n’est conclu : la réponse reste
+`outcome_unknown` (`publication_private_file_search_incomplete`), jamais
+`rejected`. Si Sync tourne quand le serveur le vérifie, avant ou après
+l’écriture du fichier privé, rien n’est lié et le plan reste valide : renvoyez
+le même apply quand Sync est au repos (`headless_markdown_sync_running_retry`).
 
 **Ce que le serveur refuse au démarrage.** `headless_create_protection_unset`
 sans protection ; `headless_create_protection_unavailable` pour
@@ -628,35 +635,99 @@ copié par un outil de synchronisation.
 - `windows-handle` est réservé. Cette version le refuse. Windows et macOS ne
   peuvent utiliser que le mode laboratoire.
 
+**Frontière de confiance et prérequis opérateur (`linux-mount`).**
+
+- **Ce que le noyau bloque.** Quand le coffre est monté en lecture seule (`ro`),
+  que chaque dossier autorisé est un montage `bind` de premier niveau issu d’un
+  volume de travail dédié et que le serveur tourne sans privilèges avec
+  `--cap-drop ALL` et `no-new-privileges`, le noyau bloque toute écriture,
+  suppression, renommage ou lien physique dans le coffre hors des dossiers
+  autorisés (`EROFS` / `EXDEV`), même si le processus serveur est compromis.
+  Déplacer une note ou un sous-dossier hors d’un dossier autorisé échoue avec
+  `EXDEV`, et renommer le point de montage échoue avec `EBUSY`/`EROFS`. Lancer
+  le serveur sous un UID dédié, avec une racine de travail `/work` appartenant
+  à `root` (`0755`), un dossier de préparation en `0700` propriété exclusive de
+  l’UID serveur et `fs.protected_hardlinks=1` empêche aussi tout autre processus
+  non-root de lister, renommer, remplacer par lien symbolique ou lier
+  physiquement hors du staging (`EACCES`/`EPERM`), supprimant les courses
+  TOCTOU sur le staging par le noyau plutôt que par des heuristiques
+  applicatives.
+- **Ce qu’un serveur compromis peut encore écrire.** Le confinement par montages
+  ne protège pas les fichiers accessibles en écriture par le conteneur serveur :
+  tout le volume `/work` (dossier de préparation et source de chaque dossier
+  autorisé), **les notes existantes dans les dossiers autorisés**, le dossier
+  d’état du serveur (journal, caches SQLite, verrous), ainsi que les dossiers
+  temporaires et de journaux inscriptibles. Montez le reçu de battement Sync en
+  **lecture seule** (`ro`) pour le serveur afin qu’un serveur compromis ne
+  puisse pas le forger.
+- **Prérequis opérateur.**
+  1. Dédier le volume de travail exclusivement aux sources des dossiers
+     autorisés et au dossier de préparation du serveur ; n’y placer ni secrets
+     ni autres répertoires du coffre.
+  2. Monter le coffre en lecture seule (`ro`), monter chaque dossier autorisé
+     en montage `bind` de premier niveau et monter
+     `OBSIDIAN_SYNC_HEARTBEAT_FILE` en lecture seule (`ro`).
+  3. Lancer Obsidian Sync dans le même espace de montage afin qu’il voie les
+     notes publiées par les montages `bind`.
+  4. Ne pas ré-exposer le dossier de préparation ni la source d’un dossier
+     autorisé dans le coffre via un autre périphérique ou une autre couche
+     (FUSE, overlayfs, système de fichiers réseau/proxy ou autre espace de
+     montage).
+  5. Configurer une propagation privée (`rprivate`) si la propagation de
+     montages depuis l’hôte vers le conteneur doit être bloquée (certains
+     runtimes de conteneurs héritent par défaut d’une propagation esclave
+     `master:<id>`).
+  6. Exécuter le serveur sous un UID non-root dédié avec `--cap-drop ALL`,
+     `no-new-privileges`, `fs.protected_hardlinks=1`, `fs.protected_symlinks=1`,
+     `/work` en `root:root` `0755` et le staging en `0700` propriété exclusive
+     de l’UID serveur. Note : les notes nouvellement créées héritent du mode
+     `0600` du fichier privé ; vérifier que le processus Sync dispose des
+     droits de lecture nécessaires.
+  7. Vérifier les **droits effectifs** du PID réel du serveur en cours
+     d’exécution (`/proc/<pid>/status`, `/proc/<pid>/mountinfo`, propriétaires
+     et modes réels du staging et des dossiers autorisés, `fs.protected_hardlinks`),
+     pas seulement la configuration statique du conteneur.
+
 **Ce qui n’est pas protégé.**
 
 - Avec `linux-mount`, renommer le coffre lui-même ou le dossier source du
   montage reste possible, et `rm -rf` sur un dossier autorisé supprime ses
   fichiers avant d’échouer sur le point de montage.
-- Le serveur ne vérifie que sa propre vue des montages. Lancez Sync dans le même
-  espace de montage, sinon Sync ne verra pas les notes. Une seconde vue de la
-  source d’un dossier autorisé n’est refusée qu’avec `linux-mount`, sous Linux ;
-  avec `unprotected-lab`, sur tout système, le serveur ne la cherche pas. Un
-  dossier de préparation montré dans le coffre par un autre montage est refusé
-  sous Linux dans les deux modes ; sous Windows et macOS, seuls les liens et
-  les jonctions sont recherchés.
+- **Limite de détection des doubles montages.** Le serveur lit uniquement son
+  propre `/proc/self/mountinfo` (dans son espace de montage) et rapproche les
+  montages par numéro de périphérique noyau (`major:minor`). Une seconde vue du
+  staging ou de la source d’un dossier autorisé exposée via un autre numéro de
+  périphérique (par exemple FUSE, overlayfs ou système de fichiers proxy) ou
+  dans un autre espace de montage n’est pas détectée par le serveur ; l’empêcher
+  relève des prérequis opérateur ci-dessus. Une seconde vue de la source d’un
+  dossier autorisé n’est recherchée qu’avec `linux-mount`, sous Linux ; avec
+  `unprotected-lab`, sur tout système, le serveur ne la cherche pas. Un dossier
+  de préparation montré dans le coffre par un autre montage de même périphérique
+  est refusé sous Linux dans les deux modes ; sous Windows et macOS, seuls les
+  liens et les jonctions sont recherchés.
 - Le dossier de préparation est vérifié juste avant chaque écriture, pas tenu
-  ouvert. Un processus qui peut le remplacer (son propriétaire ou root) entre
-  cette vérification et l’écriture peut encore faire atterrir le fichier privé
-  dans un dossier autorisé. Le serveur ne répond jamais `committed`, `conflict`
-  ou `rejected` tant que ce fichier est dans le coffre : la réponse est `failed`
-  avec `publication_private_file_in_vault`, ou `outcome_unknown` jusqu’à ce que
-  le dossier de préparation redevienne valide. Le statut ne retrouve un fichier
-  privé dans le coffre que par son nom ; un fichier renommé par un autre
-  processus n’est pas retrouvé. La même fenêtre couvre la première création du
-  dossier de préparation et la suppression du fichier privé : un processus qui
-  remplace à cet instant un parent du dossier de préparation par un lien peut
-  faire créer ce dossier, ou supprimer le fichier privé, à travers ce lien.
-  Juste avant le lien, le serveur vérifie que le fichier privé est toujours
+  ouvert. Il n’est créé que de façon non récursive au démarrage (jamais recréé
+  pendant `apply` ou `status`, et jamais à travers des parents manquants ou
+  remplacés par des liens). Un processus qui peut encore le remplacer (même UID
+  ou `root`) entre la vérification et l’écriture peut faire atterrir le fichier
+  privé dans un dossier autorisé. Le serveur ne répond jamais `committed`,
+  `conflict` ou `rejected` tant que ce fichier est dans le coffre : la réponse
+  est `failed` avec `publication_private_file_in_vault`, ou `outcome_unknown`
+  si une lecture du coffre échoue ou tant que le dossier de préparation n’est
+  pas redevenu valide. Un fichier privé renommé dont le contenu aurait aussi été
+  modifié avant le statut, ou dépassant le plafond de 16 Mio pour la recherche
+  par SHA-256 sans identité `dev:ino` enregistrée, ne peut pas être retrouvé
+  par empreinte scellée. Tout processus qui partage l’écriture sur un dossier
+  autorisé (ou tourne sous le même UID ou `root`) peut encore provoquer des
+  collisions de noms (`C6`/`C7`), le remplacement d’un sous-dossier par un lien
+  symbolique (`C9`), un renommage après lien dans le dossier autorisé (`C11`)
+  ou des erreurs transitoires de parcours (`outcome_unknown`) : ces effets sont
+  détectés après coup, pas empêchés par le serveur.
+- Juste avant le lien, le serveur vérifie que le fichier privé est toujours
   celui qu’il a écrit, avec un seul nom. Un processus qui peut écrire dans le
-  dossier de préparation peut encore remplacer ce fichier ou lui donner un
-  autre nom entre cette vérification et le lien. La réponse n’est alors jamais
-  `committed` : un second nom dans le coffre donne
+  dossier de préparation (même UID ou `root`) peut encore remplacer ce fichier
+  ou lui donner un autre nom entre cette vérification et le lien. La réponse
+  n’est alors jamais `committed` : un second nom dans le coffre donne
   `publication_private_file_in_vault`, et un fichier remplacé donne `failed`
   avec `publication_private_file_missing`. Dans ce dernier cas, le fichier de
   remplacement est peut-être celui lié au chemin scellé : lisez le chemin avant

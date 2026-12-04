@@ -527,11 +527,17 @@ returns its recorded outcome, even if the note was deleted since.
 `committed` is never returned while the private file still exists, even if its
 directory was moved: when the note has another name, the server searches the
 vault for the private file by its name, and unless it removed the private name
-itself, the note must have no other name. Before it answers `conflict` or `rejected` for a
-private file that is no longer in the staging directory, or that has another
-name, or when the file it removed may not be its own, status searches the vault
-for it by its name. If a vault directory cannot be read during that search,
-nothing is concluded: the answer stays `outcome_unknown`.
+itself, the note must have no other name. Before answering `conflict` or
+`rejected` ("vault unchanged"), the server requires positive proof: even after
+it removes the private file from staging, it walks the vault matching by
+private file name, device/inode identity (when recorded), and sealed content
+SHA-256 (up to 16 MiB), so a private file renamed in the vault or hard-linked
+into the vault just before removal is reported as `failed` with
+`publication_private_file_in_vault` and its current vault path in `effectProof`.
+If any vault directory or entry cannot be read during that search — including a
+transient `ENOENT` or `ENOTDIR` caused by a concurrent rename — nothing is
+concluded: the answer stays `outcome_unknown`
+(`publication_private_file_search_incomplete`), never `rejected`.
 If Sync is running when the server checks it, before or after writing the
 private file, nothing is linked and the plan stays valid: send the same apply
 again once Sync is idle (`headless_markdown_sync_running_retry`).
@@ -577,37 +583,92 @@ in a folder that a sync tool copies.
 - `windows-handle` is reserved. This version refuses it. Windows and macOS can
   run only the laboratory mode.
 
+**Trust boundary and operator prerequisites (`linux-mount`).**
+
+- **What the kernel blocks.** When the vault is mounted read-only (`ro`), each
+  allowed directory is a first-level bind mount from a dedicated work volume,
+  and the server runs unprivileged with `--cap-drop ALL` and
+  `no-new-privileges`, the kernel blocks writes, deletes, renames and hard
+  links anywhere in the vault outside the allowed directories (`EROFS` /
+  `EXDEV`), even if the server process is compromised. Moving a note or
+  subdirectory out of an allowed directory fails with `EXDEV`, and renaming the
+  mount point fails with `EBUSY`/`EROFS`. Running the server under a dedicated
+  UID with a root-owned `0755` work root, a `0700` staging directory owned
+  exclusively by the server UID, and `fs.protected_hardlinks=1` also blocks
+  other non-root processes from listing, renaming, symlinking or hard-linking
+  out of staging (`EACCES`/`EPERM`), removing staging TOCTOU races by kernel
+  enforcement rather than application heuristics.
+- **What a compromised server can still write.** Mount confinement does not
+  protect files reachable through writable mounts of the server container:
+  everything on the `/work` volume (including staging and every allowed
+  directory's source), **existing notes inside the allowed directories**, the
+  server's state directory (journal, SQLite caches, locks), and writable temp
+  or log directories. Keep the Sync heartbeat receipt mounted **read-only** to
+  the server so a compromised server cannot forge Sync freshness.
+- **Operator prerequisites.**
+  1. Dedicate the work volume exclusively to allowed-directory sources and the
+     server's staging directory; keep unrelated files and secrets off it.
+  2. Mount the vault read-only (`ro`), mount each allowed directory as a
+     first-level bind mount, and mount `OBSIDIAN_SYNC_HEARTBEAT_FILE`
+     read-only (`ro`).
+  3. Run Obsidian Sync in the same mount namespace so it sees notes published
+     through bind mounts.
+  4. Do not re-expose the staging directory or an allowed directory's source
+     inside the vault through another device or layer (FUSE, overlayfs,
+     network/proxy filesystem, or another mount namespace).
+  5. Configure private mount propagation (`rprivate`) if host-to-container
+     mount propagation must be blocked (container runtimes can default to slave
+     propagation such as `master:<id>`).
+  6. Run the server under a dedicated non-root UID with `--cap-drop ALL`,
+     `no-new-privileges`, `fs.protected_hardlinks=1`, `fs.protected_symlinks=1`,
+     root-owned `0755` work root, and `0700` staging owned exclusively by the
+     server UID. Note that newly created notes inherit `0600` from the private
+     staging file; ensure the Sync process has the read rights it needs.
+  7. Verify the **effective runtime rights** of the live server PID
+     (`/proc/<pid>/status`, `/proc/<pid>/mountinfo`, real owners/modes of
+     staging and allowed directories, and `fs.protected_hardlinks`), not just
+     static container configuration.
+
 **What is not protected.**
 
 - With `linux-mount`, renaming the vault itself or the mount source directory
   is not prevented, and `rm -rf` on an allowed directory deletes its files
   before it fails on the mount point.
-- The server checks only its own view of mounts. Run Sync in the same mount
-  namespace, or Sync will not see the notes. A second view of an allowed
-  directory's source is refused only with `linux-mount`, on Linux; with
+- **Mount-detection limit.** The server inspects only `/proc/self/mountinfo` in
+  its own mount namespace and matches mounts by kernel device number
+  (`major:minor`). A second view of staging or an allowed directory's source
+  through a different device number (for example FUSE, overlayfs, or a proxy
+  filesystem) or in another mount namespace is not detected by the server;
+  preventing it is an operator prerequisite above. A second view of an allowed
+  directory's source is checked only with `linux-mount`, on Linux; with
   `unprotected-lab`, on any system, the server does not look for one. A
-  staging directory shown inside the vault by another mount is refused on
-  Linux in either mode; on Windows and macOS, only links and junctions are
-  looked for.
-- The staging directory is checked just before each write, not held open. A
-  process that can replace it (its owner or root) between that check and the
-  write can still make the private file land in an allowed directory. The
-  server never answers `committed`, `conflict` or `rejected` while that file
-  is in the vault: the answer is `failed` with
-  `publication_private_file_in_vault`, or `outcome_unknown` until the staging
-  directory is valid again. Status finds a private file in the vault by its
-  name only; a file renamed by another process is not found. The same window
-  covers the first creation of the staging directory and the removal of the
-  private file: a process that replaces a parent of the staging directory with
-  a link at that instant can make the server create that directory, or remove
-  the private file, through the link. Just before the link, the server checks
-  that the private file is still the one it wrote, with one name. A process
-  that can write in the staging directory can still replace that file or give
-  it another name between this check and the link. The answer is then never
-  `committed`: a second name in the vault gives
-  `publication_private_file_in_vault`, and a replaced file gives `failed` with
-  `publication_private_file_missing`. In that last case the replacing file may
-  be the one linked at the sealed path: read the path before planning again.
+  staging directory shown inside the vault by another same-device mount is
+  refused on Linux in either mode; on Windows and macOS, only links and
+  junctions are looked for.
+- The staging directory is checked just before each write, not held open. It is
+  created non-recursively at startup only (never recreated during apply or
+  status, and never through missing or symlinked parent directories). A process
+  that can still replace it (same UID or root) between the check and the write
+  can make the private file land in an allowed directory. The server never
+  answers `committed`, `conflict` or `rejected` while that file is in the
+  vault: the answer is `failed` with `publication_private_file_in_vault`, or
+  `outcome_unknown` if a vault read fails or until the staging directory is
+  valid again. A renamed private file whose content was also modified before
+  status runs, or larger than the 16 MiB content-hash search cap without a
+  recorded `dev:ino` identity, cannot be matched by sealed SHA-256. Any process
+  that shares write access to an allowed directory (or runs as the same UID or
+  root) can still cause name collisions (`C6`/`C7`), subdirectory symlink swaps
+  (`C9`), post-link renames within the allowed directory (`C11`), or transient
+  scan errors (`outcome_unknown`): those are detected afterwards, not prevented
+  by the server.
+- Just before the link, the server checks that the private file is still the
+  one it wrote, with one name. A process that can write in the staging
+  directory (same UID or root) can still replace that file or give it another
+  name between this check and the link. The answer is then never `committed`: a
+  second name in the vault gives `publication_private_file_in_vault`, and a
+  replaced file gives `failed` with `publication_private_file_missing`. In that
+  last case the replacing file may be the one linked at the sealed path: read
+  the path before planning again.
 - A private file can stay outside the vault, in the staging directory, when
   that directory was moved aside and put back during a creation. The vault is
   unchanged and the answer is true, but the server does not remove such a
