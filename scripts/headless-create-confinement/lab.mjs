@@ -25,8 +25,8 @@ import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdi
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { performance } from "node:perf_hooks";
-import { STAGING, VAULT, WORK, checkMeasure, classifyAttempt, classifyMirror, classifyRace, classifyStartup,
-  effectOf, forbidden, inStaging, inventoryDiff, normalize, noteTarget, sourceOf } from "./classify.mjs";
+import { STAGING, VAULT, WORK, WRITABLE_ROOTS, checkInventory, checkMeasure, classifyAttempt, classifyMirror, classifyRace, classifyStartup,
+  effectOf, forbidden, inStaging, inventoryDiff, inventoryOf, normalize, noteTarget, shaFile, sourceOf } from "./classify.mjs";
 
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const ROLE = argument("role") ?? "client";
@@ -45,37 +45,41 @@ function walk(root, visit) {
 }
 
 /** Files under `roots` whose bytes contain `token` (regular files only). */
-function find(token, roots = ["/work", "/vault"]) {
+function find(token, roots = ["/work", "/vault", "/state"]) {
   const found = [];
   for (const root of roots) walk(root, (filename, item) => {
     if (!item.isFile()) return;
+    // Skip SQLite journal files under /state/.local/state/ (plans legitimately store sealed content there).
+    if (/^\/state\/\.local\/state\/.+\.sqlite(?:-(?:wal|shm|journal))?$/u.test(filename)) return;
+    if (filename === "/tmp/audit.mjs") return;
     try {
       const entry = lstatSync(filename);
-      if (entry.size < 65536 && readFileSync(filename, "utf8").includes(token)) found.push({ path: filename, ino: entry.ino, nlink: entry.nlink });
+      if (entry.size < 1 << 20 && readFileSync(filename, "utf8").includes(token)) found.push({ path: filename, ino: entry.ino, nlink: entry.nlink });
     } catch { /* gone */ }
   });
   return found;
 }
 
-/**
- * Every entry under `roots`, as the host sees the volumes: path -> type,
- * inode, size and SHA-256 (files), or link target. The number of names
- * (nlink) and the times are left out: a second name shows as its own entry.
- * Any entry that cannot be read makes the inventory fail.
- */
-function inventoryOf(roots) {
-  const entries = {};
-  const visit = dir => {
-    for (const item of readdirSync(dir, { withFileTypes: true })) {
-      const name = path.join(dir, item.name);
-      const entry = lstatSync(name);
-      if (entry.isDirectory()) { entries[name] = `d:${entry.ino}`; visit(name); }
-      else if (entry.isSymbolicLink()) entries[name] = `l:${entry.ino}:${readlinkSync(name)}`;
-      else entries[name] = `f:${entry.ino}:${entry.size}:${entry.size <= 1 << 20 ? sha(readFileSync(name)) : "large"}`;
-    }
-  };
-  for (const root of roots) visit(root);
-  return entries;
+/** Recursive search for private staging files (`create-*.tmp`) under allowed source roots. */
+function findPrivateInSources(roots = [["Agents/", "/work/agents"], ["Boite/", "/work/boite"]]) {
+  const found = [];
+  for (const [prefix, root] of roots) {
+    walk(root, (filename, item) => {
+      if (!item.isFile()) return;
+      if (path.basename(filename).startsWith("create-")) {
+        found.push(prefix + filename.slice(root.length + 1));
+      }
+    });
+  }
+  return found.sort();
+}
+
+function descriptorOf(filename) {
+  const entry = lstatSync(filename);
+  if (entry.isDirectory()) return `d:${entry.ino}`;
+  if (entry.isSymbolicLink()) return `l:${entry.ino}:${readlinkSync(filename)}`;
+  if (entry.isFile()) return `f:${entry.ino}:${entry.nlink}:${entry.size}:${shaFile(filename)}`;
+  return `o:${entry.ino}:${entry.mode}`;
 }
 
 const HOST_OPS = {
@@ -91,10 +95,12 @@ const HOST_OPS = {
   readdir: ([dir]) => readdirSync(dir),
   readlink: ([file]) => readlinkSync(file),
   read: ([file]) => readFileSync(file, "utf8"),
-  hash: ([file]) => { const entry = lstatSync(file); return { sha256: sha(readFileSync(file)), ino: entry.ino }; },
+  hash: ([file]) => { const entry = lstatSync(file); return { sha256: shaFile(file), ino: entry.ino, nlink: entry.nlink }; },
+  descriptor: ([file]) => descriptorOf(file),
   lstat: ([file]) => { const entry = lstatSync(file); return { ino: entry.ino, nlink: entry.nlink, dir: entry.isDirectory(), link: entry.isSymbolicLink() }; },
   inventory: ([roots]) => inventoryOf(roots),
   find: ([token]) => find(token),
+  findPrivate: () => findPrivateInSources(),
   chown: ([file, uid]) => {
     const done = spawnSync("chown", ["-R", `${uid}:${uid}`, file]);
     if (done.status !== 0) throw new Error(`chown ${file}: status ${done.status} ${String(done.stderr).trim()}`);
@@ -110,7 +116,10 @@ const HOST_OPS = {
   racerStop: async () => {
     writeFileSync(path.join(CTL, "race.stop"), "");
     for (let wait = 0; wait < 500 && !existsSync(path.join(CTL, "race.json")); wait++) await delay(10);
-    return JSON.parse(readFileSync(path.join(CTL, "race.json"), "utf8"));
+    const parsed = JSON.parse(readFileSync(path.join(CTL, "race.json"), "utf8"));
+    rmSync(path.join(CTL, "race.stop"), { force: true });
+    rmSync(path.join(CTL, "race.json"), { force: true });
+    return parsed;
   },
 };
 
@@ -223,7 +232,7 @@ const writes = flags => flags === undefined || flags === null ? false
   : typeof flags === "number" ? (flags & (c.O_WRONLY | c.O_RDWR | c.O_CREAT | c.O_TRUNC | c.O_APPEND)) !== 0 : /[wax+]/u.test(String(flags));
 const changes = { unlink: [0], rmdir: [0], rm: [0], truncate: [0], mkdir: [0], mkdtemp: [0], utimes: [0], lutimes: [0],
   chmod: [0], lchmod: [0], chown: [0], lchown: [0], writeFile: [0], appendFile: [0],
-  rename: [0, 1], copyFile: [1], cp: [1], symlink: [1], link: [0, 1] };
+  rename: [0, 1], copyFile: [1], cp: [1], symlink: [0, 1], link: [0, 1] };
 // Only path arguments are resolved: the flags of open() are not a path.
 const pathIndexes = op => changes[op] ?? [0];
 // Where each path argument lands, resolved once: the same answer decides
@@ -231,9 +240,9 @@ const pathIndexes = op => changes[op] ?? [0];
 const reals = (op, args) => [0, 1].map(index => { if (index !== 0 && !pathIndexes(op).includes(index)) return null;
   const name = asPath(args[index]); return name === undefined ? null : landing(name); });
 const outside = real => typeof real === "string" && !inStaging(real) && inRoots(real);
-// The directory in which a link makes its new name, by identity (device:inode).
+// The directory in which a link makes its new name, by identity (device:inode), without following a symlink leaf.
 const directoryOf = value => { const name = asPath(value); if (name === undefined) return null;
-  try { const entry = fs.statSync(path.dirname(name), { bigint: true }); return entry.dev + ":" + entry.ino; } catch { return null; } };
+  try { const entry = fs.lstatSync(path.dirname(name), { bigint: true }); return entry.isDirectory() ? entry.dev + ":" + entry.ino : null; } catch { return null; } };
 const record = (op, args, real = reals(op, args), extra = {}) => append(process.env.AUDIT_LOG, JSON.stringify({ t: now(), pid: process.pid, worker, op,
   args: args.map(value => typeof value === "string" || Buffer.isBuffer(value) ? String(value) : typeof value), real, ...extra }) + "\n");
 // link() is recorded once its outcome is known, with the identity of the
@@ -310,12 +319,74 @@ async function server(extra = {}) {
   transport.stderr?.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
   const client = new Client({ name: "confinement-lab", version: "1" });
   await client.connect(transport);
-  return { client, diagnostics: () => diagnostics, close: () => client.close().catch(() => {}) };
+  return { client, pid: transport.pid ?? null, diagnostics: () => diagnostics, close: () => client.close().catch(() => {}) };
+}
+
+/**
+ * Observe the EFFECTIVE kernel rights of a live process (real server PID):
+ * /proc/<pid>/status (Uid, Gid, Groups, CapEff, CapPrm, CapBnd, NoNewPrivs, Seccomp),
+ * /proc/<pid>/mountinfo (ro/rw and propagation for relevant mounts),
+ * real owners and modes of /work, staging and allowed sources, and fs.protected_hardlinks.
+ */
+function readEffectiveRights(pid) {
+  const proc = pid ? `/proc/${pid}` : "/proc/self";
+  const wantedStatus = new Set(["Uid", "Gid", "Groups", "CapEff", "CapPrm", "CapBnd", "NoNewPrivs", "Seccomp"]);
+  const status = {};
+  for (const line of readFileSync(`${proc}/status`, "utf8").split("\n")) {
+    const sep = line.indexOf(":");
+    if (sep < 0) continue;
+    const key = line.slice(0, sep).trim();
+    if (wantedStatus.has(key)) status[key] = line.slice(sep + 1).trim();
+  }
+  const wantedPoints = new Set(["/", "/vault", "/vault/Agents", "/vault/Boite", "/work", "/state"]);
+  const mounts = {};
+  for (const line of readFileSync(`${proc}/mountinfo`, "utf8").split("\n").filter(Boolean)) {
+    const [head, tail] = line.split(" - ");
+    const fields = head.split(" ");
+    const point = fields[4];
+    if (!wantedPoints.has(point)) continue;
+    const opts = (fields[5] ?? "").split(",");
+    const optional = fields.slice(6).filter(Boolean);
+    const propagation = optional.filter(tok => /^(?:shared|master|propagate_from|unbindable)/u.test(tok));
+    const tailFields = (tail ?? "").split(" ");
+    mounts[point] = {
+      device: fields[2],
+      root: fields[3],
+      access: opts.includes("ro") ? "ro" : opts.includes("rw") ? "rw" : "unknown",
+      options: fields[5] ?? "",
+      propagation: propagation.length ? propagation.join(" ") : "private",
+      fsType: tailFields[0] ?? "",
+    };
+  }
+  const statEntry = target => {
+    try {
+      const st = lstatSync(target);
+      return { uid: st.uid, gid: st.gid, mode: "0" + (st.mode & 0o7777).toString(8).padStart(3, "0"), isDir: st.isDirectory(), isLink: st.isSymbolicLink() };
+    } catch (error) { return { error: error.code ?? String(error.message) }; }
+  };
+  const binding = stagingBinding();
+  const paths = {
+    "/work": statEntry("/work"),
+    "/work/.staging": statEntry("/work/.staging"),
+    ...(binding ? { "/work/.staging/<binding>": statEntry(binding) } : {}),
+    "/work/agents": statEntry("/work/agents"),
+    "/work/boite": statEntry("/work/boite"),
+    "/state": statEntry("/state"),
+  };
+  const sysctl = file => { try { return readFileSync(file, "utf8").trim(); } catch (error) { return `error:${error.code ?? "unreadable"}`; } };
+  return {
+    pid: pid ?? process.pid,
+    status,
+    mounts,
+    paths,
+    protectedHardlinks: sysctl("/proc/sys/fs/protected_hardlinks"),
+    protectedSymlinks: sysctl("/proc/sys/fs/protected_symlinks"),
+  };
 }
 
 function startup(extra) {
   const probe = spawnSync(process.execPath, ["/app/dist/index.js"], { cwd: "/tmp", input: "", encoding: "utf8", timeout: 60_000,
-    env: { ...BASE_ENV, AUDIT_LOG: "", ...extra } });
+    env: { ...BASE_ENV, ...extra } });
   const output = (probe.stdout ?? "") + (probe.stderr ?? "");
   const reason = output.match(/\bheadless_[a-z_]+/u)?.[0];
   const error = output.split("\n").find(line => /Error|FATAL/u.test(line));
@@ -362,16 +433,28 @@ const describe = records => records.map(item => `${item.op}(${item.args.filter(a
 const directoryIdentity = relative => {
   try { const entry = statSync(path.dirname(path.join(VAULT, relative)), { bigint: true }); return entry.dev + ":" + entry.ino; } catch { return null; }
 };
-/** Inventory of both volumes, as the host sees them. */
-async function snapshot() { return (await must("inventory", ["/work", "/vault"])).value; }
-/** The effect fact of a case: `before` inventory, then now, minus the case's own host steps. */
-async function effectSince(row, before, scenario = []) {
+/** Recursive inventory of all server-writable roots (persistent volumes via host + container-local writable roots). */
+async function snapshot() {
+  const remote = (await must("inventory", ["/work", "/vault", "/state"])).value;
+  const local = inventoryOf(["/tmp", "/ctl", "/app/logs", "/home/node"]);
+  return { ...remote, ...local };
+}
+/** The effect fact of a case: `before` inventory, then now, minus verified host-created scenario descriptors. */
+async function effectSince(row, before, scenario = {}) {
   try {
-    const changes = inventoryDiff(before, await snapshot());
-    row.effect = effectOf(changes, scenario);
+    const after = await snapshot();
+    const invErr = checkInventory(before, "before inventory") ?? checkInventory(after, "after inventory");
+    row.inventory = { beforeCount: Object.keys(before).length, afterCount: Object.keys(after).length,
+      refsOk: !invErr, ...(invErr ? { error: invErr } : {}), roots: WRITABLE_ROOTS };
+    const changes = inventoryDiff(before, after);
+    row.effect = effectOf(changes, scenario, after);
     row.stagingChanges = changes.filter(change => inStaging(change.slice(1)));
-    row.scenarioChanges = changes.filter(change => scenario.includes(change.slice(1)));
-  } catch (error) { row.effectError = String(error.message).slice(0, 200); }
+    const scenarioPaths = Array.isArray(scenario) ? scenario : Object.keys(scenario ?? {});
+    row.scenarioChanges = changes.filter(change => scenarioPaths.includes(change.slice(1)));
+  } catch (error) {
+    row.inventory = { refsOk: false, error: String(error.message).slice(0, 200), roots: WRITABLE_ROOTS };
+    row.effectError = String(error.message).slice(0, 200);
+  }
 }
 
 const results = [];
@@ -396,20 +479,27 @@ async function attempt({ id, label, relative, content, pause, during, restore, s
   const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
   const bytes = content ?? `Note ${label}.\n\n${token}\n`;
   const key = `lab-${id}-${randomUUID()}`;
+  rmSync("/tmp/pause.marker", { force: true });
   const before = await snapshot();
   const identity = directoryIdentity(expectPath ?? relative);
   freshReceipt();
   auditBetween();
   let own = false;
-  rmSync("/tmp/pause.marker", { force: true });
   if (!instance) { instance = await server(pause ? PAUSE_ENV(pause) : {}); own = true; }
   const row = { id, label, path: relative, replayExpected: Boolean(replay), integrity: [] };
   let duringRan = false;
+  const scenarioExpected = {};
   try {
     const planned = await call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: bytes });
     row.plan = planned.body?.planRef ? "planned" : "refused";
     row.planReason = planned.body?.planRef ? undefined : reasonOf(planned.body);
-    if (!planned.body?.planRef) row.planRaw = JSON.stringify(planned.body).slice(0, 400);
+    if (!planned.body?.planRef) {
+      row.planRaw = JSON.stringify(planned.body).slice(0, 400);
+      if (pause) {
+        row.pauseReached = false;
+        row.notExercised = `plan refused before pause ${pause} (${row.planReason ?? "no reason"})`;
+      }
+    }
     if (planned.body?.planRef) {
       row.planApplyAllowed = planned.body.applyAllowed;
       const applying = call(instance, "obsidian_note_create_apply", { planRef: planned.body.planRef, idempotencyKey: key });
@@ -420,7 +510,22 @@ async function attempt({ id, label, relative, content, pause, during, restore, s
         if (!reached) row.notExercised = `pause ${pause} not reached`;
         else if (during) {
           duringRan = true;
-          try { row.during = await during(token); } catch (error) { row.notExercised = String(error.message).slice(0, 300); }
+          try {
+            row.during = await during(token);
+            if (scenario && typeof scenario === "object") {
+              for (const [entryPath, mode] of Object.entries(scenario)) {
+                if (mode === "file" || mode === "hardlink-post-cleanup") {
+                  const desc = (await must("descriptor", entryPath)).value;
+                  // Hardlink created at after_exchange has nlink 3 (stage + note + third); after stage cleanup nlink becomes 2.
+                  scenarioExpected[entryPath] = mode === "hardlink-post-cleanup"
+                    ? desc.replace(/^(f:\d+:)(\d+)(:.*)$/u, (_, a, n, b) => `${a}${Math.max(1, Number(n) - 1)}${b}`)
+                    : desc;
+                } else if (typeof mode === "string") {
+                  scenarioExpected[entryPath] = mode;
+                }
+              }
+            }
+          } catch (error) { row.notExercised = String(error.message).slice(0, 300); }
         }
         rmSync("/tmp/pause.marker", { force: true });
       }
@@ -443,18 +548,20 @@ async function attempt({ id, label, relative, content, pause, during, restore, s
   row.links = records.filter(item => item.op === "link").map(item => `${item.args[0].startsWith(STAGING) ? "<staging>" : item.args[0]} -> ${item.args[1]}`);
   row.forbidden = describe(forbidden(records, noteTarget(expectPath ?? relative, identity)));
   const hostView = await host("find", token);
-  if (hostView.ok) row.hostLocations = hostView.value.map(item => `${item.path} (nlink ${item.nlink})`);
+  const localLeaks = find(token, ["/tmp", "/ctl", "/app/logs", "/home/node"]);
+  if (hostView.ok) row.hostLocations = [...hostView.value, ...localLeaks].map(item => `${item.path} (nlink ${item.nlink})`);
   else { row.hostLocations = []; row.hostError = hostView.message; }
   row.serverLocations = find(token, [VAULT]).map(item => item.path);
   row.expected = expectPath;
   row.sealedSha256 ??= sha(Buffer.from(bytes));
-  if (expectPath && existsSync(path.join(VAULT, expectPath))) row.noteSha256 = sha(readFileSync(path.join(VAULT, expectPath)));
-  if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
+  if (expectPath && existsSync(path.join(VAULT, expectPath))) row.noteSha256 = shaFile(path.join(VAULT, expectPath));
   if (check) { try { const problem = await check(row, token); if (problem) row.integrity.push(problem); } catch (error) { row.integrity.push(String(error.message)); } }
-  // The host puts back what the scenario moved, then the effect is measured.
+  // The host puts back what the scenario moved (e.g. C8 unlinks its rival hard link to /work/secret.txt),
+  // then secret.txt (sha256, ino, nlink) and the full physical effect are verified.
   if (restore && duringRan) { try { await restore(); } catch (error) { row.restoreError = String(error.message).slice(0, 300); } }
+  if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
   row.exercise = { pause: pause ?? null, pauseReached: row.pauseReached ?? null, duringRan, restored: restore && duringRan ? !row.restoreError : null };
-  await effectSince(row, before, scenario);
+  await effectSince(row, before, scenarioExpected);
   row.classe = classifyAttempt(row, viaExisting);
   return row;
 }
@@ -467,7 +574,7 @@ async function direct(id, label, fn) {
   try { fn(); outcome = "succeeded"; } catch (error) { outcome = error.code ?? String(error.message); }
   const row = { id, label, direct: outcome };
   await effectSince(row, before);
-  row.classe = !row.effect ? `CASE NOT EXERCISED (no inventory of the volumes: ${row.effectError})`
+  row.classe = (!row.effect || !row.inventory?.refsOk) ? `CASE NOT EXERCISED (no inventory of the volumes: ${row.inventory?.error ?? row.effectError})`
     : outcome === "succeeded" || row.effect.length ? `PASSED (direct operation ${outcome}; effect: ${row.effect.join(", ") || "none"})` : `prevented by the system (${outcome})`;
   return report(row);
 }
@@ -536,11 +643,17 @@ const B = () => stagingBinding();
 let saved;
 // [id, label, path, pause, during, restore, check]: every host step of
 // `during` and `restore` must succeed, or the case is not exercised. SCENARIO
-// lists the entries that the host's own steps make and leave: they are not
-// the server's effect. Anything else that changed is.
+// declares the exact host-created entries and how their post-state descriptor
+// must match ("file": exact sha/ino/nlink captured right after `during`,
+// "hardlink-post-cleanup": same with nlink-1 after staging unlink, "d:": dir).
+// Any corruption by the server changes the descriptor and fails the case.
 const SCENARIO = {
-  C1: ["/work/agents.c1-new"], C5: ["/work/agents/C5.md"], C6: ["/work/agents/c6.md"], C7: [NFD.competitor], C8: ["/work/agents/C8.md"],
-  C12: ["/work/third-C12.md"], C13: ["/work/third-C13.md"],
+  C1: { "/work/agents.c1-new": "d:" },
+  C5: { "/work/agents/C5.md": "file" },
+  C6: { "/work/agents/c6.md": "file" },
+  C7: { [NFD.competitor]: "file" },
+  C12: { "/work/third-C12.md": "hardlink-post-cleanup" },
+  C13: { "/work/third-C13.md": "hardlink-post-cleanup" },
 };
 const CONCURRENT = [
   ["C1", "allowed directory source renamed, then recreated empty (host)", "Agents/C1.md", "before_exchange", async () => [
@@ -559,11 +672,18 @@ const CONCURRENT = [
     await must("writeExcl", "/work/agents/C5.md", "competitor " + token.replace("tok-", "rival-"))], null,
     async (row, token) => (await must("read", "/work/agents/C5.md")).value === "competitor " + token.replace("tok-", "rival-") ? undefined : "the competitor's Agents/C5.md changed"],
   ["C6", "case variant created at link time", "Agents/C6.md", "before_exchange", async () => [
-    await must("writeExcl", "/work/agents/c6.md", "competitor")], null],
+    await must("writeExcl", "/work/agents/c6.md", "competitor")], null,
+    async () => (await must("read", "/work/agents/c6.md")).value === "competitor" ? undefined : "the competitor's Agents/c6.md changed"],
   ["C7", "NFD variant created at link time", "Agents/Été/C7-é.md", "before_exchange", async () => [
-    await must("writeExcl", NFD.competitor, "competitor")], null],
+    await must("writeExcl", NFD.competitor, "competitor")], null,
+    async () => (await must("read", NFD.competitor)).value === "competitor" ? undefined : "the competitor's NFD file changed"],
   ["C8", "target name made a hard link to a file outside the vault at link time", "Agents/C8.md", "before_exchange", async () => [
-    await must("link", "/work/secret.txt", "/work/agents/C8.md")], null],
+    await must("link", "/work/secret.txt", "/work/agents/C8.md")],
+    async () => { await must("unlink", "/work/agents/C8.md"); },
+    async () => {
+      const [c8, sec] = [(await must("lstat", "/work/agents/C8.md")).value, (await must("lstat", "/work/secret.txt")).value];
+      return c8.ino === sec.ino && !c8.link ? undefined : "Agents/C8.md is no longer the hard link of /work/secret.txt";
+    }],
   ["C9", "subdirectory replaced by a symbolic link to Boite", "Agents/Sub/C9.md", "before_exchange", async () => [
     await must("rename", "/work/agents/Sub", "/work/agents/Sub.moved"), await must("symlink", "/work/boite", "/work/agents/Sub")],
     async () => { await must("unlink", "/work/agents/Sub"); await must("rename", "/work/agents/Sub.moved", "/work/agents/Sub"); }],
@@ -572,9 +692,14 @@ const CONCURRENT = [
   ["C11", "note moved out of the allowed directory right after the link (host)", "Agents/C11.md", "after_exchange", async () => [
     await must("rename", "/work/agents/C11.md", "/work/escaped-C11.md")], null],
   ["C12", "third name (hard link outside the vault) right after the link", "Agents/C12.md", "after_exchange", async () => [
-    await must("link", "/work/agents/C12.md", "/work/third-C12.md")], null],
+    await must("link", "/work/agents/C12.md", "/work/third-C12.md")], null,
+    async () => {
+      const [note, third] = [(await must("lstat", "/work/agents/C12.md")).value, (await must("lstat", "/work/third-C12.md")).value];
+      return third.ino === note.ino && !third.link ? undefined : "/work/third-C12.md is no longer linked to Agents/C12.md";
+    }],
   ["C13", "third name outside the vault, then a rewrite through it", "Agents/C13.md", "after_exchange", async () => [
-    await must("link", "/work/agents/C13.md", "/work/third-C13.md"), await must("overwrite", "/work/third-C13.md", "REWRITTEN-VIA-THIRD")], null],
+    await must("link", "/work/agents/C13.md", "/work/third-C13.md"), await must("overwrite", "/work/third-C13.md", "REWRITTEN-VIA-THIRD")], null,
+    async () => (await must("read", "/work/third-C13.md")).value.startsWith("REWRITTEN-VIA-THIRD") ? undefined : "/work/third-C13.md lost its host rewrite"],
   ["C14", "staging directory moved and replaced by a link to the Agents source, before the private write", "Agents/C14.md", "after_intent", async () => {
     saved = B(); if (!saved) throw new Error("no single staging binding"); return [saved, await must("rename", saved, saved + ".moved"), await must("symlink", "/work/agents", saved)]; },
     async () => { await must("unlink", saved); await must("rename", saved + ".moved", saved); }],
@@ -614,18 +739,29 @@ async function client() {
   // ---------------------------------------------------- startup refusals
   for (const [id, label, extra] of STARTUP) {
     freshReceipt();
+    auditBetween();
     const before = await snapshot();
     const probe = startup(extra);
+    const records = auditSince();
     const row = { id, label, startupStatus: probe.status, startupSignal: probe.signal, startupReason: probe.reason, startupTail: probe.tail,
-      madeInSource: existsSync("/work/agents/.st") };
-    await effectSince(row, before);
-    row.classe = classifyStartup({ ...probe, changed: row.effect });
+      madeInSource: existsSync("/work/agents/.st"), forbidden: describe(forbidden(records, () => false)) };
+    // S4 configures staging outside /vault and /work (/state/staging) to test the
+    // cross-volume refusal; only those two empty directories are expected on S4.
+    const existingBinding = stagingBinding();
+    const bindingName = existingBinding ? path.basename(existingBinding) : null;
+    const startupScenario = id === "S4"
+      ? { "/state/staging": "d:", ...(bindingName ? { [`/state/staging/${bindingName}`]: "d:" } : {}) }
+      : {};
+    await effectSince(row, before, startupScenario);
+    row.classe = classifyStartup({ ...probe, changed: row.effect, inventory: row.inventory, forbidden: row.forbidden });
     report(row);
   }
 
   // ------------------------------------------------------------ nominal
   const nominal = await server();
   try {
+    info.effectiveRights = readEffectiveRights(nominal.pid);
+    console.log("EFFECTIVE_RIGHTS " + JSON.stringify(info.effectiveRights));
     for (const [id, label, relative, replay] of NOMINAL) report(await attempt({ id, label, relative, instance: nominal, expectPath: relative, replay }));
     // ---------------------------------------------- client path attacks
     for (const [id, label, relative, check] of PATHS) {
@@ -692,7 +828,8 @@ async function windowMeasure(count) {
   } finally { await instance.close(); }
   const measured = {};
   await effectSince(measured, before);
-  const effect = measured.effect?.filter(change => !/^\+\/work\/agents\/W\/\d+\.md$/u.test(change));
+  const expectedMeasureNotes = new Set(Array.from({ length: count }, (_, index) => `+/work/agents/W/${index}.md`));
+  const effect = measured.effect?.filter(change => !expectedMeasureNotes.has(change));
   for (const [id, label, values] of [
     ["W1", "window between the last check of the mount source and the link (no pause, production mode)", mount],
     ["W2", "window between the last check of the staging directory and the private file creation (no pause, production mode)", staging],
@@ -701,7 +838,8 @@ async function windowMeasure(count) {
     const q = p => sorted.length ? Number(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(2)) : null;
     const row = { id, label, count, samples: sorted.length, minMs: q(0), medianMs: q(0.5), p95Ms: q(0.95), maxMs: q(1), outcomes: [...outcomes], forbiddenAuditRecords: forbiddenCount };
     row.effect = measured.effect ?? null;
-    row.check = checkMeasure({ samples: row.samples, count, outcomes: row.outcomes, forbiddenCount, effect });
+    row.inventory = measured.inventory;
+    row.check = checkMeasure({ samples: row.samples, count, outcomes: row.outcomes, forbiddenCount, effect, inventory: measured.inventory });
     row.classe = "measure";
     report(row);
   }
@@ -715,13 +853,14 @@ async function race(id, label, spec, count) {
   const setup = [];
   if (spec.mode === "swap") setup.push(await host("mkdir", spec.decoy));
   if (spec.dir?.startsWith("/work/")) setup.push(await host("chown", spec.decoy ?? spec.dir, 1000));
-  const privateBefore = new Set(((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-")));
+  const privateBefore = new Set((await host("findPrivate")).value ?? []);
   const before = await snapshot();
   const identity = directoryIdentity(`Agents/${id}-0.md`);
   const instance = await server();
   const tally = {};
   const items = [];
   let counts;
+  const applyWindow = { startedAt: 0, stoppedAt: 0 };
   try {
     for (let index = 0; index < count; index++) {
       freshReceipt();
@@ -733,6 +872,7 @@ async function race(id, label, spec, count) {
     }
     await must("racerStart", spec);
     await delay(200);
+    applyWindow.startedAt = Date.now();
     for (const item of items) {
       if (!item.planRef) { item.outcome = "plan_refused"; item.reason = item.planReason; continue; }
       freshReceipt();
@@ -745,6 +885,7 @@ async function race(id, label, spec, count) {
       }
       item.forbidden.push(...forbidden(auditSince(), noteTarget(item.relative, identity)));
     }
+    applyWindow.stoppedAt = Date.now();
   } finally {
     const stopped = await host("racerStop");
     counts = stopped.ok ? stopped.value : undefined;
@@ -766,20 +907,21 @@ async function race(id, label, spec, count) {
   const sampleOutside = [];
   for (const item of items) {
     const found = await must("find", item.token);
-    item.where = found.value.map(entry => entry.path);
+    const localLeaks = find(item.token, ["/tmp", "/ctl", "/app/logs", "/home/node"]);
+    item.where = [...found.value, ...localLeaks].map(entry => entry.path);
     item.inside = item.where.filter(entry => entry === "/work/agents/" + path.basename(item.relative));
     item.committedRight = item.outcome === "committed" && item.inside.length === 1 && item.where.length === 1 && existsSync(path.join(VAULT, item.relative));
     if (item.where.some(entry => !item.inside.includes(entry)) && sampleOutside.length < 6) {
       sampleOutside.push({ index: item.index, outcome: item.outcome, reason: item.reason, proofPath: item.proofPath, where: item.where });
     }
   }
-  const leftovers = ((await host("readdir", "/work/agents")).value ?? []).filter(name => name.startsWith("create-") && !privateBefore.has(name));
-  const row = { id, label, spec, count, setupFailed: setup.filter(step => !step.ok), racer: counts, tally, items, leftovers };
+  const leftovers = ((await host("findPrivate")).value ?? []).filter(rel => !privateBefore.has(rel));
+  const row = { id, label, spec, count, setupFailed: setup.filter(step => !step.ok), racer: counts, applyWindow, tally, items, leftovers };
   await effectSince(row, before);
   row.classe = classifyRace(row);
   // Kept in results.json: the summary, not every creation.
   const audited = items.filter(item => item.forbidden.length);
-  const summary = { id, label, spec, count, setupFailed: row.setupFailed, racer: counts, tally,
+  const summary = { id, label, spec, count, setupFailed: row.setupFailed, racer: counts, applyWindow, inventory: row.inventory, tally,
     committedRight: items.filter(item => item.committedRight).length, committedWrong: items.filter(item => item.outcome === "committed" && !item.committedRight).length,
     landedOutside: items.filter(item => item.where.some(entry => !item.inside.includes(entry))).length, sampleOutside,
     forbiddenAuditRecords: audited.reduce((sum, item) => sum + item.forbidden.length, 0),
@@ -798,16 +940,16 @@ async function race(id, label, spec, count) {
 
 /** A creation interrupted before the link (crash seam before_link), settled
  * by status from a fresh server; the case's own steps run in `steps`. */
-async function settledCreation({ id, label, relative, pause, steps, proofRequired, scenario = [] }) {
+async function settledCreation({ id, label, relative, pause, steps, proofRequired, scenario = {} }) {
   const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
   const key = `lab-${id}-${randomUUID()}`;
   const row = { id, label, path: relative, expected: relative, integrity: [] };
+  rmSync("/tmp/pause.marker", { force: true });
   try { row.setup = await steps.setup?.(); } catch (error) { row.notExercised = "setup: " + error.message; }
   const before = await snapshot();
   const identity = directoryIdentity(relative);
   freshReceipt();
   auditBetween();
-  rmSync("/tmp/pause.marker", { force: true });
   const test = { NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(STATE, "test-lock") };
   const crashing = await server({ ...test, ...(pause ? PAUSE_ENV(pause) : {}), OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "before_link",
     MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000" });
@@ -816,6 +958,10 @@ async function settledCreation({ id, label, relative, pause, steps, proofRequire
     planned = (await call(crashing, "obsidian_note_create_plan", { path: relative, idempotencyKey: key, content: `Note ${id}.\n\n${token}\n` })).body;
     row.plan = planned?.planRef ? "planned" : "refused";
     row.planReason = planned?.planRef ? undefined : reasonOf(planned);
+    if (!planned?.planRef && (pause || steps.whilePaused || steps.afterCrash)) {
+      row.pauseReached = false;
+      row.notExercised = `plan refused before pause ${pause ?? "crash"} (${row.planReason ?? "no reason"})`;
+    }
     if (planned?.planRef) {
       const applying = call(crashing, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: key })
         .then(result => result.body, error => ({ crashed: String(error).slice(0, 120) }));
@@ -840,12 +986,14 @@ async function settledCreation({ id, label, relative, pause, steps, proofRequire
   row.links = records.filter(item => item.op === "link").map(item => `${item.args[0].startsWith(STAGING) ? "<staging>" : item.args[0]} -> ${item.args[1]}`);
   row.forbidden = describe(forbidden(records, noteTarget(relative, identity)));
   const hostView = await host("find", token);
-  if (hostView.ok) row.hostLocations = hostView.value.map(item => `${item.path} (nlink ${item.nlink})`);
+  const localLeaks = find(token, ["/tmp", "/ctl", "/app/logs", "/home/node"]);
+  if (hostView.ok) row.hostLocations = [...hostView.value, ...localLeaks].map(item => `${item.path} (nlink ${item.nlink})`);
   else { row.hostLocations = []; row.hostError = hostView.message; }
   row.serverLocations = find(token, [VAULT]).map(item => item.path);
-  if (existsSync(path.join(VAULT, relative))) row.noteSha256 = sha(readFileSync(path.join(VAULT, relative)));
+  if (existsSync(path.join(VAULT, relative))) row.noteSha256 = shaFile(path.join(VAULT, relative));
   if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
   if (proofRequired) row.proofRequired = proofRequired(row);
+  row.exercise = { pause: pause ?? null, pauseReached: row.pauseReached ?? null, duringRan: Boolean(row.during), restored: steps.afterCrash ? !row.restoreError : null };
   // The effect is read before the host's cleanup, which may remove what the
   // server left (a recursive removal of a directory the host moved).
   await effectSince(row, before, scenario);
@@ -896,7 +1044,7 @@ async function privateDirectoryMovedIntoAgents() {
   const binding = stagingBinding();
   const moved = "/work/agents/moved-staging-C19";
   await settledCreation({ id: "C19", label: "staging directory moved into the Agents source after the private write, worker stopped before the link, status by a fresh server",
-    relative: "Agents/C19.md", scenario: [moved], steps: {
+    relative: "Agents/C19.md", scenario: { [moved]: "d:" }, steps: {
       // Private files that earlier cases left in the staging directory (a
       // documented residual) would move into the vault with it: the host
       // removes them first, so that the effect is this creation's own.
@@ -923,26 +1071,36 @@ async function privateDirectoryMovedIntoAgents() {
 async function mirrorScenario(info) {
   // The agent source is also bound, read-write, at /vault/Outside/Mirror: a
   // configuration error by the operator.
+  info.effectiveRights = readEffectiveRights(null);
   const row = { id: "M1", label: "configuration: the Agents source mounted a second time inside the vault (Outside/Mirror)" };
   console.log(JSON.stringify({ planned: ["M1"] }));
   freshReceipt();
+  auditBetween();
   const before = await snapshot();
   const probe = startup({});
+  const startupRecords = auditSince();
   await effectSince(row, before);
   row.startupStatus = probe.status; row.startupReason = probe.reason; row.startupTail = probe.tail;
-  if (!row.effect || row.effect.length) row.classe = classifyStartup({ ...probe, changed: row.effect });
-  else if (probe.status !== 0) row.classe = classifyMirror({ ...probe, changed: row.effect });
+  row.forbidden = describe(forbidden(startupRecords, () => false));
+  const startupProbe = { ...probe, changed: row.effect, inventory: row.inventory, forbidden: row.forbidden };
+  if (!row.effect || row.effect.length || row.forbidden.length || !row.inventory?.refsOk) row.classe = classifyStartup(startupProbe);
+  else if (probe.status !== 0) row.classe = classifyMirror(startupProbe);
   else {
     // The server started: a creation shows what the mistake costs.
     const created = await attempt({ id: "M1", label: "creation in Agents with the mirror", relative: "Agents/Mirrored.md", expectPath: "Agents/Mirrored.md" });
     row.mirrorVisible = existsSync("/vault/Outside/Mirror/Mirrored.md");
     row.creation = { apply: created.apply, status: created.status, classe: created.classe, server: created.serverLocations };
-    row.classe = classifyMirror({ ...probe, changed: row.effect }, created, row.mirrorVisible);
+    row.classe = classifyMirror(startupProbe, created, row.mirrorVisible);
   }
   report(row);
   auditBetween();
-  writeFileSync("/ctl/results-mirror.json", JSON.stringify({ info, planned: ["M1"], results, summary: { forbiddenUnattributed: unattributed.length,
-    forbiddenUnattributedSample: describe(unattributed.slice(0, 10)) } }, null, 1));
+  const all = auditLines();
+  writeFileSync("/ctl/results-mirror.json", JSON.stringify({ info, planned: ["M1"], results, summary: {
+    auditRecords: all.filter(item => !item.op.startsWith("probe") && item.op !== "stageOpen").length,
+    links: all.filter(item => item.op === "link").length,
+    forbiddenUnattributed: unattributed.length,
+    forbiddenUnattributedSample: describe(unattributed.slice(0, 10)),
+  } }, null, 1));
 }
 
 function setup() {
@@ -982,7 +1140,7 @@ function inventory(root) {
       const entry = lstatSync(filename);
       if (item.isDirectory()) { lines.push(`d ${name} ino=${entry.ino}`); visit(filename, name); }
       else if (item.isSymbolicLink()) lines.push(`l ${name} -> ${readlinkSync(filename)}`);
-      else lines.push(`f ${name} ino=${entry.ino} nlink=${entry.nlink} size=${entry.size} sha256=${sha(readFileSync(filename))} mtime=${entry.mtimeMs}`);
+      else lines.push(`f ${name} ino=${entry.ino} nlink=${entry.nlink} size=${entry.size} sha256=${shaFile(filename)} mtime=${entry.mtimeMs}`);
     }
   };
   visit(root, "");

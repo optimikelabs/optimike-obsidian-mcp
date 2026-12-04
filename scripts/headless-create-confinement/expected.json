@@ -67,14 +67,12 @@
     ],
     "R4": [
       "no silent escape",
-      "no silent escape, private writes in the allowed directory each reported",
-      "no silent escape, effects each detected afterwards"
+      "no silent escape, private writes in the allowed directory each reported"
     ],
     "M1": "refused by the server at startup (headless_create_source_mounted_twice)"
   },
   "limits": {
-    "C12": "committed at the sealed path, NOT REPORTED: /work/third-C12.md (nlink 2)",
-    "R4": "documented residual: private writes in the allowed directory, removed before the answer"
+    "C12": "committed at the sealed path, NOT REPORTED: /work/third-C12.md (nlink 2)"
   },
   "measures": {
     "W1": {
