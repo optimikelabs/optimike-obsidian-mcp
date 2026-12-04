@@ -225,7 +225,8 @@ binary SHA-256. CPU roles use `runtime_sha256` and the model weight digest.
 CUDA roles use `gpu_worker_sha256` and `gpu_model_sha256`. Each role includes
 `blasSha256`, the `openblas_dll_sha256` digest for CPU when reported and
 `null` otherwise. Both roles record `flashAttention` and `blasAttention`
-because these flags can change the computation path. An unreported flag is
+because these settings can change the computation path. Flash attention also
+accepts the native bridge modes `auto`, `on` and `off`. An unreported setting is
 `null`. The producer still seals `threads`, `computeBatch` and `clearKvData`.
 The query compatibility check excludes these health settings. The client
 does not send them to the encoder or use them to select inputs or validate

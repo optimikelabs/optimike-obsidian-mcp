@@ -1557,8 +1557,9 @@ test("bootstrap stops when the bridge serves the sample from its cache", async t
   await assert.rejects(f.current(), { code: "ENOENT" });
 });
 
-async function acquisitionFixture(t, { notes = 1, sections = true } = {}) {
+async function acquisitionFixture(t, { notes = 1, sections = true, flashAttention } = {}) {
   const f = await fixture(t);
+  if (flashAttention !== undefined) f.health.flash_attention = flashAttention;
   isolateReaderEnv(t, f.vault);
   for (let i = 0; i < notes; i++) await f.put(`N${i}.md`, note("Synthetic source #fixture."));
   const { generation: id } = await f.run(...(sections ? [] : ["--min-block-chars", "1000"]));
@@ -1804,7 +1805,7 @@ test("B is immediately usable while A is still reading its first manifest", { ti
 });
 
 test("canonical headless search serves a pinned produced generation and fails closed", async t => {
-  const f = await acquisitionFixture(t, { notes: 2 });
+  const f = await acquisitionFixture(t, { notes: 2, flashAttention: "off" });
   const { Client } = await import("@modelcontextprotocol/client");
   const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
   const client = new Client({ name: "standalone-semantic-fixture", version: "1" });
@@ -1849,6 +1850,7 @@ test("canonical headless search serves a pinned produced generation and fails cl
     assert.equal(first.payload.indexFreshness.publishedAt, f.manifest.builtAt);
     assert.equal(first.payload.indexFreshness.replicaObservedAt, f.manifest.builtAt);
     assert.equal(first.payload.indexFreshness.encoderProfile.revision, "fixture-revision");
+    assert.equal(first.payload.indexFreshness.encoderProfile.query.runtime.flashAttention, "off");
     assert.deepEqual(first.payload.indexFreshness.coverage, f.manifest.coverage);
     assert.deepEqual(new Set(first.payload.results.map(item => item.kind)), new Set(["note", "section"]));
     assert.ok(first.payload.results.every(item => item.path === "N0.md"));

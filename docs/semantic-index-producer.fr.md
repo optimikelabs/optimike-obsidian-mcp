@@ -236,7 +236,7 @@ backend et le SHA-256 du binaire. Les rôles CPU utilisent `runtime_sha256`
 et le condensat des poids du modèle. Les rôles CUDA utilisent
 `gpu_worker_sha256` et `gpu_model_sha256`. Chaque rôle contient `blasSha256`,
 le condensat `openblas_dll_sha256` pour le CPU lorsqu’il est fourni et
-`null` dans les autres cas. Les deux rôles incluent `flashAttention` et
+`null` dans les autres cas. Les deux rôles incluent `flashAttention` (y compris les modes natifs `auto`, `on` et `off`) et
 `blasAttention` car ces options peuvent changer le chemin de calcul.
 Une option absente vaut `null`. Le producteur scelle toujours `threads`,
 `computeBatch` et `clearKvData`. La comparaison à la requête exclut ces
