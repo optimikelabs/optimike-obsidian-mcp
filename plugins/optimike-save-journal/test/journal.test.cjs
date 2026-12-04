@@ -1291,6 +1291,49 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   assert.deepEqual(journal.checkDisappearances(), []);
 });
 
+test("an extraction that a plugin starts is a plugin write, not a person's gesture", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const config = fixture(t);
+  const file = { path: "Note.md" };
+  let disk = "## Section\nSaved paragraph.\n";
+  const adapter = {
+    files: { [file.path]: { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; } },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+    process(name, transform) { return this.fsPromises.writeFile(this.getFullPath(name), transform(disk)); },
+  };
+  const vault = {
+    adapter,
+    modify: (file, data) => adapter.write(file.path, data),
+    process: (file, transform) => adapter.process(file.path, transform),
+  };
+  class View {
+    app = { vault };
+    file = file;
+    getViewData() { return disk; }
+    save() { return vault.modify(file, this.getViewData()); }
+  }
+  const fileManager = { runAsyncLinkUpdate: callback => callback([]) };
+  // Note Composer removes the section from its source note from Obsidian's own code.
+  const composer = { extractSection: new Function("vault",
+    "return function extractSection(source) { return vault.process(source, text => text.replace('Saved paragraph.\\n', '')); };\n//# sourceURL=app.js")(vault) };
+  const entries = [];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: Buffer.from(disk) }), release() {} }),
+    failed: assert.fail,
+    submit(entry) { entries.push(entry); return "native-" + entries.length; },
+  }, fileManager, undefined, { composer });
+  t.after(() => hooks.uninstall());
+  const extract = caller => new Function("composer", "file", "return composer.extractSection(file);\n//# sourceURL=" + caller)(composer, file);
+  await extract("app.js");
+  assert.equal(entries.at(-1).intentionalLocal, true, "the command a person runs");
+  disk = "## Section\nSaved paragraph.\n";
+  await extract("plugin:some-automation");
+  assert.notEqual(entries.at(-1).intentionalLocal, true, "a plugin calling the same command");
+});
+
 test("file actions require matching file-manager, adapter and Vault events", async () => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");
   const events = new EventEmitter();
