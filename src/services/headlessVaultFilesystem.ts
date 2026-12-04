@@ -372,7 +372,7 @@ export class HeadlessVaultReader {
     let entry = root;
     if (relative) {
       try {
-        entry = await observe(() => resolveUniqueVaultDiskPath(root, relative, onRead, kind === "folder"));
+        entry = await observe(() => resolveUniqueVaultDiskPath(root, relative, { onRead, foldCase: kind === "folder" }));
         if (!directory && !(await checkedStat(root, entry)).isFile()) throw missing();
       } catch (error) {
         if (directory || kind === "base" || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;

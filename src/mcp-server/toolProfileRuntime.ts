@@ -56,9 +56,11 @@ export function installToolProfileRegistrationGate(
   server: McpServer,
   profile: ToolProfileId = resolveToolProfile(),
   planningOnlyFamilies: readonly string[] = [],
+  publishingFamilies: readonly string[] = [],
+  publicationSession = publishingFamilies.length > 0,
 ): void {
   const allowlist = resolveToolAllowlist();
-  if (profile === "full" && !allowlist) return;
+  if (profile === "full" && !allowlist && !publicationSession) return;
 
   let operonFilesystemReads = false;
   const handles = new Map<string, RegisteredTool>();
@@ -73,6 +75,8 @@ export function installToolProfileRegistrationGate(
       availableNames: [...handles.keys()],
       operonFilesystemReads,
       planningOnlyFamilies,
+      publishingFamilies,
+      publicationSession,
     });
 
   if (allowlist) {

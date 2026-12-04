@@ -294,6 +294,11 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_entry_changed",
   "headless_markdown_plan_changed",
   "headless_markdown_plan_forbidden",
+  "headless_markdown_publish_path_forbidden",
+  "headless_publication_create_only",
+  "headless_recovery_database_blocked",
+  "headless_markdown_invalid_path",
+  "headless_create_target_exists",
   "headless_markdown_plan_non_ordinary_path",
   "headless_markdown_plan_protected_key",
   "headless_note_path_spelling",
@@ -811,6 +816,14 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "The filesystem link index was written by a newer server version that shares this cache. Update or restart this server; it will not rewrite that index.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
+  if (reasonCode === "headless_publication_create_only")
+    return "Headless publication only creates new Markdown notes in configured agent directories.";
+  if (reasonCode === "headless_markdown_invalid_path")
+    return "Headless publication requires a visible, vault-relative Markdown path.";
+  if (reasonCode === "headless_create_target_exists")
+    return "Headless creation requires an absent target. The existing note was preserved.";
+  if (reasonCode === "headless_markdown_publish_path_forbidden")
+    return "Headless publication requires a target inside OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.";
   if (reasonCode === "headless_entry_changed")
     return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")

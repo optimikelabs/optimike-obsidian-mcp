@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PUBLICATION_SCOPE } from "./headlessPublicationScope.js";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -12,12 +13,15 @@ import { createPolicyDigest, type NoteCreatePolicy } from "../noteCreateContract
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
-import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
+import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
 import { headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
+import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -34,9 +38,17 @@ export type HeadlessMarkdownSeal = {
   basis: PlanBasis;
   policyDigest: string;
   syncReceiptFingerprint: string;
+  /** The bound facts of the sealed receipt. A newer receipt from the same vault
+   * and Sync client, fresh and `ok`, with a pull that started no earlier, still
+   * admits the plan. Absent in seals made before this field existed. */
+  syncReceipt?: { vaultBinding: string; clientBinding: string; pullStartedAt: string | null };
   projectedSha256: string;
   digest: string;
 };
+
+function sealedSyncReceipt(seal: Omit<HeadlessMarkdownSeal, "digest">): SealedSyncReceipt {
+  return { fingerprint: seal.syncReceiptFingerprint, ...(seal.syncReceipt ?? {}) };
+}
 
 function changed(): never {
   throw new McpError(BaseErrorCode.CONFLICT, "The Markdown plan target or base changed.",
@@ -80,19 +92,20 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     let directory = this.authority.root;
     for (const [index, segment] of parts.entries()) {
       const names = await readdir(directory);
-      const name = uniqueVaultDiskName(names, segment);
       const last = index === parts.length - 1;
+      const name = last || !allowAbsent ? uniqueVaultDiskName(names, segment) : await vaultDirectoryName(directory, names, segment);
       if (last && allowAbsent) {
         if (name !== undefined) {
           if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "A sibling uses this vault path identity.",
             { reasonCode: PATH_NORMALIZATION_COLLISION });
-          changed();
+          throw new McpError(BaseErrorCode.CONFLICT, "The create target already exists.",
+            { reasonCode: "headless_create_target_exists" });
         }
         assertNoFoldedSibling(segment, names);
         return { directory, filename: path.join(directory, segment) };
       }
       if (name === undefined) throw new McpError(BaseErrorCode.NOT_FOUND, "The Markdown plan target does not exist.");
-      if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "Use the exact spelling of the existing vault path.",
+      if ((last || !allowAbsent) && name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "Use the exact spelling of the existing vault path.",
         { reasonCode: "headless_note_path_spelling" });
       const filename = path.join(directory, name);
       const entry = await lstat(filename, { bigint: true });
@@ -129,6 +142,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       return { stat, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
         size: bytesRead, sha256: hash(bytes) };
     } finally { await handle.close(); }
+  }
+
+  /** Frontmatter keys the engine fills from the date policy. A seal refuses
+   * them in the caller's content, so in a sealed creation the engine wrote them. */
+  async engineDateKeys(): Promise<string[]> {
+    return (await this.datePolicy()).keys;
   }
 
   private datePolicy() {
@@ -180,24 +199,24 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   private async requireFreshSync() {
     const verdict = await checkConfiguredHeadlessSyncWrite(this.authority);
-    if (verdict.refusal || !verdict.receiptFingerprint) {
+    if (verdict.refusal || !verdict.receiptFingerprint || !verdict.receipt) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Fresh, bound Sync evidence is required to seal a headless Markdown plan.",
         { reasonCode: "upstream_sync_write_blocked", syncWriteRefusal: verdict.refusal ?? "evidence_unavailable",
           mutationMayHaveApplied: false });
     }
-    return verdict.receiptFingerprint;
+    return verdict;
   }
 
-  private permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
+  private async permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
     return {
-      family: headlessMarkdownPolicy(family, relative),
-      ...(composedFrontmatter ? { frontmatter: headlessMarkdownPolicy("frontmatter-patch", relative) } : {}),
+      family: await headlessMarkdownPolicy(family, relative),
+      ...(composedFrontmatter ? { frontmatter: await headlessMarkdownPolicy("frontmatter-patch", relative) } : {}),
     };
   }
 
   async seal(family: HeadlessMarkdownFamily, relative: string, proposed: string, expected: string | null,
     intentDigest: string, composedFrontmatter = false) {
-    const permissions = this.permissions(family, relative, composedFrontmatter);
+    const permissions = await this.permissions(family, relative, composedFrontmatter);
     const datePolicy = await this.datePolicy();
     const source = expected === null ? undefined : await this.snapshot(relative);
     const basis = source
@@ -219,9 +238,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) changed();
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
+    const { receipt } = await this.requireFreshSync();
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
-      syncReceiptFingerprint: await this.requireFreshSync(), projectedSha256: hash(proposed),
+      syncReceiptFingerprint: receipt!.fingerprint,
+      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+      projectedSha256: hash(proposed),
     };
     return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
   }
@@ -236,9 +258,15 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return operationDigest({ version: 1, ...seal, binding: this.authority.binding, result });
   }
 
-  /** Observation only. A future executor must repeat the checks under its effect lock. */
+  /** Observation only. A creation repeats the checks under its effect lock. */
   async matchesSeal(plan: ObsidianNoteReplacePlan): Promise<boolean> {
-    if (!plan.headlessMarkdown || plan.bindingFingerprint !== this.authority.binding) return false;
+    return (await this.checkSeal(plan, true)).refusal === undefined;
+  }
+
+  /** The first reason why a sealed plan no longer verifies, or the digest of
+   * the date policy it still matches. */
+  private async checkSeal(plan: ObsidianNoteReplacePlan, observe: boolean): Promise<{ refusal?: string; datePolicy?: string }> {
+    if (!plan.headlessMarkdown || plan.bindingFingerprint !== this.authority.binding) return { refusal: "seal" };
     const { digest, ...seal } = plan.headlessMarkdown;
     const beforeSha256 = seal.basis.sha256 ?? operationDigest({
       kind: "observed-absence", path: plan.path, bindingFingerprint: plan.bindingFingerprint,
@@ -246,14 +274,50 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (seal.basis.path !== plan.path || beforeSha256 !== plan.beforeSha256
         || seal.intentDigest !== (plan.idempotencyIdentity ?? seal.projectedSha256)
         || (plan.projection && plan.projection.intentDigest !== seal.intentDigest)
-        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return false;
-    try {
-      const permissions = this.permissions(seal.family, plan.path, seal.composedFrontmatter);
-      const datePolicy = await this.datePolicy();
-      return seal.policyDigest === operationDigest({ permissions, datePolicy: datePolicy.digest })
-        && seal.syncReceiptFingerprint === await this.requireFreshSync()
-        && isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis));
-    } catch { return false; }
+        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return { refusal: "seal" };
+    let permissions;
+    try { permissions = await this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
+    catch (error) {
+      return { refusal: error instanceof McpError && error.details?.reasonCode === PUBLICATION_SCOPE ? "publish_path_forbidden" : "permission" };
+    }
+    let datePolicy;
+    try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
+    if (seal.policyDigest !== operationDigest({ permissions, datePolicy: datePolicy.digest })) return { refusal: "policy" };
+    if (!observe) return { datePolicy: datePolicy.digest };
+    try { if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal))) return { refusal: "sync_receipt" }; }
+    catch { return { refusal: "sync_receipt" }; }
+    try { if (!isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis))) return { refusal: "basis" }; }
+    catch { return { refusal: "basis" }; }
+    return { datePolicy: datePolicy.digest };
+  }
+
+  /** Pre-lock admission of a sealed creation. Sync, the date policy, absence,
+   * scope and protection are checked again by the worker under the vault lock. */
+  async creationCommand(plan: ObsidianNoteReplacePlan): Promise<{ refusal: string } | { command: NoteCreationCommand }> {
+    const seal = plan.headlessMarkdown;
+    if (!seal || seal.family !== "note-create" || seal.composedFrontmatter || seal.basis.sha256 !== null) return { refusal: "seal" };
+    const checked = await this.checkSeal(plan, false);
+    if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
+    const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
+    if (maximumAge === undefined) return { refusal: "sync_receipt" };
+    return { command: { relativePath: plan.path, bytes: Buffer.from(plan.nextContent, "utf8"), expectedParent: seal.basis.identity,
+      datePolicyDigest: checked.datePolicy, sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) } } };
+  }
+
+  async checkCreation() {
+    if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
+  }
+
+  creationId(plan: ObsidianNoteReplacePlan) {
+    return operationDigest({ headlessNoteCreate: plan.operationId, binding: this.authority.binding });
+  }
+
+  createNote(plan: ObsidianNoteReplacePlan, command: NoteCreationCommand) {
+    return this.authority.lock.createNote({ kind: "create-note", operationId: this.creationId(plan), ...command });
+  }
+
+  reconcileNote(plan: ObsidianNoteReplacePlan, fence: boolean) {
+    return this.authority.lock.createNote({ kind: "reconcile-note-create", operationId: this.creationId(plan), fence });
   }
 
   async inspect(relative: string) {
