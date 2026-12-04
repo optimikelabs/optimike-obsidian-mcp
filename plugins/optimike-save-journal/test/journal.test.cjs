@@ -11,9 +11,9 @@ const { on, once, EventEmitter } = require("node:events");
 const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
-const { openJournal, DB_NAME } = require("../store.cjs");
+const { openJournal, DB_NAME, DEVICE_NAME } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
-const { sha256 } = require("../paths.cjs");
+const { sha256, vaultIdFor } = require("../paths.cjs");
 
 const DAY = 86_400_000;
 const start = Date.UTC(2026, 11, 1);
@@ -346,7 +346,10 @@ test("ignoring external removals releases the last editor saves after 30 verifie
     for (const { entry } of saved) assert.ok(reader.restore(entry.sha256));
     advance(1);
     journal.prune();
-    assert.deepEqual(journal.closedDisappearances(), []);
+    // A closed alert stays visible until an expiry rule is qualified (owner decision of 04/12).
+    // Earlier expectation, now waiting for that rule: closedDisappearances() is [].
+    assert.equal(journal.closedDisappearances().length, saved.length, "closed alerts stay as history");
+    expectsRelease(() => assert.deepEqual(journal.closedDisappearances(), []));
     expectsRelease(() => assert.deepEqual(journal.watchedPaths(), new Set()));
     for (const { entry } of saved) assert.equal(reader.restore(entry.sha256), null);
   } finally { reader.close(); journal.close(); }
@@ -365,7 +368,9 @@ test("ignoring a deletion does not release a save if the note is already back", 
   try {
     wall += 31 * DAY;
     journal.prune();
-    assert.deepEqual(journal.closedDisappearances(), []);
+    // A closed alert stays visible as history (owner decision of 04/12).
+    // Earlier expectation: assert.deepEqual(journal.closedDisappearances(), []);
+    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["ignored"]);
     assert.ok(journal.watchedPaths().has(saved.path));
     assert.ok(reader.restore(saved.sha256));
   } finally { reader.close(); journal.close(); }
@@ -764,7 +769,7 @@ test("both real SQLite write transactions use durable rollback mode", t => {
   try {
     append(journal, "durable");
   } finally { journal.close(); }
-  for (const file of ["device.sqlite", DB_NAME]) {
+  for (const file of [DEVICE_NAME, DB_NAME]) {
     assert.deepEqual(settings.get(file), [3, "delete", 1], file + " commits must sync to disk");
   }
 });
@@ -790,10 +795,13 @@ test("actor attribution survives restart and old entries remain readable", t => 
   assert.equal(append(journal, "Another configured note", editor).deviceId, first.deviceId);
   journal.close();
 
-  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  // An earlier journal without these columns stays readable. It is a copy under the earlier name:
+  // journals are never upgraded in place (owner decision of 04/12, subtraction of upgrades).
+  fs.copyFileSync(path.join(directory, DB_NAME), path.join(directory, "journal.sqlite"));
+  const db = new DatabaseSync(path.join(directory, "journal.sqlite"));
   db.exec("DROP TABLE disappearances; ALTER TABLE entries DROP COLUMN actorId");
   db.close();
-  const oldReader = openReader(directory);
+  const oldReader = openReader(directory, { file: "journal.sqlite" });
   try {
     assert.ok([...oldReader.entries()].every(entry => entry.actorId === "unknown"));
     assert.deepEqual([...oldReader.disappearances()], []);
@@ -801,7 +809,9 @@ test("actor attribution survives restart and old entries remain readable", t => 
   } finally { oldReader.close(); }
   journal = openJournal(defaults);
   try {
-    assert.equal(append(journal, "After migration", editor).actorId, "another-author");
+    // Before 04/12 the journal upgraded that file in place; now the current journal goes on beside it.
+    // Earlier expectation: assert.equal(append(journal, "After migration", editor).actorId, "another-author");
+    assert.equal(append(journal, "After an earlier journal", editor).actorId, "another-author");
   } finally { journal.close(); }
 });
 
@@ -2399,14 +2409,27 @@ test("an existing journal keeps pending comparisons when it learns to check orde
   put(journal, "A\nB\n");
   const saved = save(journal, "B\nA\n");
   put(journal, "A\nB\nAddition\n");
-  const dbPath = path.join(journal.directory, DB_NAME);
+  const directory = journal.directory;
+  const dbPath = path.join(directory, DB_NAME);
   journal.close();
-  const db = new DatabaseSync(dbPath);
+  // There is no in-place upgrade any more (owner decision of 04/12). An earlier journal without the
+  // order column is a file under an earlier name (here a copy): kept byte for byte, announced, readable.
+  // Earlier expectation, after an in-place upgrade of that file:
+  //   assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]), [[saved.seq, ["B", "A"]]]);
+  const earlier = path.join(directory, "journal.sqlite");
+  fs.copyFileSync(dbPath, earlier);
+  const db = new DatabaseSync(earlier);
   try { db.exec("ALTER TABLE disappearance_checks DROP COLUMN orderOnly"); }
   finally { db.close(); }
+  const before = sha256(fs.readFileSync(earlier));
   journal = open();
-  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]),
-    [[saved.seq, ["B", "A"]]]);
+  const found = journal.checkDisappearances();
+  assert.deepEqual(found.filter(f => f.reasonCode === "earlier-journal").map(f => f.path), ["journal.sqlite"]);
+  assert.deepEqual(found.filter(f => !f.reasonCode).map(f => [f.seq, f.details.reordered]), [[saved.seq, ["B", "A"]]],
+    "the current journal keeps its own pending comparison");
+  assert.equal(sha256(fs.readFileSync(earlier)), before);
+  const reader = openReader(directory, { file: "journal.sqlite" });
+  try { assert.deepEqual(reader.restore(saved.sha256), Buffer.from("B\nA\n")); } finally { reader.close(); }
 });
 
 test("the same file keeps one history across filesystem case aliases and NFC spellings", t => {
@@ -2451,21 +2474,33 @@ test("opening a case-insensitive vault unifies legacy case aliases without repla
   put(journal, "A\nB\n", { path: "Note.md" });
   const original = save(journal, "B\nA\n", { path: "Note.md" });
   const adjunct = put(journal, "B\nA\nX\n", { path: "Note.md" });
-  const dbPath = path.join(journal.directory, DB_NAME);
+  const directory = journal.directory;
+  const dbPath = path.join(directory, DB_NAME);
   journal.close();
-  const db = new DatabaseSync(dbPath);
+  // There is no in-place upgrade any more (owner decision of 04/12): a journal with case aliases from
+  // an earlier build is never rewritten. It stays byte for byte under its earlier name, announced
+  // and readable. Earlier expectation, after unifying the aliases in place:
+  //   assert.equal(journal.reconciliationHead("NOTE.md").sha256, adjunct.sha256);
+  //   alerts → [[original.seq, overwritten.seq, ["B", "A"]]]
+  const earlier = path.join(directory, "journal.sqlite");
+  fs.copyFileSync(dbPath, earlier);
+  const db = new DatabaseSync(earlier);
   try {
     db.exec("DROP TABLE note_names");
     db.prepare("UPDATE entries SET path = 'note.md' WHERE seq = ?").run(adjunct.seq);
     db.prepare("INSERT INTO heads VALUES ('note.md', ?)").run(adjunct.sha256);
     db.prepare("UPDATE heads SET sha256 = ? WHERE path = 'Note.md'").run(original.sha256);
   } finally { db.close(); }
+  const before = sha256(fs.readFileSync(earlier));
   journal = open();
-  assert.equal(journal.reconciliationHead("NOTE.md").sha256, adjunct.sha256);
-  const overwritten = put(journal, "A\nB\nX\n", { path: "note.md" });
-  const alerts = journal.checkDisappearances();
-  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.reordered]), [[original.seq, overwritten.seq, ["B", "A"]]]);
-  assert.deepEqual(read(journal.directory).restore(original.sha256), Buffer.from("B\nA\n"));
+  assert.equal(journal.reconciliationHead("NOTE.md").sha256, adjunct.sha256, "the current journal is unchanged");
+  assert.deepEqual(journal.openDisappearances().map(f => f.reasonCode), ["earlier-journal"]);
+  assert.equal(sha256(fs.readFileSync(earlier)), before, "the aliases were not rewritten");
+  const reader = openReader(directory, { file: "journal.sqlite" });
+  try {
+    assert.deepEqual(reader.restore(original.sha256), Buffer.from("B\nA\n"));
+    assert.deepEqual(reader.restore(adjunct.sha256), Buffer.from("B\nA\nX\n"));
+  } finally { reader.close(); }
 });
 
 test("a lost order can involve non-adjacent lines and coexist with a lost addition", t => {
@@ -2716,7 +2751,10 @@ test("a late exact external creation resolves only recent deletion alerts and ke
   assert.equal(journal.lateRelocation(oldMatch), null);
   assert.deepEqual(journal.openDisappearances().map(f => f.seq), [expired.seq]);
   advance(30 * 86_400_000);
-  assert.deepEqual(journal.closedDisappearances(), []);
+  // A closed alert stays visible until an expiry rule is qualified (owner decision of 04/12).
+  // Earlier expectation, now waiting for that rule: closedDisappearances() is [].
+  assert.deepEqual(journal.closedDisappearances(), [retained], "a closed alert stays as history");
+  expectsRelease(() => assert.deepEqual(journal.closedDisappearances(), []));
   journal.prune();
   expectsRelease(() => assert.ok(![...reader.disappearances()].some(finding => finding.seq === source.seq)));
 }));
@@ -2772,4 +2810,226 @@ test("a missing quiet-state reply still releases a deletion at the durable two-m
       }
     }
   } finally { await worker.terminate(); }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Counter-examples of the 04/12 review (Neon), kept as permanent non-regression tests.
+// ---------------------------------------------------------------------------------------------
+
+// Replaces the stored bytes of a digest through a separate connection (a corruption on disk).
+function overwriteBlob(directory, digest, bytes) {
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  try { db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(bytes, digest); } finally { db.close(); }
+  rebaseline();
+}
+
+// NEON-4 (D2): a valid new capture whose digest names corrupted stored bytes. The journal must
+// never hand out a receipt for bytes it cannot give back: it repairs them and alerts.
+for (const [event, corruption] of [
+  ["create", "same-length"], ["modify", "same-length"], ["rename", "same-length"], ["delete", "same-length"],
+  ["create", "shorter"], ["modify", "longer"],
+]) {
+  test(`NEON-4 (${event}, ${corruption}): a new save matching corrupted stored bytes repairs them, alerts, and restores byte for byte`, t => {
+    const { open, put, save } = disappearanceFixture(t);
+    let journal = open();
+    const content = "Vital financial decision: Approved.\n";
+    const old = save(journal, content, { path: "Old.md", event: "create" });
+    if (event === "delete") save(journal, content, { path: "New.md", event: "create" });
+    const directory = journal.directory;
+    journal.close();
+    const altered = corruption === "same-length" ? Buffer.from("Vital financial decision: Rejected.\n")
+      : corruption === "shorter" ? Buffer.from("Vital") : Buffer.from(content + "Appended by a disk fault.\n");
+    if (corruption === "same-length") assert.equal(altered.length, Buffer.byteLength(content));
+    overwriteBlob(directory, old.sha256, altered);
+    journal = open();
+    if (event === "modify") save(journal, "Draft\n", { path: "New.md", event: "create" });
+    if (event === "rename") save(journal, "Draft\n", { path: "Source.md", event: "create" });
+    const input = event === "rename" ? { path: "New.md", fromPath: "Source.md", event: "rename" }
+      : event === "delete" ? { path: "New.md", event: "delete" } : { path: "New.md", event };
+    const receipt = event === "delete" ? put(journal, content, input) : save(journal, content, input);
+    assert.equal(receipt.sha256, old.sha256);
+    const reader = openReader(directory);
+    try {
+      assert.deepEqual(reader.restore(receipt.sha256), Buffer.from(content), "the new save is restored byte for byte");
+    } finally { reader.close(); }
+    const [alert, ...others] = journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity");
+    assert.deepEqual(others, []);
+    assert.equal(alert.seq, old.seq, "the alert names the first version that cites those bytes");
+    assert.equal(alert.repairedSeq, receipt.seq);
+    assert.match(alert.reason, /repaired/);
+    journal.close();
+    journal = open();
+    assert.equal(journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity").length, 1, "the alert is lasting");
+  });
+}
+
+test("NEON-4 (journal full): a repair that cannot be written refuses the capture and gives no receipt", t => {
+  const config = fixture(t);
+  let wall = start;
+  const open = maxBytes => openJournal({ ...config, settings: { retentionDays: 30, maxBytes, actorId: "mike" },
+    now: () => wall, monotonicNow: () => wall - start });
+  let journal = open(192 * 1024);
+  const content = "Kept paragraph.\n".repeat(750);
+  const old = append(journal, content, { origin: "editor-save", event: "create", path: "Old.md", observedMs: ++wall });
+  const directory = journal.directory;
+  journal.close();
+  overwriteBlob(directory, old.sha256, Buffer.from("x"));
+  journal = open(192 * 1024);
+  // Fill the space the corruption freed, so the repair needs pages the limit does not allow.
+  for (let i = 0; ; i++) {
+    try { append(journal, "Filler " + i + "\n" + "F".repeat(3000), { path: `Fill-${i}.md`, event: "create", observedMs: ++wall }); }
+    catch (error) { if (error.code === "JOURNAL_CAPACITY") break; throw error; }
+  }
+  const entries = () => { const db = new DatabaseSync(path.join(directory, DB_NAME), { readOnly: true });
+    try { return db.prepare("SELECT count(*) AS n FROM entries").get().n; } finally { db.close(); } };
+  const before = entries();
+  assert.throws(() => append(journal, content, { origin: "editor-save", event: "create", path: "New.md", observedMs: ++wall }),
+    error => error.code === "JOURNAL_CAPACITY");
+  assert.equal(entries(), before, "no receipt for bytes the journal could not repair");
+  journal.close();
+  // With room, the same save repairs the bytes.
+  journal = open(4 * 1024 * 1024);
+  try {
+    const receipt = append(journal, content, { origin: "editor-save", event: "create", path: "New.md", observedMs: ++wall });
+    assert.deepEqual(openReaderRestore(directory, receipt.sha256), Buffer.from(content));
+    assert.equal(journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity").length, 1);
+  } finally { journal.close(); }
+});
+
+function openReaderRestore(directory, digest) {
+  const reader = openReader(directory);
+  try { return reader.restore(digest); } finally { reader.close(); }
+}
+
+// NEON-5 (D6) and its control: a relocation never relies on a stored length it did not verify.
+async function relocationScenario(t, corrupt) {
+  const config = fixture(t);
+  const content = "Important unique note content that has a duplicate elsewhere.\n";
+  fs.writeFileSync(path.join(config.vault, "ExistingCopy.md"), content);
+  fs.writeFileSync(path.join(config.vault, "Note.md"), content);
+  let journal = openJournal(config);
+  const saved = journal.append({ path: "Note.md", bytes: Buffer.from(content), origin: "editor-save", event: "create",
+    observedMs: Date.now() - 5000 });
+  const directory = journal.directory;
+  journal.close();
+  if (corrupt) overwriteBlob(directory, saved.sha256, Buffer.from("corrupt"));
+  fs.writeFileSync(path.join(config.vault, "Dest.md"), content);
+  fs.unlinkSync(path.join(config.vault, "Note.md"));
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"), { workerData: { ...config, reconcile: false, maintenance: false },
+    env: { ...process.env, SAVE_JOURNAL_ORACLE_DECLARED_BLOBS: corrupt ? saved.sha256 : "" } });
+  const seen = [];
+  const waiters = [];
+  worker.on("message", message => { seen.push(message); for (const wake of waiters.splice(0)) wake(); });
+  const next = async predicate => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const found = seen.find(predicate);
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error("worker timeout");
+      await new Promise(resolve => { waiters.push(resolve); setTimeout(resolve, 200); });
+    }
+  };
+  try {
+    await next(message => message.type === "ready");
+    const nowMs = Date.now();
+    worker.postMessage({ type: "append", id: 1, input: { path: "Dest.md", bytes: Buffer.from(content), origin: "external",
+      event: "create", observedMs: nowMs } });
+    await next(message => message.type === "receipt" && message.id === 1);
+    worker.postMessage({ type: "append", id: 2, input: { path: "Note.md", bytes: null, origin: "external", event: "delete",
+      observedMs: nowMs + 100 } });
+    const receipt = await next(message => message.type === "receipt" && message.id === 2);
+    return { receipt, directory, saved };
+  } finally { await worker.terminate(); }
+}
+
+test("NEON-5: a head whose stored bytes fail their SHA-256 is never relocated by its length; the deletion stays and an integrity alert is recorded", async t => {
+  const { receipt, directory, saved } = await relocationScenario(t, true);
+  assert.equal(receipt.entry.event, "delete", "an ambiguous relocation is not accepted on an unverified length");
+  const reader = openReader(directory);
+  try {
+    const alerts = [...reader.disappearances()].filter(f => f.reasonCode === "blob-integrity");
+    assert.deepEqual(alerts.map(f => f.seq), [saved.seq]);
+  } finally { reader.close(); }
+});
+
+test("NEON-5-control: with healthy bytes, the same ambiguous vault rejects the relocation", async t => {
+  const { receipt } = await relocationScenario(t, false);
+  assert.equal(receipt.entry.event, "delete");
+  assert.equal(receipt.entry.contentSource, "last-journaled");
+});
+
+// NEON-1a (D5, history part): no closed alert disappears while no expiry rule is qualified.
+test("NEON-1a: an alert closed long ago stays in the visible history", t => {
+  const { open, put, save, advance } = disappearanceFixture(t);
+  const journal = open();
+  save(journal, "Important note.\n");
+  put(journal, null, { event: "delete" });
+  const [alert] = journal.checkDisappearances();
+  journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+  advance(400 * DAY);
+  journal.prune();
+  assert.deepEqual(journal.closedDisappearances().map(f => [f.seq, f.resolution]), [[alert.seq, "ignored"]]);
+});
+
+// Subtraction of upgrades: an earlier journal is never changed, stays readable, and is announced.
+// An earlier build's files are made in another fixture and placed where this one would find them.
+function earlierFiles(t, text) {
+  const source = fixture(t);
+  const journal = openJournal({ ...source, now: () => start });
+  const saved = append(journal, text, { origin: "editor-save", event: "create" });
+  const file = path.join(journal.directory, DB_NAME);
+  journal.close();
+  const config = fixture(t);
+  fs.mkdirSync(config.root, { recursive: true });
+  const directory = path.join(fs.realpathSync.native(config.root), vaultIdFor(config.vault));
+  fs.mkdirSync(directory, { recursive: true });
+  fs.copyFileSync(file, path.join(directory, "journal.sqlite"));
+  fs.copyFileSync(path.join(source.root, DEVICE_NAME), path.join(config.root, "device.sqlite"));
+  return { config, directory, saved };
+}
+
+test("an earlier journal is kept byte for byte, stays readable with reader.cjs, and a lasting notice names it", t => {
+  const { config, directory, saved } = earlierFiles(t, "Saved by an earlier build\n");
+  const digestOf = file => sha256(fs.readFileSync(file));
+  const earlier = path.join(directory, "journal.sqlite");
+  const before = digestOf(earlier);
+  const deviceBefore = digestOf(path.join(config.root, "device.sqlite"));
+  let journal = openJournal({ ...config, now: () => start + 1 });
+  try {
+    assert.equal(journal.directory, directory);
+    assert.equal(digestOf(earlier), before, "opening never changes the earlier journal");
+    assert.deepEqual(fs.readdirSync(directory).sort(), [DB_NAME, "journal.sqlite"].sort());
+    const notices = journal.openDisappearances().filter(f => f.reasonCode === "earlier-journal");
+    assert.deepEqual(notices.map(f => f.path).sort(), ["device.sqlite", "journal.sqlite"]);
+    const notice = notices.find(f => f.path === "journal.sqlite");
+    assert.match(notice.reason, /kept unchanged/);
+    assert.match(notice.reason, /reader\.cjs list .* --file journal\.sqlite/);
+    assert.equal(journal.checkDisappearances().filter(f => f.reasonCode === "earlier-journal").length, 2);
+    // New saves go to the new journal only.
+    append(journal, "Saved after\n", { origin: "editor-save", event: "create", path: "After.md", observedMs: start + 2 });
+    journal.markNotified([notice]);
+    journal.resolveDisappearance(notice.seq, notice.triggerSeq, "ignored");
+    assert.deepEqual(journal.closedDisappearances().filter(f => f.reasonCode === "earlier-journal").map(f => f.path), ["journal.sqlite"]);
+  } finally { journal.close(); }
+  assert.equal(digestOf(earlier), before, "closing never changes it");
+  assert.equal(digestOf(path.join(config.root, "device.sqlite")), deviceBefore, "nor the earlier device file");
+  const reader = openReader(directory, { file: "journal.sqlite" });
+  try {
+    assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Saved by an earlier build\n"));
+    assert.deepEqual([...reader.entries()].map(entry => entry.path), ["Note.md"]);
+  } finally { reader.close(); }
+  assert.equal(digestOf(earlier), before, "reading never changes it");
+  journal = openJournal({ ...config, now: () => start + 3 });
+  try {
+    assert.deepEqual(journal.openDisappearances().filter(f => f.reasonCode === "earlier-journal").map(f => f.path), ["device.sqlite"],
+      "a handled notice stays closed after a restart; the other stays open");
+  } finally { journal.close(); }
+});
+
+test("reader.cjs reads an earlier journal from the command line with --file", t => {
+  const { directory, saved } = earlierFiles(t, "Earlier\n");
+  const { execFileSync } = require("node:child_process");
+  const out = execFileSync(process.execPath, [path.join(__dirname, "../reader.cjs"), "get", directory, saved.sha256, "--file", "journal.sqlite"]);
+  assert.deepEqual(out, Buffer.from("Earlier\n"));
+  assert.throws(() => openReader(directory, { file: "../journal.sqlite" }), /journal file name/);
 });

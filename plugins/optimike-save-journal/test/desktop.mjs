@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { desktop } from "./desktop-harness.mjs";
 import readerModule from "../reader.cjs";
+import storeModule from "../store.cjs";
 
 const { openReader } = readerModule;
 const [exe, expectedVersion, appAsar] = process.argv.slice(2);
@@ -1577,7 +1578,7 @@ await desktop(exe, async session => {
     assert.deepEqual(reader.restore(hash(direct)), direct);
 
     mark("editor overwrite");
-    const locked = new DatabaseSync(join(state.directory, "journal.sqlite"));
+    const locked = new DatabaseSync(join(state.directory, storeModule.DB_NAME));
     const after = "Sync overwrite, café\n";
     let editor;
     try {
