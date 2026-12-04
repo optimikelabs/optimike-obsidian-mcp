@@ -11,12 +11,14 @@ import { SemanticGenerationAcquisition } from "../../../services/semanticGenerat
 import { SemanticGenerationError } from "../../../services/semanticGenerationError.js";
 import { smartTextHash } from "../../../services/smartEnvV3.js";
 import { parseVaultExcludePatterns } from "../../../services/vaultExclusions.js";
+import { IndexedFiles } from "./freshness.js";
 import { collectRanked, headingPath, matchesFilters } from "./ranking.js";
 import type { InType, OutType } from "./registration.js";
 
 const store = new SemanticGenerationAcquisition();
 const reader = new HeadlessVaultReader(process.env.OBSIDIAN_VAULT ?? "",
   parseVaultExcludePatterns(process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS));
+const files = new IndexedFiles(reader);
 type Freshness = Extract<OutType["indexFreshness"], { freshness: "generation" }>;
 type Observation = Pick<Freshness, "replicaObservedAt" | "pendingChanges">;
 
@@ -68,26 +70,28 @@ function cosine(query: readonly number[], vector: Float32Array, queryNorm: numbe
 
 async function rank(snapshot: ProducedSemanticSnapshot, input: InType, query: number[]) {
   const queryNorm = Math.sqrt(query.reduce((sum, value) => sum + value * value, 0));
-  const eligible = new Set(snapshot.notes.filter(note => matchesFilters(input, note.notePath, note.tags))
+  const policyNotes = snapshot.notes.filter(note => reader.isPolicyAllowedNotePath(note.notePath));
+  const allowed = new Set(policyNotes.map(note => note.notePath));
+  const policySections = snapshot.blocks.filter(block => allowed.has(block.notePath));
+  const eligible = new Set(policyNotes.filter(note => matchesFilters(input, note.notePath, note.tags))
     .map(note => note.notePath));
-  const notes = input.granularity === "sections" ? [] : snapshot.notes
+  const notes = input.granularity === "sections" ? [] : policyNotes
     .filter(note => eligible.has(note.notePath))
     .map(item => ({ item, score: cosine(query, snapshot.noteVector(item.row), queryNorm) }));
-  const sections = input.granularity === "notes" ? [] : snapshot.blocks
+  const sections = input.granularity === "notes" ? [] : policySections
     .filter(block => eligible.has(block.notePath))
     .map(item => ({ item, score: cosine(query, snapshot.sectionVector(item.row), queryNorm) }));
 
   const checked = new Map<string, Promise<string[] | undefined>>();
   async function currentLines(notePath: string) {
-    if (!await reader.isReadableNotePath(notePath)) return undefined;
-    try {
-      const { content, path: diskPath } = await reader.readNote(notePath);
-      if (diskPath !== "/" + notePath || createHash("sha256").update(content).digest("hex") !== snapshot.sourceProofs[notePath].sha256)
-        return undefined;
-      return content.split("\n");
-    } catch {
-      return undefined;
-    }
+    const observation = await reader.observeReadableNotePath(notePath);
+    if (!observation) return undefined;
+    const { verified, text } = await files.read(notePath, {
+      needText: true, needHash: false, withSnippets: false,
+    }, observation);
+    if (!verified || text === undefined ||
+        createHash("sha256").update(text).digest("hex") !== snapshot.sourceProofs[notePath].sha256) return undefined;
+    return text.split("\n");
   }
 
   type Hit = OutType["results"][number];
@@ -127,8 +131,10 @@ async function rank(snapshot: ProducedSemanticSnapshot, input: InType, query: nu
     return true;
   });
   return {
-    filtered_count: eligible.size, excluded_results: excludedResults,
-    ...(input.granularity !== "notes" && { section_count: snapshot.blocks.length, section_filtered_count: sections.length }),
+    withheld: snapshot.notes.length - policyNotes.length +
+      snapshot.blocks.length - policySections.length + excludedResults,
+    vector_count: policyNotes.length, filtered_count: eligible.size,
+    ...(input.granularity !== "notes" && { section_count: policySections.length, section_filtered_count: sections.length }),
     results: merged.map(candidate => hits.get(candidate.item)!),
   };
 }
@@ -149,32 +155,33 @@ async function search(input?: InType) {
     const embeddingStart = Date.now();
     const vector = await embed(input.query.trim());
     const queryEmbeddingMs = Date.now() - embeddingStart;
-    const ranked = await rank(snapshot, input, vector);
+    const { withheld, ...ranked } = await rank(snapshot, input, vector);
     // Refresh the observation after encoding, since it can expire in flight.
     const replica = await observeReplica(generation.directory, snapshot);
     return {
+      withheld,
       freshness: {
         freshness: "generation" as const, generationId: snapshot.id, publishedAt: builtAt,
         encoderProfile: encoderProfile!, coverage, ...replica,
-        status: (ranked.excluded_results || replica.pendingChanges || coverage.indexedNotes < coverage.candidateNotes)
+        status: (replica.pendingChanges || coverage.indexedNotes < coverage.candidateNotes)
           ? "partial" as const : "ready" as const,
       },
       model: model.model_key, dim: model.dimensions,
       query_provider: "bitnet", query_model: model.model_key, query_dim: vector.length,
-      vector_count: coverage.indexedNotes, ...ranked,
+      ...ranked,
       timings_ms: { total: Date.now() - start, query_embedding: queryEmbeddingMs },
     };
   }, { requireFresh: true });
   if ("freshness" in result) {
-    const { freshness, ...response } = result;
-    return { ...response, indexFreshness: { ...freshness, checkedAt, ageSeconds } } satisfies OutType;
+    const { freshness, withheld, ...response } = result;
+    return { result: { ...response, indexFreshness: { ...freshness, checkedAt, ageSeconds } } satisfies OutType, withheld };
   }
-  return result;
+  return { result };
 }
 
 parentPort!.on("message", async ({ input, port }: { input?: InType; port: MessagePort }) => {
   try {
-    port.postMessage({ result: await search(input) });
+    port.postMessage(await search(input));
   } catch (error) {
     const typed = error instanceof SemanticGenerationError || error instanceof SemanticQueryEncoderError;
     port.postMessage({ reasonCode: typed ? error.reasonCode : "semantic_publication_unavailable",

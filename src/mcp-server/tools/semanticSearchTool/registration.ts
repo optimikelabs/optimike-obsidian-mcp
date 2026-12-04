@@ -10,6 +10,9 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import path from "path";
 import { HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
+import type { VaultFileObservation } from "../../../services/headlessVaultFilesystem.js";
+import { logger } from "../../../utils/internal/logger.js";
+import { requestContextService } from "../../../utils/internal/requestContext.js";
 import { type SmartVec } from "../../../services/smartEnv.js";
 import {
   getSemanticCacheService,
@@ -48,14 +51,19 @@ import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultC
 import { READ_ONLY_OPEN_WORLD_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import { mcpSchema } from "../../mcpSchema.js";
-import { collectRanked, headingPath, matchesFilters } from "./ranking.js";
+import { bestRanked, headingPath, matchesFilters } from "./ranking.js";
 import { searchProducedGeneration } from "./producedSearchClient.js";
 import { semanticEncoderProfileSchema } from "../../../services/semanticEncoderProfile.js";
 
 const In = z.object({
   query: z.string().min(2, "query too short"),
   top_k: z.number().min(1).max(100).default(20),
-  folders: z.array(z.string()).optional(),
+  folders: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "Vault-relative folder prefixes; matches whole path segments (e.g. 'Projects' covers 'Projects/a.md', not 'ProjectsOld/a.md').",
+    ),
   tags: z.array(z.string()).optional(),
   with_snippets: z.boolean().default(true),
   granularity: z
@@ -115,9 +123,6 @@ const Out = z.object({
   filtered_count: z.number().optional(),
   section_count: z.number().optional(),
   section_filtered_count: z.number().optional(),
-  // Ranked candidates withheld because their indexed path is not a note the
-  // vault read policy serves; their paths are never returned.
-  excluded_results: z.number().optional(),
   timings_ms: z
     .object({
       total: z.number(),
@@ -174,10 +179,11 @@ function getEnv() {
   const OPENAI_API_KEY = env.OPENAI_API_KEY;
   const OPENAI_BASE_URL = env.OPENAI_BASE_URL;
   const OPENAI_EMBEDDING_DIMENSIONS = env.OPENAI_EMBEDDING_DIMENSIONS;
-  const OBSIDIAN_VAULT =
-    env.OBSIDIAN_VAULT ??
-    SMART_ENV_DIR?.replace(/[/\\]\.smart-env.*/u, "") ??
-    "";
+  const smartEnvVault =
+    SMART_ENV_DIR && /[/\\]\.smart-env(?:[/\\].*)?$/u.test(SMART_ENV_DIR)
+      ? SMART_ENV_DIR.replace(/[/\\]\.smart-env(?:[/\\].*)?$/u, "")
+      : "";
+  const OBSIDIAN_VAULT = env.OBSIDIAN_VAULT?.trim() || smartEnvVault;
   const CACHE_TTL = Number.isFinite(Number(env.SMART_ENV_CACHE_TTL_MS))
     ? Number(env.SMART_ENV_CACHE_TTL_MS)
     : 60000;
@@ -316,19 +322,25 @@ function scoreSections(
   input: InType,
   queryVector: number[],
   queryNorm: number,
-): { scored: Array<{ item: number; score: number }>; filteredCount: number } {
+  isAllowed: (notePath: string) => boolean,
+): { scored: Array<{ item: number; score: number }>; policyCount: number; filteredCount: number } {
   const { refs, vectors, norms, dimensions, tagsByNote } = sections;
   const query = Float64Array.from(queryVector);
   const scored: Array<{ item: number; score: number }> = [];
+  let policyCount = 0;
   let filteredCount = 0;
   let lastPath: string | undefined;
+  let lastAllowed = false;
   let lastMatch = false;
   for (let row = 0; row < refs.length; row++) {
     const notePath = refs[row]!.notePath;
     if (notePath !== lastPath) {
       lastPath = notePath;
-      lastMatch = matchesFilters(input, notePath, tagsByNote.get(notePath));
+      lastAllowed = isAllowed(notePath);
+      lastMatch = lastAllowed && matchesFilters(input, notePath, tagsByNote.get(notePath));
     }
+    if (!lastAllowed) continue;
+    policyCount += 1;
     if (!lastMatch) continue;
     filteredCount += 1;
     const norm = norms[row]!;
@@ -338,7 +350,7 @@ function scoreSections(
     const score = queryNorm && norm ? dot / (queryNorm * norm) : 0;
     scored.push({ item: row, score });
   }
-  return { scored, filteredCount };
+  return { scored, policyCount, filteredCount };
 }
 
 function makeSuccessResult(payload: OutType) {
@@ -539,7 +551,11 @@ async function performSearch(input: InType): Promise<OutType> {
   }
 
   const filterStartedAt = nowMs();
-  const filtered = itemsWithDim.filter((item) =>
+  const policyItems = itemsWithDim.filter((item) =>
+    identities.isPolicyAllowedNotePath(item.notePath),
+  );
+  const policyExcludedNotes = itemsWithDim.length - policyItems.length;
+  const filtered = policyItems.filter((item) =>
     matchesFilters(input, item.notePath, item.tags),
   );
   timings.filter = elapsedSince(filterStartedAt);
@@ -553,56 +569,118 @@ async function performSearch(input: InType): Promise<OutType> {
   timings.ranking = elapsedSince(rankingStartedAt);
 
   let sectionScores: Array<{ item: number; score: number }> = [];
+  let sectionCount: number | undefined;
   let sectionFilteredCount: number | undefined;
+  let policyExcludedSections = 0;
   if (sections) {
     const sectionRankingStartedAt = nowMs();
-    const sectionRanking = scoreSections(sections, input, queryVector, queryNorm);
+    const sectionRanking = scoreSections(
+      sections,
+      input,
+      queryVector,
+      queryNorm,
+      (notePath) => identities.isPolicyAllowedNotePath(notePath),
+    );
     sectionScores = sectionRanking.scored;
+    sectionCount = sectionRanking.policyCount;
     sectionFilteredCount = sectionRanking.filteredCount;
+    policyExcludedSections = sections.refs.length - sectionRanking.policyCount;
     timings.section_ranking = elapsedSince(sectionRankingStartedAt);
   }
 
-  // Before the final top_k, withhold every candidate whose indexed path is not
-  // a note a direct read would serve, then fill the freed ranks from below.
-  const identityStartedAt = nowMs();
-  const verdicts = new Map<string, Promise<boolean>>();
-  const authorized = (notePath: string) => {
-    let verdict = verdicts.get(notePath);
-    if (!verdict) {
-      verdict = identities.isReadableNotePath(notePath);
-      verdicts.set(notePath, verdict);
-    }
-    return verdict;
-  };
-  const { merged, excludedResults } = await collectRanked(noteScores, sectionScores, input.top_k,
-    entry => authorized(entry.kind === "note" ? entry.item.notePath : sections!.refs[entry.item]!.notePath));
-  timings.identity_check = elapsedSince(identityStartedAt);
+  type Candidate =
+    | { kind: "note"; item: SmartVec; score: number }
+    | { kind: "section"; item: number; score: number };
+  // One list, best score first: notes and sections share the query model.
+  const rankCandidates = (limit: number): Candidate[] =>
+    [
+      ...bestRanked(noteScores, limit).map((entry) => ({ kind: "note" as const, ...entry })),
+      ...bestRanked(sectionScores, limit).map((entry) => ({ kind: "section" as const, ...entry })),
+    ]
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit);
+  const notePathOf = (entry: Candidate) =>
+    entry.kind === "note" ? entry.item.notePath : sections!.refs[entry.item]!.notePath;
 
   const results: OutType["results"] = [];
   const freshnessStartedAt = nowMs();
   const { files, sources, indexFreshness } = await inspectIndex(
-    snapshot, sections, OBSIDIAN_VAULT,
+    snapshot, sections, identities,
   );
   timings.index_freshness = elapsedSince(freshnessStartedAt);
 
-  const snippetsStartedAt = nowMs();
-  const currentNotes = new Map<string, Awaited<ReturnType<typeof files.read>>>();
-  const paths = new Map<string, boolean>();
-  for (const entry of merged) {
-    if (entry.kind === "section") paths.set(sections!.refs[entry.item]!.notePath, true);
-    else if (!paths.has(entry.item.notePath)) paths.set(entry.item.notePath, false);
-  }
-  const pendingPaths = paths.entries();
-  async function readHits() {
-    for (const [notePath, hasSection] of pendingPaths) {
-      currentNotes.set(notePath, await files.read(notePath, {
-        needText: hasSection || input.with_snippets,
-        needHash: Boolean(sources.get(notePath)?.readHash),
-        withSnippets: input.with_snippets,
-      }));
+  // Before the final top_k, verify each candidate with the direct read policy
+  // and read from the verified disk path; withhold any candidate that fails
+  // verification or read, then fill the freed ranks from below.
+  const identityStartedAt = nowMs();
+  const observations = new Map<string, Promise<VaultFileObservation | undefined>>();
+  const observeCandidate = (notePath: string) => {
+    let observed = observations.get(notePath);
+    if (!observed) {
+      observed = identities.observeReadableNotePath(notePath);
+      observations.set(notePath, observed);
     }
+    return observed;
+  };
+  const currentNotes = new Map<string, Awaited<ReturnType<typeof files.read>>>();
+  const needTextForRead = input.with_snippets || input.granularity !== "notes";
+  // The schema accepts fractional values; count whole results, as slice() did
+  // before the refill loop existed, so every batch takes at least one candidate.
+  const topK = Math.floor(input.top_k);
+  let merged: Candidate[] = [];
+  let excludedResults = 0;
+  for (let limit = topK; ; limit *= 4) {
+    const candidates = rankCandidates(limit);
+    merged = [];
+    excludedResults = 0;
+    for (let next = 0; next < candidates.length && merged.length < topK; ) {
+      const batch = candidates.slice(next, next + topK - merged.length);
+      next += batch.length;
+      const observedBatch = await Promise.all(
+        batch.map((entry) => observeCandidate(notePathOf(entry))),
+      );
+      const toRead = new Map<string, VaultFileObservation>();
+      batch.forEach((entry, index) => {
+        const obs = observedBatch[index];
+        if (!obs) return;
+        const notePath = notePathOf(entry);
+        if (!currentNotes.has(notePath) && !toRead.has(notePath)) {
+          toRead.set(notePath, obs);
+        }
+      });
+      if (toRead.size > 0) {
+        const pendingReads = toRead.entries();
+        async function readBatch() {
+          for (const [notePath, obs] of pendingReads) {
+            currentNotes.set(
+              notePath,
+              await files.read(
+                notePath,
+                {
+                  needText: needTextForRead,
+                  needHash: Boolean(sources.get(notePath)?.readHash),
+                  withSnippets: input.with_snippets,
+                },
+                obs,
+              ),
+            );
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(8, toRead.size) }, readBatch));
+      }
+      batch.forEach((entry, index) => {
+        const current = observedBatch[index]
+          ? currentNotes.get(notePathOf(entry))
+          : undefined;
+        if (current?.verified) merged.push(entry);
+        else excludedResults += 1;
+      });
+    }
+    if (merged.length >= topK || candidates.length < limit) break;
   }
-  await Promise.all(Array.from({ length: Math.min(8, paths.size) }, readHits));
+  timings.identity_check = elapsedSince(identityStartedAt);
+
+  const snippetsStartedAt = nowMs();
 
   const relocationBudget = { lines: SECTION_RELOCATION_MAX_LINES_HASHED };
   for (const entry of merged) {
@@ -663,6 +741,20 @@ async function performSearch(input: InType): Promise<OutType> {
   timings.total = elapsedSince(startedAt);
   recordSemanticSearch(selection.embed, dimension, true);
 
+  const totalWithheld = policyExcludedNotes + policyExcludedSections + excludedResults;
+  if (totalWithheld > 0) {
+    logger.info(
+      "Withheld semantic search candidates outside direct read policy",
+      requestContextService.createRequestContext({
+        operation: "smart_semantic_search",
+        toolName: "smart_semantic_search",
+        event: "semantic_results_withheld",
+        count: totalWithheld,
+        resultCount: results.length,
+      }),
+    );
+  }
+
   return {
     indexFreshness,
     model,
@@ -672,15 +764,14 @@ async function performSearch(input: InType): Promise<OutType> {
     query_dim: queryVector.length,
     ollama_base_url:
       selection.provider === "ollama" ? inferredOllamaBaseUrl : undefined,
-    vector_count: itemsWithDim.length,
+    vector_count: policyItems.length,
     filtered_count: filtered.length,
     ...(sections
       ? {
-          section_count: sections.refs.length,
+          section_count: sectionCount,
           section_filtered_count: sectionFilteredCount,
         }
       : {}),
-    excluded_results: excludedResults,
     timings_ms: timings,
     results,
   };
@@ -829,7 +920,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Semantic search using Smart Connections embeddings or a configured standalone generation. Reports the index age and checks returned notes against their vectors. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Semantic search using Smart Connections embeddings or a configured standalone generation. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports the index age for authorized notes and checks returned notes against their vectors. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 

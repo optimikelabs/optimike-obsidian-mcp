@@ -389,6 +389,75 @@ export class HeadlessVaultReader {
   }
 
   /**
+   * Pure path-policy check for a candidate vault-relative Markdown note path:
+   * exact relative syntax, `.md` extension, no dot-prefixed segments, and not
+   * matched by MCP exclusions. Does not touch the filesystem.
+   */
+  isPolicyAllowedNotePath(requested: string): boolean {
+    try {
+      const relative = relativeVaultPath(requested);
+      if (!relative || !relative.toLowerCase().endsWith(".md")) return false;
+      if (normalizeVaultPathIdentity(relative) !== normalizeVaultPathIdentity(requested)) return false;
+      return this.visible(relative, false);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Observes a policy-allowed note path for freshness and direct-read identity.
+   * Policy-refused paths (hidden, excluded, non-Markdown, links, collisions,
+   * invalid syntax) return `{ state: "excluded" }`.
+   */
+  async observeNoteForFreshness(
+    requested: string,
+  ): Promise<
+    | { state: "excluded" }
+    | { state: "missing" }
+    | { state: "unavailable" }
+    | { state: "observed"; observation: VaultFileObservation }
+  > {
+    if (!this.isPolicyAllowedNotePath(requested)) return { state: "excluded" };
+    try {
+      const relative = relativeVaultPath(requested);
+      const root = await this.root();
+      const entry = await observe(() => resolveUniqueVaultDiskPath(root, relative));
+      const diskPath = path.relative(root, entry).split(path.sep).join("/");
+      if (
+        normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(requested) ||
+        !this.visible(diskPath, false)
+      ) {
+        return { state: "excluded" };
+      }
+      const version = await checkedStat(root, entry);
+      if (!version.isFile() || version.nlink !== 1n) return { state: "excluded" };
+      return { state: "observed", observation: { root, entry, diskPath, version } };
+    } catch (error) {
+      if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
+        return { state: "missing" };
+      }
+      if (
+        error instanceof McpError &&
+        (error.code === BaseErrorCode.FORBIDDEN ||
+          error.code === BaseErrorCode.VALIDATION_ERROR ||
+          error.code === BaseErrorCode.CONFLICT)
+      ) {
+        return { state: "excluded" };
+      }
+      return { state: "unavailable" };
+    }
+  }
+
+  /**
+   * Resolves and verifies `requested` as an existing Markdown note that
+   * `readNote` would serve, returning its verified disk observation.
+   */
+  async observeReadableNotePath(requested: string): Promise<VaultFileObservation | undefined> {
+    const observed = await this.observeNoteForFreshness(requested);
+    return observed.state === "observed" ? observed.observation : undefined;
+  }
+
+  /**
    * Whether `requested` is the exact vault path of an existing Markdown note
    * that `readNote` would serve: visible, not excluded, inside the vault,
    * reached without a symbolic link or junction, and a file with one link.
@@ -396,14 +465,7 @@ export class HeadlessVaultReader {
    * is refused. The size limit is not a path rule and is not checked.
    */
   async isReadableNotePath(requested: string): Promise<boolean> {
-    try {
-      const { root, entry, diskPath } = await this.target(requested, false);
-      if (normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(requested)) return false;
-      const stat = await checkedStat(root, entry);
-      return stat.isFile() && stat.nlink === 1n;
-    } catch {
-      return false;
-    }
+    return (await this.observeReadableNotePath(requested)) !== undefined;
   }
 
   readBase(requested: string): Promise<FileSnapshot> {

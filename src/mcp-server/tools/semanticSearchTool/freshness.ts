@@ -1,21 +1,25 @@
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import path from "node:path";
-import { MAX_NOTE_BYTES, sameVersion } from "../../../services/headlessVaultFilesystem.js";
+import { open, type FileHandle } from "node:fs/promises";
+import {
+  MAX_NOTE_BYTES,
+  sameVersion,
+  type VaultFileObservation,
+} from "../../../services/headlessVaultFilesystem.js";
+import type { HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import type {
   SemanticCacheSnapshot,
   SemanticSectionSnapshot,
 } from "../../../services/semanticCache.js";
 import type { SmartVec } from "../../../services/smartEnv.js";
 import { smartTextHash } from "../../../services/smartEnvV3.js";
-import { resolveNoteAbsolutePath } from "./resolvePath.js";
 
 type FileState = "missing" | "unavailable";
 type Observation =
-  | { state: FileState }
-  | { state: "observed"; mtime: number; entry: string; version: BigIntStats };
+  | { state: FileState | "excluded" }
+  | { state: "observed"; mtime: number; observation: VaultFileObservation };
 type CurrentNote = {
   state: FileState | "observed";
+  verified?: boolean;
   mtime?: number;
   text?: string;
   hash?: string;
@@ -30,13 +34,6 @@ const readFlags = constants.O_RDONLY | constants.O_NONBLOCK;
 
 function sameFileVersion(first: BigIntStats, second: BigIntStats): boolean {
   return sameVersion(first, second) && first.birthtimeNs === second.birthtimeNs;
-}
-
-async function hasLinkedParent(entry: string, root: string): Promise<boolean> {
-  for (let parent = path.dirname(entry); parent !== root; parent = path.dirname(parent)) {
-    if ((await lstat(parent)).isSymbolicLink()) return true;
-  }
-  return false;
 }
 
 async function readCompleteText(
@@ -58,62 +55,21 @@ async function readCompleteText(
 }
 
 
-class IndexedFiles {
-  private readonly root: Promise<string | undefined>;
+export class IndexedFiles {
+  constructor(private readonly identities: HeadlessVaultReader) {}
 
-  constructor(private readonly vault: string) {
-    this.root = vault
-      ? realpath(vault).catch(() => undefined)
-      : Promise.resolve(undefined);
+  isPolicyAllowed(notePath: string): boolean {
+    return this.identities.isPolicyAllowedNotePath(notePath);
   }
 
   async observe(notePath: string): Promise<Observation> {
-    const root = await this.root;
-    if (!root) return { state: "unavailable" };
-    const relative = path.relative(
-      this.vault,
-      resolveNoteAbsolutePath(notePath, this.vault),
-    );
-    if (
-      !relative ||
-      relative === ".." ||
-      relative.startsWith(".." + path.sep) ||
-      path.isAbsolute(relative)
-    )
-      return { state: "unavailable" };
-    const entry = path.join(root, relative);
-    try {
-      const [canonical, version] = await Promise.all([
-        realpath(entry),
-        lstat(entry, { bigint: true }),
-      ]);
-      // Links are refused, as by direct note reads.
-      if (version.isSymbolicLink() || !version.isFile() || version.nlink !== 1n)
-        return { state: "unavailable" };
-      if (entry !== canonical) {
-        // An APFS case or Unicode spelling can differ even for the same file.
-        // Directory links still change the traversal, even if the inode matches.
-        if (await hasLinkedParent(entry, root)) return { state: "unavailable" };
-        const target = path.relative(root, canonical);
-        if (!target || target === ".." || target.startsWith(".." + path.sep) ||
-            path.isAbsolute(target) ||
-            !sameFileVersion(version, await lstat(canonical, { bigint: true })))
-          return { state: "unavailable" };
-      }
-      return {
-        state: "observed",
-        mtime: Number(version.mtimeNs) / 1e6,
-        entry,
-        version,
-      };
-    } catch (error) {
-      return {
-        state:
-          (error as NodeJS.ErrnoException).code === "ENOENT"
-            ? "missing"
-            : "unavailable",
-      };
-    }
+    const observed = await this.identities.observeNoteForFreshness(notePath);
+    if (observed.state !== "observed") return observed;
+    return {
+      state: "observed",
+      mtime: Number(observed.observation.version.mtimeNs) / 1e6,
+      observation: observed.observation,
+    };
   }
 
   async read(
@@ -123,36 +79,57 @@ class IndexedFiles {
       needHash: boolean;
       withSnippets: boolean;
     },
+    verified?: VaultFileObservation,
   ): Promise<CurrentNote> {
-    const obs = await this.observe(notePath);
-    if (obs.state !== "observed") return obs;
-    if (!needText && !needHash) return { state: obs.state, mtime: obs.mtime };
-    if (!withSnippets && obs.version.size > MAX_NOTE_BYTES) return { state: "unavailable" };
+    const obs = verified ?? (await this.identities.observeReadableNotePath(notePath));
+    if (!obs) return { state: "unavailable", verified: false };
+    const stillMatches = (current: VaultFileObservation | undefined): current is VaultFileObservation =>
+      current !== undefined &&
+      current.entry === obs.entry &&
+      sameFileVersion(obs.version, current.version);
+
+    if (!needText && !needHash) {
+      const current = await this.identities.observeReadableNotePath(notePath);
+      if (!stillMatches(current)) return { state: "unavailable", verified: false };
+      return {
+        state: "observed",
+        verified: true,
+        mtime: Number(current.version.mtimeNs) / 1e6,
+      };
+    }
+    if (!withSnippets && obs.version.size > MAX_NOTE_BYTES) {
+      const current = await this.identities.observeReadableNotePath(notePath);
+      if (!stillMatches(current)) return { state: "unavailable", verified: false };
+      return { state: "unavailable", verified: true };
+    }
 
     try {
       const handle = await open(obs.entry, readFlags | (constants.O_NOFOLLOW ?? 0));
       try {
         const [opened, before] = await Promise.all([
           handle.stat({ bigint: true }),
-          this.observe(notePath),
+          this.identities.observeReadableNotePath(notePath),
         ]);
-        if (before.state !== "observed" ||
+        if (!before ||
+            before.entry !== obs.entry ||
             !sameFileVersion(obs.version, opened) ||
             !sameFileVersion(opened, before.version))
-          return { state: "unavailable" };
+          return { state: "unavailable", verified: false };
         const text = await readCompleteText(handle, opened.size, withSnippets);
-        if (text === undefined) return { state: "unavailable" };
+        if (text === undefined) return { state: "unavailable", verified: false };
         const [after, current] = await Promise.all([
           handle.stat({ bigint: true }),
-          this.observe(notePath),
+          this.identities.observeReadableNotePath(notePath),
         ]);
-        if (current.state !== "observed" ||
+        if (!current ||
+            current.entry !== obs.entry ||
             !sameFileVersion(opened, after) ||
             !sameFileVersion(after, current.version))
-          return { state: "unavailable" };
+          return { state: "unavailable", verified: false };
         return {
-          state: obs.state,
-          mtime: obs.mtime,
+          state: "observed",
+          verified: true,
+          mtime: Number(after.mtimeNs) / 1e6,
           text,
           hash: needHash ? smartTextHash(text) : undefined,
         };
@@ -160,7 +137,7 @@ class IndexedFiles {
         await handle.close();
       }
     } catch {
-      return { state: "unavailable" };
+      return { state: "unavailable", verified: false };
     }
   }
 }
@@ -206,20 +183,26 @@ async function countNotes(
   files: IndexedFiles,
 ) {
   const sources = new Map<string, SmartVec>();
+  const allowedPaths = new Set<string>();
   let latest = 0,
+    indexedNotes = 0,
     staleNotes = 0,
     missingNotes = 0,
     unknownNotes = 0;
   for (const note of snapshot.items) {
     if (snapshot.dominantDim && note.vec.length !== snapshot.dominantDim)
       continue;
+    if (!files.isPolicyAllowed(note.notePath)) continue;
     sources.set(note.notePath, note);
-    latest = Math.max(latest, note.encodedAt ?? 0);
   }
   const iterator = sources.values();
   async function count() {
     for (const note of iterator) {
       const observed = await files.observe(note.notePath);
+      if (observed.state === "excluded") continue;
+      allowedPaths.add(note.notePath);
+      indexedNotes++;
+      latest = Math.max(latest, note.encodedAt ?? 0);
       if (observed.state === "missing") missingNotes++;
       else if (observed.state !== "observed" || !note.encodedAt) unknownNotes++;
       else if (isNewer(observed.mtime, note.encodedAt)) staleNotes++;
@@ -228,9 +211,10 @@ async function countNotes(
   await Promise.all(Array.from({ length: Math.min(32, sources.size) }, count));
   return {
     sources,
+    allowedPaths,
     latest,
     counts: {
-      indexedNotes: sources.size,
+      indexedNotes,
       staleNotes,
       staleNotesBasis: "mtime_lower_bound" as const,
       missingNotes,
@@ -243,28 +227,41 @@ async function countNotes(
 
 const noteCounts = new WeakMap<
   SemanticCacheSnapshot,
-  { vault: string; pending: ReturnType<typeof countNotes> }
+  { identities: HeadlessVaultReader; pending: ReturnType<typeof countNotes> }
 >();
-const sectionTimes = new WeakMap<SemanticSectionSnapshot, number>();
+const sectionTimes = new WeakMap<
+  SemanticSectionSnapshot,
+  { identities: HeadlessVaultReader; time: number }
+>();
 
 export async function inspectIndex(
   snapshot: SemanticCacheSnapshot,
   sections: SemanticSectionSnapshot | undefined,
-  vault: string,
+  identities: HeadlessVaultReader,
 ) {
-  const files = new IndexedFiles(vault);
+  const files = new IndexedFiles(identities);
   let cached = noteCounts.get(snapshot);
-  if (!cached || cached.vault !== vault) {
-    cached = { vault, pending: countNotes(snapshot, files) };
+  if (!cached || cached.identities !== identities) {
+    cached = { identities, pending: countNotes(snapshot, files) };
     noteCounts.set(snapshot, cached);
   }
-  const { sources, latest, counts } = await cached.pending;
+  const { sources, allowedPaths, latest, counts } = await cached.pending;
   let sectionTime = 0;
   if (sections) {
-    sectionTime =
-      sectionTimes.get(sections) ??
-      sections.refs.reduce((max, ref) => Math.max(max, ref.encodedAt ?? 0), 0);
-    sectionTimes.set(sections, sectionTime);
+    const cachedSection = sectionTimes.get(sections);
+    if (cachedSection && cachedSection.identities === identities) {
+      sectionTime = cachedSection.time;
+    } else {
+      sectionTime = sections.refs.reduce(
+        (max, ref) =>
+          allowedPaths.has(ref.notePath) ||
+          (!sources.has(ref.notePath) && files.isPolicyAllowed(ref.notePath))
+            ? Math.max(max, ref.encodedAt ?? 0)
+            : max,
+        0,
+      );
+      sectionTimes.set(sections, { identities, time: sectionTime });
+    }
   }
   return {
     files,

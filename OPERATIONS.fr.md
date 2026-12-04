@@ -783,6 +783,7 @@ ne modifie aucun document source.
 Vérifie :
 
 - `SMART_ENV_DIR`
+- l’accès local lisible au coffre via `OBSIDIAN_VAULT` (requis dans tous les modes, y compris en mode `live`, pour vérifier les candidats selon la politique de lecture directe ; renvoie `semantic_vault_unavailable` si le coffre est illisible ; les fichiers `.canvas` et les extraits des fichiers liés sont exclus de la recherche sémantique même en mode `live`)
 - la disponibilité du provider d’embedding
 - l’état runtime via `obsidian_runtime_status`
 

@@ -284,7 +284,7 @@ try {
   // A direct read refuses a note with several hard links, in every mode: so
   // does semantic search, for the note and its sections.
   assert.deepEqual(linked.value.results, []);
-  assert.equal(linked.value.excluded_results, 3);
+  assert.equal("excluded_results" in linked.value, false);
   await rm(hardTwin);
   getSemanticCacheService().forceRefresh();
   const restored = await search({});
@@ -401,7 +401,7 @@ try {
   const deleted = await search({ granularity: "both" });
   // A deleted note no longer ranks; the index summary still counts it.
   assert.deepEqual(ranking(deleted), baselineRanking.filter(([, notePath]) => notePath !== "Other/Beta.md"));
-  assert.equal(deleted.value.excluded_results, 2);
+  assert.equal("excluded_results" in deleted.value, false);
   assert.equal(deleted.value.indexFreshness.staleNotes, 1);
   assert.equal(deleted.value.indexFreshness.missingNotes, 1);
 
@@ -581,14 +581,14 @@ try {
       ["section", "Notes/Alpha.md"],
     ],
   );
-  assert.equal(guarded.value.excluded_results, refused.length + 1, "the refused section counts too");
+  assert.equal("excluded_results" in guarded.value, false);
   const raw = JSON.stringify(guarded.value);
   for (const leak of [sentinel, path.basename(outside), "SemHidden", "Explicit", "DefaultIgnored", "Junction", "Hardlink", "Suppressed", "Board"])
     assert.ok(!raw.includes(leak), `a refused identity surfaced: ${leak}`);
   // Refused candidates free their ranks for readable notes below them.
   const first = await search({ top_k: 1 });
   assert.deepEqual(first.value.results.map((result) => result.path), ["Distinction/Note.md"]);
-  assert.equal(first.value.excluded_results, refused.length);
+  assert.equal("excluded_results" in first.value, false);
   // A folder filter compares whole segments, not a string prefix.
   for (const folder of ["Distinction", "Distinction/"]) {
     const scoped = await search({ folders: [folder] });

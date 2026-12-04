@@ -1,3 +1,5 @@
+import { normalizeVaultPathIdentity } from "../../../services/vaultPathIdentity.js";
+
 /**
  * Smart Connections block sub-keys chain headings with `#` (`##A#B`) and mark
  * content blocks under a heading `#{n}`. Best effort: a heading whose text
@@ -12,8 +14,8 @@ export function headingPath(blockKey: string): string[] {
 
 /** A folder matches whole path segments: "A" covers "A/x.md", not "AB/x.md". */
 function inFolder(notePath: string, folder: string): boolean {
-  const prefix = folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
-  return !prefix || notePath.startsWith(prefix + "/");
+  const prefix = normalizeVaultPathIdentity(folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""));
+  return !prefix || normalizeVaultPathIdentity(notePath).startsWith(prefix + "/");
 }
 
 export function matchesFilters(
@@ -53,7 +55,7 @@ function insertRankedTopK<T>(
 const INSERTION_RANK_LIMIT = 256;
 
 /** The best `limit` entries, ties kept in input order. */
-function bestRanked<T>(
+export function bestRanked<T>(
   scored: Array<{ item: T; score: number }>,
   limit: number,
 ): Array<{ item: T; score: number }> {
@@ -69,7 +71,7 @@ function bestRanked<T>(
 export async function collectRanked<N, S>(
   notes: Array<{ item: N; score: number }>,
   sections: Array<{ item: S; score: number }>,
-  topK: number,
+  top_k: number,
   authorized: (candidate: { kind: "note"; item: N; score: number } |
     { kind: "section"; item: S; score: number }) => Promise<boolean>,
 ) {
@@ -82,6 +84,7 @@ export async function collectRanked<N, S>(
     ]
       .sort((left, right) => right.score - left.score)
       .slice(0, limit);
+  const topK = Math.floor(top_k);
   let merged: Candidate[] = [];
   let excludedResults = 0;
   for (let limit = topK; ; limit *= 4) {

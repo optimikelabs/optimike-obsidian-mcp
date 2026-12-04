@@ -580,13 +580,13 @@ time, before the pointer switch. A valid `SERVICE.json` receipt for the pinned g
 supplies the observation time and `pendingChanges`. Without a matching
 receipt, the publication time is the observation reference. An expired
 matching receipt causes a refusal. Status `partial` indicates incomplete
-coverage, pending changes, or a withheld result. The receipt observes the
-local replica and may precede its latest writes.
+coverage or pending changes. The receipt observes the local replica and may
+precede its latest writes.
 
 Standalone search checks the current Markdown's SHA-256 before returning
-each result and also verifies section lines. Changed, unreadable, or forbidden
-candidates count toward `excluded_results`; lower-ranked candidates take their
-places. `vector_provenance` distinguishes vectors produced from sealed text
+each result and also verifies section lines. Lower-ranked candidates replace
+changed, unreadable, or forbidden candidates. Withheld counts are logged on
+the server. `vector_provenance` distinguishes vectors produced from sealed text
 (`sha256`) from historical imports (`sc-hash32`). For these generations
 `vector_at` is `null`. Imported vectors also report `changed_since_vector: null`.
 
@@ -594,11 +594,11 @@ places. `vector_provenance` distinguishes vectors produced from sealed text
 Without a configured pointer, the tool ranks vectors stored by Smart Connections in `live` and `headless-readonly`. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.
 
 - `indexFreshness.latestVectorAt` is the latest recorded UTC vector timestamp in the loaded note index, including sections when requested. `storeModifiedAt` is the latest modification of the observed store files. A recent store write alone cannot establish that all vectors are current.
-- `indexFreshness.staleNotes` is a timestamp-based lower bound (`staleNotesBasis: "mtime_lower_bound"`). It counts indexed files modified **more than one second** after their note vector. Same-second edits and edits with a restored timestamp can escape the count. Touching a file can add it to the count even if the text is unchanged. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the unfiltered count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it. `timings_ms.index_freshness` measures time spent obtaining the summary.
+- `indexFreshness.staleNotes` is a timestamp-based lower bound (`staleNotesBasis: "mtime_lower_bound"`). It counts authorized indexed Markdown files modified **more than one second** after their note vector (excluding hidden, MCP-excluded, non-Markdown, linked or invalid paths). Same-second edits and edits with a restored timestamp can escape the count. Touching a file can add it to the count even if the text is unchanged. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing authorized files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it. `timings_ms.index_freshness` measures time spent obtaining the summary.
 - Every hit includes `vector_at`, `changed_since_vector` and `change_method`. Notes compare the current text's 32-bit hash to the vector's `read_hash`. When the hashes match and the file is more than one second newer than the vector, the comparison is inconclusive (`null`, `read_hash_match_mtime_newer`). With timestamps alone, only a file beyond that threshold produces a positive change signal. A note snippet with a different hash carries `snippet_freshness: "current_text_changed_since_vector"`.
 - Sections compare the indexed or relocated lines. The independent `note_changed_since_vector`, `note_vector_at` and `note_change_method` describe the whole note. The section lines can still be located after an edit elsewhere in the note, while the section vector's freshness can be inconclusive.
-- In every mode, each result is a note that a direct note read would serve. Before the final `top_k`, the tool withholds indexed paths that are not existing Markdown notes inside the vault: dot-prefixed or MCP-excluded paths (defaults and `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`), symbolic links, junctions and hard links, absolute, `file:` or `..` paths, other file types and deleted files. Lower-ranked notes take the freed ranks. `excluded_results` counts the withheld candidates; their paths, titles and text are never returned. An unreadable vault fails the search with `semantic_vault_unavailable`.
-- `folders` matches whole path segments: `Projects` covers `Projects/a.md`, not `ProjectsOld/a.md`.
+- In every mode (including `live`), each result is a note that a direct note read would serve. Before the final `top_k`, the tool withholds indexed paths that are not existing Markdown notes inside the vault: dot-prefixed or MCP-excluded paths (defaults and `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalized with NFC and non-breaking spaces), symbolic links, junctions and hard links, absolute, `file:` or `..` paths, other file types (including `.canvas`, even though `live` mode reads Canvas files), deleted files, and notes whose read fails or whose identity changes during the read. Linked files never supply snippets. Lower-ranked notes take the freed ranks. Withheld candidate counts are logged only on the server and are never returned to the client; withheld paths, titles and text are never returned. An unreadable vault fails the search with `semantic_vault_unavailable`.
+- `folders` matches whole path segments (`Projects` covers `Projects/a.md`, not `ProjectsOld/a.md`) with vault path identity normalization (NFC and non-breaking spaces).
 - With `with_snippets: false`, a file above the 16 MiB direct-read limit is skipped when checking its text, yielding `change_method: "unavailable"`.
 
 `freshness: "approximate"` identifies a dated observation. Smart Connections' `hash32` uses only the low byte of each UTF-16 code unit. Replacing `i` (U+0069) with `ũ` (U+0169), for example, leaves the hash unchanged. A collision can still go undetected when timestamps do not signal the edit. Unknown timestamps or comparisons are `null`. Search errors include `error.details.indexFreshness.status: "unavailable"` and continue to carry `indexFreshness.freshness: "unavailable"`.
