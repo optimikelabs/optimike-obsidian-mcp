@@ -311,15 +311,15 @@ function inlineLines(content, context) {
   // A line inside an Obsidian comment is no longer read: it never matches the
   // saved line it hides, even when its characters are unchanged.
   // Text after a closing %% is read again: it starts its own line rather than
-  // joining the hidden comment line.
+  // joining the hidden comment line. Text before an opening %% keeps its line,
+  // and the comment takes its own lines after it.
   const comment = (text, closed) => {
     const parts = clean(text).split("\n");
     let hidden = false;
     parts.forEach((part, i) => {
       if (link) link.text += (i ? " " : "") + part;
-      else if (i === 0 && lines.at(-1)) add(part);
       else {
-        if (i === 0) lines.pop();
+        if (i === 0 && !lines.at(-1)) lines.pop();
         lines.push(COMMENT + part);
         hidden = true;
       }
@@ -437,7 +437,8 @@ function markdownLines(body) {
       if (!context.comment) lines.push(MARK + kind + text + "\n");
       else {
         lines.push(COMMENT + clean(text) + "\n");
-        if (text.includes("%%")) context.comment = false;
+        // Each %% closes or opens again: only an odd count leaves the comment closed.
+        if ((text.split("%%").length - 1) % 2) context.comment = false;
       }
     }
   };
@@ -463,8 +464,10 @@ function markdownLines(body) {
         if (row) row.push(unit(text.join(" ")).replaceAll("|", "\\|"));
         else if (heading) emit(MARK + "h" + heading + " " + unit(text.join(" ")));
         else {
+          // A list or quote marker belongs to the first line read, not to a hidden comment.
           const start = prefix();
-          text.forEach((line, i) => emit(unit((i ? "" : start) + line)));
+          const first = Math.max(0, text.findIndex(line => line && !line.startsWith(COMMENT)));
+          text.forEach((line, i) => emit(i === first ? unit(start + unit(line)) : unit(line)));
         }
         break;
       }
@@ -886,16 +889,19 @@ function partialOccurrences(bytes, managed = new Set()) {
         const before = claims.slice();
         const releasedBefore = new Map(released);
         for (const [line, count] of lines) released.set(line, (released.get(line) ?? 0) + count);
-        const owns = new Set();
         const ok = [...lines].every(([line, count]) => {
           const own = proseTokens(line, spend);
           lineOf.set(own, line);
-          owns.add(own);
           for (let i = 0; i < count; i++) if (!add(own)) return false;
           return true;
         });
         if (ok && add(words)) {
-          releases.push({ borrower: lineOf.get(words), owns });
+          // A claim keeps its index when add reallocates (claims keep their order) and when
+          // a later attempt rolls back (only newer claims go). The borrower's claim is the
+          // last one; the lent line's own readings are the ones added just before it.
+          const claim = claims.length - 1;
+          releases.push({ borrower: lineOf.get(words), claim,
+            own: Array.from({ length: claim - before.length }, (_, i) => before.length + i) });
           return true;
         }
         for (const claim of claims) occupy(claim.positions, -1);
@@ -933,16 +939,22 @@ function partialOccurrences(bytes, managed = new Set()) {
       }
     }
     const inEnriched = claim => claim.positions.some(position => enriched.has(tokenRows[position]));
-    for (const claim of claims) {
-      if (!inEnriched(claim)) continue;
+    // Each counted match is discounted at most once. A match that borrowed a copy is one
+    // match with its release: it is unfaithful if its own claim or a reading of the lent line
+    // sits in an enriched line. A lent line's readings were never counted for that line.
+    const lending = new Set(releases.flatMap(release => [release.claim, ...release.own]));
+    claims.forEach((claim, index) => {
+      if (lending.has(index) || !inEnriched(claim)) return;
       const line = lineOf.get(claim.words);
       counts.set(line, (counts.get(line) ?? 0) - 1);
-    }
-    for (const { borrower, owns } of releases) {
-      if (claims.some(claim => owns.has(claim.words) && inEnriched(claim))) {
+    });
+    for (const { borrower, claim, own } of releases) {
+      if ([claim, ...own].some(index => inEnriched(claims[index]))) {
         counts.set(borrower, (counts.get(borrower) ?? 0) - 1);
       }
     }
+    // A count is a number of copies: never below zero.
+    for (const [line, count] of counts) if (count < 0) counts.set(line, 0);
     return counts;
   }
   return (key, savedBytes) => {

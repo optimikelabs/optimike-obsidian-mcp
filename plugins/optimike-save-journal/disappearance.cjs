@@ -378,6 +378,21 @@ function* savedOrderLost(previous, saved, before, after) {
       ambiguous ??= { lines, ambiguous: true };
     }
   }
+  // Every pair keeps its interleaving when the repeated lines read in the same sequence
+  // before and after the write: then no pair below can count, so skip them all in O(n).
+  const ofRepeated = new Set(repeated.map(row => row.line));
+  let same = repeated.length > 1;
+  for (let i = 0, j = 0; same;) {
+    yield* step();
+    while (i < before.lines.length && !ofRepeated.has(before.lines[i])) i++;
+    while (j < after.lines.length && !ofRepeated.has(after.lines[j])) j++;
+    if (i === before.lines.length || j === after.lines.length) {
+      same = i === before.lines.length && j === after.lines.length;
+      break;
+    }
+    same = before.lines[i++] === after.lines[j++];
+  }
+  if (same) return ambiguous ?? null;
   for (let i = 0; i < repeated.length; i++) for (let j = i + 1; j < repeated.length; j++) {
     yield* step();
     const x = repeated[i], y = repeated[j];
@@ -601,6 +616,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           return count;
         };
         for (const [line, count] of lineCounts(savedContent)) {
+          if (line === BREAK) continue;
           if (unknownProperties && isPropertyLine(line) && !knownProperty(line)) continue;
           if (unknownBody && !isPropertyLine(line)) continue;
           const kept = after.get(line) ?? 0;
