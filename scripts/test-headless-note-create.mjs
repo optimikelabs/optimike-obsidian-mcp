@@ -88,6 +88,14 @@ if (dir) {
   };
   const unlink = fs.promises.unlink;
   fs.promises.unlink = async filename => {
+    const linkSpec = peek("link-before-unlink");
+    if (linkSpec) {
+      const { from, to } = JSON.parse(linkSpec);
+      if (path.resolve(String(filename)) === path.resolve(from)) {
+        take("link-before-unlink");
+        fs.linkSync(from, to);
+      }
+    }
     const code = peek("unlink-error");
     if (code && path.resolve(String(filename)).startsWith(path.resolve(process.env.AUDIT_STAGING) + path.sep)) {
       throw Object.assign(new Error(code + ": injected"), { code });
@@ -96,6 +104,11 @@ if (dir) {
   };
   const readdir = fs.promises.readdir;
   fs.promises.readdir = async (directory, ...rest) => {
+    const enoent = peek("readdir-enoent");
+    if (enoent && path.resolve(String(directory)) === path.resolve(enoent)) {
+      take("readdir-enoent");
+      throw Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
+    }
     const blocked = peek("readdir-error");
     if (blocked && path.resolve(String(directory)) === path.resolve(blocked)) throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
     return readdir(directory, ...rest);
@@ -1024,6 +1037,124 @@ try {
       assert.deepEqual(await residue(), [stage], "the private file the answer says was kept is still there");
       assert.equal(await bytes(relative), undefined, "nothing was linked");
     } finally { await rm(path.join(staging, stage), { force: true }); await rm(outside, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("non-optimistic")) await check("PoC-A1: transient ENOENT during vault search stays outcome_unknown, never settles as rejected", async () => {
+    const relative = "Allowed/Poc-a1.md";
+    const { planned } = await interrupted("before_link", relative, true, "PoC A1 unique sealed content.\n");
+    const [binding, stageName] = (await residue())[0].split(path.sep);
+    const moved = path.join(vault, "Allowed", "Moved-enoent");
+    await rename(path.join(staging, binding), moved);
+    await writeFile(path.join(faults, "readdir-enoent"), moved);
+    try {
+      const instance = await server();
+      try {
+        const first = (await status(instance, planned)).body;
+        assert.equal(first.outcome, "outcome_unknown", JSON.stringify(first));
+        assert.equal(first.refusal?.reasonCode, "publication_private_file_search_incomplete");
+        const second = (await status(instance, planned)).body;
+        await assertInVault(second, path.join(moved, stageName));
+      } finally { await instance.close(); }
+    } finally { await rm(path.join(faults, "readdir-enoent"), { force: true }); await rm(moved, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("non-optimistic")) await check("PoC-A2: private file renamed in the vault is found by identity (staged) and sealed content (intent), never rejected", async () => {
+    // Part 1: staged state (device + inode identity, even when renamed)
+    const relStaged = "Allowed/Poc-a2-staged.md";
+    const { planned: planStaged } = await interrupted("before_link", relStaged, true, "PoC A2 staged unique bytes.\n");
+    const [stage] = await residue();
+    const renamedStaged = path.join(vault, "Allowed", "Leaked-renamed-staged.md");
+    await rename(path.join(staging, stage), renamedStaged);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planStaged);
+      await assertInVault(settled, renamedStaged);
+      assert.deepEqual(second, settled, "status is idempotent");
+    } finally { await rm(renamedStaged, { force: true }); }
+    assert.deepEqual(await residue(), []);
+
+    // Part 2: intent state (no stageIdentity yet; found by sealed content SHA-256 even when renamed)
+    const { runNoteCreation } = await import("../dist/services/operations/headlessNoteCreate.js");
+    const { HeadlessOperationJournal } = await import("../dist/services/operations/headlessOperationJournal.js");
+    const { vaultIdentity } = await import("../dist/services/operations/filesystemVaultIdentity.js");
+    const root = await realpath(vault);
+    const binding = vaultIdentity(root);
+    const intentCtx = {
+      root, binding, journal: path.join(scratch, "intent-a2.sqlite"),
+      creation: { protection: "unprotected-lab", staging: await realpath(staging), prefixes: ["Allowed"] },
+    };
+    const intentBytes = Buffer.from("PoC A2 intent unique sealed bytes.\n", "utf8");
+    const intentOpId = sha(Buffer.from("poc-a2-intent-op"));
+    const intentStageName = "create-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.tmp";
+    new HeadlessOperationJournal(intentCtx).transaction(tx => tx.insertCreation({
+      id: intentOpId, path: "Allowed/Poc-a2-intent.md", afterSha256: sha(intentBytes),
+      stageName: intentStageName, state: "intent", chain: "dummy-chain", verdict: null, reason: null,
+    }));
+    const renamedIntent = path.join(vault, "Allowed", "Leaked-renamed-intent.md");
+    await writeFile(renamedIntent, intentBytes);
+    try {
+      const settled = await runNoteCreation(intentCtx, { kind: "reconcile-note-create", operationId: intentOpId, fence: false }, { cancelled: () => false });
+      assert.equal(settled.state, "settled", JSON.stringify(settled));
+      assert.equal(settled.verdict, "private_file_left", JSON.stringify(settled));
+      assert.equal(settled.reason, "publication_private_file_in_vault", JSON.stringify(settled));
+      assert.equal(settled.privateFile?.path, "Allowed/Leaked-renamed-intent.md", JSON.stringify(settled));
+      assert.equal(settled.privateFile?.sha256, sha(intentBytes));
+    } finally { await rm(renamedIntent, { force: true }); await rm(intentCtx.journal, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("non-optimistic")) await check("PoC-A3: hard link into the vault between lstat and unlink in removePrivate is still caught after removal, never rejected", async () => {
+    const relative = "Allowed/Poc-a3.md";
+    const { planned } = await interrupted("before_link", relative, true, "PoC A3 unique sealed content.\n");
+    const [stage] = await residue();
+    const stageFull = path.join(staging, stage);
+    const leaked = path.join(vault, "Allowed", path.basename(stage));
+    await writeFile(path.join(faults, "link-before-unlink"), JSON.stringify({ from: stageFull, to: leaked }));
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      await assertInVault(settled, leaked);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked to the sealed path");
+    } finally { await rm(path.join(faults, "link-before-unlink"), { force: true }); await rm(leaked, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("non-optimistic")) await check("MEDIUM-2: stagingDirectory never mkdirs recursively through missing or symlinked parents and never recreates a missing binding during apply", async () => {
+    const { stagingDirectory } = await import("../dist/services/operations/headlessNoteCreate.js");
+    const { vaultIdentity } = await import("../dist/services/operations/filesystemVaultIdentity.js");
+    const root = await realpath(vault);
+    const ctx = { root, binding: vaultIdentity(root) };
+    const grants = [path.join(root, "Allowed")];
+    const isStagingInvalid = error => error?.details?.reasonCode === "headless_create_staging_invalid";
+    // 1. Missing nested parent must NOT be created recursively.
+    const deepMissing = path.join(scratch, "no-such-parent", "nested-staging");
+    assert.throws(() => stagingDirectory(ctx, deepMissing, grants), isStagingInvalid);
+    assert.equal(existsSync(path.join(scratch, "no-such-parent")), false, "no parent directory was created recursively");
+    // 2. A staging parent that is itself a symlink/junction (even pointing outside the vault) must be refused.
+    const realTarget = path.join(scratch, "real-staging-target");
+    const linkParent = path.join(scratch, "link-staging-parent");
+    await mkdir(realTarget, { recursive: true });
+    await symlink(realTarget, linkParent, windows ? "junction" : "dir");
+    try {
+      assert.throws(() => stagingDirectory(ctx, linkParent, grants), isStagingInvalid);
+      assert.deepEqual(await readdir(realTarget), [], "nothing was created through the replaceable link parent");
+    } finally { await rm(linkParent, { recursive: true, force: true }); await rm(realTarget, { recursive: true, force: true }); }
+    // 3. During apply (after startup), if staging/<binding> is removed, the server refuses instead of calling mkdirSync.
+    await freshReceipt();
+    const instance = await server();
+    try {
+      const id = key("m2-missing");
+      const planned = (await plan(instance, "Allowed/Medium2.md", id, "Medium2 content.\n")).body;
+      assert.ok(planned.planRef, JSON.stringify(planned));
+      const [binding] = await readdir(staging);
+      const bindingDir = path.join(staging, binding);
+      await rm(bindingDir, { recursive: true, force: true });
+      const applied = (await apply(instance, planned, id)).body;
+      assert.equal(applied.outcome, "rejected", JSON.stringify(applied));
+      assert.equal(applied.refusal?.reasonCode, "headless_create_staging_invalid");
+      assert.equal(existsSync(bindingDir), false, "apply did not recreate the missing staging directory");
+    } finally { await instance.close(); }
     assert.deepEqual(await residue(), []);
   });
 

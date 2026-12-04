@@ -105,19 +105,48 @@ function creationContext(context: FilesystemWriteWorkerContext): NoteCreationCon
  * inside the vault by another mount.
  */
 export function stagingDirectory(context: Pick<FilesystemWriteWorkerContext, "root" | "binding">, staging: string,
-  grants: readonly string[]) {
+  grants: readonly string[], create = true) {
   const invalid = () => refused("headless_create_staging_invalid",
     "The staging directory must be an ordinary directory outside the vault and outside every allowed directory's source.",
     BaseErrorCode.CONFIGURATION_ERROR);
-  let directory: string;
-  try { directory = path.join(filesystemJournalPath(context.root, staging), context.binding); } catch { throw invalid(); }
+  const rawStaging = path.resolve(staging);
+  const rawStat = lstatSync(rawStaging, { bigint: true, throwIfNoEntry: false });
+  if (rawStat && !rawStat.isDirectory()) throw invalid();
+  let base: string;
+  try { base = filesystemJournalPath(context.root, rawStaging); } catch { throw invalid(); }
+  let baseStat = lstatSync(base, { bigint: true, throwIfNoEntry: false });
+  if (baseStat && !baseStat.isDirectory()) throw invalid();
+  if (!baseStat) {
+    if (!create) throw invalid();
+    // Never mkdir recursively through missing or replaceable parents: the
+    // immediate parent must already exist as an ordinary directory.
+    const baseParent = path.dirname(base);
+    const parentStat = lstatSync(baseParent, { bigint: true, throwIfNoEntry: false });
+    if (!parentStat?.isDirectory() || filesystemJournalPath(context.root, baseParent) !== baseParent) throw invalid();
+    if ([context.root, ...grants].some(place => within(base, place))
+      || stagingVisibleThroughMounts(context.root, base)) throw invalid();
+    try { mkdirSync(base, { mode: 0o700 }); } catch (error) {
+      if (errno(error) !== "EEXIST") throw invalid();
+    }
+    baseStat = lstatSync(base, { bigint: true, throwIfNoEntry: false });
+    if (!baseStat?.isDirectory() || filesystemJournalPath(context.root, base) !== base) throw invalid();
+  }
+  const baseIdentity = filesystemIdentity(baseStat);
+  const directory = path.join(base, context.binding);
   const forbidden = () => [context.root, ...grants].some(place => within(directory, place))
     || stagingVisibleThroughMounts(context.root, directory);
-  const existing = lstatSync(directory, { throwIfNoEntry: false });
+  const existing = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
   if ((existing && !existing.isDirectory()) || forbidden()) throw invalid();
-  // Made only when missing: an existing directory is never made again through
-  // a parent replaced since the check above.
-  if (!existing) mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // Made only at startup (`create = true`), non-recursively, after confirming
+  // the parent directory still has the same identity and is not a link.
+  if (!existing) {
+    if (!create) throw invalid();
+    const recheckBase = lstatSync(base, { bigint: true, throwIfNoEntry: false });
+    if (!recheckBase?.isDirectory() || filesystemIdentity(recheckBase) !== baseIdentity) throw invalid();
+    try { mkdirSync(directory, { mode: 0o700 }); } catch (error) {
+      if (errno(error) !== "EEXIST") throw invalid();
+    }
+  }
   if (filesystemJournalPath(context.root, directory) !== directory || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() || forbidden()) throw invalid();
   return directory;
 }
@@ -146,9 +175,9 @@ async function allowedDirectories(context: FilesystemWriteWorkerContext) {
   return present(await resolveGrants(context.root, creationContext(context).prefixes));
 }
 
-/** The private directory, checked just before a write in it. */
+/** The private directory, checked just before a write or removal (never creates it at runtime). */
 async function checkedStaging(context: FilesystemWriteWorkerContext) {
-  return stagingDirectory(context, creationContext(context).staging, await allowedDirectories(context));
+  return stagingDirectory(context, creationContext(context).staging, await allowedDirectories(context), false);
 }
 
 /** Identities of every directory from the vault root to `directory`. */
@@ -224,7 +253,7 @@ async function admit(context: FilesystemWriteWorkerContext, command: NoteCreatio
   }
   if (!grant) throw refused(PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE, BaseErrorCode.FORBIDDEN);
   const site = publicationSite(creation.protection, context.root, grant.directory, grant.prefix,
-    stagingDirectory(context, creation.staging, grants));
+    stagingDirectory(context, creation.staging, grants, false));
   const chain = directoryChain(context.root, parent);
   if (!chain) throw refused("headless_markdown_plan_non_ordinary_path", "Ordinary directories are required.");
   assertVaultBinding(context.root, context.binding);
@@ -273,48 +302,86 @@ const NOT_REMOVED = "publication_private_file_not_removed";
 const SEARCH_INCOMPLETE = "publication_private_file_search_incomplete";
 class SearchIncomplete extends Error {}
 
-/** Ordinary files named `name` anywhere in the vault, without following
- * links. Only searched when a private file is not where this worker wrote it.
- * A directory that cannot be listed makes the search incomplete. */
-async function findInVault(root: string, name: string) {
-  const found: string[] = [];
+const MAX_SEALED_SCAN_BYTES = 16 * 1024 * 1024;
+type VaultSearchOptions = { matchByIdentityAndContent?: boolean; excludeTargetPath?: boolean };
+
+/**
+ * List ordinary files anywhere in the vault without following symbolic links.
+ * ANY directory read failure (including ENOENT or ENOTDIR caused by a
+ * concurrent rename) makes the search incomplete: never conclude "absent".
+ */
+async function listVaultFiles(root: string): Promise<string[]> {
+  const files: string[] = [];
   const pending = [root];
   for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
     let entries;
-    try { entries = await readdir(directory, { withFileTypes: true }); } catch (error) {
-      // A directory removed or replaced since its parent was listed.
-      if (directory !== root && (errno(error) === "ENOENT" || errno(error) === "ENOTDIR")) continue;
+    try { entries = await readdir(directory, { withFileTypes: true }); } catch {
       throw new SearchIncomplete();
     }
     for (const entry of entries) {
-      if (entry.isDirectory()) pending.push(path.join(directory, entry.name));
-      else if (entry.isFile() && entry.name === name) found.push(path.join(directory, entry.name));
+      const full = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) pending.push(full);
+      else if (entry.isFile()) files.push(full);
+      else {
+        // Filesystems reporting DT_UNKNOWN: resolve entry kind with lstat without following links.
+        const stat = await lstat(full, { bigint: true }).catch(() => { throw new SearchIncomplete(); });
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory()) pending.push(full);
+        else if (stat.isFile()) files.push(full);
+      }
     }
   }
-  return found.sort();
+  return files.sort();
 }
 
 type PrivateFile = NonNullable<NoteCreationResult["privateFile"]>;
-/** The private file left in the vault, if any: its vault path and SHA-256. */
-async function privateFileInVault(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<PrivateFile | undefined> {
-  for (const filename of await findInVault(context.root, row.stageName)) {
-    // lstat, then the same file once open: Windows has no O_NOFOLLOW.
-    let entry: BigIntStats;
-    try { entry = await lstat(filename, { bigint: true }); } catch (error) {
-      if (errno(error) === "ENOENT") continue;
-      throw new SearchIncomplete();
-    }
+/**
+ * The private file left in the vault, if any: its vault path and SHA-256.
+ * When `matchByIdentityAndContent` is true, searches by exact private name,
+ * by filesystem identity (device + inode), AND by sealed content SHA-256 so a
+ * renamed or hard-linked private file is never missed. Any ENOENT/ENOTDIR/I/O
+ * error during traversal or inspection throws SearchIncomplete.
+ */
+async function privateFileInVault(
+  context: FilesystemWriteWorkerContext,
+  row: NoteCreation,
+  options: VaultSearchOptions = {},
+): Promise<PrivateFile | undefined> {
+  const { matchByIdentityAndContent = false, excludeTargetPath = false } = options;
+  const files = await listVaultFiles(context.root);
+  let byIdentityOrContent: PrivateFile | undefined;
+  let atTargetPath: PrivateFile | undefined;
+  const incomplete = (): never => { throw new SearchIncomplete(); };
+
+  for (const filename of files) {
+    const basename = path.basename(filename);
+    const rel = path.relative(context.root, filename).split(path.sep).join("/");
+    const nameMatches = basename === row.stageName;
+    if (!matchByIdentityAndContent && !nameMatches) continue;
+    if (excludeTargetPath && !nameMatches && rel === row.path) continue;
+    // lstat, then verify the same file once opened: Windows has no O_NOFOLLOW.
+    const entry = await lstat(filename, { bigint: true }).catch(incomplete);
     if (!entry.isFile()) continue;
-    const file = await open(filename, READ_NOTE).catch(() => { throw new SearchIncomplete(); });
-    const incomplete = (): never => { throw new SearchIncomplete(); };
+    const identityMatches = row.stageIdentity !== null && filesystemIdentity(entry) === row.stageIdentity;
+    if (!nameMatches && !identityMatches && entry.size > BigInt(MAX_SEALED_SCAN_BYTES)) continue;
+    const file = await open(filename, READ_NOTE).catch(incomplete);
+    let digest: string;
     try {
       const opened = await file.stat({ bigint: true }).catch(incomplete);
       if (!opened.isFile() || filesystemIdentity(opened) !== filesystemIdentity(entry)) throw new SearchIncomplete();
       const bytes = await file.readFile().catch(incomplete);
-      return { name: row.stageName, path: path.relative(context.root, filename).split(path.sep).join("/"), sha256: sha256(bytes) };
+      digest = sha256(bytes);
     } finally { await file.close(); }
+    const contentMatches = digest === row.afterSha256;
+    if (nameMatches) return { name: row.stageName, path: rel, sha256: digest };
+    if (identityMatches || contentMatches) {
+      const hit: PrivateFile = { name: row.stageName, path: rel, sha256: digest };
+      if (rel !== row.path) { if (!byIdentityOrContent) byIdentityOrContent = hit; }
+      else if (!excludeTargetPath && !atTargetPath) atTargetPath = hit;
+    }
   }
-  return undefined;
+  return byIdentityOrContent ?? atTargetPath;
 }
 /**
  * The one check of a published note, run after the link and again before any
@@ -357,7 +424,9 @@ async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, 
     throw error;
   });
   if (!own || !row.stageIdentity || filesystemIdentity(own) !== row.stageIdentity) {
-    if (await privateFileInVault(context, row)) return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+    if (await privateFileInVault(context, row, { matchByIdentityAndContent: true, excludeTargetPath: true })) {
+      return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+    }
     return unconfirmed("publication_private_file_missing");
   }
   const published = await checkPublished(context, row);
@@ -394,7 +463,8 @@ async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCrea
 /** What was left behind, for a creation settled with a private file left. */
 async function leftBehind(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<PrivateFile | undefined> {
   if (row.reason !== IN_VAULT && row.reason !== NOT_REMOVED) return undefined;
-  return await privateFileInVault(context, row) ?? { name: row.stageName, path: null, sha256: row.afterSha256 };
+  return await privateFileInVault(context, row, { matchByIdentityAndContent: row.reason === IN_VAULT, excludeTargetPath: false })
+    ?? { name: row.stageName, path: null, sha256: row.afterSha256 };
 }
 
 /**
@@ -419,17 +489,29 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
       ...(current.reason ? { reason: current.reason } : {}), ...(privateFile ? { privateFile } : {}) };
   };
   if (row.state === "settled") return result(row);
-  // Checked before any removal: never a link, nor in the vault or an allowed directory.
-  const stage = path.join(await checkedStaging(context), row.stageName);
+  // Check staging without creating it; distinguish a moved/absent binding
+  // directory from a hijacked symlink/invalid staging parent.
+  let stageDir: string | undefined;
+  let stagingInvalid = false;
+  try { stageDir = await checkedStaging(context); } catch {
+    const rawBase = path.resolve(creationContext(context).staging);
+    const rawDir = path.join(rawBase, context.binding);
+    const baseStat = lstatSync(rawBase, { throwIfNoEntry: false });
+    const dirStat = lstatSync(rawDir, { throwIfNoEntry: false });
+    stagingInvalid = !baseStat?.isDirectory() || Boolean(dirStat);
+  }
+  const stage = stageDir ? path.join(stageDir, row.stageName) : undefined;
   if (row.state === "intent" || row.state === "staged" || row.state === "link_refused") {
-    // No link ran. The vault is unchanged only if the private file is not in it.
-    const removal = await removePrivate(context, stage, row.stageIdentity, true);
+    // No link ran. Remove the private file if it is still ours alone, then
+    // ALWAYS search the vault by name, identity and sealed content before
+    // concluding the vault is unchanged (covers hard links made between lstat
+    // and unlink, and renamed private files).
+    const removal = stage ? await removePrivate(context, stage, row.stageIdentity, true) : "absent";
     if (removal === "pending") return result(row);
-    // A removal proves the vault unchanged only for the recorded private file,
-    // removed while it had that one name; without an identity, the removed
-    // file may not be ours.
-    if ((removal !== "removed" || row.stageIdentity === null) && await privateFileInVault(context, row)) {
+    if (await privateFileInVault(context, row, { matchByIdentityAndContent: true, excludeTargetPath: false })) {
       row = advance(context, row, "verified", { verdict: VERDICT.leftBehind, reason: IN_VAULT });
+    } else if (!stage && stagingInvalid) {
+      return { operationId: row.id, state: "pending", reason: "headless_create_staging_invalid" };
     } else if (removal === "kept") {
       // Our private file has a second name although no link was recorded.
       row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: UNEXPECTED });
@@ -445,14 +527,24 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
     }
   }
   if (row.state === "linking" || row.state === "linked") {
-    const { verdict, reason } = await verify(context, row, stage);
-    row = advance(context, row, "verified", { verdict, reason });
+    if (!stage) {
+      if (await privateFileInVault(context, row, { matchByIdentityAndContent: true, excludeTargetPath: true })) {
+        row = advance(context, row, "verified", { verdict: VERDICT.leftBehind, reason: IN_VAULT });
+      } else if (stagingInvalid) {
+        return { operationId: row.id, state: "pending", reason: "headless_create_staging_invalid" };
+      } else {
+        row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: "publication_private_file_missing" });
+      }
+    } else {
+      const { verdict, reason } = await verify(context, row, stage);
+      row = advance(context, row, "verified", { verdict, reason });
+    }
     crashAt("after_verdict");
   }
   // `verified`: only the private cleanup remains before the verdict is final.
   // A file that was not ours alone before any link is kept, as the answer says.
   await pauseAt("publish_before_clear");
-  const removal = await removePrivate(context, stage, row.stageIdentity, row.reason === UNEXPECTED);
+  const removal = stage ? await removePrivate(context, stage, row.stageIdentity, row.reason === UNEXPECTED) : "absent";
   if (removal === "pending") return result(row);
   crashAt("after_cleanup");
   // `kept` is an unrelated file under the private name: finalVerdict looks for ours.
@@ -504,6 +596,9 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
   let created: BigIntStats;
   try {
     created = await file.stat({ bigint: true });
+    // Persist the private file's filesystem identity as soon as it is created
+    // so status can find it by device+inode even if a crash or hijack happens mid-write.
+    row = advance(context, row, "intent", { stageIdentity: filesystemIdentity(created) });
     if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_CREATE_CRASH === "stage_partial") {
       await file.write(command.bytes.subarray(0, command.bytes.byteLength >> 1));
       await file.sync();
@@ -613,7 +708,7 @@ export async function checkNoteCreationConfiguration(context: Pick<FilesystemWri
   creation: NoteCreationContext) {
   assertProtectionAvailable(creation.protection);
   const grants = await resolveGrants(context.root, creation.prefixes);
-  const staging = stagingDirectory(context, creation.staging, present(grants));
+  const staging = stagingDirectory(context, creation.staging, present(grants), true);
   for (const [prefix, directory] of grants) {
     // A missing directory is checked before each creation; a mount cannot be missing.
     if (directory || creation.protection === "linux-mount") {
