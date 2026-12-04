@@ -1,0 +1,50 @@
+name: Headless create confinement
+
+# Demonstration on synthetic vaults only: the real server built from the PR
+# head, creating notes without Obsidian with OBSIDIAN_HEADLESS_CREATE_PROTECTION
+# set to linux-mount, as a non-root user, with the vault read-only and two
+# agent directories as first-level mount points. A second container (root,
+# another mount namespace) stands for the host. Each case's class is compared
+# with scripts/headless-create-confinement/expected.json.
+# Outputs: the job log and one artifact (headless-create-confinement).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "scripts/headless-create-confinement/**"
+      - ".github/workflows/headless-create-confinement.yml"
+      - "src/services/operations/headlessCreateProtection.ts"
+      - "src/services/operations/headlessNoteCreate.ts"
+      - "src/services/operations/headlessNoteCreateApply.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Kernel and Docker
+        run: uname -a && docker version --format '{{.Server.Version}}'
+      - name: Confinement laboratory
+        env:
+          RESULTS: ${{ runner.temp }}/confinement
+        run: bash scripts/headless-create-confinement/run.sh "$RESULTS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: headless-create-confinement
+          path: ${{ runner.temp }}/confinement
