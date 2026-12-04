@@ -403,13 +403,16 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           return open.apply(this, openArgs);
         };
         buttonPrototype.onClick = function (callback) {
+          const button = this;
           const actions = this.buttonEl?.parentElement;
           if (!actions?.classList.contains("modal-setting-titlebar-actions") ||
               actions.querySelectorAll("button").length !== 2) return onClick.call(this, callback);
-          return onClick.call(this, (event) => {
+          return onClick.call(this, function restoreClick(event) {
             const version = modal?.currentVersion;
-            if (!version || !modal.modalEl.isConnected || !modal.modalEl.contains(this.buttonEl) || !isNote(version.path) ||
-                typeof version.data !== "string") return callback(event);
+            // Only a person's click is a restore: the browser marks scripted clicks untrusted, and a
+            // plugin calling this callback with its own event object leaves its frame on the stack.
+            if (!version || !modal.modalEl.isConnected || !modal.modalEl.contains(button.buttonEl) || !isNote(version.path) ||
+                typeof version.data !== "string" || event?.isTrusted !== true || pluginEdit(restoreClick)) return callback(event);
             return recoveryWrite.run({ path: version.path, data: version.data }, () => callback(event));
           });
         };
@@ -484,8 +487,13 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     if (typeof markdownPrototype.setViewData === "function") {
       replace(markdownPrototype, "setViewData", setViewData => function loadEditor(data, ...args) {
         const result = setViewData.call(this, data, ...args);
-        if (this.app.vault === vault && this.file && typeof data === "string" && !pluginEdit(loadEditor)) {
-          trackView(this, data);
+        if (this.app.vault === vault && this.file && typeof data === "string") {
+          if (!pluginEdit(loadEditor)) trackView(this, data);
+          else {
+            // A plugin replaced the displayed text: the next save cannot prove what the person saw.
+            const current = editorStates.get(this);
+            if (current) current.programmatic = true;
+          }
         }
         return result;
       });
