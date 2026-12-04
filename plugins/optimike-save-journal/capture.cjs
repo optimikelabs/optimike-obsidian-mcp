@@ -891,4 +891,109 @@ function observeVault(vault, TFile, capture, native) {
   ];
 }
 
-module.exports = { MAX_CAPTURE_BYTES, installNativeCapture, observeVault, readReconciliationSnapshot };
+// Plugins through which agents write: the Local REST API the MCP server uses in live mode, and the
+// bridges this repository ships. While the journal cannot guarantee its captures, their writes to
+// notes are refused. Every other writer is untouched, and a human save never waits on this gate.
+const AGENT_PLUGINS = ["obsidian-local-rest-api", "obsidian-atomic-write-bridge", "obsidian-bases-bridge", "optimike-operon-bridge"];
+const AGENT_WRITES_SUSPENDED = "SAVE_JOURNAL_AGENT_WRITES_SUSPENDED";
+const AGENT_GATED = {
+  vault: ["create", "createBinary", "modify", "modifyBinary", "append", "process", "rename", "delete", "trash", "copy"],
+  adapter: ["write", "writeBinary", "append", "process", "rename", "remove", "rmdir", "trashLocal", "trashSystem", "copy"],
+  fileManager: ["renameFile", "trashFile", "processFrontMatter"],
+};
+const AGENT_GATE_HOOKS = new WeakSet();
+
+function agentWriteError(reason, agent) {
+  return Object.assign(new Error("Save journal suspended agent writes: " + reason +
+    ". Human saves in Obsidian continue. Retry when the journal can capture again."),
+  { code: AGENT_WRITES_SUSPENDED, agent, reason });
+}
+
+// Installed apart from the capture hooks, so it stays active when they fall back to events.
+// suspended() returns the reason agent writes are refused, or null.
+function installAgentGate(vault, fileManager, { suspended, onRefused = () => {}, agentPlugins = AGENT_PLUGINS } = {}) {
+  const adapter = vault?.adapter;
+  if (!adapter || typeof suspended !== "function") return null;
+  const agents = new Set(agentPlugins);
+  const configDir = typeof vault.configDir === "string" && vault.configDir ? vault.configDir : null;
+  const outsideConfig = name => !configDir || (name !== configDir && !name.startsWith(configDir + "/"));
+  const guarded = name => typeof name === "string" && outsideConfig(name) &&
+    (isNote(name) || adapter.files?.[name]?.type === "folder");
+  const nameOf = file => typeof file === "string" ? file : file?.path;
+
+  function agentCaller(hook) {
+    const savedLimit = Error.stackTraceLimit;
+    const trace = {};
+    try {
+      Error.stackTraceLimit = 64;
+      Error.captureStackTrace(trace, hook);
+    } finally {
+      Error.stackTraceLimit = savedLimit;
+    }
+    for (const frame of typeof trace.stack === "string" ? trace.stack.split("\n").slice(1) : []) {
+      for (const match of frame.matchAll(PLUGIN_FRAME)) {
+        const id = match[1] ?? match[2];
+        if (agents.has(id)) return id;
+      }
+    }
+    return null;
+  }
+
+  const hooks = [];
+  let enabled = true;
+  function guard(target, method) {
+    if (typeof target?.[method] !== "function") return;
+    const entry = { target, method, original: target[method], own: Object.hasOwn(target, method) };
+    entry.hook = function agentWriteGate(file, ...args) {
+      if (!enabled) return entry.original.call(this, file, ...args);
+      const targets = [nameOf(file), typeof args[0] === "string" && /rename|copy/i.test(method) ? args[0] : undefined];
+      if (targets.some(guarded)) {
+        const reason = suspended();
+        const agent = reason && agentCaller(entry.hook);
+        if (agent) {
+          const error = agentWriteError(reason, agent);
+          try { onRefused({ agent, method, path: targets.find(guarded), reason }); } catch { /* the refusal stands */ }
+          return Promise.reject(error);
+        }
+      }
+      return entry.original.call(this, file, ...args);
+    };
+    AGENT_GATE_HOOKS.add(entry.hook);
+    target[method] = entry.hook;
+    hooks.push(entry);
+  }
+  for (const method of AGENT_GATED.vault) guard(vault, method);
+  for (const method of AGENT_GATED.adapter) guard(adapter, method);
+  for (const method of AGENT_GATED.fileManager) guard(fileManager, method);
+
+  return {
+    agents: () => [...agents],
+    // Another plugin may replace a method after the gate: wrap the replacement again. A capture hook
+    // installed later calls through the gate, so it needs nothing.
+    repair() {
+      let repaired = false;
+      for (const entry of hooks) {
+        const current = entry.target[entry.method];
+        if (current === entry.hook || JOURNAL_HOOKS.has(current) || AGENT_GATE_HOOKS.has(current)) continue;
+        if (typeof current !== "function") continue;
+        entry.original = current;
+        entry.own = Object.hasOwn(entry.target, entry.method);
+        entry.target[entry.method] = entry.hook;
+        repaired = true;
+      }
+      return repaired;
+    },
+    // A wrapper another plugin put over the gate keeps calling it; disabled, it only passes through.
+    uninstall() {
+      enabled = false;
+      for (const entry of hooks) {
+        if (entry.target[entry.method] !== entry.hook) continue;
+        if (entry.own) entry.target[entry.method] = entry.original;
+        else delete entry.target[entry.method];
+      }
+    },
+  };
+}
+
+module.exports = { MAX_CAPTURE_BYTES, installNativeCapture, observeVault, readReconciliationSnapshot,
+  installAgentGate, AGENT_PLUGINS, AGENT_WRITES_SUSPENDED };

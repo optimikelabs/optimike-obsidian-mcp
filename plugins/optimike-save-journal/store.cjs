@@ -601,6 +601,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       WHERE e.replacedBySeq IS NOT NULL AND e.retentionProof IS NULL ORDER BY e.seq`);
     const settleProof = later(`UPDATE entries SET retentionProof = ?
       WHERE seq = ? AND replacedBySeq = ? AND retentionProof IS NULL`);
+    // The limit stopped the journal from recording a check or a verdict: its guarantees are not
+    // assured until a later write fits. Kept in memory, like a refused capture.
+    let storageFull = false;
+    const noteFull = error => { if (error?.errcode === 13 || error?.code === "JOURNAL_CAPACITY") storageFull = true; };
     function* preservationVerdicts(reportError) {
       // Verdicts depend only on immutable bytes: they are stored in batches, never across a yield.
       let batch = [];
@@ -609,8 +613,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         batch = [];
         try {
           transaction(db, () => { for (const [proof, pair] of settled) settleProof.run(proof, pair.seq, pair.replacedBySeq); });
+          storageFull = false;
           return true;
         } catch (error) {
+          noteFull(error);
           reportError({ path: settled[0][1].path, message: error.message });
           return false;
         }
@@ -727,6 +733,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
         } catch (error) {
           // Keep the queued trigger when the evidence itself could not be saved.
+          noteFull(error);
           reportError({ path: trigger.path, message: error.message });
         }
       }
@@ -1006,17 +1013,17 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
     function accepted(entry) {
-      if (entry) refusedSinceCapture = false;
+      if (entry) refusedSinceCapture = storageFull = false;
       return entry;
     }
 
-    // Saturated while a refusal is unhandled, the upgrade is blocked, or the last capture
-    // attempt was refused. A writer that needs the journal's guarantees (an agent write)
-    // must refuse to write while it is saturated; captures of human saves never wait on it.
+    // Saturated while a refusal is unhandled, the upgrade is blocked, the last capture attempt was
+    // refused, or the limit stopped a check or verdict from being recorded. The plugin refuses agent
+    // writes while it is saturated; captures of human saves never wait on it.
     function capacityStatus() {
       const count = refusals.all().length;
-      return { saturated: Boolean(upgradeBlocked) || count > 0 || refusedSinceCapture, refusals: count,
-        upgradeBlocked: Boolean(upgradeBlocked), usedBytes: db.prepare("PRAGMA page_count").get().page_count * pageSize, maxBytes };
+      return { saturated: Boolean(upgradeBlocked) || count > 0 || refusedSinceCapture || storageFull, refusals: count,
+        upgradeBlocked: Boolean(upgradeBlocked), storageFull, usedBytes: db.prepare("PRAGMA page_count").get().page_count * pageSize, maxBytes };
     }
 
     function appendOnce(input) {

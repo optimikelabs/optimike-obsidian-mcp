@@ -68,6 +68,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.unconfirmedLosses = 0;
     this.restartAttempts = 0;
     this.gaps = 0;
+    // Reported by the worker; unknown until it is ready, which suspends agent writes.
+    this.capacity = null;
+    this.agentRefusals = 0;
 
     const vault = this.app.vault;
     const adapter = vault.adapter;
@@ -79,8 +82,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     try {
       const pluginDir = adapter.getFullPath(this.manifest.dir);
       const { localRoot } = window.require(path.join(pluginDir, "paths.cjs"));
-      const { installNativeCapture, observeVault, MAX_CAPTURE_BYTES } =
+      const { installNativeCapture, observeVault, installAgentGate, MAX_CAPTURE_BYTES } =
         window.require(path.join(pluginDir, "capture.cjs"));
+      // Agent writes are refused from the start, until the journal reports that captures are guaranteed.
+      this.agentGate = installAgentGate?.(vault, this.app.fileManager, {
+        suspended: () => this.agentWriteSuspension(),
+        onRefused: refusal => this.agentWriteRefused(refusal),
+      }) ?? null;
       this.queueLimit = MAX_CAPTURE_BYTES;
 
       const capture = {
@@ -153,7 +161,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.launch = (onMessage, onExit, onConnected) => connectWorker(remote, ipcRenderer, path.join(pluginDir, "worker.cjs"),
         { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true }, onMessage, onExit, onConnected);
       this.startWorker();
-      this.registerInterval(window.setInterval(() => this.checkCaptureHooks(), HOOK_CHECK_MS));
+      this.registerInterval(window.setInterval(() => {
+        this.agentGate?.repair();
+        this.checkCaptureHooks();
+      }, HOOK_CHECK_MS));
       this.registerInterval(window.setInterval(() => {
         if (this.directory) this.send({ type: "prune" });
       }, 60 * 60 * 1000));
@@ -274,6 +285,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.generation = null;
     this.worker = null;
     this.directory = undefined;
+    this.capacity = null;
     this.releaseInitialCheck();
     if (this.downloads.size && !this.closing) new Notice("Save journal could not finish the recovery download.");
     this.downloads.clear();
@@ -335,6 +347,45 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.lastLoss = "Unconfirmed captures discarded: " + this.unconfirmedLosses + ". " + reason +
       ": " + [...new Set(paths)].join(", ") + ".";
     this.failed(this.lastLoss, true, visible);
+  }
+
+  // Why agent writes cannot be accepted now, or null. Each condition means a version an agent writes
+  // might not be captured: the journal is not running or cannot use its database, native capture is
+  // off (after-the-fact events can miss versions), the journal is full or could not record a check,
+  // a capture could not be confirmed, or the capture queue is full. Human saves never wait on this.
+  agentWriteSuspension() {
+    const french = this.french();
+    if (this.closing) return french ? "le journal de sauvegarde s’arrête" : "the save journal is stopping";
+    if (this.unavailable) return french ? "le journal de sauvegarde est indisponible (base illisible ou non inscriptible)"
+      : "the save journal is unavailable (its database cannot be read or written)";
+    if (!this.directory) return french ? "le journal de sauvegarde n’est pas prêt" : "the save journal is not ready";
+    if (!this.nativeCapture) return french ? "la capture native est inactive : des versions peuvent échapper au journal"
+      : "native write capture is inactive, so versions can escape the journal";
+    const capacity = this.capacity;
+    if (!capacity) return french ? "le journal n’a pas encore indiqué sa capacité" : "the save journal has not reported its capacity yet";
+    if (capacity.unreadable) return (french ? "le journal ne peut pas lire sa base" : "the save journal cannot read its database") +
+      (capacity.reason ? " (" + capacity.reason + ")" : "");
+    if (capacity.saturated) return french ? "le journal de sauvegarde est plein : une capture ou une vérification n’a pas pu être enregistrée"
+      : "the save journal is full: a capture or a check could not be recorded";
+    if (this.gapActive) return (french ? "une capture n’a pas pu être confirmée : " : "a capture could not be confirmed: ") + this.lastGap;
+    if (this.pending.size >= 256 || this.queuedBytes >= this.queueLimit) {
+      return french ? "la file de capture est pleine" : "the capture queue is full";
+    }
+    return null;
+  }
+
+  agentWriteRefused({ agent, method, path: name, reason }) {
+    this.agentRefusals++;
+    this.lastAgentRefusal = { agent, method, path: name, reason, at: new Date().toISOString() };
+    this.receipts.dispatchEvent(new CustomEvent("agent-write-refused", { detail: this.lastAgentRefusal }));
+    if (this.closing) return;
+    const message = (this.french()
+      ? "Journal de sauvegarde : écritures des agents suspendues (" + agent + ", " + name + "). Motif : " + reason +
+        ". Vos sauvegardes dans Obsidian continuent."
+      : "Save journal: agent writes suspended (" + agent + ", " + name + "). Reason: " + reason +
+        ". Your saves in Obsidian continue.") + (this.french() ? " Écritures refusées : " : " Refused writes: ") + this.agentRefusals + ".";
+    if (this.agentNotice?.noticeEl?.isConnected) this.agentNotice.setMessage(message);
+    else this.agentNotice = new Notice(message, 0);
   }
 
   capacityRefused(entry) {
@@ -897,6 +948,12 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.watchWorker(generation, "Journal disk check did not progress");
       return;
     }
+    if (message.type === "capacity") {
+      this.capacity = message.status;
+      if (!this.capacity.saturated && !this.capacity.unreadable && !this.agentWriteSuspension()) this.agentNotice?.hide();
+      this.receipts.dispatchEvent(new CustomEvent("capacity", { detail: message.status }));
+      return;
+    }
     if (message.type === "ready") {
       this.startedOnce = true;
       this.releaseInitialCheck();
@@ -1004,6 +1061,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.releaseInitialCheck();
     window.clearTimeout(this.restartTimer);
     this.nativeCapture?.uninstall();
+    this.agentGate?.uninstall();
+    this.agentNotice?.hide();
     this.notice?.hide();
     this.retentionNotice?.hide();
     this.capacityNotice?.hide();

@@ -461,6 +461,39 @@ for (const [kind, judge] of [
 
 // Voie B at the size limit: nothing is freed. The capture is refused frankly, every retained
 // version stays restorable, and the refusal stays visible: open until handled, then as history.
+// M3-v4: the limit can also stop the journal from recording a check or a verdict. Until a later
+// write fits, its guarantees are not assured, so it reports itself saturated (agent writes stop).
+test("a full journal while recording a verdict counts as saturated until a later write fits", t => {
+  const { clock, open } = clockedJournal(t, { retentionDays: 30 });
+  const journal = open();
+  const exec = DatabaseSync.prototype.exec;
+  const proof = seq => {
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try { return db.prepare("SELECT retentionProof FROM entries WHERE seq = ?").get(seq).retentionProof; } finally { db.close(); }
+  };
+  try {
+    const first = write(journal, "Note.md", "Line A.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Note.md", "Line A.\nLine B.\n", { observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, false);
+    const failures = [];
+    DatabaseSync.prototype.exec = function (sql) {
+      if (sql === "BEGIN IMMEDIATE" && /preservationVerdicts/.test(new Error().stack)) {
+        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      }
+      return exec.call(this, sql);
+    };
+    try { journal.checkDisappearances(failure => failures.push(failure)); } finally { DatabaseSync.prototype.exec = exec; }
+    assert.equal(failures.length, 1, "the failed verdict is reported");
+    assert.equal(proof(first.seq), null, "no proof is recorded");
+    assert.equal(journal.capacityStatus().storageFull, true);
+    assert.equal(journal.capacityStatus().saturated, true, "a verdict the limit stopped means captures are not guaranteed");
+    // The next check records the verdict: the journal is no longer saturated.
+    journal.checkDisappearances();
+    assert.equal(proof(first.seq), "preserved");
+    assert.equal(journal.capacityStatus().saturated, false);
+  } finally { DatabaseSync.prototype.exec = exec; journal.close(); }
+});
+
 test("a full journal refuses the capture, keeps every version and keeps the refusal visible", t => {
   const { clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
   let journal = open();

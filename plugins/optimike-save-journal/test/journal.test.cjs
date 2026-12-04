@@ -1063,6 +1063,162 @@ test("a full journal never blocks, delays or fails a human save in Obsidian", as
   }
 });
 
+// I5-v4: agents write through the Local REST API and the bridges. While the journal cannot
+// guarantee its captures, those writes to notes are refused with the reason; a person's save, Obsidian
+// itself and other plugins are never blocked.
+test("agent writes to notes are refused while captures are not guaranteed, never a human save or another writer", async t => {
+  const { installAgentGate, AGENT_WRITES_SUSPENDED } = require("../capture.cjs");
+  const settings = ".obsidian/plugins/obsidian-local-rest-api/data.json";
+  const disk = new Map([["Note.md", "Saved.\n"], ["Folder/Child.md", "Child.\n"], [settings, "{}"]]);
+  const adapter = {
+    files: { "Note.md": { type: "file" }, Folder: { type: "folder" }, "Folder/Child.md": { type: "file" } },
+    async write(name, data) { disk.set(name, data); },
+    async rename(from, to) { disk.set(to, disk.get(from)); disk.delete(from); },
+    async remove(name) { for (const key of [...disk.keys()]) if (key === name || key.startsWith(name + "/")) disk.delete(key); },
+  };
+  const vault = {
+    adapter, configDir: ".obsidian",
+    modify(file, data) { return adapter.write(file.path, data); },
+    create(name, data) { return adapter.write(name, data); },
+    rename(file, to) { return adapter.rename(file.path, to); },
+  };
+  let reason = "the save journal is full: a capture or a check could not be recorded";
+  const refused = [];
+  const gate = installAgentGate(vault, undefined, { suspended: () => reason, onRefused: refusal => refused.push(refusal) });
+  t.after(() => gate.uninstall());
+  const file = { path: "Note.md" };
+  const as = (caller, source) =>
+    new Function("vault", "adapter", "file", source + "\n//# sourceURL=" + caller)(vault, adapter, file);
+  const agent = source => as("plugin:obsidian-local-rest-api", source);
+  const suspended = error => error.code === AGENT_WRITES_SUSPENDED && error.message.includes(reason) &&
+    /Human saves in Obsidian continue/.test(error.message);
+
+  await assert.rejects(agent('return vault.modify(file, "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return adapter.write("Note.md", "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return vault.create("New.md", "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return vault.rename(file, "Moved.md");'), suspended);
+  await assert.rejects(agent('return adapter.remove("Folder");'), suspended);
+  await assert.rejects(as("plugin:optimike-operon-bridge", 'return vault.modify(file, "Bridge.\\n");'), suspended);
+  assert.deepEqual([...disk], [["Note.md", "Saved.\n"], ["Folder/Child.md", "Child.\n"], [settings, "{}"]], "nothing reached the disk");
+  assert.deepEqual(refused.map(refusal => [refusal.agent, refusal.method, refusal.path]), [
+    ["obsidian-local-rest-api", "modify", "Note.md"], ["obsidian-local-rest-api", "write", "Note.md"],
+    ["obsidian-local-rest-api", "create", "New.md"], ["obsidian-local-rest-api", "rename", "Note.md"],
+    ["obsidian-local-rest-api", "remove", "Folder"], ["optimike-operon-bridge", "modify", "Note.md"],
+  ]);
+  assert.ok(refused.every(refusal => refusal.reason === reason));
+
+  // A person's save, Obsidian itself and another plugin go through while agents are suspended.
+  await as("app.js", 'return vault.modify(file, "Human.\\n");');
+  assert.equal(disk.get("Note.md"), "Human.\n");
+  await as("plugin:templater-obsidian", 'return vault.modify(file, "Template.\\n");');
+  assert.equal(disk.get("Note.md"), "Template.\n");
+  // An agent plugin's own settings are not a note.
+  await agent('return adapter.write("' + settings + '", "{\\"port\\":1}");');
+  assert.equal(disk.get(settings), '{"port":1}');
+
+  // Agent writes resume as soon as the journal guarantees captures again.
+  reason = null;
+  await agent('return vault.modify(file, "Agent.\\n");');
+  assert.equal(disk.get("Note.md"), "Agent.\n");
+
+  // A plugin that replaces a gated method bypasses the gate until the periodic repair wraps it again.
+  reason = "the save journal is not ready";
+  vault.modify = function replaced(target, data) { disk.set(target.path, data); return Promise.resolve(); };
+  await agent('return vault.modify(file, "Bypass.\\n");');
+  assert.equal(disk.get("Note.md"), "Bypass.\n");
+  assert.equal(gate.repair(), true);
+  await assert.rejects(agent('return vault.modify(file, "Agent.\\n");'), suspended);
+  assert.equal(disk.get("Note.md"), "Bypass.\n");
+  assert.equal(gate.repair(), false, "nothing left to repair");
+});
+
+test("a full journal suspends agent writes with a visible reason, keeps human saves and resumes once handled", async t => {
+  const config = fixture(t);
+  fs.mkdirSync(config.root, { recursive: true });
+  const setLimit = maxBytes => fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ maxBytes }));
+  setLimit(128 * 1024);
+  // Native capture is simulated as active; the gate, the worker and the journal are real.
+  const { create } = pluginFixture(config, undefined, {
+    installCapture: () => ({ uninstall() {}, repair: () => false, duringEvent() {} }),
+  });
+  const keepAlive = setTimeout(() => {}, 60_000);
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  const disk = new Map();
+  const start = () => {
+    const plugin = create();
+    const vault = plugin.app.vault;
+    Object.assign(vault.adapter, { files: {}, async write(name, data) { disk.set(name, data); } });
+    vault.configDir = ".obsidian";
+    vault.modify = (file, data) => vault.adapter.write(file.path, data);
+    // This fixture has no DOM to display alerts; a display failure would itself suspend agents.
+    plugin.showDisappearances = async () => {};
+    const seen = [];
+    const onWorkerMessage = plugin.onWorkerMessage;
+    plugin.onWorkerMessage = function (message) {
+      if (message.type === "open-disappearances") seen.push(...message.findings);
+      return onWorkerMessage.call(this, message);
+    };
+    plugin.onload();
+    return { plugin, seen };
+  };
+  const as = (plugin, caller, text) => new Function("vault", "file", "text",
+    "return vault.modify(file, text);\n//# sourceURL=" + caller)(plugin.app.vault, { path: "Note.md" }, text);
+  const agent = (plugin, text) => as(plugin, "plugin:obsidian-local-rest-api", text);
+  const human = (plugin, text) => as(plugin, "app.js", text);
+  const code = "SAVE_JOURNAL_AGENT_WRITES_SUSPENDED";
+  let { plugin, seen } = start();
+  try {
+    // Before the journal is ready, agents wait and a person's save goes through.
+    await assert.rejects(agent(plugin, "Early agent.\n"), { code, message: /not ready/ });
+    await human(plugin, "Early human.\n");
+    assert.equal(disk.get("Note.md"), "Early human.\n");
+    await until(() => plugin.directory && plugin.capacity, "the journal did not start");
+    await agent(plugin, "Agent.\n");
+    assert.equal(disk.get("Note.md"), "Agent.\n");
+
+    const save = (name, size) => plugin.submit({ path: name, event: "modify", origin: "editor-save", observedMs: Date.now() },
+      Buffer.alloc(size, 65));
+    for (let i = 0; i < 8; i++) assert.ok(save("Large " + i + ".md", 40_000));
+    await until(() => plugin.pending.size === 0 && plugin.capacity.saturated, "the journal never reported it was full");
+    await assert.rejects(agent(plugin, "Agent while full.\n"), { code, message: /journal is full/ });
+    assert.equal(disk.get("Note.md"), "Agent.\n", "the refused agent write never reached the note");
+    assert.equal(plugin.agentRefusals, 2, "the early refusal and this one");
+    assert.deepEqual([plugin.lastAgentRefusal.agent, plugin.lastAgentRefusal.method, plugin.lastAgentRefusal.path],
+      ["obsidian-local-rest-api", "modify", "Note.md"]);
+    assert.match(plugin.agentNotice.noticeEl.textContent,
+      /agent writes suspended \(obsidian-local-rest-api, Note\.md\)\. Reason: the save journal is full/);
+    assert.match(plugin.capacityNotice.noticeEl.textContent, /Save journal is full/);
+    // A person's save is never blocked by a full journal.
+    await human(plugin, "Human while full.\n");
+    assert.equal(disk.get("Note.md"), "Human while full.\n");
+
+    // Recovery as documented: raise maxBytes, reload, mark the refusals handled.
+    plugin.onunload();
+    await plugin.stopped;
+    setLimit(4 * 1024 * 1024);
+    ({ plugin, seen } = start());
+    await until(() => plugin.directory && plugin.capacity, "the journal did not restart");
+    assert.equal(plugin.capacity.saturated, true, "an unhandled refusal outlives the reload");
+    await assert.rejects(agent(plugin, "Agent after reload.\n"), { code, message: /journal is full/ });
+    await until(() => seen.some(finding => finding.reasonCode === "journal-capacity"), "the refusals are listed for the person");
+    const refusals = seen.filter(finding => finding.reasonCode === "journal-capacity");
+    plugin.send({ type: "resolve-disappearances", findings: refusals.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), reason: "ignored" });
+    await until(() => plugin.capacity && !plugin.capacity.saturated, "handling the refusals did not restore the guarantees");
+    await agent(plugin, "Agent resumed.\n");
+    assert.equal(disk.get("Note.md"), "Agent resumed.\n");
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
 const buttons = modal => modal.contentEl.children.filter(element => element.tag === "button");
 const texts = modal => modal.contentEl.children.map(element => element.text);
 
