@@ -68,6 +68,11 @@ async function readReconciliationSnapshot(vault, name, mode, { root, reserve = (
 async function boundedPreimages(capture, prepare, warn) {
   const controller = new AbortController();
   const { signal } = controller;
+  const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
+  const expired = () => {
+    if (!signal.aborted && performance.now() >= expiresAt) controller.abort();
+    return signal.aborted;
+  };
   let timer;
   const deadline = new Promise(resolve => {
     timer = setTimeout(() => {
@@ -76,17 +81,21 @@ async function boundedPreimages(capture, prepare, warn) {
     }, PREIMAGE_BUDGET_MS);
   });
   const snapshot = async read => {
+    if (expired()) return null;
     const staged = capture.snapshot(read);
     const release = () => staged.release();
     signal.addEventListener("abort", release, { once: true });
     try {
       await staged.result;
-      return signal.aborted ? null : staged;
+      return expired() ? null : staged;
     } finally { signal.removeEventListener("abort", release); }
   };
   try {
     const complete = await Promise.race([prepare(snapshot, signal), deadline]);
-    if (signal.aborted) warn?.("Pre-write journal check timed out");
+    if (expired()) {
+      warn?.("Pre-write journal check timed out");
+      return false;
+    }
     return complete !== false;
   } catch (error) {
     warn?.("Could not check the preimage. " + error.message);
@@ -181,6 +190,46 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   let dispatchedScope;
   const hasTrigger = typeof vault.trigger === "function";
   const watchedEvents = new Set(["create", "modify", "delete", "rename"]);
+
+  async function* notesIn(folder, signal, turn = { until: performance.now() + 5 }) {
+    if (!Array.isArray(folder?.children)) return;
+    // The Vault can remove or insert siblings while a read yields.
+    for (const child of folder.children.slice()) {
+      if (signal.aborted) return;
+      if (performance.now() >= turn.until) {
+        await new Promise(resolve => setImmediate(resolve));
+        turn.until = performance.now() + 5;
+        if (signal.aborted) return;
+      }
+      if (Array.isArray(child.children)) yield* notesIn(child, signal, turn);
+      else if (isNote(child.path)) yield child;
+    }
+  }
+
+  async function* folderNotes(folder, source, signal) {
+    const visited = new Map();
+    const prefix = source + "/";
+    let found;
+    do {
+      found = false;
+      for await (const file of notesIn(folder, signal)) {
+        const name = file.path;
+        if (!name.startsWith(prefix) || visited.get(file) === name) continue;
+        visited.set(file, name);
+        found = true;
+        yield name;
+      }
+      // A new child or a replacement at a previously read path can arrive
+      // during a read. Recheck within the same operation deadline.
+    } while (found && !signal.aborted);
+  }
+
+  function belongsTo(file, folder) {
+    for (let parent = file.parent; parent; parent = parent.parent) {
+      if (parent === folder) return true;
+    }
+    return false;
+  }
 
   function stackFrames(wrapper) {
     const savedLimit = Error.stackTraceLimit;
@@ -499,6 +548,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const fs = Object.create(nativeFs);
     const vaultPath = adapter.getBasePath();
     fs.writeFile = async function (filename, data, options) {
+      const started = performance.now();
+      const expiresAt = started + PREIMAGE_BUDGET_MS;
       const relative = typeof filename === "string" && inside(vaultPath, filename)
         ? path.relative(vaultPath, filename).split(path.sep).join("/") : null;
       const scope = operation.getStore();
@@ -512,9 +563,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         : null;
       const finish = tracked ? capture.beginWrite?.(relative) : undefined;
       try {
-        const { preimageCaptureId, latePreimage } = tracked ? await prepareWritePreimage(relative, filename) : {};
+        const { preimageCaptureId, latePreimage } = tracked ? await prepareWritePreimage(relative, filename, expiresAt) : {};
         let result;
         try {
+          if (tracked) capture.nativeWait?.(performance.now() - started, PREIMAGE_BUDGET_MS);
           result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
         } catch (error) {
           latePreimage?.release();
@@ -597,14 +649,6 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           event, file, source: file.path,
           destination: event === "rename" ? normalizePath(args[0]) : undefined,
         };
-        if (event === "rename" && Array.isArray(file.children)) {
-          action.children = new Map();
-          const pending = [...file.children];
-          for (const child of pending) {
-            if (Array.isArray(child.children)) pending.push(...child.children);
-            else if (isNote(child.path)) action.children.set(child.path, child);
-          }
-        }
         return fileAction.run(action, async () => {
           try {
             return await original.call(this, file, ...args);
@@ -624,8 +668,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       }
     }
 
-    async function prepareWritePreimage(name, filename) {
-      const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
+    async function prepareWritePreimage(name, filename, expiresAt) {
       let writing = false;
       let version;
       let readStartedBeforeWrite = false;
@@ -644,10 +687,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         throw error;
       }));
       let timer;
-      const deadline = new Promise(resolve => {
-        timer = setTimeout(resolve, Math.max(0, expiresAt - performance.now()), null);
-      });
-      const result = await Promise.race([staged.result, deadline]);
+      const remaining = expiresAt - performance.now();
+      const result = remaining <= 0 ? null : await Promise.race([staged.result,
+        new Promise(resolve => { timer = setTimeout(resolve, remaining, null); })]);
       clearTimeout(timer);
       if (result && !result.error && performance.now() < expiresAt) {
         const present = result.value !== null;
@@ -701,9 +743,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const localRename = consumeCall("rename", source, destination) ? { source, destination } : null;
         if (!action && !localRename) return rename.call(this, source, destination, ...args);
         const folder = adapter.files[source]?.type === "folder";
-        const sources = action?.children?.keys() ?? (isNote(source) ? [source] : []);
         const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
-          for (const name of sources) {
+          const sources = folder ? folderNotes(action?.file ?? vault.getAbstractFileByPath?.(source), source, signal)
+            : isNote(source) ? [source] : [];
+          for await (const name of sources) {
             try {
               if (signal.aborted || !await submitPreimage(name, adapter.getFullPath(name), snapshot)) break;
             } catch (error) {
@@ -750,17 +793,18 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         }
         const deleted = new Map();
         const folder = adapter.files[name]?.type === "folder";
+        const action = matchingAction("delete", name);
         const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
-          const names = folder ? Object.keys(adapter.files) : [name];
-          for (const child of names) {
+          const names = folder ? folderNotes(action?.file ?? vault.getAbstractFileByPath?.(name), name, signal) : [name];
+          for await (const child of names) {
             if (signal.aborted) break;
-            if (folder && (!child.startsWith(name + "/") || !isNote(child) ||
-                adapter.files[child]?.type !== "file")) continue;
             const staged = await snapshot(reserve => readSnapshot(adapter.getFullPath(child), reserve));
-            if (staged) deleted.set(child, staged);
+            if (staged) {
+              deleted.get(child)?.release();
+              deleted.set(child, staged);
+            }
           }
         }, message => capture.failed(message + ": " + name));
-        const action = matchingAction("delete", name);
         const localDelete = consumeCall("delete", name);
         return operation.run({ deleted, action, prepare, localDelete, deletionRoot: folder ? name + "/" : name },
           async () => {
@@ -788,9 +832,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const scope = hasTrigger ? dispatchedScope?.scope : operation.getStore();
     const action = scope?.action ?? dispatchedScope?.action;
     if (event === "rename" && action?.event === "rename" && action.adapterMatched && !action.finished &&
-        action.children?.get(oldName) === file &&
-        name === action.destination + oldName.slice(action.source.length)) {
-      action.children.delete(oldName);
+        !action.recordedChildren?.has(file) && oldName.startsWith(action.source + "/") &&
+        belongsTo(file, action.file) && name === action.destination + oldName.slice(action.source.length)) {
+      (action.recordedChildren ??= new WeakSet()).add(file);
       return { ...scope, local: true, explicit: true };
     }
     const local = action?.event === event && !action.finished && !action.recorded && action.file === file &&

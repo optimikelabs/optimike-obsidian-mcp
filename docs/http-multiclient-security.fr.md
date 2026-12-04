@@ -119,6 +119,7 @@ Le registre des sessions, local au processus, est borné par `MCP_HTTP_MAX_SESSI
 | `MCP_HTTP_SESSION_CLEANUP_INTERVAL_MS`     |                                  `60000` | Intervalle de nettoyage des sessions                |
 | `MCP_TRUSTED_PROXIES`                      |                                     vide | Allowlist d’IP ou CIDR de proxies                  |
 | `MCP_HTTP_IDENTITY_HASH_KEY`               | secret JWT ou clé aléatoire du processus | Clé HMAC dédiée facultative, 32 caractères minimum |
+| `MCP_AUTH_REQUIRED_SCOPES`                 |                                     vide | Scopes requis facultatifs (séparés par virgule ou espace) sur `/mcp`, `/statusz` et `/external-handoff` (refuse l’identité de développement et tout token incomplet en HTTP `403`) |
 | `MCP_BACKEND_BEARER_TOKEN`                 |                                     vide | Credential du proxy stdio vers un backend sécurisé |
 
 Toutes les valeurs numériques sont validées au démarrage. Une valeur invalide ou dangereuse arrête le processus avant l’ouverture du listener HTTP.
