@@ -208,3 +208,96 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
     assert.equal(journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 0);
   } finally { reader.close(); journal.close(); }
 });
+
+// A journal in the earlier format (pins only for editor saves, no deletion identity),
+// compacted so that it fills its limit exactly, as an earlier release leaves it once full.
+function fullEarlierJournal(t, notePath, count) {
+  const { config, clock } = clockedJournal(t);
+  const settings = { retentionDays: 30, maxBytes: 8 * 1024 * 1024 };
+  let journal = openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed, settings });
+  const saved = [];
+  for (let i = 0; i < count; i++) {
+    saved.push(write(journal, notePath(i), "Note " + i + "\n", { event: "create", observedMs: clock.wall }));
+  }
+  const directory = journal.directory;
+  journal.close();
+  const file = path.join(directory, DB_NAME);
+  const db = new DatabaseSync(file);
+  db.exec(`DELETE FROM retention_policy WHERE slot <> 1; DELETE FROM retention_active;
+    ALTER TABLE retention_active DROP COLUMN detached; VACUUM`);
+  const pageSize = db.prepare("PRAGMA page_size").get().page_size;
+  const maxBytes = db.prepare("PRAGMA page_count").get().page_count * pageSize;
+  db.close();
+  assert.ok(maxBytes >= 128 * 1024);
+  const reopen = bytes => openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed,
+    settings: { retentionDays: 30, maxBytes: bytes } });
+  // The documented one-time upgrade margin: a quarter of the limit, at least 16 pages.
+  const bound = maxBytes + Math.max(16, Math.ceil(maxBytes / pageSize / 4)) * pageSize;
+  return { file, directory, maxBytes, bound, saved, clock, reopen };
+}
+
+const capacityAlerts = findings => findings.filter(finding => finding.reasonCode === "journal-capacity");
+
+test("a journal full in the earlier format finishes its upgrade and pins every note", t => {
+  const { file, directory, maxBytes, bound, saved, reopen } = fullEarlierJournal(t, i => "Note " + i + ".md", 300);
+  const journal = reopen(maxBytes);
+  const reader = openReader(directory);
+  try {
+    assert.deepEqual(capacityAlerts(journal.openDisappearances()), []);
+    const db = new DatabaseSync(file, { readOnly: true });
+    assert.ok(db.prepare("SELECT 1 FROM retention_policy WHERE slot = 2").get(), "the upgrade completed");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM retention_active WHERE detached = 0").get().n, saved.length);
+    db.close();
+    for (const [i, entry] of saved.entries()) assert.deepEqual(reader.restore(entry.sha256), Buffer.from("Note " + i + "\n"));
+    assert.ok(fs.statSync(file).size <= bound, fs.statSync(file).size + " bytes exceed the upgrade margin");
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a full journal that cannot finish its upgrade opens to read, alerts, and changes nothing", t => {
+  // Paths of over a thousand characters: their pins need more than the margin.
+  const folder = "A deeply nested folder name/".repeat(40);
+  const { file, directory, maxBytes, bound, saved, clock, reopen } = fullEarlierJournal(t, i => folder + "Note " + i + ".md", 60);
+  let journal = reopen(maxBytes);
+  const reader = openReader(directory);
+  try {
+    const [alert, ...others] = capacityAlerts(journal.openDisappearances());
+    assert.deepEqual(others, []);
+    assert.match(alert.reason, /could not finish its upgrade.*Increase maxBytes/);
+    assert.equal(alert.sha256, null);
+    assert.equal(capacityAlerts(journal.checkDisappearances()).length, 1, "announced at startup");
+    journal.markNotified([alert]);
+    assert.equal(capacityAlerts(journal.checkDisappearances()).length, 0);
+    assert.throws(() => write(journal, "New.md", "New\n", { event: "create", origin: "editor-save", observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY" });
+    clock.wall += 93 * DAY;
+    clock.elapsed += 93 * DAY;
+    assert.equal(journal.prune().purged, 0);
+    for (const [i, entry] of saved.entries()) assert.deepEqual(reader.restore(entry.sha256), Buffer.from("Note " + i + "\n"));
+    assert.ok(fs.statSync(file).size <= bound, fs.statSync(file).size + " bytes exceed the upgrade margin");
+    journal.close();
+    // With a larger limit, the next start finishes the upgrade.
+    journal = reopen(2 * maxBytes);
+    assert.deepEqual(capacityAlerts(journal.openDisappearances()), []);
+    write(journal, "New.md", "New\n", { event: "create", origin: "editor-save", observedMs: clock.wall });
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a schema change refused by a full disk still opens the journal to read, with an alert", t => {
+  const { directory, maxBytes, saved, reopen } = fullEarlierJournal(t, i => "Note " + i + ".md", 300);
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (/ALTER TABLE retention_active ADD COLUMN detached/.test(sql)) {
+      throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+    }
+    return exec.call(this, sql);
+  };
+  let journal;
+  try { journal = reopen(maxBytes); } finally { DatabaseSync.prototype.exec = exec; }
+  const reader = openReader(directory);
+  try {
+    assert.equal(capacityAlerts(journal.openDisappearances()).length, 1);
+    assert.throws(() => write(journal, "New.md", "New\n", { event: "create", observedMs: Date.now() }), { code: "JOURNAL_CAPACITY" });
+    assert.equal(journal.prune().purged, 0);
+    assert.deepEqual(reader.restore(saved[0].sha256), Buffer.from("Note 0\n"));
+  } finally { reader.close(); journal.close(); }
+});

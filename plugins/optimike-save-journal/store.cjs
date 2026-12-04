@@ -15,6 +15,10 @@ const RELOCATION_WINDOW_MS = 120_000;
 const LIVE_DELETION_WAIT_MS = 120_000;
 // Pages above maxBytes that only a capture refusal may use, so the refusal itself is durable.
 const REFUSAL_RESERVE_PAGES = 8;
+// Pages above maxBytes the one-time upgrade at open may use, so a full journal still upgrades:
+// a quarter of the limit, at least this many pages. Rebuilt pins measured 3 to 13 percent of
+// full journals of small notes. Without enough room, the journal opens to read with an alert.
+const MIGRATION_MIN_PAGES = 16;
 const DB_NAME = "journal.sqlite";
 
 function openDurable(filename) {
@@ -119,7 +123,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     db.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA foreign_keys = ON;");
     const pageSize = db.prepare("PRAGMA page_size").get().page_size;
     const maxPages = Math.floor(maxBytes / pageSize);
-    const limit = db.prepare("PRAGMA max_page_count = " + maxPages).get().max_page_count;
+    db.prepare("PRAGMA max_page_count = " + (maxPages + Math.max(MIGRATION_MIN_PAGES, Math.ceil(maxPages / 4)))).get();
+    // A full journal that cannot finish its upgrade keeps its history readable and records nothing.
+    let upgradeBlocked = null;
+    function blockUpgrade(error) {
+      if (error.errcode !== 13) throw error;
+      upgradeBlocked ??= error.message;
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS retention_clock (
         slot INTEGER PRIMARY KEY CHECK (slot = 1), highWallMs INTEGER NOT NULL,
@@ -167,7 +177,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       CREATE INDEX IF NOT EXISTS entries_previous_blob ON entries(previousSha256);
       CREATE INDEX IF NOT EXISTS heads_blob ON heads(sha256);
     `);
-    transaction(db, () => {
+    try { transaction(db, () => {
       const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
       if (!columns.includes("actorId")) {
         db.exec("ALTER TABLE entries ADD COLUMN actorId TEXT NOT NULL DEFAULT 'unknown'");
@@ -253,7 +263,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
         }
       }
-    });
+    }); } catch (error) { blockUpgrade(error); }
     const findName = foldNames && db.prepare("SELECT path FROM note_names WHERE key = ?");
     const rememberName = foldNames && db.prepare("INSERT OR IGNORE INTO note_names VALUES (?, ?)");
     function journalPath(input, register = false) {
@@ -275,15 +285,17 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     //   seq). A later note at the same path starts a new identity and cannot release them. A
     //   recognized move carries the pins to the new path; a move matched to a deletion carries
     //   the pins that deletion detached. An alert resolution never releases anything.
+    // Prepared on first use: a blocked upgrade may lack the detached column, and never tracks saves.
+    const later = sql => { let statement; return { run: (...args) => (statement ??= db.prepare(sql)).run(...args) }; };
     const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
-    const movePins = db.prepare("UPDATE retention_active SET path = ? WHERE path = ? AND detached = 0");
-    const markReplaced = db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2
+    const movePins = later("UPDATE retention_active SET path = ? WHERE path = ? AND detached = 0");
+    const markReplaced = later(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2
       WHERE replacedMs IS NULL AND seq < ?4 AND (seq IN (SELECT seq FROM retention_active WHERE path = ?3 AND detached = 0)
         OR (path = ?3 AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = entries.seq)))`);
     const markDeletion = db.prepare("UPDATE entries SET replacedMs = ?, replacedRetentionMs = ? WHERE seq = ?");
-    const unpin = db.prepare("DELETE FROM retention_active WHERE path = ? AND detached = 0");
-    const detachSave = db.prepare("UPDATE retention_active SET detached = ? WHERE path = ? AND detached = 0");
-    const reattachSave = db.prepare("UPDATE retention_active SET path = ?, detached = 0 WHERE path = ? AND detached = ?");
+    const unpin = later("DELETE FROM retention_active WHERE path = ? AND detached = 0");
+    const detachSave = later("UPDATE retention_active SET detached = ? WHERE path = ? AND detached = 0");
+    const reattachSave = later("UPDATE retention_active SET path = ?, detached = 0 WHERE path = ? AND detached = ?");
     const priorAtPath = db.prepare("SELECT seq, event FROM entries WHERE path = ? AND seq < ? ORDER BY seq DESC LIMIT 1");
     function replaceSave(name, at, ageMs, seq) {
       markReplaced.run(at, ageMs, name, seq);
@@ -315,7 +327,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         pin.run(name, seq);
       }
     }
-    transaction(db, () => {
+    if (!upgradeBlocked) try { transaction(db, () => {
       const initialize = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes;
       if (initialize) db.exec("UPDATE retention_clock SET uncertain = NULL");
       // Slot 2: pins follow deletion identity. Earlier journals rebuild them from history,
@@ -333,7 +345,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         WHERE replacedMs IS NOT NULL AND replacedRetentionMs IS NULL`).run(ageMs);
       db.prepare(`UPDATE disappearances SET resolvedRetentionMs = ?
         WHERE resolvedMs IS NOT NULL AND resolvedRetentionMs IS NULL`).run(ageMs);
-    });
+    }); } catch (error) { blockUpgrade(error); }
+    // The upgrade margin is not for captures. Above the limit, SQLite keeps the current size.
+    const limit = db.prepare("PRAGMA max_page_count = " + maxPages).get().max_page_count;
     const unreadable = db.prepare("SELECT path FROM retention_unreadable");
     const rememberUnreadable = db.prepare("INSERT OR IGNORE INTO retention_unreadable VALUES (?)");
     const forgetUnreadable = db.prepare("DELETE FROM retention_unreadable WHERE path = ?");
@@ -418,7 +432,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const adjacent = db.prepare(`SELECT path, fromPath FROM entries WHERE event = 'rename'
       AND (path = ? OR fromPath = ?)`);
     // Only replaced versions expire, on the verified clock. Unreplaced ones are the last of their note.
-    const expire = db.prepare(`DELETE FROM entries AS e WHERE
+    const expire = later(`DELETE FROM entries AS e WHERE
       replacedMs IS NOT NULL AND replacedRetentionMs <= ?
       AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = e.seq)
       AND NOT EXISTS (SELECT 1 FROM prune_blocked b WHERE b.path IN (e.path, e.fromPath))
@@ -433,6 +447,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // told the journal which notes are unverified, as the regular pruning does.
     let lastUnverified = null;
     function prune(unverified = []) {
+      // Pins of a blocked upgrade predate deletion identity: they cannot tell what may expire.
+      if (upgradeBlocked) return { purged: 0 };
       lastUnverified = unverified;
       const purged = transaction(db, () => {
         const { ageMs } = clock.observe();
@@ -586,7 +602,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         }
       }
       return [...unannounced.all().map(row => JSON.parse(row.report)),
-        ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding)];
+        ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
+        ...upgradeAlerts().filter(alert => !alert.notifiedAt)];
     }
 
     function checkDisappearances(reportError) {
@@ -596,7 +613,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
 
     function openDisappearances() {
       return [...opened.all().map(row => ({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt })),
-        ...refusals.all().map(refusalFinding)];
+        ...refusals.all().map(refusalFinding), ...upgradeAlerts()];
     }
 
     function closedDisappearances() {
@@ -615,7 +632,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         for (const item of items) {
           const seq = item.seq ?? item;
           const triggerSeq = item.triggerSeq ?? null;
-          if (triggerSeq < 0) refused.push(-triggerSeq);
+          if (triggerSeq === UPGRADE_ALERT) upgradeAlert.notifiedAt ??= notifiedAt;
+          else if (triggerSeq < 0) refused.push(-triggerSeq);
           else acknowledge.run(notifiedAt, seq, triggerSeq, triggerSeq);
         }
       });
@@ -636,7 +654,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         const at = now();
         // Neither resolution replaces the saved version: it keeps its own retention.
         for (const { seq, triggerSeq } of findings) {
-          if (triggerSeq < 0) closeRefusal.run(-triggerSeq);
+          if (triggerSeq === UPGRADE_ALERT) upgradeAlert.resolved = true;
+          else if (triggerSeq < 0) closeRefusal.run(-triggerSeq);
           else resolve.run(at, ageMs, reason, seq, triggerSeq);
         }
       });
@@ -743,6 +762,19 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           " Increase maxBytes in settings.json or free disk space, then reload the plugin.",
         seq: 0, triggerSeq: -id, path, origin, event, savedAt: new Date(lastMs).toISOString(), sha256: null, notifiedAt };
     }
+    // A blocked upgrade is kept in memory: it is found again at every start until it completes.
+    // Handling it hides it for this session only.
+    const UPGRADE_ALERT = -Number.MAX_SAFE_INTEGER;
+    const upgradeAlert = { savedAt: new Date(now()).toISOString(), notifiedAt: null, resolved: false };
+    function upgradeAlerts() {
+      if (!upgradeBlocked || upgradeAlert.resolved) return [];
+      return [{ kind: "verification-impossible", reasonCode: "journal-capacity",
+        reason: "Save journal is full and could not finish its upgrade (" + upgradeBlocked + "), so it copies no new" +
+          " version. Saved versions stay readable and nothing was removed." +
+          " Increase maxBytes in settings.json or free disk space, then reload the plugin.",
+        seq: 0, triggerSeq: UPGRADE_ALERT, path: DB_NAME, origin: "external", event: "modify",
+        savedAt: upgradeAlert.savedAt, sha256: null, notifiedAt: upgradeAlert.notifiedAt }];
+    }
     // Runs a refusal write with the reserve available; false when the reserve is exhausted.
     function inReserve(run) {
       try {
@@ -781,6 +813,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // If that is not enough, the refusal becomes a persistent alert, never a purge
     // of a protected version.
     function append(input) {
+      if (upgradeBlocked) throw capacityError("Save journal is full and could not finish its upgrade");
       try {
         return appendOnce(input);
       } catch (error) {
