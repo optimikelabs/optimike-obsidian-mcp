@@ -113,8 +113,10 @@ export async function verifyExternalSemanticQueryEncoder(
       throw new SemanticQueryEncoderError("query_encoder_response_invalid");
     if (response.truncated || tokens > query.context)
       throw new SemanticQueryEncoderError("query_encoder_truncated");
-    if (response.prefix_applied !== false ||
-        (response.input_sha256 !== undefined && response.input_sha256 !== semanticEncoderSha256(query.prefix + input)))
+    // The native query endpoint applies the sealed prefix. Its worker row may
+    // omit audit metadata, which describes the raw input when present.
+    if ((response.prefix_applied !== undefined && response.prefix_applied !== true) ||
+        (response.input_sha256 !== undefined && response.input_sha256 !== semanticEncoderSha256(input)))
       throw new SemanticQueryEncoderError("query_encoder_prefix_mismatch");
     return checkedVector(response.vector, dimensions);
   };

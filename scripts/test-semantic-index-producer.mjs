@@ -62,7 +62,8 @@ async function fixture(t, env = {}) {
       assert.equal(body.model, model);
       if (req.url === "/bitnet/embed" && body.purpose !== "document") {
         queryRequests.push(body);
-        assert.deepEqual(Object.keys(body), ["model", "input"]);
+        assert.deepEqual(Object.keys(body), ["model", "input", "purpose"]);
+        assert.equal(body.purpose, "query");
         if (serviceBusy) {
           res.statusCode = Number.isInteger(serviceBusy) ? serviceBusy : 503;
           return res.end(JSON.stringify({ error: "busy" }));
@@ -71,7 +72,7 @@ async function fixture(t, env = {}) {
           vector: [0, 1],
           tokens: 9,
           truncated: false,
-          prefix_applied: false,
+          prefix_applied: true,
           device: health.query_device,
           input_sha256: hash(body.input),
         });
@@ -375,13 +376,13 @@ test("external query encoding requires a matching profile and validates every en
   const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
   const query = "Synthetic query";
   assert.deepEqual(await embed(query), [0, 1]);
-  assert.deepEqual(f.queryRequests, [{ model, input: fixtureQueryPrefix + query }]);
-  f.transformQueryRow(({ input_sha256, ...row }) => row);
+  assert.deepEqual(f.queryRequests, [{ model, input: query, purpose: "query" }]);
+  f.transformQueryRow(({ input_sha256, prefix_applied, device, ...row }) => row);
   assert.deepEqual(await embed(query), [0, 1]);
 
   for (const [changes, reasonCode] of [
-    [{ input_sha256: hash(fixtureQueryPrefix + fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
-    [{ prefix_applied: true }, "query_encoder_prefix_mismatch"],
+    [{ input_sha256: hash(fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
+    [{ prefix_applied: false }, "query_encoder_prefix_mismatch"],
     [{ truncated: true }, "query_encoder_truncated"],
     [{ tokens: 129 }, "query_encoder_truncated"],
     [{ tokens: "9" }, "query_encoder_response_invalid"],
@@ -1830,10 +1831,10 @@ test("canonical headless search serves a pinned produced generation and fails cl
   });
   await client.connect(transport);
   try {
-    async function search(granularity = "both") {
+    async function search(granularity = "both", top_k = 20) {
       const reply = await client.callTool({
         name: "smart_semantic_search",
-        arguments: { query: "Synthetic search", granularity },
+        arguments: { query: "Synthetic search", granularity, top_k },
       });
       return { error: !!reply.isError, payload: JSON.parse(reply.content[0].text) };
     }
@@ -1852,9 +1853,14 @@ test("canonical headless search serves a pinned produced generation and fails cl
     assert.equal(first.payload.indexFreshness.encoderProfile.revision, "fixture-revision");
     assert.equal(first.payload.indexFreshness.encoderProfile.query.runtime.flashAttention, "off");
     assert.deepEqual(first.payload.indexFreshness.coverage, f.manifest.coverage);
+    assert.equal(first.payload.indexFreshness.status, "ready");
+    assert.equal(Object.hasOwn(first.payload, "excluded_results"), false);
+    assert.equal(first.payload.filtered_count, 1);
+    assert.equal(first.payload.vector_count, 1);
     assert.deepEqual(new Set(first.payload.results.map(item => item.kind)), new Set(["note", "section"]));
     assert.ok(first.payload.results.every(item => item.path === "N0.md"));
     assert.equal(first.payload.results.find(item => item.kind === "section").lines_verified, true);
+    assert.equal((await search("both", 1.5)).payload.results.length, 1);
 
     const observedAt = Date.now();
     await writeFile(path.join(f.index, "SERVICE.json"), JSON.stringify({

@@ -246,14 +246,15 @@ constants for the tokenizer, pooling, normalization and prefix. It reads
 compares the common model fields and the query role. Document encodings
 already exist in the generation.
 
-The adapter prepends the query prefix exactly once and sends `{ model, input }`
-to `POST /bitnet/embed`. Its single result must have `prefix_applied: false`
-and `truncated: false`, with a positive token count no greater than the query
-context and a finite vector with unit L2 norm within `1e-5`. The result's
-device must agree with the query role. As in the producer's native CPU path,
-a missing device means CPU. When present, `input_sha256` must match the SHA-256
-of the exact prefixed UTF-8 input. Health and encoding are separate calls to
-the trusted bridge.
+The adapter sends `{ model, input, purpose: "query" }` to
+`POST /bitnet/embed` with the raw query. The trusted native bridge applies
+the sealed query prefix once. Its single result must have `truncated: false`,
+a positive token count within the query context and a finite vector with unit
+L2 norm within `1e-5`. The result's device must agree with the query role.
+As in the producer's native CPU path, a missing device means CPU. Native
+worker rows may omit audit metadata. When present, `prefix_applied` must be
+`true` and `input_sha256` must match the raw UTF-8 query. Health and encoding
+are separate calls to the trusted bridge.
 
 The query profile digest is SHA-256 of UTF-8 `JSON.stringify` in schema order,
 without spaces or a final newline. The top-level order is `version`,

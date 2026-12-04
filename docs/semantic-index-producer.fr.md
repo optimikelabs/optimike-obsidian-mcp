@@ -260,15 +260,16 @@ normalisation et le préfixe. Il lit `model`, `model_sha256`, `dims`,
 du modèle et le rôle requête. Les vecteurs de documents sont déjà enregistrés
 dans la génération.
 
-L’adaptateur ajoute le préfixe de requête une seule fois et envoie
-`{ model, input }` à `POST /bitnet/embed`. Le résultat unique doit contenir
-`prefix_applied: false` et `truncated: false`, un nombre de tokens positif
-et inférieur ou égal au contexte de requête, et un vecteur fini de norme L2
+L’adaptateur envoie la requête brute dans `{ model, input, purpose: "query" }`
+à `POST /bitnet/embed`. Le pont natif de confiance applique une fois le
+préfixe scellé. Le résultat unique doit contenir `truncated: false`, un nombre
+de tokens positif dans la limite du contexte et un vecteur fini de norme L2
 unitaire à `1e-5` près. Le périphérique du résultat doit correspondre au
 rôle requête. Comme dans la voie native CPU du producteur, un périphérique
-omis signifie CPU. Si `input_sha256` est présent, il doit correspondre au
-SHA-256 du texte UTF-8 préfixé exact. La vérification de santé et l’encodage
-sont deux appels distincts au bridge de confiance.
+omis signifie CPU. La réponse native peut omettre les champs d’audit.
+Quand ils sont présents, `prefix_applied` doit valoir `true` et
+`input_sha256` doit correspondre au SHA-256 de la requête UTF-8 brute.
+La vérification de santé et l’encodage sont deux appels au pont de confiance.
 
 Le condensat du profil de requête est le SHA-256 de `JSON.stringify` en UTF-8,
 dans l’ordre du schéma, sans espaces ni retour à la ligne final. Les clés
