@@ -234,6 +234,10 @@ async function desktopSession(executable, run, { install = true, settings, synce
     }
     await evaluate(({ id, epoch, manualClock }) => {
       const fixture = window.journalFixture = {
+        type(editor, text) {
+          const cm = editor.cm;
+          cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: text }, userEvent: "input" });
+        },
         event(target, type, match = () => true) {
           return new Promise(resolve => {
             target.addEventListener(type, function receive(event) {

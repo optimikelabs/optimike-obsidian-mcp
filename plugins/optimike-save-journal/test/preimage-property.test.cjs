@@ -1,7 +1,7 @@
 // Fails any call after which the journal lost an entry, a blob or an alert.
 require("./monotonic-oracle.cjs");
 const assert = require("node:assert/strict");
-const { mkdtempSync, mkdirSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, realpathSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { test } = require("node:test");
@@ -36,6 +36,168 @@ function scenarios() {
   }));
 }
 
+function* orderScenarios() {
+  let state = seed ^ 0x4f524445;
+  const pick = (limit) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 8) % limit;
+  };
+  const shuffle = lines => {
+    const result = [...lines];
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = pick(i + 1);
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  };
+  for (let i = 0; i < budget; i++) {
+    const old = Array.from({ length: 2 + pick(7) }, (_, n) => "Line " + n);
+    const saved = shuffle(old);
+    const before = pick(3) ? [...saved] : shuffle(saved);
+    const after = pick(3) ? [...old] : shuffle(old);
+    if (pick(4) === 0) {
+      const unrelated = "Unrelated old line";
+      old.splice(pick(old.length + 1), 0, unrelated);
+      saved.splice(pick(saved.length + 1), 0, unrelated);
+      before.splice(pick(before.length + 1), 0, unrelated);
+    }
+    if (pick(4) === 0) {
+      const duplicate = old[pick(old.length)];
+      for (const lines of [old, saved, before, after]) lines.splice(pick(lines.length + 1), 0, duplicate);
+    }
+    const extra = pick(3) !== 0;
+    if (extra) after.splice(pick(after.length + 1), 0, "Unrelated remote addition");
+    const route = ["sync", "console", "vault", "stale editor", "plugin editor", "Mike"][pick(6)];
+    yield { old, saved, before, after, route, extra };
+    // Replay selected writes with an extra occurrence of a shared line.
+    if (i % 24 === 0) {
+      yield { old, saved, before, after: [...after, old[0]], route, extra };
+      yield { old, saved, before: saved, after: [...saved, "Unrelated remote addition", ...old],
+        route, extra: true, expected: "quiet" };
+      const [a, b, middle] = shuffle(["First", "Second", "Between"]);
+      const original = ["modification: before", a, middle, b, "Old neighbor"];
+      const moved = ["modification: before", b, middle, a, "Old neighbor"];
+      const [metadata, addition, neighbor] = ["modification: after", "Inserted above", "Edited neighbor"];
+      // The first write leaves the move in place. The second restores the old
+      // order at the start while allowing the saved order to be read later.
+      yield { old: original, saved: moved, before: moved, route: "sync", extra: true, expected: "quiet",
+        after: [metadata, addition, b, middle, a, neighbor, b] };
+      yield { old: original, saved: moved, before: moved, route: "sync", extra: true, expected: "orderAmbiguous",
+        after: [metadata, addition, a, middle, b, middle, a, neighbor] };
+    }
+  }
+}
+
+// Every pair gets a verdict from the documented rule, written independently
+// of the implementation. The randomized notes have no headings.
+function orderWitnesses({ old, saved, before, after }) {
+  const pairs = [];
+  const names = [...new Set(saved)];
+  const contains = (sequence, expected) => {
+    let cursor = 0;
+    for (const name of sequence) if (name === expected[cursor]) cursor++;
+    return cursor === expected.length;
+  };
+  let quiet = 0;
+  for (let i = 0; i < names.length; i++) for (const right of names.slice(i + 1)) {
+    const left = names[i];
+    const hit = line => line === left || line === right;
+    const [original, change, prior, final] = [old, saved, before, after].map(lines => lines.filter(hit));
+    if ([original, change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
+    // Only a pair whose order the save changed, still saved in the previous
+    // head and found in the old order in the new head, can be lost.
+    if (contains(change, original) || contains(original, change)) continue;
+    if (!contains(prior, change) || !contains(final, original)) continue;
+    const ambiguous = contains(final, change);
+    if (ambiguous) {
+      // Without headings, the saved lines from the first to the last
+      // occurrence of either line must follow the first occurrence of either
+      // line in the version. Otherwise the saved span is not intact there.
+      const start = saved.findIndex(hit);
+      const span = saved.slice(start, saved.findLastIndex(hit) + 1);
+      const intact = lines => {
+        const at = lines.findIndex(hit);
+        return span.every((line, k) => lines[at + k] === line);
+      };
+      // The write must break an intact saved span. If the previous head
+      // already fit both orders, its own write was the one to report.
+      if (intact(after) || (contains(prior, original) && !intact(before))) {
+        quiet++;
+        continue;
+      }
+    }
+    pairs.push({ names: [left, right], ambiguous,
+      repeated: original.length > 2 || change.length > 2 || prior.length > 2 || final.length > 2,
+      exact: contains(change, prior) && contains(original, final) });
+  }
+  return Object.assign(pairs, { quiet });
+}
+
+// Histories with an outcome fixed by construction under stable headings.
+// Each write after the save is external; every step names its verdict.
+function* sectionScenarios() {
+  let state = seed ^ 0x53454354;
+  const pick = limit => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 8) % limit;
+  };
+  const families = [
+    "date-changed", "inserted-above", "changed-neighbor", "separator-and-date", "conflict-copy-after",
+    "old-copy-in-later-section", "copy-after-then-date",
+    "copy-in-archive-undo-in-work", "new-line-copy-in-archive-undo-in-work", "undo-in-work-copy-in-annex",
+    "conflict-copy-before", "undo-without-copy", "remove-last-saved-copy", "remove-last-saved-copy-and-add",
+  ];
+  for (let i = 0; i < budget; i++) {
+    const family = families[i % families.length];
+    const a = "Task a" + pick(90), b = "Task b" + pick(90);
+    const middle = Array.from({ length: pick(3) }, (_, n) => "Between " + n);
+    const date = "modification: " + pick(500), later = date + " updated";
+    const [archive, work, annex] = ["# Archive " + pick(9), "## Work " + pick(9), "# Annex " + pick(9)];
+    const oldBlock = [a, ...middle, b], savedBlock = [b, ...middle, a];
+    const note = (meta, archived, current, annexed = []) => [meta, archive, ...archived, work, ...current, annex, ...annexed];
+    let old = note(date, [], oldBlock), saved = note(date, [], savedBlock);
+    let steps;
+    switch (family) {
+      case "date-changed": steps = [[note(later, [], [...savedBlock, b]), "quiet"]]; break;
+      case "inserted-above": steps = [[note(date, [], ["Inserted above", ...savedBlock, b]), "quiet"]]; break;
+      case "changed-neighbor":
+        old = note(date, [], [...oldBlock, "Neighbor"]);
+        saved = note(date, [], [...savedBlock, "Neighbor"]);
+        steps = [[note(date, [], [...savedBlock, "Neighbor edited", b]), "quiet"]];
+        break;
+      case "separator-and-date":
+        old = [date, a, "---", b, "---"];
+        saved = [date, b, "---", a, "---"];
+        steps = [[[later, b, "---", a, "---", "Appended", "---"], "quiet"]];
+        break;
+      case "conflict-copy-after": steps = [[note(date, [], [...savedBlock, ...oldBlock]), "quiet"]]; break;
+      case "old-copy-in-later-section": steps = [[note(date, [], savedBlock, oldBlock), "quiet"]]; break;
+      case "copy-after-then-date":
+        steps = [[note(date, [], [...savedBlock, ...oldBlock]), "quiet"],
+          [note(later, [], [...savedBlock, ...oldBlock]), "quiet"]];
+        break;
+      case "copy-in-archive-undo-in-work": steps = [[note(date, savedBlock, oldBlock), "alert"]]; break;
+      case "new-line-copy-in-archive-undo-in-work": {
+        const added = [b, ...middle, "New line", a];
+        saved = note(date, [], added);
+        steps = [[note(date, added, oldBlock), "alert"]];
+        break;
+      }
+      case "undo-in-work-copy-in-annex": steps = [[note(date, [], oldBlock, savedBlock), "alert"]]; break;
+      case "conflict-copy-before": steps = [[note(date, [], [...oldBlock, ...savedBlock]), "orderAmbiguous"]]; break;
+      case "undo-without-copy": steps = [[note(later, [], oldBlock), "reordered"]]; break;
+      case "remove-last-saved-copy":
+        steps = [[note(date, [], [...savedBlock, ...oldBlock]), "quiet"], [note(date, [], oldBlock), "reordered"]];
+        break;
+      case "remove-last-saved-copy-and-add":
+        steps = [[note(date, [], [...savedBlock, ...oldBlock]), "quiet"],
+          [note(date, [], [...oldBlock, "Added " + pick(9)]), "reordered"]];
+        break;
+    }
+    yield { family, names: [...new Set(savedBlock)], old, saved, steps };
+  }
+}
+
 test("replayable preimage property for journaled, unseen and stale-editor writes", t => {
   // The simulator checks logical receipts. The worker and journal tests
   // separately cover crash durability and the production SQLite settings.
@@ -48,7 +210,8 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     return exec.call(this, simulated.startsWith("PRAGMA auto_vacuum = INCREMENTAL;")
       ? simulated + " PRAGMA journal_mode = MEMORY;" : simulated);
   });
-  const dir = mkdtempSync(join(tmpdir(), "save-journal-property-"));
+  const temp = realpathSync.native(tmpdir());
+  const dir = mkdtempSync(join(temp, "save-journal-property-"));
   const vault = join(dir, "vault");
   mkdirSync(vault);
   let now = Date.UTC(2026, 11, 2);
@@ -65,7 +228,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
   t.after(() => {
     reader.close();
     journal.close();
-    if (resolve(tmpdir(), dir) === dir && dir.startsWith(join(tmpdir(), "save-journal-property-"))) {
+    if (resolve(temp, dir) === dir && dir.startsWith(join(temp, "save-journal-property-"))) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -195,6 +358,134 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     if (checkMikeEdits && known && !external && !unverified && ["vault", "adapter", "plugin-editor"].includes(route) &&
         !changed.split("\n").includes(line)) {
       failed("F4: plugin removal of Mike's text", namesRecoverableLine(line));
+    }
+  }
+  batch++;
+  reopen();
+  checks.order = 0;
+  checks.orderWithExtra = 0;
+  checks.orderSilent = 0;
+  checks.orderAmbiguous = 0;
+  checks.orderKnownQuiet = 0;
+  checks.orderKnownAmbiguous = 0;
+  checks.orderBothFitQuiet = 0;
+  checks.repeatedExactReversals = 0;
+  checks.repeatedExactSilentLosses = 0;
+  checks.orderSilentLosses = 0;
+  checks.orderFalseAlerts = 0;
+  let index = 0;
+  for (const scenario of orderScenarios()) {
+    const i = index++;
+    if (i && i % 250 === 0) { batch++; reopen(); }
+    const path = "Order " + i + ".md";
+    const { old, saved, before, after, route, extra, expected } = scenario;
+    const contents = lines => lines.join("\n") + "\n";
+    const append = (lines, traits = {}) => journal.append({
+      path, bytes: Buffer.from(contents(lines)), origin: "external", event: "modify", observedMs: ++now, ...traits,
+    });
+    const initial = append(old);
+    const savedEntry = append(saved, { origin: "editor-save" });
+    let immediate = savedEntry;
+    if (contents(before) !== contents(saved)) immediate = append(before, {
+      origin: "editor-save", editorBaseSha256: savedEntry.sha256,
+    });
+    const final = append(after, {
+      origin: route === "vault" ? "local" : route.endsWith("editor") || route === "Mike" ? "editor-save" : "external",
+      unattestedEditor: route === "plugin editor",
+      editorBaseSha256: route === "stale editor" && initial.sha256 !== immediate.sha256 ? initial.sha256
+        : route === "Mike" ? immediate.sha256 : undefined,
+    });
+    const findings = journal.checkDisappearances().filter(finding => finding.path === path);
+    journal.markNotified(findings);
+    const displayedCurrent = route === "Mike" || (route === "stale editor" && initial.sha256 === immediate.sha256);
+    const candidates = [[savedEntry, old, saved]];
+    if (immediate.seq !== savedEntry.seq) candidates.push([immediate, saved, before]);
+    const bySave = new Map(candidates.map(([entry, old, saved]) => [entry.seq, {
+      pairs: displayedCurrent ? [] : orderWitnesses({ old, saved, before, after }), saved,
+    }]));
+    for (const { pairs } of bySave.values()) checks.orderBothFitQuiet += pairs.quiet ?? 0;
+    // The oracle must reach the outcome fixed by these constructed histories.
+    if (expected === "quiet") {
+      checks.orderKnownQuiet++;
+      assert.equal(bySave.get(savedEntry.seq).pairs.length, 0, "Constructed history keeps the saved span intact");
+    }
+    if (expected === "orderAmbiguous") {
+      checks.orderKnownAmbiguous++;
+      const pairs = bySave.get(savedEntry.seq).pairs;
+      assert.ok(pairs.length && pairs.every(pair => pair.ambiguous), "Constructed history must fit both orders");
+    }
+    for (const [seq, { pairs, saved }] of bySave) {
+      const required = pairs;
+      if (!required.length) continue;
+      checks.order++;
+      if (extra) checks.orderWithExtra++;
+      const order = findings.find(finding => finding.seq === seq && finding.triggerSeq === final.seq);
+      if (!order) checks.orderSilentLosses++;
+      if (seq === savedEntry.seq && required.some(pair => pair.repeated && pair.exact)) {
+        checks.repeatedExactReversals++;
+        if (!findings.length) checks.repeatedExactSilentLosses++;
+      }
+      const ambiguous = required.every(pair => pair.ambiguous);
+      if (ambiguous) checks.orderAmbiguous++;
+      const field = ambiguous ? "orderAmbiguous" : "reordered";
+      const flagged = order?.details?.[field];
+      const valid = flagged && !order.details[ambiguous ? "reordered" : "orderAmbiguous"] &&
+        pairs.some(pair => pair.ambiguous === ambiguous && pair.names.includes(flagged[0]) &&
+          pair.names.includes(flagged[1]) && flagged[0] !== flagged[1]);
+      const label = extra ? "e: order loss with an unrelated addition" : "e: order loss";
+      if ((!valid || !reader.restore(order.sha256)?.equals(Buffer.from(contents(saved)))) && !failures.has(label)) {
+        failures.set(label, { i, ...scenario, expected: pairs, alerted: Boolean(order), flagged });
+      }
+    }
+    const expectsSilence = ![...bySave.values()].some(({ pairs }) => pairs.length);
+    if (expectsSilence) checks.orderSilent++;
+    const unexpected = findings.filter(finding => {
+      const { orderAmbiguous, reordered } = finding.details ?? {};
+      if (expectsSilence) return true;
+      const flagged = orderAmbiguous ?? reordered;
+      return flagged && !bySave.get(finding.seq)?.pairs.some(pair =>
+        pair.ambiguous === Boolean(orderAmbiguous) && flagged.every(line => pair.names.includes(line)));
+    });
+    if (unexpected.length) {
+        checks.orderFalseAlerts++;
+        const label = "e: an intact or intentionally changed order stays silent";
+        if (!failures.has(label)) failures.set(label, { i, ...scenario, findings: unexpected });
+    }
+  }
+  batch++;
+  reopen();
+  checks.sections = {};
+  for (const [i, { family, names, old, saved, steps }] of [...sectionScenarios()].entries()) {
+    if (i && i % 250 === 0) { batch++; reopen(); }
+    const path = "Section " + i + ".md";
+    const counts = checks.sections[family] ??= { steps: 0, alerts: 0, silentLosses: 0, falseAlerts: 0 };
+    const contents = lines => lines.join("\n") + "\n";
+    const append = (lines, traits = {}) => journal.append({
+      path, bytes: Buffer.from(contents(lines)), origin: "external", event: "modify", observedMs: ++now, ...traits,
+    });
+    append(old);
+    const savedEntry = append(saved, { origin: "editor-save" });
+    for (const [step, [lines, verdict]] of steps.entries()) {
+      const write = append(lines);
+      const findings = journal.checkDisappearances().filter(finding => finding.path === path);
+      journal.markNotified(findings);
+      counts.steps++;
+      const order = findings.find(finding => finding.seq === savedEntry.seq && finding.triggerSeq === write.seq &&
+        (finding.details?.reordered || finding.details?.orderAmbiguous));
+      if (order) counts.alerts++;
+      const flagged = order?.details.reordered ?? order?.details.orderAmbiguous;
+      let ok;
+      if (verdict === "quiet") {
+        ok = findings.length === 0;
+        if (!ok) counts.falseAlerts++;
+      } else {
+        if (!order) counts.silentLosses++;
+        ok = Boolean(order) && flagged.every(line => names.includes(line)) && flagged[0] !== flagged[1] &&
+          (verdict === "alert" || Boolean(order.details[verdict])) &&
+          Boolean(reader.restore(order.sha256)?.equals(Buffer.from(contents(saved))));
+      }
+      const label = "s: " + family + " step " + (step + 1) + " is " + verdict;
+      if (!ok && !failures.has(label)) failures.set(label, { i, old, saved, steps, findings });
     }
   }
   t.diagnostic("seed 0x" + seed.toString(16) + ", " + budget + " scenarios, checks " + JSON.stringify(checks));

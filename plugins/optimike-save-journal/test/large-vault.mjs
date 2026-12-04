@@ -140,7 +140,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     const leaf = app.workspace.getLeaf(false);
     await leaf.openFile(file);
     leaf.view.requestSave = () => { leaf.view.dirty = true; };
-    leaf.view.editor.setValue(text);
+    journalFixture.type(leaf.view.editor, text);
     const plugin = app.plugins.plugins[id];
     const receipt = (type, matches) => journalFixture.event(plugin.receipts, type, ({ entry }) =>
       entry && matches(entry));

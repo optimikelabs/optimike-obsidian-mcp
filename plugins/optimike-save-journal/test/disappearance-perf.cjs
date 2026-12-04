@@ -50,7 +50,7 @@ try {
     for (const [label, remote, expected] of [["merged addition", current + "Sync addition\n", 0], ["overwrite", base, saves]]) {
       db.exec("BEGIN");
       seed(remote, "external");
-      db.prepare("INSERT INTO disappearance_checks VALUES (?)").run(seq);
+      db.prepare("INSERT INTO disappearance_checks (seq) VALUES (?)").run(seq);
       db.exec("COMMIT");
       const steps = journal.checkSteps(error => { throw new Error(error.message); });
       const started = performance.now();

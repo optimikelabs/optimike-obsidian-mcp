@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { notePath, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
+const { notePath, noteKey, caseInsensitiveVault, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
 
 const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
 
@@ -16,7 +16,7 @@ const LIVE_DELETION_WAIT_MS = 120_000;
 // by an earlier build (another name below) is never opened for writing, upgraded, moved or removed.
 // It stays byte for byte where it is, reader.cjs reads it (--file), and a lasting notice names it.
 // A new journal in this format starts beside it.
-const FORMAT = 1;
+const FORMAT = 2;
 const DB_NAME = "journal-format-" + FORMAT + ".sqlite";
 const DEVICE_NAME = "device-format-1.sqlite";
 const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
@@ -92,6 +92,7 @@ function capacityError(message, cause) {
 function openJournal({ root, vault, syncRoots, settings, now = Date.now, monotonicNow = () => performance.now() }) {
   root = validateLocation(root, vault, syncRoots);
   const vaultId = vaultIdFor(vault);
+  const foldNames = caseInsensitiveVault(vault);
   let directory = validateLocation(path.join(root, vaultId), vault, syncRoots);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   directory = validateLocation(directory, vault, syncRoots);
@@ -141,11 +142,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             actorId TEXT NOT NULL DEFAULT 'unknown', captureId TEXT, contentSource TEXT,
             replacedMs INTEGER, replacedRetentionMs INTEGER, localWrite INTEGER NOT NULL DEFAULT 0
           );
-          CREATE INDEX entries_path_time ON entries(path, capturedMs);
           CREATE INDEX entries_path_seq ON entries(path, seq);
           CREATE INDEX entries_from_seq ON entries(fromPath, seq) WHERE fromPath IS NOT NULL;
           CREATE TABLE disappearance_checks (
-            seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE
+            seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE,
+            orderOnly INTEGER NOT NULL DEFAULT 0
           );
           CREATE TABLE overwritten_preimages (
             seq INTEGER PRIMARY KEY REFERENCES disappearance_checks(seq) ON DELETE CASCADE,
@@ -169,12 +170,26 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           CREATE UNIQUE INDEX entries_capture ON entries(captureId) WHERE captureId IS NOT NULL;
           CREATE INDEX disappearances_trigger ON disappearances(triggerSeq);
         `);
+        if (foldNames) db.exec("CREATE TABLE note_names (key TEXT PRIMARY KEY, path TEXT NOT NULL) WITHOUT ROWID");
         db.exec("PRAGMA user_version = " + FORMAT);
       });
     }
     const pageSize = db.prepare("PRAGMA page_size").get().page_size;
     const maxPages = Math.floor(maxBytes / pageSize);
     const limit = db.prepare("PRAGMA max_page_count = " + maxPages).get().max_page_count;
+    // A case-insensitive vault keeps one spelling per note name, from the journal's creation.
+    const namesKept = foldNames && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_names'").get();
+    const findName = namesKept && db.prepare("SELECT path FROM note_names WHERE key = ?");
+    const rememberName = namesKept && db.prepare("INSERT OR IGNORE INTO note_names VALUES (?, ?)");
+    function journalPath(input, register = false) {
+      const original = notePath(input);
+      if (!findName) return original;
+      const key = noteKey(original);
+      const known = findName.get(key);
+      if (known) return known.path;
+      if (register) rememberName.run(key, original);
+      return original;
+    }
     const clock = retentionClock(db, now, monotonicNow);
     const active = db.prepare("SELECT seq FROM retention_active WHERE path = ? LIMIT 1");
     const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
@@ -269,7 +284,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
-    const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
+    const queueCheck = db.prepare("INSERT INTO disappearance_checks (seq, orderOnly) VALUES (?, ?)");
     const queuePreimage = db.prepare("INSERT INTO overwritten_preimages VALUES (?, ?)");
     const readPreimage = db.prepare("SELECT sha256 FROM entries WHERE seq = ?");
     const lineageEntry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, fromPath, savedAt, event, origin,
@@ -288,7 +303,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const nextDeletion = db.prepare("SELECT MIN(readyMs) AS readyMs FROM live_deletions");
     const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
       AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
-    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite, p.preimageSeq
+    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite,
+      p.preimageSeq, c.orderOnly
       FROM disappearance_checks c JOIN entries e ON e.seq = c.seq
       LEFT JOIN overwritten_preimages p ON p.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
       WHERE d.seq IS NULL ORDER BY c.seq`);
@@ -449,7 +465,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           // A paired preimage can be checked even for an intentional local
           // edit. Do not treat that edit as an external overwrite of older saves.
-          if (trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
+          if (trigger.orderOnly || trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
             const touched = new Set([trigger.path]);
             if (trigger.fromPath) touched.add(trigger.fromPath);
             const histories = new Map();
@@ -478,7 +494,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
             }
             for (const finding of disappearanceSteps(entries, heads, restore, {
-              beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
+              beforeHeads, orderOnly: trigger.orderOnly,
+              watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
             })) {
               if (finding) findings.push(finding);
               yield;
@@ -557,7 +574,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const owner = row && activePath.get(seq);
       if (!owner) return;
       const finding = JSON.parse(row.report);
-      if (finding.kind === "verification-impossible" || finding.path !== owner.path) return;
+      if (finding.kind === "verification-impossible" || journalPath(finding.path) !== owner.path) return;
       // The note must still be absent at its tracked path. A newer save,
       // restoration or recognized move can make an old deletion alert stale.
       if (head.get(owner.path)) return;
@@ -601,7 +618,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // The size of a head comes only from bytes that pass their SHA-256 check (verified). A head
     // whose bytes fail it has no size, so no relocation relies on it; restore records the alert.
     function reconciliationHead(name, verified = false) {
-      const digest = head.get(name)?.sha256;
+      const digest = head.get(journalPath(name))?.sha256;
       if (!digest) return null;
       if (!verified) return { sha256: digest };
       let size;
@@ -610,14 +627,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     function reconcileRelocation(source, destination, bytes) {
-      if (!bytes || head.get(destination) || head.get(source)?.sha256 !== sha256(bytes)) return false;
+      if (!bytes || head.get(journalPath(destination)) || head.get(journalPath(source))?.sha256 !== sha256(bytes)) return false;
       append({ path: destination, fromPath: source, origin: "external", event: "rename",
         matchedRelocation: true, bytes, observedMs: now() });
       return true;
     }
 
     function reconcile(name, bytes) {
-      const expected = head.get(name)?.sha256 ?? null;
+      const expected = head.get(journalPath(name))?.sha256 ?? null;
       if (expected === (bytes === null ? null : sha256(bytes))) return;
       append({ path: name, origin: "external", event: bytes === null ? "delete" : expected ? "modify" : "create",
         bytes, observedMs: now() });
@@ -628,7 +645,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const expected = reconciliationHead(source, true);
       if (!expected || expected.size === undefined || (bytes != null && sha256(bytes) !== expected.sha256)) return null;
       if (pendingWithHash.get(expected.sha256)) return null;
-      return relocationDestination(source, expected, observedMs - RELOCATION_WINDOW_MS, observedMs);
+      return relocationDestination(journalPath(source), expected, observedMs - RELOCATION_WINDOW_MS, observedMs);
     }
 
     function relocationDestination(source, expected, earliest, latest) {
@@ -667,7 +684,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     function reconcilePendingRelocation(deletion, destination, bytes) {
-      if (!bytes || !canSettleDeletion(deletion) || head.get(destination) ||
+      if (!bytes || !canSettleDeletion(deletion) || head.get(journalPath(destination)) ||
           sameHeads.get(deletion.sha256, deletion.path) || sha256(bytes) !== deletion.sha256) return false;
       append({ path: destination, fromPath: deletion.path, origin: "external", event: "rename", bytes,
         observedMs: now(), matchedRelocation: true, matchedDeletion: deletion });
@@ -675,16 +692,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     function append(input) {
-      const { event, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly,
+      const { event: inputEvent, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly,
         matchedRelocation, matchedDeletion, lateArrival, waitForRelocation } = input;
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
-      const checkPreimage = input.preimageUnknown === true && (event === "modify" || event === "create");
-      const name = notePath(input.path);
-      const fromPath = event === "rename" ? notePath(input.fromPath) : null;
-      if ((!isNote(name) && !isNote(fromPath)) ||
-          (bytes == null && event !== "delete" && !(event === "rename" && isNote(fromPath)))) {
+      const inputPath = notePath(input.path);
+      const inputSource = inputEvent === "rename" ? notePath(input.fromPath) : null;
+      if ((!isNote(inputPath) && !isNote(inputSource)) ||
+          (bytes == null && inputEvent !== "delete" && !(inputEvent === "rename" && isNote(inputSource)))) {
         throw new Error("Capture does not contain Markdown bytes");
       }
       const digest = bytes == null ? null : sha256(bytes);
@@ -699,6 +715,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
               ...(contentSource !== null ? { contentSource } : {}) };
           }
+          const source = inputSource === null ? null : journalPath(inputSource, true);
+          const name = journalPath(inputPath, true);
+          const sameFile = inputEvent === "rename" && source === name;
+          const event = sameFile ? "modify" : inputEvent;
+          const fromPath = sameFile ? null : source;
+          const checkPreimage = input.preimageUnknown === true && (event === "modify" || event === "create");
           const previous = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
           const proof = input.preimageEvidence;
           const observedChange = skipIfSame && origin === "external" && !localWrite &&
@@ -747,7 +769,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               size = previousBytes.byteLength;
               contentSource = "last-journaled";
             } else {
-              if (event === "rename") throw new Error("Renamed Markdown bytes and a verified prior version were unavailable");
+              if (inputEvent === "rename") throw new Error("Renamed Markdown bytes and a verified prior version were unavailable");
               contentSource = previousBytes ? "unavailable-checksum"
                 : previousSha256 ? "unavailable-unretained"
                   : snapshotFailed ? "unavailable-snapshot" : "unavailable-not-observed";
@@ -787,9 +809,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const overwritesPreimage = !displaysPreimage && preimage?.contentSource !== "observed-before-first-write" &&
             preimage?.event !== "delete" && preimage?.sha256 && hash && preimage.sha256 !== hash &&
             possibleExternalHistory.get(name, preimage.seq);
-          if (!matchedRelocation && (overwritesPreimage || (scan && [name, fromPath].some(target => target &&
-              localHistory.get(seq, target, target))))) {
-            queueCheck.run(seq);
+          // Keep the content-loss policy for plugin writes. An order change
+          // can also be undone by a plugin or an editor on a stale base.
+          const untrustedEditor = origin === "editor-save" && (input.unattestedEditor ||
+            (input.editorBaseSha256 && input.editorBaseSha256 !== previousSha256));
+          const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&
+            (localWrite || untrustedEditor);
+          const watchSave = (scan || orderOnly) && [name, fromPath].some(target =>
+            target && localHistory.get(seq, target, target));
+          if (!matchedRelocation && (overwritesPreimage || watchSave)) {
+            queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)));
             if (overwritesPreimage) queuePreimage.run(seq, preimage.seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
                 previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);
