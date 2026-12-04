@@ -9,7 +9,7 @@ import { SemanticGenerationError } from "./semanticGenerationError.js";
 
 type Pointer = NonNullable<Awaited<ReturnType<typeof captureSemanticGenerationPointer>>>;
 const ROTATION_LIMIT = 2;
-const transientIo = new Set(["EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"]);
+const transientIo = new Set(["ENOENT", "EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"]);
 const checkAgeWithoutLimit = { requireFresh: false };
 
 type Slot = { generation: ExternalSemanticGeneration; loading: Promise<ProducedSemanticSnapshot>; users: number };
@@ -50,22 +50,22 @@ export class SemanticGenerationAcquisition {
   }
 
   async withSnapshot<T>(
-    use: (snapshot: ProducedSemanticSnapshot) => T | Promise<T>,
+    use: (snapshot: ProducedSemanticSnapshot, generation: ExternalSemanticGeneration) => T | Promise<T>,
     { requireFresh = false } = {},
   ): Promise<{ result: T; checkedAt: string; ageSeconds: number }> {
     const request = ++this.nextRequest;
-    const slot = await this.select(request).catch(error => {
+    const slot = await this.select(request, requireFresh).catch(error => {
       this.setCurrent(request, undefined);
       throw publicationError(error);
     });
     try {
+      const manifest = slot.generation.manifest;
       const snapshot = await slot.loading.catch(error => {
         if (this.current === slot) this.current = undefined;
         throw error;
       });
-      const manifest = slot.generation.manifest;
-      this.checkAdmission(manifest, checkAgeWithoutLimit);
-      const result = await use(snapshot);
+      this.checkAdmission(manifest, { requireFresh });
+      const result = await use(snapshot, slot.generation);
       return { result, ...this.checkAdmission(manifest, { requireFresh }) };
     } finally {
       slot.users--;
@@ -106,7 +106,7 @@ export class SemanticGenerationAcquisition {
     }
   }
 
-  private async select(request: number): Promise<Slot> {
+  private async select(request: number, requireFresh: boolean): Promise<Slot> {
     const pointer = await captureSemanticGenerationPointer();
     if (!pointer) throw new Error("Missing external semantic generation pointer");
     const target = pointer.device + ":" + pointer.directory;
@@ -118,6 +118,7 @@ export class SemanticGenerationAcquisition {
       this.observing.set(target, observation);
     }
     const generation = await observation;
+    this.checkAdmission(generation.manifest, { requireFresh });
     const { cacheKey } = generation;
     if (this.current?.generation.cacheKey !== cacheKey) this.setCurrent(request, undefined);
     let slot = this.slots.get(cacheKey);

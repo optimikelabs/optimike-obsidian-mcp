@@ -622,7 +622,33 @@ option.
 
 ### Fraîcheur de `smart_semantic_search`
 
-En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du magasin Smart Connections. Sans Desktop, l’encodeur de requête peut continuer à fonctionner tandis que les vecteurs des notes conservent leur ancienne valeur.
+Le mode autonome est activé avec `SMART_ENV_GENERATION_POINTER`, le chemin
+absolu de `CURRENT`. Configurer aussi `SMART_ENV_QUERY_FINGERPRINT`,
+`SMART_ENV_QUERY_ENDPOINT` (origine HTTPS ou HTTP sur la boucle locale),
+`SMART_ENV_QUERY_REVISION` et le coffre qui a servi à la production. L’encodeur
+BitNet doit suivre le [contrat de requête vérifié](semantic-index-producer.fr.md#contrat-interne-de-lencodeur-de-requête).
+L’outil fixe une génération par requête et en vérifie l’âge, la couverture et le
+profil d’encodage. Si l’une de ces vérifications échoue, il rend un
+`error.details.reasonCode` et un indicateur `retryable`.
+
+`indexFreshness` annonce `freshness: "generation"`, `generationId`,
+`publishedAt`, `encoderProfile`, `coverage`, `replicaObservedAt`, `checkedAt`
+et `ageSeconds`. L’observation provient de `SERVICE.json` si son reçu est
+valide et lié à la génération fixée. Elle inclut alors `pendingChanges`.
+Sans reçu correspondant, la date de publication sert de référence.
+Un reçu correspondant expiré entraîne un refus. Le statut `partial`
+signale une couverture incomplète, des changements en attente ou un résultat
+écarté. Le reçu décrit la réplique locale et peut précéder ses dernières écritures.
+
+Le mode autonome vérifie le SHA-256 du Markdown actuel avant de rendre un
+résultat et vérifie aussi les lignes des sections. Les candidats modifiés,
+illisibles ou interdits sont comptés dans `excluded_results` et les rangs
+suivants prennent leur place. `vector_provenance` distingue les vecteurs produits
+à partir du texte scellé (`sha256`) des imports historiques (`sc-hash32`).
+`vector_at` vaut `null` pour ces générations.
+
+
+Sans pointeur configuré, l’outil classe les vecteurs du magasin Smart Connections en mode `live` et `headless-readonly`. Sans Desktop, l’encodeur de requête peut continuer à fonctionner tandis que les vecteurs des notes conservent leur ancienne valeur.
 
 - `indexFreshness.latestVectorAt` indique la date UTC du vecteur daté le plus récent parmi les notes de l’index chargé et les sections si elles sont demandées. `storeModifiedAt` est la dernière modification des fichiers du magasin pris en compte. Une écriture récente du magasin ne garantit pas la fraîcheur de toutes les notes.
 - `indexFreshness.staleNotes` est un minorant fondé sur la date de modification (`staleNotesBasis: "mtime_lower_bound"`). Il compte les fichiers indexés dont la date de modification dépasse de **plus d’une seconde** celle du vecteur. Les éditions dans la même seconde ou avec une date restaurée peuvent échapper au comptage. Un changement de date seul peut aussi faire entrer un fichier dans le compte. Le bloc donne le modèle, `indexedNotes`, la méthode et la fin du comptage (`countedAt`). Les fichiers manquants (`missingNotes`) et les comparaisons impossibles (`unknownNotes`) ont leurs propres compteurs. Le comptage porte sur l’index avant les filtres. Il est partagé jusqu’au prochain chargement ou rafraîchissement du cache. Avec un TTL nul, un rafraîchissement explicite ou un redémarrage renouvelle le comptage. `timings_ms.index_freshness` mesure le temps passé à obtenir ce bilan.

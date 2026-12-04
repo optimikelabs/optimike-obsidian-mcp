@@ -1,3 +1,4 @@
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1800,4 +1801,91 @@ test("B is immediately usable while A is still reading its first manifest", { ti
   } finally { paused.port.postMessage("release"); }
   assert.equal((await a.finish()).id, f.id);
   assert.equal((await reader.acquire()).loads, 1);
+});
+
+test("canonical headless search serves a pinned produced generation and fails closed", async t => {
+  const f = await acquisitionFixture(t, { notes: 2 });
+  const { Client } = await import("@modelcontextprotocol/client");
+  const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
+  const client = new Client({ name: "standalone-semantic-fixture", version: "1" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["dist/index.js"],
+    env: {
+      ...process.env,
+      SMART_ENV_DIR: "",
+      SMART_ENV_QUERY_ENDPOINT: f.endpoint,
+      SMART_ENV_QUERY_REVISION: "fixture-revision",
+      OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+      OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+      OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "N1.md",
+      OBSIDIAN_API_KEY: "",
+      OBSIDIAN_BASE_URL: "http://127.0.0.1:9",
+      OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(f.root, "cache.sqlite"),
+      MCP_TOOL_PROFILE: "full",
+      MCP_TRANSPORT_TYPE: "stdio",
+      SEMANTIC_SEARCH_PREWARM: "false",
+    },
+  });
+  await client.connect(transport);
+  try {
+    async function search(granularity = "both") {
+      const reply = await client.callTool({
+        name: "smart_semantic_search",
+        arguments: { query: "Synthetic search", granularity },
+      });
+      return { error: !!reply.isError, payload: JSON.parse(reply.content[0].text) };
+    }
+    async function refuses(reasonCode) {
+      const { error, payload } = await search();
+      assert.equal(error, true);
+      assert.equal(payload.error.details.reasonCode, reasonCode);
+      assert.equal(JSON.stringify(payload).includes("N1.md"), false);
+      assert.equal(JSON.stringify(payload).includes("CURRENT"), false);
+    }
+    const first = await search();
+    assert.equal(first.error, false, JSON.stringify(first.payload));
+    assert.equal(first.payload.indexFreshness.generationId, f.id);
+    assert.equal(first.payload.indexFreshness.publishedAt, f.manifest.builtAt);
+    assert.equal(first.payload.indexFreshness.replicaObservedAt, f.manifest.builtAt);
+    assert.equal(first.payload.indexFreshness.encoderProfile.revision, "fixture-revision");
+    assert.deepEqual(first.payload.indexFreshness.coverage, f.manifest.coverage);
+    assert.deepEqual(new Set(first.payload.results.map(item => item.kind)), new Set(["note", "section"]));
+    assert.ok(first.payload.results.every(item => item.path === "N0.md"));
+    assert.equal(first.payload.results.find(item => item.kind === "section").lines_verified, true);
+
+    const observedAt = Date.now();
+    await writeFile(path.join(f.index, "SERVICE.json"), JSON.stringify({
+      version: 1, generation: f.id, observedAt, validUntil: observedAt + 60_000, pendingChanges: 1,
+    }));
+    await f.put("N0.md", note("Updated after publication."));
+    const interim = (await search()).payload;
+    assert.equal(interim.indexFreshness.pendingChanges, 1);
+    assert.equal(interim.indexFreshness.replicaObservedAt, new Date(observedAt).toISOString());
+    assert.deepEqual(interim.results, []);
+    const second = await f.run();
+    const rotated = (await search()).payload;
+    assert.equal(rotated.indexFreshness.generationId, second.generation);
+    assert.equal(rotated.indexFreshness.pendingChanges, undefined);
+    assert.ok(rotated.results.some(item => item.snippet?.includes("Updated after publication")));
+
+    const manifestFile = path.join(f.generation(second.generation), "generation.json");
+    const latest = JSON.parse(await readFile(manifestFile, "utf8"));
+    await writeFile(path.join(f.index, "SERVICE.json"), JSON.stringify({
+      version: 1, generation: second.generation, observedAt: 1, validUntil: 2, pendingChanges: 0,
+    }));
+    await refuses("semantic_observation_expired");
+    await unlink(path.join(f.index, "SERVICE.json"));
+    await writeFile(manifestFile, JSON.stringify({ ...latest, builtAt: "2000-01-01T00:00:00.000Z" }));
+    await refuses("semantic_generation_too_old");
+    await writeFile(manifestFile, JSON.stringify({ ...latest, coverage: { ...latest.coverage, candidateNotes: 5 } }));
+    await refuses("semantic_coverage_insufficient");
+    await writeFile(manifestFile, JSON.stringify(latest));
+    f.health.runtime_sha256 = "e".repeat(64);
+    await refuses("query_encoder_profile_mismatch");
+    await unlink(f.pointer);
+    await refuses("semantic_publication_unavailable");
+  } finally {
+    await client.close();
+  }
 });

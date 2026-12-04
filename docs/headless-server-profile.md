@@ -564,7 +564,33 @@ setting.
 
 ### Freshness of `smart_semantic_search`
 
-In both `live` and `headless-readonly`, this tool ranks the vectors stored by Smart Connections. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.
+Set `SMART_ENV_GENERATION_POINTER` to the absolute path to `CURRENT` to
+enable standalone search. Configure `SMART_ENV_QUERY_FINGERPRINT`,
+`SMART_ENV_QUERY_ENDPOINT` (an HTTPS or loopback HTTP origin),
+`SMART_ENV_QUERY_REVISION`, and the vault used by the producer. The BitNet
+encoder must implement the [verified query contract](semantic-index-producer.md#internal-query-encoder-contract).
+The tool pins one generation per request and checks its age, coverage, and
+encoding profile. A failed check returns an `error.details.reasonCode`
+and a `retryable` flag.
+
+`indexFreshness` reports `freshness: "generation"`, `generationId`,
+`publishedAt`, `encoderProfile`, `coverage`, `replicaObservedAt`, `checkedAt`,
+and `ageSeconds`. A valid `SERVICE.json` receipt for the pinned generation
+supplies the observation time and `pendingChanges`. Without a matching
+receipt, the publication time is the observation reference. An expired
+matching receipt causes a refusal. Status `partial` indicates incomplete
+coverage, pending changes, or a withheld result. The receipt observes the
+local replica and may precede its latest writes.
+
+Standalone search checks the current Markdown's SHA-256 before returning
+each result and also verifies section lines. Changed, unreadable, or forbidden
+candidates count toward `excluded_results`; lower-ranked candidates take their
+places. `vector_provenance` distinguishes vectors produced from sealed text
+(`sha256`) from historical imports (`sc-hash32`). For these generations
+`vector_at` is `null`.
+
+
+Without a configured pointer, the tool ranks vectors stored by Smart Connections in `live` and `headless-readonly`. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.
 
 - `indexFreshness.latestVectorAt` is the latest recorded UTC vector timestamp in the loaded note index, including sections when requested. `storeModifiedAt` is the latest modification of the observed store files. A recent store write alone cannot establish that all vectors are current.
 - `indexFreshness.staleNotes` is a timestamp-based lower bound (`staleNotesBasis: "mtime_lower_bound"`). It counts indexed files modified **more than one second** after their note vector. Same-second edits and edits with a restored timestamp can escape the count. Touching a file can add it to the count even if the text is unchanged. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the unfiltered count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it. `timings_ms.index_freshness` measures time spent obtaining the summary.

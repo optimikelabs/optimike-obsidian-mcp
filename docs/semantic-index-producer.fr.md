@@ -311,15 +311,15 @@ de publication.
 Sans le réglage du pointeur, le lecteur renvoie une génération absente sans
 lire de fichier. Il ouvre la génération identifiée, vérifie le manifeste, le
 registre et les sommes de contrôle, puis renvoie les vecteurs validés.
-Le serveur MCP conserve sa configuration de recherche et n’appelle pas ce
-lecteur.
+L’outil canonique MCP utilise ce lecteur lorsque le pointeur est configuré.
+Voir la [configuration de la recherche autonome](headless-server-profile.fr.md#fraîcheur-de-smart_semantic_search).
 
 L’API interne `withSnapshot` garde la génération épinglée dans le worker
 jusqu’à la fin du callback et renvoie `{ result, checkedAt, ageSeconds }`.
 L’horodatage est en UTC au format ISO 8601 et l’âge est calculé au moment de
 la réponse, après le callback. Par défaut, l’âge est informatif. L’appelant
 peut passer `{ requireFresh: true }` pour appliquer la limite configurée à
-la réponse. Une date future ou une couverture insuffisante provoque toujours
+la sélection et à la réponse. Une date future ou une couverture insuffisante provoque toujours
 un refus. Le résolveur existant applique la limite à l’observation de la
 génération.
 

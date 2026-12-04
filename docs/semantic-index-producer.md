@@ -292,16 +292,15 @@ unchanged service inventory can keep its existing generation until it ages out.
 Run an explicit build to refresh its publication time.
 Without the pointer setting, the resolver returns no generation and reads no
 files. The reader opens the captured generation, checks the manifest, registry
-and vector checksums, and returns validated vectors to its caller. The MCP
-server continues using its existing search configuration and does not call
-this reader.
+and vector checksums, and returns validated vectors to its caller. The canonical MCP tool uses this reader when the pointer is configured.
+See [standalone search configuration](headless-server-profile.md#freshness-of-smart_semantic_search).
 
 The internal worker acquisition API, `withSnapshot`, keeps the selected
 generation pinned through its callback and returns `{ result, checkedAt,
 ageSeconds }`. The timestamp is UTC ISO 8601 and the age is computed at the
 response, after the callback completes. By default the age is informational.
 Callers that require freshness pass `{ requireFresh: true }` to apply the
-configured age limit at response time. A future build time and insufficient
+configured age limit at selection and response time. A future build time and insufficient
 coverage still cause refusal. The existing resolver applies the age limit
 when it observes the generation.
 

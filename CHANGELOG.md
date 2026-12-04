@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The canonical `smart_semantic_search` tool can use a pinned standalone generation with a verified BitNet query encoder. Responses report publication and replica evidence and withhold results whose Markdown bytes have changed since indexing.
+
 - With `OBSIDIAN_HEADLESS_DIRECT_READS=true`, `headless-readonly` publishes the read-only `obsidian_get_frontmatter`. It reads one key from the Markdown with the response Desktop gives. It looks up the path Local REST would look up, and refuses with `frontmatter_requires_obsidian` when the result could differ from Desktop's metadata cache: invalid, oversized or costly YAML, duplicate keys, a closing fence the two parsers read differently, or a path Desktop indexes but the direct reader does not serve. (PR #361)
 
 ### Changed
