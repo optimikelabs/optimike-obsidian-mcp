@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- With `OBSIDIAN_HEADLESS_DIRECT_READS=true`, `headless-readonly` publishes the read-only `obsidian_get_frontmatter`. It reads one key from the Markdown with the response Desktop gives. It looks up the path Local REST would look up, and refuses with `frontmatter_requires_obsidian` when the result could differ from Desktop's metadata cache: invalid, oversized or costly YAML, duplicate keys, a closing fence the two parsers read differently, or a path Desktop indexes but the direct reader does not serve. (PR #361)
+
 ### Changed
 
 - CI jobs are skipped for draft pull requests and run when a pull request is marked ready for review, subject to the existing workflow filters.
@@ -16,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without Obsidian, `bases_get_schema` no longer returns a schema parsed from `.base` YAML that differed from the Bases Bridge answer. Every headless mode now refuses it with `base_schema_requires_obsidian` (`retryable: false`); open Obsidian Desktop to read a schema.
 - Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.
 - Headless Operon reads (`OBSIDIAN_HEADLESS_OPERON_READS=true`) answer like Desktop or refuse. Task lists and queries break ties by `operonId`, hide internal stored keys and refuse incomplete inventories with `operon_filesystem_inventory_incomplete` or `operon_filesystem_note_unreadable`. `operon_query_saved_filter` now always refuses without Obsidian Desktop with `operon_filesystem_desktop_required` (`retryable: false`), before any cache read: Operon cuts saved-filter pages itself and its order among tied tasks is unknown, so a page read from disk could differ from the Desktop page. Use `operon_query_tasks` for local reads. (PR #353)
+- Direct listings (`obsidian_list_notes` with `OBSIDIAN_HEADLESS_DIRECT_READS=true`) list attachments of any extension and omit folders without a file, as Local REST does. They also list the names matched by the built-in MCP exclusions (`tmp`, `dist`, `build`, `*.log`…), as Local REST does. They are served only for a folder path written as Desktop's file index keys it (one trailing slash allowed, root as `""` or `"/"`); `" Space"`, `"Space "`, `"/Space"`, `"Scope/."` or `"../vault"` return `listing_requires_obsidian`. A listing whose scope holds a symbolic link or junction, a name with a control character (U+007F to U+009F included) or another name the reader refuses, a pattern added in `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, a name collision by letter case (compared lower-cased, so `ẞ` and `ß` too, in scope or along the requested path), NFC/NFD form or NBSP, or a folder Desktop may or may not list is refused with `listing_requires_obsidian` whatever the filters. Direct listings no longer return a partial success with `omittedAmbiguousEntries`. Checking whether Desktop lists a folder below the requested depth has a budget of 65,536 directory entries per request; a folder is read whole before it counts, so the last read can pass the budget by that folder's size. (PR #361)
 
 ## [3.23.4] - 2026-11-30
 

@@ -51,6 +51,7 @@ import { ObsidianRestApiService } from "../services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "../services/obsidianRestAPI/vaultCache/index.js";
 import { HeadlessBaseSelectionService } from "../services/headlessBaseSelectionService.js";
 import { LocalBasesService } from "../services/localBasesService.js";
+import { configuredHeadlessVaultReader } from "../services/headlessVaultReader.js";
 import {
   extractMarkdownTags,
   VaultFileService,
@@ -1945,6 +1946,9 @@ async function createMcpServerInstance(
       obsidianService,
       vaultCacheService,
     );
+    if (obsidianService || configuredHeadlessVaultReader()) {
+      registerObsidianGetFrontmatterTool(server, obsidianService);
+    }
     if (vaultCacheService || headlessSearchEnabled()) {
       await registerObsidianGlobalSearchTool(
         server,
@@ -2024,7 +2028,6 @@ async function createMcpServerInstance(
         obsidianService,
         vaultCacheService,
       );
-      registerObsidianGetFrontmatterTool(server, obsidianService);
       await registerObsidianManageTagsTool(
         server,
         obsidianService,
