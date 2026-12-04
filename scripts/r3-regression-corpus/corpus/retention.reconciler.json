@@ -15,7 +15,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The 03/12 decision forbids a purge that erases evidence needed by an undetermined reconciliation; the user has not said whether a purge on the Sync side, outside the server's control, falls under it.",
+    "pendingDecision": "Does a purge on the Sync side, outside the server's control, fall under 'no purge erases evidence needed by a reconciliation still undetermined'?",
     "pendingTheme": "retention-purge",
     "reviewerVerdict": "Limite documentée repeated_run_upload_purged.",
     "versions": {

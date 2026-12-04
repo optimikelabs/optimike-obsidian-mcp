@@ -69,15 +69,13 @@
       "v7 R13"
     ],
     "decisions": [
-      "2026-12-03/unique-alert-id",
+      "2026-12-03/every-disappearance",
       "2026-12-02/reappearance"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The user has not said whether the second loss is a new alert (new identifier) or reopens the first one.",
-    "pendingTheme": "alert-shape",
     "reviewerVerdict": "Nouvelle perte certaine sans notification (haute) ; clore l'épisode lors d'un contrôle qui vérifie la restauration et dédupliquer au sein d'un même épisode.",
     "versions": {
       "v1": "Note.\n",
@@ -123,7 +121,8 @@
       "alert": true,
       "lines": [
         "Ligne serveur."
-      ]
+      ],
+      "closed": false
     }
   }
 ]

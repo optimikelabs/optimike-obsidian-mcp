@@ -305,7 +305,7 @@
   {
     "id": "real-loss-not-delayed-by-setting",
     "class": "confirmation-delay",
-    "title": "One delayed line reaches Sync, the other vanishes from disk and Sync: one alert at detection, not two notes after the confirmation delay",
+    "title": "With notes delayed to 120 minutes, one delayed line reaches Sync from the phone and the other vanishes from disk and Sync at the same moment: one alert at detection, not a note two hours later",
     "sources": [
       "PR #346 description, findings of acbb0588 point 2a",
       "#331/#346 recheck real-partial.mjs --loss (real-loss.log)"
@@ -320,7 +320,8 @@
     ],
     "note": "Notes/RealPartial.md",
     "alerts": {
-      "horizonMs": 2400000
+      "horizonMs": 5700000,
+      "alertStableMs": 7200000
     },
     "versions": {
       "v1": "Intro.\n",
@@ -350,17 +351,18 @@
         }
       },
       {
-        "at": 1740000,
+        "at": 1860000,
         "upload": "v3",
-        "device": "server",
+        "device": "phone",
         "path": "Notes/RealPartial.md"
       },
       {
-        "at": 1800000,
+        "at": 1860000,
         "device": "server",
         "write": "v3",
-        "by": "extension:cleaner",
-        "path": "Notes/RealPartial.md"
+        "by": "sync",
+        "path": "Notes/RealPartial.md",
+        "author": "phone"
       }
     ],
     "expect": {

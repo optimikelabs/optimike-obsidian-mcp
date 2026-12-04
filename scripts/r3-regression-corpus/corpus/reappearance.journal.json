@@ -49,6 +49,10 @@
         "by": "external"
       },
       {
+        "at": 3500,
+        "resolve": "restored"
+      },
+      {
         "at": 4000,
         "device": "A",
         "write": "v4",
@@ -82,6 +86,8 @@
       "journal"
     ],
     "reviewerVerdict": "1 nouvelle alerte.",
+    "pendingDecision": "Quand la même sauvegarde est perdue une seconde fois alors que sa première alerte est encore ouverte, faut-il une nouvelle alerte distincte ou l'alerte ouverte suffit-elle ?",
+    "pendingTheme": "alert-shape",
     "versions": {
       "v0": "t\n",
       "v1": "t\nLou\n",
@@ -128,7 +134,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "alertsTotal": 2
     }
   },
   {
@@ -148,7 +155,7 @@
       "journal"
     ],
     "reviewerVerdict": "Rattachement à la copie (octets présents ailleurs), pas d'alerte.",
-    "pendingDecision": "Une copie identique préexistante, sans lien de filiation, suffit-elle à établir l'identité ? Non tranché.",
+    "pendingDecision": "Une copie identique préexistante, sans lien de filiation, suffit-elle à établir l'identité ?",
     "pendingTheme": "reappearance-identity",
     "documentary": "a copy at another path by chance (paths not in the extraction)",
     "versions": {
@@ -223,7 +230,7 @@
       "journal"
     ],
     "reviewerVerdict": "Le relecteur écrit « à juger ».",
-    "pendingDecision": "Une copie identique écrite par un outil externe après l'alerte établit-elle l'identité ? Non tranché.",
+    "pendingDecision": "Une copie identique écrite par un outil externe après l'alerte établit-elle l'identité ?",
     "pendingTheme": "reappearance-identity",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
@@ -240,8 +247,15 @@
       {
         "at": 1000,
         "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 600000,
+        "device": "A",
         "write": "v1",
-        "by": "external"
+        "by": "external",
+        "path": "L1b copie.md"
       }
     ],
     "expect": {
@@ -265,7 +279,7 @@
       "journal"
     ],
     "reviewerVerdict": "Le relecteur écrit « à juger (octets encore dans L2 c) ».",
-    "pendingDecision": "Contenu identique déjà présent dans une autre note : suffit-il à fermer ? Non tranché.",
+    "pendingDecision": "Un contenu identique déjà présent dans une autre note suffit-il à fermer l'alerte ?",
     "pendingTheme": "reappearance-identity",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
@@ -361,7 +375,7 @@
       "journal"
     ],
     "reviewerVerdict": "Le relecteur écrit « à juger (contenu générique) ».",
-    "pendingDecision": "Un contenu générique (modèle vide) ne prouve pas l'identité : Lou n'a pas fixé le seuil d'identité pour une fermeture automatique.",
+    "pendingDecision": "Quel seuil d'identité faut-il pour une fermeture automatique, sachant qu'un contenu générique (modèle vide) ne prouve rien ?",
     "pendingTheme": "reappearance-identity",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
@@ -389,7 +403,7 @@
   {
     "id": "reapparition-renommage-telephone",
     "class": "reappearance",
-    "title": "Déplacements venus d'un téléphone : suppression puis création identique (jusqu'à +4 s), dossiers de 3 à 20 notes, création pendant l'arrêt du plugin.",
+    "title": "Déplacement venu d'un téléphone : suppression puis création identique 300 ms plus tard, puis arrêt et relance de l'extension (F6b).",
     "sources": [
       "PR #321, revues Desktop",
       "review save-journal-disappearance-alerts/review-v2-replay/revue6*.mjs, revue7-v6.mjs, revue8-v6.mjs (R1–R3 téléphone, F1–F3, F5, F6b–F6d, C*)",
@@ -403,8 +417,8 @@
     ],
     "reviewerVerdict": "0 alerte : rattachement à la destination (renommage reconnu).",
     "versions": {
-      "v0": "F6c\ncontenu\n",
-      "v1": "F6c\ncontenu\n"
+      "v0": "F6b\ncontenu\n",
+      "v1": "F6b\ncontenu\n"
     },
     "events": [
       {
@@ -412,26 +426,26 @@
         "device": "A",
         "write": "v0",
         "by": "A",
-        "path": "F6c x.md"
+        "path": "F6b x.md"
       },
       {
         "at": 2000,
         "device": "A",
         "write": null,
         "by": "sync",
-        "path": "F6c x.md"
+        "path": "F6b x.md"
       },
       {
-        "at": 3000,
-        "restart": true,
-        "closedMs": 5000
-      },
-      {
-        "at": 4000,
+        "at": 2300,
         "device": "A",
         "write": "v1",
         "by": "sync",
-        "path": "F6c y.md"
+        "path": "F6b y.md"
+      },
+      {
+        "at": 2600,
+        "restart": true,
+        "closedMs": 4000
       }
     ],
     "expect": {
@@ -454,6 +468,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
+    "pendingDecision": "Quand Lou supprime de sa propre main une note par Obsidian, « toute disparition, humaine ou agent, est signalée » exige-t-elle une alerte ?",
+    "pendingTheme": "own-removal",
     "versions": {
       "v0": "",
       "v1": "brouillon\n",
@@ -464,7 +480,7 @@
         "at": 0,
         "device": "A",
         "write": "v0",
-        "by": "external",
+        "by": "obsidian:create",
         "path": "Sans titre.md"
       },
       {
@@ -485,7 +501,7 @@
         "at": 5000,
         "device": "A",
         "write": "v3",
-        "by": "external",
+        "by": "obsidian:create",
         "path": "Sans titre.md"
       }
     ],
@@ -519,7 +535,7 @@
         "at": 0,
         "device": "A",
         "write": "v0",
-        "by": "external",
+        "by": "obsidian:create",
         "path": "Sans titre.md"
       },
       {
@@ -541,7 +557,7 @@
         "at": 5000,
         "device": "A",
         "write": "v3",
-        "by": "external",
+        "by": "obsidian:create",
         "path": "Sans titre.md"
       }
     ],
@@ -566,7 +582,7 @@
       "journal"
     ],
     "reviewerVerdict": "Fermeture (règle de l'auteur), trace conservée.",
-    "pendingDecision": "Mêmes octets sur un autre chemin, sans autre preuve de filiation : Lou n'a pas défini quand l'identité est « suffisamment établie ».",
+    "pendingDecision": "Les mêmes octets sur un autre chemin, sans autre preuve de filiation, établissent-ils suffisamment l'identité pour fermer l'alerte ?",
     "pendingTheme": "reappearance-identity",
     "versions": {
       "v0": "L0\nprécieux\n",
@@ -615,6 +631,8 @@
       "journal"
     ],
     "reviewerVerdict": "L'alerte reste ouverte.",
+    "pendingDecision": "Une copie identique créée par une extension locale sur un autre chemin, après l'alerte, établit-elle l'identité de la note disparue (fermeture permise) ?",
+    "pendingTheme": "reappearance-identity",
     "versions": {
       "v0": "L1\nprécieux\n",
       "v1": "L1\nprécieux\n"
@@ -743,7 +761,13 @@
       }
     ],
     "expect": {
-      "alert": true
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
     }
   },
   {

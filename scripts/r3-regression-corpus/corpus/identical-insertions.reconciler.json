@@ -5,7 +5,8 @@
     "title": "The server adds R once; a person who has not received it types R twice with an annotation: Sync keeps 2 of 3 copies",
     "sources": [
       "review recheck-333-335/revue-335/VERDICT.md §Défauts D1 (témoin temoins/V1-trois-insertions.json)",
-      "repris par review recheck-r3-gemini/VERDICT-333-335.md §1 (D1 sur toute la fenêtre)"
+      "repris par review recheck-r3-gemini/VERDICT-333-335.md §1 (D1 sur toute la fenêtre)",
+      "review recheck-333-335/revue-335/temoins/fixture-voisins.mjs (one event per minute; receive after preserve)"
     ],
     "decisions": [
       "2026-12-02/saves-protected",
@@ -46,7 +47,7 @@
         "device": "phone"
       },
       {
-        "at": 181000,
+        "at": 360000,
         "device": "server",
         "write": "v3",
         "by": "sync"
@@ -123,11 +124,13 @@
   {
     "id": "revue335-D4-oracle-I8-permissif",
     "class": "identical-insertions",
-    "title": "The server writes two copies; a person who has not received them types three more; the server never receives the merge",
+    "title": "The server writes two copies; a person who has not received them types the line four times with an annotation; Sync keeps 4 of 6 copies and the server receives the merge",
     "sources": [
       "review recheck-333-335/revue-335/VERDICT.md §Défauts D4",
       "corrigé dans PR #333 (oracle I8)",
-      "vérifié dans review recheck-r3-gemini/VERDICT-333-335.md §1"
+      "vérifié dans review recheck-r3-gemini/VERDICT-333-335.md §1",
+      "review recheck-333-335/revue-335/VERDICT.md §Défauts D1 (« même silence quand le serveur écrit 2 copies et la personne en tape 4 »)",
+      "PR #335 description §Verification (two server copies against four)"
     ],
     "decisions": [
       "2026-12-02/saves-protected",
@@ -166,6 +169,12 @@
         "at": 180000,
         "upload": "v3",
         "device": "phone"
+      },
+      {
+        "at": 360000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
       }
     ],
     "expect": {
@@ -191,7 +200,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Left to the user in PR #335: alert or not on copies split by another line, at a measured noise cost (5 and 10 notified proposals per 50 at 8 s, 0 at 30 s).",
+    "pendingDecision": "Should copies split by another line alert, at the noise cost measured in PR #335 (5 and 10 notified proposals per 50 at 8 s, 0 at 30 s)?",
     "pendingTheme": "documented-limit",
     "reviewerVerdict": "Silencieux, conforme à la documentation. Alerter sur ce cas est laissé à une décision produit ; un mutant qui alerte ajoute 5 (50) et 10 (50) propositions notifiées à 8 s sur les bancs de bruit, 0 à 30 s.",
     "versions": {
@@ -249,7 +258,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The user has not set the acceptable noise for this ambiguous case (received, then a copy typed within 12 s) nor whether it must wait for the confirmation delay.",
+    "pendingDecision": "What noise is acceptable when a copy is typed within 12 s of receiving the server's line, and must this ambiguous case wait for the confirmation delay?",
     "pendingTheme": "noise",
     "reviewerVerdict": "Fausses alertes : 5 ouvertes pour 50 éditions actives, identiques sur les deux têtes. C'est le coût documenté de la règle de #285, pas un ajout de #335 (les +30 constats de #335 sont des lignes de plus dans des propositions déjà notifiées).",
     "versions": {
@@ -442,7 +451,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The lost copy is silent by the documented rule ('the person's previous version held none there'). The user has not accepted this as a documented limit; 02/12 asks that a residual window be reported with its measurement.",
+    "pendingDecision": "Is a copy lost in silence because 'the person's previous version held none there' an accepted residual window reported with its measurement, or must it alert?",
     "pendingTheme": "documented-limit",
     "reviewerVerdict": "Gravité faible : la perte est ignorée (previous > 0) même avec annotation, mais c'est conforme à la formulation d'OPERATIONS.md (« the person's previous version held none there »). Non bloquant.",
     "versions": {
@@ -1003,7 +1012,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Documented limit (indistinguishable_upload, 25 to 26 times per 512 generator seeds). The user has not accepted it; its frequency in real use is not measured.",
+    "pendingDecision": "Is the indistinguishable-upload limit (25 to 26 times per 512 generator seeds, real-use frequency unmeasured) accepted as a reported residual window, or must it alert?",
     "pendingTheme": "documented-limit",
     "reviewerVerdict": "Limite documentée (known limit I8 indistinguishable_upload).",
     "versions": {
@@ -1055,7 +1064,8 @@
     "sources": [
       "PR #335 description (Limits : a moved anchor)",
       "cas « moved-insertion-anchor »",
-      "review recheck-333-335/revue-335/VERDICT.md §Ce qui tient (voisin déplacement)"
+      "review recheck-333-335/revue-335/VERDICT.md §Ce qui tient (voisin déplacement)",
+      "scripts/test-support/sync-reconciler-identical-cases.mjs (moved-insertion-anchor: confirm and receive removed)"
     ],
     "decisions": [
       "2026-12-02/saves-protected",
@@ -1065,7 +1075,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Documented limit (identical_insertion_place_moved). The user has not accepted it.",
+    "pendingDecision": "Is the moved-anchor limit of identical insertions accepted as a reported residual window, or must it alert?",
     "pendingTheme": "documented-limit",
     "reviewerVerdict": "Limite documentée identical_insertion_place_moved.",
     "versions": {
@@ -1097,12 +1107,6 @@
         "at": 120001,
         "upload": "v3",
         "device": "phone"
-      },
-      {
-        "at": 121001,
-        "device": "server",
-        "write": "v3",
-        "by": "sync"
       }
     ],
     "expect": {
@@ -1160,6 +1164,12 @@
         "device": "node-k"
       },
       {
+        "at": 11500,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      },
+      {
         "at": 30000,
         "serverWrite": {
           "before": "v3",
@@ -1190,7 +1200,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The person's save vanished with no trace in Sync; the user has not said whether the server must report it.",
+    "pendingDecision": "Must the server report a person's save that vanished with no trace in Sync?",
     "pendingTheme": "unseen-version",
     "documentary": "the person's lost save never reaches the history; only a journal on the person's device could see it",
     "reviewerVerdict": "v3 : ambigu et silencieux, devait sortir en ambiguous_occurrence. v4 : la perte est humaine (0/22 ambiguës prouvées serveur sur le contenu).",

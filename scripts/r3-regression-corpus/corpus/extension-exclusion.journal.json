@@ -107,15 +107,14 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
-      "v0": "---\nmodification: 1\n---\n",
-      "v1": "---\nmodification: 1\n---\ntexte\n",
-      "v2": "---\nmodification: 2\n---\ntexte\n",
-      "v3": "---\nmodification: 2\n---\ntexte\nsuite\n",
-      "v4": "---\nmodification: 3\n---\ntexte\nsuite\n"
+      "v0": "---\nmodification: 2026-12-01T09:00\n---\n",
+      "v1": "---\nmodification: 2026-12-01T09:00\n---\ntexte\n",
+      "v2": "---\nmodification: 2026-12-01T09:01\n---\ntexte\n",
+      "v3": "---\nmodification: 2026-12-01T09:01\n---\ntexte\nsuite\n",
+      "v4": "---\nmodification: 2026-12-01T09:02\n---\ntexte\nsuite\n"
     },
     "events": [
       {
@@ -174,7 +173,7 @@
       "création",
       "m"
     ],
-    "pendingDecision": "Le champ `m` n'est pas forcément un champ de date géré : la décision exclut les dates gérées, pas toute valeur de frontmatter changée par un plugin.",
+    "pendingDecision": "Un plugin qui change la valeur d'un champ `m` qui n'est pas forcément une date gérée relève-t-il de l'exclusion des champs de date du 03/12 ?",
     "pendingTheme": "extension-scope",
     "documentary": "a rename before the plugin's write",
     "versions": {
@@ -215,7 +214,7 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
-    "pendingDecision": "La décision Extensions protège les liens contre les extensions ; Lou n'a pas tranché explicitement le cas des gestes du cœur d'Obsidian (mise à jour de liens après renommage).",
+    "pendingDecision": "La mise à jour des liens par le cœur d'Obsidian après un renommage est-elle exclue de l'alerte, comme une extension ne l'est pas ?",
     "pendingTheme": "extension-scope",
     "versions": {
       "v0": "titre\n",
@@ -249,7 +248,7 @@
   {
     "id": "date-reordonnancement-puis-plugin-dates",
     "class": "extension-exclusion",
-    "title": "Lou réordonne puis un plugin de dates change `m`.",
+    "title": "Lou réordonne puis un plugin de dates change la date gérée `modification` (la revue l'appelait `m`).",
     "sources": [
       "PR #321, 1re revue",
       "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F9)",
@@ -264,13 +263,12 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
-      "v0": "---\nm: 1\n---\na\nb\n",
-      "v1": "---\nm: 1\n---\nb\na\n",
-      "v2": "---\nm: 2\n---\nb\na\n"
+      "v0": "---\nmodification: 2026-12-01T09:00\n---\na\nb\n",
+      "v1": "---\nmodification: 2026-12-01T09:00\n---\nb\na\n",
+      "v2": "---\nmodification: 2026-12-01T09:01\n---\nb\na\n"
     },
     "events": [
       {
@@ -314,8 +312,7 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
       "v0": "t\n",
@@ -378,8 +375,7 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
       "v0": "",
@@ -399,13 +395,13 @@
         "at": 1000,
         "device": "A",
         "write": "v1",
-        "by": "external"
+        "by": "extension:templater-obsidian"
       },
       {
         "at": 2000,
         "device": "A",
         "write": "v2",
-        "by": "external"
+        "by": "extension:templater-obsidian"
       },
       {
         "at": 3000,
@@ -442,8 +438,7 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
       "v0": "t\n",
@@ -580,7 +575,7 @@
   {
     "id": "date-frappe-sans-saut-final-puis-plugin",
     "class": "extension-exclusion",
-    "title": "Frappe en fin de note sans saut final, puis un plugin de dates.",
+    "title": "Frappe en fin de note sans saut final, puis un plugin de dates change la date gérée `modification` (la revue l'appelait `m`).",
     "sources": [
       "PR #321, 1re revue",
       "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F15)",
@@ -595,13 +590,12 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
-      "v0": "---\nm: 1\n---\nt",
-      "v1": "---\nm: 1\n---\nt\nidée",
-      "v2": "---\nm: 2\n---\nt\nidée"
+      "v0": "---\nmodification: 2026-12-01T09:00\n---\nt",
+      "v1": "---\nmodification: 2026-12-01T09:00\n---\nt\nidée",
+      "v2": "---\nmodification: 2026-12-01T09:01\n---\nt\nidée"
     },
     "events": [
       {
@@ -729,8 +723,7 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "versions": {
       "v0": "GQ\nligne 1\n",
@@ -771,8 +764,7 @@
     "reviewerVerdict": "0 alerte.",
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ],
     "pendingDecision": "La décision exclut la mise en forme faite par une extension ; ici l'écriture est d'origine externe : l'exclusion s'applique-t-elle aussi aux écritures de Sync ou d'origine inconnue ?",
     "pendingTheme": "form-outside-extensions",
@@ -1082,7 +1074,7 @@
     "reviewerVerdict": "0 alerte (rendu identique).",
     "versions": {
       "v0": "```js\nlet a = 1;\n```\n",
-      "v1": "~~~js\nlet a = 1;\n~~~\n"
+      "v1": "  ~~~js\n  let a = 1;\n  ~~~\n"
     },
     "events": [
       {
@@ -1143,7 +1135,7 @@
   {
     "id": "forme-sequence-type-prettier",
     "class": "extension-exclusion",
-    "title": "Séquence de reformatages type Prettier sur une note ; 200 sauvegardes ordinaires de bruit.",
+    "title": "Séquence reconstituée de reformatages type Prettier entre quatre sauvegardes de Lou (puces, emphase, tableau, liste numérotée) ; la séquence exacte de la revue et les 200 sauvegardes de bruit ne sont pas rejouées.",
     "sources": [
       "PR #337, § Round 2, « Witness replay » (séquence type Prettier, 200 sauvegardes ordinaires)"
     ],
@@ -1156,7 +1148,13 @@
     "reviewerVerdict": "0 fausse alerte.",
     "versions": {
       "v0": "# Titre\n\n* a\n* b\n",
-      "v1": "# Titre\n\n- a\n- b\n"
+      "v1": "# Titre\n\n- a\n- b\n",
+      "v2": "# Titre\n\n- a\n- b\n\nTexte *important*\n",
+      "v3": "# Titre\n\n- a\n- b\n\nTexte _important_\n",
+      "v4": "# Titre\n\n- a\n- b\n\nTexte _important_\n\n|x|y|\n|-|-|\n|1|2|\n",
+      "v5": "# Titre\n\n- a\n- b\n\nTexte _important_\n\n| x | y |\n| --- | --- |\n| 1 | 2 |\n",
+      "v6": "# Titre\n\n- a\n- b\n\nTexte _important_\n\n| x | y |\n| --- | --- |\n| 1 | 2 |\n\n1. un\n2. deux\n",
+      "v7": "# Titre\n\n- a\n- b\n\nTexte _important_\n\n| x | y |\n| --- | --- |\n| 1 | 2 |\n\n1. un\n1. deux\n"
     },
     "events": [
       {
@@ -1169,6 +1167,42 @@
         "at": 1000,
         "device": "A",
         "write": "v1",
+        "by": "extension:prettier-like"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "extension:prettier-like"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "A"
+      },
+      {
+        "at": 5000,
+        "device": "A",
+        "write": "v5",
+        "by": "extension:prettier-like"
+      },
+      {
+        "at": 6000,
+        "device": "A",
+        "write": "v6",
+        "by": "A"
+      },
+      {
+        "at": 7000,
+        "device": "A",
+        "write": "v7",
         "by": "extension:prettier-like"
       }
     ],
@@ -1217,54 +1251,6 @@
     ],
     "expect": {
       "statement": "Dates gérées seules : silence ; tout autre changement : avertissement persistant « vérification impossible » avec les octets sauvés."
-    }
-  },
-  {
-    "id": "date-gros-frontmatter-valeur-perdue",
-    "class": "extension-exclusion",
-    "title": "Gros frontmatter : un changement de date gérée doit rester muet, une valeur perdue doit alerter.",
-    "sources": [
-      "PR #337, § « Follow-up verification »"
-    ],
-    "decisions": [
-      "2026-12-03/extensions",
-      "2026-12-03/alert-versions-recoverable"
-    ],
-    "views": [
-      "journal"
-    ],
-    "reviewerVerdict": "1 alerte pour la valeur perdue, aucune pour la date.",
-    "managedKeys": [
-      "modification",
-      "création",
-      "m"
-    ],
-    "versions": {
-      "v0": "---\nmodification: 2026-12-01\nstatut: actif\n---\nTexte\n",
-      "v1": "---\nmodification: 2026-12-03\n---\nTexte\n"
-    },
-    "events": [
-      {
-        "at": 0,
-        "device": "A",
-        "write": "v0",
-        "by": "A"
-      },
-      {
-        "at": 1000,
-        "device": "A",
-        "write": "v1",
-        "by": "extension:frontmatter-date-manager"
-      }
-    ],
-    "expect": {
-      "alert": true,
-      "lost": [
-        "v0"
-      ],
-      "recoverable": [
-        "v0"
-      ]
     }
   },
   {

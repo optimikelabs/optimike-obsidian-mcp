@@ -15,7 +15,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The reviewer calls it a realistic silent disappearance and asks only to document the 12 s limit; closing it costs noise. The user has not said whether to close it or accept it as a measured residual window.",
+    "pendingDecision": "Should this realistic silent loss after 12 s offline be closed (at a noise cost) or accepted as a residual window reported with its measurement?",
     "pendingTheme": "documented-limit",
     "reviewerVerdict": "Disparition muette réaliste. Correction minimale demandée : écrire la limite dans OPERATIONS.md (EN et FR) ; la fermer demande une décision de l'utilisateur sur le coût en bruit.",
     "versions": {
@@ -77,7 +77,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. Here the removal is the server's own governed write.",
+    "pendingDecision": "When the server's own governed write removes a line, does 'every disappearance, human or agent, is reported' require an alert, against the reviewer who wants none?",
     "pendingTheme": "own-removal",
     "reviewerVerdict": "Aucune alerte attendue (gravité moyenne) : une place vidée par une écriture gouvernée confirmée ultérieure est relâchée, comme pour une écriture confirmée (témoin confirmé : 0 alerte).",
     "versions": {
@@ -110,6 +110,13 @@
         "at": 34000,
         "upload": "v3",
         "device": "phone"
+      },
+      {
+        "at": 35000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "author": "phone"
       },
       {
         "at": 59000,
@@ -185,6 +192,13 @@
         "device": "phone"
       },
       {
+        "at": 5000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "author": "phone"
+      },
+      {
         "at": 63000,
         "serverWrite": {
           "before": "v3",
@@ -227,8 +241,6 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer counts only the governed copy (one citation, not two).",
-    "pendingTheme": "own-removal",
     "reviewerVerdict": "Oracle corrigé : I1 ne compte que les copies ajoutées par des écritures gouvernées (attendu 1 citation, pas 2).",
     "versions": {
       "v1": "Reserve the training room.\nProject inventory.\n",
@@ -397,7 +409,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer calls the 6 alerts at 3 s a known limit (clean at 20 s).",
+    "pendingDecision": "Does a deliberate removal 3 s after a governed write have to alert (6 alerts at 3 s, none at 20 s), against the reviewer who calls it a known limit?",
     "pendingTheme": "own-removal",
     "reviewerVerdict": "Relecteur : 6 fausses alertes à 3 s, « limite connue » ; 20 s propre.",
     "versions": {
@@ -448,7 +460,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The removal is the server's own governed write.",
+    "pendingDecision": "When the server's own governed write removes a line during the grace window, does 'every disappearance, human or agent, is reported' require an alert, against the reviewer who wants none?",
     "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte ; la grâce ne doit pas masquer une écriture déjà visible.",
     "versions": {
@@ -555,7 +567,7 @@
   {
     "id": "285-v15-DF-saut-horloge-avant",
     "class": "disappearance",
-    "title": "The wall clock jumps 8 days forward for 5 minutes, then back; a phone overwrites the server's line one hour later",
+    "title": "The wall clock jumps 8 days forward for 5 minutes, then back; a phone overwrites the server's line one hour after the return",
     "sources": [
       "review contre-285-v15/VERDICT.md §Défauts (DF)"
     ],
@@ -593,12 +605,12 @@
         "clockJumpMs": -691200000
       },
       {
-        "at": 3600000,
+        "at": 4020000,
         "upload": "v1",
         "device": "phone"
       },
       {
-        "at": 3660000,
+        "at": 4080000,
         "device": "server",
         "write": "v1",
         "by": "sync"

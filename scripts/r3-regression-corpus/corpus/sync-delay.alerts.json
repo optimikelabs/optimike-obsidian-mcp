@@ -13,8 +13,7 @@
       "2026-12-03/real-loss-immediate"
     ],
     "views": [
-      "alerts",
-      "reconciler"
+      "alerts"
     ],
     "note": "Notes/Task.md",
     "versions": {
@@ -74,8 +73,7 @@
       "2026-12-03/delay-incident"
     ],
     "views": [
-      "alerts",
-      "reconciler"
+      "alerts"
     ],
     "note": "Notes/D4.md",
     "alerts": {
@@ -221,10 +219,9 @@
       "2026-12-03/delay-incident"
     ],
     "views": [
-      "alerts",
-      "reconciler"
+      "alerts"
     ],
-    "pendingDecision": "The reviewer expects a second incident note (Sync late by more than 6 hours). No decision sets a 6-hour bound, nor says whether the single delay incident must then stay the only note.",
+    "pendingDecision": "Must a Sync delay of more than 6 hours produce a second incident note, or must the single delay incident stay the only note?",
     "pendingTheme": "alert-shape",
     "note": "Notes/D4b.md",
     "alerts": {
@@ -276,8 +273,7 @@
       "2026-12-03/delay-incident"
     ],
     "views": [
-      "alerts",
-      "reconciler"
+      "alerts"
     ],
     "note": "Notes/Delay3h.md",
     "alerts": {

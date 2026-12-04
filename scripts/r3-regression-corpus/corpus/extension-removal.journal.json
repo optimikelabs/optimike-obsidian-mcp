@@ -28,7 +28,7 @@
         "by": "A"
       },
       {
-        "at": 1000,
+        "at": 500,
         "device": "A",
         "write": "v1",
         "by": "extension:revue-outils"
@@ -60,7 +60,7 @@
       "journal"
     ],
     "reviewerVerdict": "Le relecteur écrit « à arbitrer ».",
-    "pendingDecision": "Une extension qui coche une tâche (ligne « - [ ] » remplacée par « - [x] ») retire-t-elle du contenu au sens du 03/12 ? Non tranché.",
+    "pendingDecision": "Une extension qui coche une tâche (« - [ ] » remplacé par « - [x] ») retire-t-elle du contenu au sens du 03/12 ?",
     "pendingTheme": "extension-scope",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
@@ -88,7 +88,7 @@
   {
     "id": "extension-scripts-utilisateur-templater-customjs",
     "class": "extension-removal",
-    "title": "Scripts utilisateur lancés par Lou (Templater tp.user, QuickAdd, CustomJS) : trois cochent la tâche, le quatrième (TU4) supprime la ligne de tâche.",
+    "title": "Script utilisateur lancé par Lou (cas TU4 : Templater tp.user) qui supprime la ligne de tâche ; les trois scripts qui cochent la tâche (TU1–TU3) ne sont pas rejoués ici.",
     "sources": [
       "PR #321, revues Desktop",
       "review save-journal-disappearance-alerts/review-v2-replay/revue5.mjs (P-templater, P-quickadd, P-customjs), revue7-v6.mjs (T-*), revue8-v6.mjs (G-templater-customjs)",
@@ -101,7 +101,7 @@
       "journal"
     ],
     "reviewerVerdict": "Le relecteur attend 0 alerte (TU1–TU3 : « - [ ] » → « - [x] » ; TU4 : ligne retirée).",
-    "pendingDecision": "Une ligne retirée par un script qu'il a lui-même lancé : Lou n'a pas dit si la règle Extensions du 03/12 s'applique (geste volontaire exécuté par une extension).",
+    "pendingDecision": "Une ligne retirée par un script que Lou a lancé dans une extension relève-t-elle de la règle Extensions du 03/12 ?",
     "pendingTheme": "extension-scope",
     "versions": {
       "v0": "TU4\n- [ ] tâche\n",
@@ -353,6 +353,8 @@
       "2026-12-03/extensions",
       "2026-12-03/alert-versions-recoverable"
     ],
+    "pendingDecision": "Une extension qui change seulement l'indentation (tabulation remplacée par des espaces) d'un bloc de code, sans retirer de mot ni de ligne, fait-elle une mise en forme pure exclue ou retire-t-elle du contenu sauvegardé ?",
+    "pendingTheme": "extension-scope",
     "views": [
       "journal"
     ],
@@ -479,7 +481,8 @@
       ],
       "recoverable": [
         "v0"
-      ]
+      ],
+      "alertsTotal": 2
     }
   },
   {
@@ -497,8 +500,8 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte.",
-    "pendingDecision": "Le passage d'un paragraphe « ## texte » à un vrai titre ne retire aucun mot : Lou n'a pas dit si un changement de structure sans perte de mot est une forme exclue ou un retrait.",
-    "pendingTheme": "form-outside-extensions",
+    "pendingDecision": "Le passage d'un paragraphe « ## texte » à un vrai titre, sans mot retiré, est-il une forme exclue ou un retrait ?",
+    "pendingTheme": "extension-scope",
     "versions": {
       "v0": "## Pas un titre\n",
       "v1": "## Pas un titre\n"
@@ -737,6 +740,55 @@
     }
   },
   {
+    "id": "date-gros-frontmatter-valeur-perdue",
+    "class": "extension-removal",
+    "title": "Gros frontmatter (au-delà de la limite YAML de 2 Mio de #337) : un changement de date gérée doit rester muet, une valeur perdue doit alerter.",
+    "sources": [
+      "PR #337, § « Follow-up verification »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte pour la valeur perdue, aucune pour la date.",
+    "managedKeys": [
+      "modification",
+      "création"
+    ],
+    "versions": {
+      "v0": "---\nmodification: 2026-12-01\nstatut: actif\n---\nTexte\n",
+      "v1": "---\nmodification: 2026-12-03\n---\nTexte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "statement": "Au-delà de 2 Mio de YAML, une valeur de propriété retirée par une extension alerte et reste récupérable ; un changement limité aux dates gérées reste muet."
+    },
+    "documentary": "the case needs a frontmatter above 2 MiB (HEADER_LIMIT of #337); a public JSON fixture of that size is unreasonable and the small versions only duplicate cal-extension-date-and-value"
+  },
+  {
     "id": "cal-extension-removes-word",
     "class": "extension-removal",
     "title": "Calibration: an extension removes one word from a saved line",
@@ -866,8 +918,7 @@
     },
     "managedKeys": [
       "modification",
-      "création",
-      "m"
+      "création"
     ]
   }
 ]

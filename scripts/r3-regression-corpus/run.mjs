@@ -7,6 +7,7 @@
 //
 // A checkout is any directory with this repository's layout (a worktree of a branch or pull request).
 // The journal needs no build; the reconciler's TypeScript is transpiled into --work (default: the OS temp dir).
+// Exit code: 2 for an invalid corpus, 1 when a calibration loss is missed or crashed on, 0 otherwise.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";

@@ -7,14 +7,13 @@
       "review contre-285/VERDICT.md §Défauts confirmés D4"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-03/sync-history-explains"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer wants no alert on the transient 130 € and one alert on the final 140 €; the corpus checks only the 140 € alert.",
-    "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte sur 130 € (11 sur budget, statut et frontmatter) ; seule la dernière valeur perdue doit alerter, sans conflit.",
     "versions": {
       "v1": "Budget : 120 €\n",
@@ -45,6 +44,12 @@
         "at": 11000,
         "upload": "v3",
         "device": "node-k"
+      },
+      {
+        "at": 12000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
       },
       {
         "at": 29000,
@@ -92,7 +97,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The server replaced its own line.",
+    "pendingDecision": "When the server replaces its own line, does 'every disappearance, human or agent, is reported' require an alert, against the reviewer who wants none?",
     "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte (3 cas) ; la proposition remet l'ancienne ligne à côté de la corrigée.",
     "versions": {
@@ -140,8 +145,10 @@
       }
     ],
     "expect": {
-      "alert": false
-    }
+      "alert": false,
+      "statement": "No alert: the server corrected its own line (reviewer). Observed: 3 false alerts on a real Sync burst, the repair puts the old line back next to the corrected one."
+    },
+    "documentary": "needs a real Sync burst whose merged base is never uploaded; the reduction (the server uploading the merged state) contradicts the source"
   },
   {
     "id": "285-v3-P2-ancres-masquees",
@@ -167,6 +174,11 @@
     "events": [
       {
         "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 60000,
         "serverWrite": {
           "before": "v1",
           "after": "v2",
@@ -174,17 +186,17 @@
         }
       },
       {
-        "at": 0,
+        "at": 60000,
         "upload": "v2",
         "device": "server"
       },
       {
-        "at": 2000,
+        "at": 62000,
         "upload": "v3",
         "device": "node-k"
       },
       {
-        "at": 3000,
+        "at": 63000,
         "device": "server",
         "write": "v3",
         "by": "sync"
@@ -278,6 +290,11 @@
     "events": [
       {
         "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 60000,
         "serverWrite": {
           "before": "v1",
           "after": "v2",
@@ -285,17 +302,23 @@
         }
       },
       {
-        "at": 0,
+        "at": 60000,
         "upload": "v2",
         "device": "server"
       },
       {
-        "at": 1000,
+        "at": 61000,
         "upload": "v3",
         "device": "node-k"
       },
       {
-        "at": 59000,
+        "at": 62000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      },
+      {
+        "at": 119000,
         "serverWrite": {
           "before": "v3",
           "after": "v4",
@@ -303,12 +326,12 @@
         }
       },
       {
-        "at": 60000,
+        "at": 120000,
         "upload": "v4",
         "device": "server"
       },
       {
-        "at": 61000,
+        "at": 121000,
         "device": "server",
         "write": "v4",
         "by": "sync"
@@ -367,6 +390,12 @@
         "device": "node-l"
       },
       {
+        "at": 11500,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      },
+      {
         "at": 59000,
         "serverWrite": {
           "before": "v3",
@@ -417,6 +446,11 @@
     "events": [
       {
         "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 60000,
         "serverWrite": {
           "before": "v1",
           "after": "v2",
@@ -424,17 +458,23 @@
         }
       },
       {
-        "at": 0,
+        "at": 60000,
         "upload": "v2",
         "device": "server"
       },
       {
-        "at": 1000,
+        "at": 61000,
         "upload": "v3",
         "device": "node-k"
       },
       {
-        "at": 59000,
+        "at": 62000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      },
+      {
+        "at": 119000,
         "serverWrite": {
           "before": "v3",
           "after": "v4",
@@ -442,12 +482,12 @@
         }
       },
       {
-        "at": 60000,
+        "at": 120000,
         "upload": "v4",
         "device": "server"
       },
       {
-        "at": 61000,
+        "at": 121000,
         "device": "server",
         "write": "v4",
         "by": "sync"
@@ -485,6 +525,11 @@
     "events": [
       {
         "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 60000,
         "serverWrite": {
           "before": "v1",
           "after": "v2",
@@ -492,24 +537,27 @@
         }
       },
       {
-        "at": 0,
+        "at": 60000,
         "upload": "v2",
         "device": "server"
       },
       {
-        "at": 1000,
+        "at": 61000,
         "upload": "v3",
         "device": "node-k"
       },
       {
-        "at": 2000,
+        "at": 62000,
         "device": "server",
         "write": "v3",
         "by": "sync"
       }
     ],
     "expect": {
-      "alert": true
+      "alert": true,
+      "lines": [
+        "    - urgent"
+      ]
     }
   },
   {

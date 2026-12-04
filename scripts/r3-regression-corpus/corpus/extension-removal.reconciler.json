@@ -111,7 +111,9 @@
     ],
     "expect": {
       "alert": true,
-      "lines": []
+      "lines": [
+        "tags: [a, b]"
+      ]
     }
   }
 ]

@@ -74,7 +74,8 @@
     "expect": {
       "alert": true,
       "lines": [
-        "See [[Pivot Note]]."
+        "See [[Pivot Note]].",
+        "tags: [alpha, beta, gamma]"
       ],
       "timing": "on-detection"
     }

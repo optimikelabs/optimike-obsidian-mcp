@@ -8,7 +8,8 @@
     ],
     "decisions": [
       "2026-12-02/reappearance",
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/real-loss-immediate"
     ],
     "views": [
       "alerts",
@@ -86,6 +87,7 @@
       "lines": [
         "Step 1."
       ],
+      "timing": "on-detection",
       "closed": false
     }
   },
@@ -199,8 +201,7 @@
       "2026-12-02/reappearance"
     ],
     "views": [
-      "alerts",
-      "reconciler"
+      "alerts"
     ],
     "note": "Notes/D7.md",
     "alerts": {

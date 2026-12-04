@@ -178,7 +178,10 @@
       }
     ],
     "expect": {
-      "alert": true
+      "alert": true,
+      "lines": [
+        "modification: 2026-12-01 # revu avec le client"
+      ]
     }
   },
   {
@@ -196,7 +199,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Is sorting keys by an extension pure formatting (excluded by 03/12) or a lost change of order (a disappearance by 02/12)? The user has not settled it.",
+    "pendingDecision": "Is an extension sorting frontmatter keys pure formatting (excluded by 03/12) or a lost change of order (a disappearance by 02/12)?",
     "pendingTheme": "extension-scope",
     "reviewerVerdict": "W3b : fausse alerte à éviter et réparation invalide ; W3 : alerte correcte mais réparation invalide.",
     "versions": {
@@ -249,7 +252,7 @@
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "The user has not said which extension rewrites are pure formatting (case, table spacing, punctuation) and which remove content.",
+    "pendingDecision": "Which extension rewrites of server lines (case, table spacing, punctuation) are pure formatting, and which remove content?",
     "pendingTheme": "extension-scope",
     "reviewerVerdict": "v8 : 13 notifications de bruit pour des transformations connues ; rendre visible la différence entre disparition, équivalence de format et retouche plausible, et présenter le choix avant réinsertion.",
     "versions": {

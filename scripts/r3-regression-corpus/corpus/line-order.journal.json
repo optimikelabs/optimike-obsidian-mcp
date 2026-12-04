@@ -274,7 +274,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte distincte « ordre sauvegardé incertain », v1 conservée et récupérable. Variantes w334b : A/B/A sans ajout et X/A/B/A donnent aussi INCERTAIN.",
-    "pendingDecision": "Lou n'a pas tranché la forme du signal quand les deux ordres restent lisibles (alerte « incertain » distincte, alerte de perte, ou silence).",
+    "pendingDecision": "Quand les deux ordres restent lisibles, quel signal faut-il : une alerte « incertain » distincte, une alerte de perte, ou rien ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
@@ -377,7 +377,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte INCERTAIN (B,A).",
-    "pendingDecision": "Forme du signal quand les deux ordres restent lisibles non tranchée par Lou.",
+    "pendingDecision": "Quand les deux ordres restent lisibles avec une ligne répétée, quel signal faut-il : alerte « incertain », alerte de perte, ou rien ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nB\n",
@@ -560,7 +560,7 @@
     "versions": {
       "v0": "# T\n---\nA\nB\n",
       "v1": "# T\n---\nB\nA\n",
-      "v2": "# T\n---\nB\nA\n---\nC\n"
+      "v2": "# T\n---\nB\nA\n\n---\nC\n"
     },
     "events": [
       {
@@ -830,6 +830,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe change la valeur `m` du frontmatter (qui n'est pas une date gérée) et recopie B après le bloc, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\nm: 1\n---\nA\nB\n",
       "v1": "---\nm: 1\n---\nB\nA\n",
@@ -875,6 +877,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe insère une ligne au-dessus et recopie B après le bloc, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "T\nA\nB\n",
       "v1": "T\nB\nA\n",
@@ -920,6 +924,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact mais qu'une écriture externe remplace la ligne sauvegardée C par C2 et recopie B après, ce qui rend aussi lisible l'ancien ordre A/B, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
       "v1": "B\nA\nC\n",
@@ -952,7 +958,7 @@
   {
     "id": "bruit-ordre-separateurs-et-date",
     "class": "line-order",
-    "title": "Bloc sauvegardé intact, sections --- permutées, date changée, section ajoutée.",
+    "title": "Bloc sauvegardé intact, sections --- permutées, valeur de frontmatter m changée, section ajoutée.",
     "sources": [
       "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)",
       "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log)",
@@ -965,10 +971,12 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "pendingDecision": "Quand les sections sauvegardées B/A restent intactes mais qu'une écriture externe remplace la valeur de frontmatter `m: 1` (qui n'est pas une date gérée) par `m: 2` et ajoute une section, faut-il alerter pour la valeur retirée ?",
+    "pendingTheme": "noise",
     "versions": {
-      "v0": "m:1\nA\n---\nB\n---\n",
-      "v1": "m:1\nB\n---\nA\n---\n",
-      "v2": "m:2\nB\n---\nA\n---\nC\n---\n"
+      "v0": "---\nm: 1\n---\nA\n\n---\nB\n\n---\n",
+      "v1": "---\nm: 1\n---\nB\n\n---\nA\n\n---\n",
+      "v2": "---\nm: 2\n---\nB\n\n---\nA\n\n---\nC\n\n---\n"
     },
     "events": [
       {
@@ -1009,9 +1017,9 @@
     ],
     "reviewerVerdict": "0 alerte.",
     "versions": {
-      "v0": "A\n---\nB\n---\n",
-      "v1": "B\n---\nA\n---\n",
-      "v2": "B\n---\nA\n---\nC\n---\n"
+      "v0": "A\n\n---\nB\n\n---\n",
+      "v1": "B\n\n---\nA\n\n---\n",
+      "v2": "B\n\n---\nA\n\n---\nC\n\n---\n"
     },
     "events": [
       {
@@ -1051,6 +1059,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
+    "pendingDecision": "Une écriture externe qui garde l'ordre sauvegardé mais remplace une ligne sauvegardée (le titre « # T » devenu « # T2 ») fait-elle disparaître un contenu à signaler ?",
+    "pendingTheme": "noise",
     "versions": {
       "v0": "# T\n|a|\n|-|\n|1|\n|2|\n",
       "v1": "# T\n|a|\n|-|\n|2|\n|1|\n",
@@ -1097,7 +1107,7 @@
       "journal"
     ],
     "reviewerVerdict": "Le relecteur classe le cas parmi les « pertes réelles : doivent alerter » ; l'auteur le signale comme incertain (limite documentée).",
-    "pendingDecision": "Rien n'est perdu octet pour octet mais la place du bloc est ambiguë : Lou n'a pas tranché si ce conflit doit alerter, ni sous quelle forme.",
+    "pendingDecision": "Quand rien n'est perdu octet pour octet mais que la place du bloc sauvegardé devient ambiguë, faut-il alerter, et sous quelle forme ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
@@ -1149,7 +1159,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (relecteur : « pertes réelles : doivent alerter »).",
-    "pendingDecision": "Forme du signal quand les deux ordres restent lisibles non tranchée.",
+    "pendingDecision": "Quand une copie de l'ancien ordre précède le bloc sauvegardé et que les deux ordres restent lisibles, quel signal faut-il ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
@@ -1202,6 +1212,8 @@
       "journal"
     ],
     "reviewerVerdict": "Silence : l'ordre sauvegardé est intact. (w334d range ce cas sous « pertes réelles » mais attend et obtient 0 ; edges.cjs attend « quiet ».)",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste intact et qu'une écriture externe ajoute l'ancien ordre A/B juste après lui dans la même section, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -1245,6 +1257,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte (« an intact or intentionally changed order stays silent »).",
+    "pendingDecision": "Quand une écriture Sync garde intact le bloc sauvegardé de huit lignes puis ajoute après lui une ligne sans rapport et l'ancien ordre complet, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "Line 0\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\n",
       "v1": "Line 2\nLine 6\nLine 1\nLine 4\nLine 3\nLine 0\nLine 7\nLine 5\n",
@@ -1389,7 +1403,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (incertain accepté).",
-    "pendingDecision": "Forme du signal quand les deux ordres restent lisibles non tranchée.",
+    "pendingDecision": "Quand les deux ordres restent lisibles à cause d'une ligne vide et d'une ligne de contenu, quel signal faut-il ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\n\nB\n",
@@ -1444,7 +1458,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal ») : l'ordre sauvegardé sous # Travail est perdu.",
-    "pendingDecision": "Lou n'a pas tranché si un bloc sauvegardé qui survit sous une autre section compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Travail\nA\nB\n",
@@ -1497,7 +1511,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal »).",
-    "pendingDecision": "Bloc survivant sous une autre section : perte d'ordre ou non, non tranché.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Travail\nA\nB\n",
@@ -1550,7 +1564,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal »).",
-    "pendingDecision": "Bloc survivant sous une autre section : perte d'ordre ou non, non tranché.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\r\n# Travail\nA\rB\n",
@@ -1602,7 +1616,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (« signal »).",
-    "pendingDecision": "Bloc survivant sous une autre section : perte d'ordre ou non, non tranché.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Travail\nA\nB\n# Archive\n",
@@ -1653,6 +1667,8 @@
       "journal"
     ],
     "reviewerVerdict": "Silence.",
+    "pendingDecision": "Quand le bloc sauvegardé B/A reste sous # Work et qu'une copie de l'ancien ordre A/B apparaît sous # Archive plus bas, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\nA\nB\n# Archive\n",
       "v1": "# Work\nB\nA\n# Archive\n",
@@ -1872,7 +1888,7 @@
       "journal"
     ],
     "reviewerVerdict": "v2 silence, v3 incertain, v4 silence (pas de second signal).",
-    "pendingDecision": "Lou n'a pas dit si un état d'ordre incertain doit être signalé une seule fois ou à chaque écriture qui le prolonge.",
+    "pendingDecision": "Un état d'ordre incertain doit-il être signalé une seule fois, ou à chaque écriture qui le prolonge ?",
     "pendingTheme": "alert-shape",
     "versions": {
       "v0": "A\nB\n",
@@ -1920,7 +1936,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "alertsTotal": 1
     }
   },
   {
@@ -1940,7 +1957,7 @@
       "journal"
     ],
     "reviewerVerdict": "Relecteur : silence à v2, incertain à v3 (l'oracle de la PR juge la paire ambiguë).",
-    "pendingDecision": "L'ordre relatif B avant A reste vrai (B C A) : Lou n'a pas tranché si casser le bloc sauvegardé par une insertion compte comme ordre perdu.",
+    "pendingDecision": "Quand une insertion coupe le bloc sauvegardé mais que l'ordre relatif B avant A reste vrai (B C A), l'ordre compte-t-il comme perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
@@ -1998,6 +2015,8 @@
       "journal"
     ],
     "reviewerVerdict": "Silence aux deux écritures.",
+    "pendingDecision": "Après un état B A A B resté silencieux, une écriture qui insère C entre le bloc sauvegardé et la copie de l'ancien ordre doit-elle alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -2049,7 +2068,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n## Queue\nA\nB\n# Archive\n",
@@ -2101,7 +2120,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n## Queue\nA\nB\n# End\n# Archive\n",
@@ -2153,7 +2172,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\n## Queue\nA\nB\n# End\n",
@@ -2205,7 +2224,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte (la PR promet qu'un titre dupliqué élargit la recherche sans cacher une perte).",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n",
@@ -2257,7 +2276,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n# Work\n",
@@ -2309,7 +2328,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n",
@@ -2361,7 +2380,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
@@ -2413,7 +2432,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte.",
-    "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingDecision": "Un bloc sauvegardé qui ne survit que sous une autre section compte-t-il comme ordre perdu ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\ntitle: note\n---\n# Archive\n# Work\nA\nB\n# End\n",
@@ -2465,8 +2484,6 @@
       "journal"
     ],
     "reviewerVerdict": "incertain à v2, perdu à v3 (variante split : v3 = « # One|A|B|B|A|# Two|C|D|D|C » → incertain).",
-    "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# One\nA\nB\n# Two\nC\nD\n",
       "v1": "# One\nB\nA\n# Two\nD\nC\n",
@@ -2574,7 +2591,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingDecision": "Quand la dernière ligne répétée rend les deux ordres lisibles, quel signal faut-il ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nB\n",
@@ -2626,7 +2643,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingDecision": "Quand la première ligne répétée rend les deux ordres lisibles, quel signal faut-il ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "B\nB\nA\n",
@@ -2678,7 +2695,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
-    "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingDecision": "Quand la ligne du milieu est modifiée et que les deux ordres restent lisibles, quel signal faut-il ?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nC\nB\n",
@@ -2883,8 +2900,8 @@
       "journal"
     ],
     "reviewerVerdict": "Limite connue annoncée par l'auteur : la perte d'ordre peut rester muette, la version sauvée reste récupérable.",
-    "pendingDecision": "Une ligne déplacée puis éditée avant que l'ordre soit défait : faut-il alerter ? Non tranché ; le silence actuel contredit la lettre de la décision du 02/12.",
-    "pendingTheme": "order-ambiguous",
+    "pendingDecision": "La perte d'ordre d'une ligne déplacée puis éditée avant d'être remise à l'ancienne place reste muette, limite documentée par PR #334 : Lou l'accepte-t-il comme fenêtre résiduelle signalée, ou faut-il la fermer ?",
+    "pendingTheme": "documented-limit",
     "versions": {
       "v0": "[1]A\n[2]B\n",
       "v1": "[2]B\n[1]A\n",
@@ -2987,7 +3004,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable. Un tri demandé par Lou via un plugin peut alerter.",
-    "pendingDecision": "Geste demandé par Lou mais exécuté par une extension (tri via plugin) : Lou n'a pas dit s'il doit alerter.",
+    "pendingDecision": "Un tri demandé par Lou mais exécuté par une extension doit-il alerter ?",
     "pendingTheme": "extension-scope",
     "versions": {
       "v0": "A\nB\n",
@@ -3040,7 +3057,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable.",
-    "pendingDecision": "Geste demandé par Lou mais exécuté par une extension (tri via plugin) : Lou n'a pas dit s'il doit alerter.",
+    "pendingDecision": "Un tri demandé par Lou mais exécuté par une extension doit-il alerter ?",
     "pendingTheme": "extension-scope",
     "versions": {
       "v0": "A\nB\n",
@@ -3278,7 +3295,7 @@
       "journal"
     ],
     "reviewerVerdict": "L'oracle doit trancher chaque paire (Line 0,Line 1) et (Line 0,Line 2) ; le relecteur relève 3 scénarios non résolus.",
-    "pendingDecision": "Verdict attendu quand l'ancien et le nouvel ordre sont tous deux lisibles avec répétitions : non tranché par Lou.",
+    "pendingDecision": "Quel verdict faut-il quand l'ancien et le nouvel ordre sont tous deux lisibles avec répétitions ?",
     "pendingTheme": "order-ambiguous",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
@@ -3332,7 +3349,7 @@
       "journal"
     ],
     "reviewerVerdict": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë.",
-    "pendingDecision": "Une ligne vide est-elle une ligne dont l'ordre doit être protégé ? Non tranché.",
+    "pendingDecision": "Une ligne vide est-elle une ligne dont l'ordre doit être protégé ?",
     "pendingTheme": "order-ambiguous",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
@@ -3521,6 +3538,8 @@
       "journal"
     ],
     "reviewerVerdict": "(a) alerte ; (b) silence.",
+    "pendingDecision": "Quand # Travail revient à l'ancien ordre et que le bloc sauvegardé survit sous # Annexe, l'ordre sauvegardé compte-t-il comme perdu ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
       "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
@@ -3570,6 +3589,8 @@
       "journal"
     ],
     "reviewerVerdict": "(a) alerte ; (b) silence.",
+    "pendingDecision": "Quand # Travail garde le bloc sauvegardé mais qu'une écriture externe change la ligne « date: 12 » et recopie l'ancien ordre sous # Annexe, faut-il alerter ?",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
       "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
@@ -3656,6 +3677,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte dans les trois variantes.",
+    "pendingDecision": "Quand Lou, sur un autre appareil, garde l'ordre des sections sauvegardé mais remplace la ligne sauvegardée « Lecture. » par « Lecture du soir. », faut-il alerter ?",
+    "pendingTheme": "noise",
     "versions": {
       "v0": "---\ntags: x\n---\n## Lundi\nCourses.\n\n## Mardi\nSport.\n\n## Mercredi\nLecture.\n",
       "v1": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n",
@@ -3743,7 +3766,7 @@
       "journal"
     ],
     "reviewerVerdict": "Divergence durable signalée comme défaut du client ; aucune ligne absente.",
-    "pendingDecision": "l'utilisateur n'a pas dit si une divergence d'ordre entre copies locales (sans version Sync qui la montre) doit être signalée par le serveur.",
+    "pendingDecision": "Le serveur doit-il signaler une divergence d'ordre entre copies locales qu'aucune version Sync ne montre ?",
     "pendingTheme": "order-ambiguous",
     "documentary": "no write on either device shows the divergence",
     "versions": {
@@ -3777,7 +3800,7 @@
       "journal"
     ],
     "reviewerVerdict": "Perte de l'intention de déplacement (doublon silencieux) à détecter.",
-    "pendingDecision": "The saved order (## C above Para 1.) survives as a subsequence; only a duplicate undoes the move. No decision says whether an added copy that undoes a move is a lost change of order.",
+    "pendingDecision": "Is an added copy that undoes a saved move (the saved order still readable as a subsequence) a lost change of order?",
     "pendingTheme": "order-ambiguous",
     "versions": {
       "v1": "## A\nPara 1.\n## C\n",

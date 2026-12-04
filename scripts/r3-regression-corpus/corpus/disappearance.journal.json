@@ -176,6 +176,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte : la sauvegarde locale suivante ne doit pas excuser la perte de « important ».",
+    "documentary": "the Sync write lands while the journal is stopped (a gap record, gapOnly in the reviewer's store case D4); the comparator journals every write live and cannot replay a gap",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nimportant\n",
@@ -222,7 +223,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "statement": "1 alerte : la sauvegarde locale suivante ne doit pas excuser la perte de « important »."
     }
   },
   {
@@ -243,7 +245,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte attendue par le relecteur.",
-    "pendingDecision": "Lou exclut la mise en forme pure pour les extensions ; il n'a pas dit si une conversion de fins de ligne par un autre appareil ou Sync doit alerter.",
+    "pendingDecision": "Une conversion des fins de ligne (LF en CRLF) faite par un autre appareil ou par Sync, et non par une extension, doit-elle alerter ?",
     "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "titre\n",
@@ -298,7 +300,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte attendue.",
-    "pendingDecision": "Ajout d'un BOM (pure forme, contenu intact) par un autre appareil : alerte ou exclusion de forme, non tranché.",
+    "pendingDecision": "L'ajout d'un BOM par un autre appareil, contenu intact et sans extension en cause, doit-il alerter ou être exclu comme forme ?",
     "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "titre\nx\n",
@@ -392,7 +394,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "closed": true
     }
   },
   {
@@ -528,6 +531,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte sur « important ».",
+    "documentary": "the Sync write is known only as a gap record (gapOnly in the reviewer's store case D16) journaled after the next local save; the comparator journals every write live and cannot replay that race",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nimportant\n",
@@ -574,7 +578,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "statement": "1 alerte sur « important »."
     }
   },
   {
@@ -594,6 +599,8 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte.",
+    "pendingDecision": "Quand Lou retire de sa propre main une sauvegarde par un geste d'Obsidian (bouton Restaurer de Récupération de fichiers), « toute disparition, humaine ou agent, est signalée » exige-t-elle une alerte ?",
+    "pendingTheme": "own-removal",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nessai raté\n",
@@ -798,11 +805,16 @@
     "expect": {
       "alert": true,
       "lost": [
+        "v1",
+        "v3",
         "v5"
       ],
       "recoverable": [
+        "v1",
+        "v3",
         "v5"
-      ]
+      ],
+      "alertsTotal": 3
     }
   },
   {
@@ -876,6 +888,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte.",
+    "documentary": "the local write must land before the disappearance check runs (case N8); the comparator checks right after every write, so the queued check is never reproduced",
     "versions": {
       "v0": "t\n",
       "v1": "t\nLou\n",
@@ -915,7 +928,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "statement": "1 alerte."
     }
   },
   {
@@ -1019,7 +1033,9 @@
     "reviewerVerdict": "1 alerte.",
     "versions": {
       "v0": "A1\nligne de Lou\n",
-      "v1": "A1\nversion distante\n"
+      "v1": "A1\nversion distante\n",
+      "t0": "t\n",
+      "t1": "---\nd: 1\n---\nt\n"
     },
     "events": [
       {
@@ -1029,10 +1045,24 @@
         "by": "A"
       },
       {
-        "at": 1000,
+        "at": 500,
+        "device": "A",
+        "write": "t0",
+        "by": "obsidian:create",
+        "path": "Trigger.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "t1",
+        "by": "obsidian:process-frontmatter",
+        "path": "Trigger.md"
+      },
+      {
+        "at": 3200,
         "device": "A",
         "write": "v1",
-        "by": "external"
+        "by": "extension:ecouteur"
       }
     ],
     "expect": {
@@ -1163,16 +1193,16 @@
         "by": "A"
       },
       {
-        "at": 1000,
-        "device": "A",
-        "write": "v1",
-        "by": "sync"
-      },
-      {
-        "at": 2000,
+        "at": 1015,
         "device": "A",
         "write": "v2",
         "by": "extension:revue-outils"
+      },
+      {
+        "at": 1030,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
       }
     ],
     "expect": {
@@ -1276,7 +1306,7 @@
       "journal"
     ],
     "reviewerVerdict": "0 alerte (gestes intentionnels).",
-    "pendingDecision": "Les gestes du cœur d'Obsidian ne sont pas des extensions : Lou ne les a pas explicitement exclus du « toute disparition est signalée ».",
+    "pendingDecision": "Les gestes du cœur d'Obsidian, qui ne sont pas des extensions, échappent-ils à « toute disparition, humaine ou agent, est signalée » ?",
     "pendingTheme": "extension-scope",
     "versions": {
       "v0": "F\nligne\n",
@@ -1317,8 +1347,9 @@
       "journal"
     ],
     "reviewerVerdict": "B récupérable et une alerte qui désigne B (pas A).",
-    "pendingDecision": "Quand la préimage est lue à temps mais que l'écrasement est immédiat, #330 garde B sans alerte : Lou n'a pas dit si l'écrasement d'une version externe jamais vue doit être signalé.",
+    "pendingDecision": "L'écrasement immédiat d'une version externe que le journal n'a jamais vue doit-il être signalé ?",
     "pendingTheme": "unseen-version",
+    "documentary": "B must reach the disk and be replaced before the journal reads it (no capture, no pre-read); the comparator journals every write it replays, so B is always seen",
     "versions": {
       "v0": "A\n",
       "v1": "B\n",
@@ -1341,17 +1372,15 @@
         "at": 2000,
         "device": "A",
         "write": "v2",
-        "by": "external"
+        "by": "extension:commande"
       }
     ],
     "expect": {
       "alert": true,
-      "lost": [
-        "v0"
-      ],
       "recoverable": [
-        "v0"
-      ]
+        "v1"
+      ],
+      "statement": "B récupérable et une alerte qui désigne B (pas A)."
     }
   },
   {
@@ -1462,8 +1491,9 @@
       "journal"
     ],
     "reviewerVerdict": "Copie récupérable gardée en silence ; état inconnu signalé seulement si la note a déjà un historique.",
-    "pendingDecision": "Une version jamais journalisée remplacée par la première sauvegarde de Lou : silence voulu, mais Lou n'a pas dit si ce remplacement est une « disparition ».",
+    "pendingDecision": "Le remplacement d'une version jamais journalisée par la première sauvegarde de Lou est-il une disparition à signaler ?",
     "pendingTheme": "unseen-version",
+    "documentary": "the note's earlier bytes must sit on disk without any journal entry; the comparator journals every write it replays, including the first one, so the note always has a history",
     "versions": {
       "v0": "Ancien texte\n",
       "v1": "Nouveau texte\n"
@@ -1486,7 +1516,8 @@
       "alert": false,
       "recoverable": [
         "v0"
-      ]
+      ],
+      "statement": "Copie récupérable gardée en silence ; état inconnu signalé seulement si la note a déjà un historique."
     }
   },
   {
@@ -1550,7 +1581,7 @@
       "journal"
     ],
     "reviewerVerdict": "Limite connue : le texte précédent reste récupérable sans alerte dans 100 scénarios sur 10 000.",
-    "pendingDecision": "Une perte récupérable mais muette dans cette fenêtre contredit « toute disparition est signalée » : Lou n'a pas arbitré la tolérance.",
+    "pendingDecision": "Une perte récupérable mais muette dans cette fenêtre de renommage est-elle tolérée comme fenêtre résiduelle signalée avec sa mesure, ou faut-il l'alerter ?",
     "pendingTheme": "documented-limit",
     "documentary": "10 000 simulator scenarios",
     "versions": {
@@ -2040,6 +2071,7 @@
       "journal"
     ],
     "reviewerVerdict": "Alerte après au moins 5 s de calme ; alerte au plafond de 120 s si Sync ne se calme pas.",
+    "documentary": "the reviewer measures the alert delay (at least 5 s of Sync quiet, 120 s ceiling under endless pushes, R1-R3); the comparator models neither Sync activity nor the alert delay",
     "versions": {
       "v0": "R3\ncontenu perdu\n"
     },
@@ -2064,7 +2096,8 @@
       ],
       "recoverable": [
         "v0"
-      ]
+      ],
+      "statement": "Alerte après au moins 5 s de calme ; alerte au plafond de 120 s si Sync ne se calme pas."
     }
   },
   {
@@ -2120,7 +2153,7 @@
   {
     "id": "disp-renommage-puis-ecrasement-ou-suppression",
     "class": "disappearance",
-    "title": "Renommage distant (suppression puis création) suivi d'un écrasement, d'une suppression, ou écrasement après la fenêtre ; F6a : arrêt sans création.",
+    "title": "Renommage distant (suppression puis création identique), puis écrasement de la note renommée 7 s plus tard, après la fenêtre (F4c) ; les variantes F4, F4b et F6a ne sont pas rejouées ici.",
     "sources": [
       "PR #321, revues Desktop",
       "review save-journal-disappearance-alerts/review-v2-replay/revue7-v6.mjs / revue8-v6.mjs (F4, F4b, F4c, F6a)",
@@ -2389,7 +2422,7 @@
       "journal"
     ],
     "reviewerVerdict": "Perte confirmée, propre au client headless (le bureau 1.15.1 nomme ses copies avec getAvailablePath).",
-    "pendingDecision": "l'utilisateur n'a pas dit si une copie de conflit écrasée doit être traitée comme une version à garder récupérable par le serveur.",
+    "pendingDecision": "Une copie de conflit écrasée doit-elle être traitée comme une version à garder récupérable ?",
     "pendingTheme": "unseen-version",
     "documentary": "needs the headless client's conflict copy naming",
     "versions": {},
@@ -2413,8 +2446,9 @@
       "journal"
     ],
     "reviewerVerdict": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base.",
-    "pendingDecision": "Conflit à trancher : la décision 03/12 « toute disparition, humaine ou agent, est signalée » contredit le relecteur, qui juge que ce cas ne doit pas alerter. Une personne qui complète ou efface sa propre ligne fait disparaître l'ancienne forme ; l'utilisateur n'a pas dit si ce geste doit être signalé.",
+    "pendingDecision": "Quand une personne complète ou efface sa propre ligne, l'ancienne forme qui disparaît doit-elle être signalée, malgré l'avis du relecteur qui ne veut pas d'alerte ?",
     "pendingTheme": "own-removal",
+    "documentary": "the false alert is the Sync reconciler's (server writes and Sync history, review of #285, case U1); the journal view only sees three saves of the person and cannot reproduce it",
     "versions": {
       "v1": "## Notes\n",
       "v2": "## Notes\nIdée : appeler le fournisseur\n",
@@ -2441,7 +2475,8 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": false,
+      "statement": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base."
     }
   }
 ]

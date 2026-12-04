@@ -194,7 +194,7 @@
       "journal"
     ],
     "reviewerVerdict": "v1 gardée tant que l'alerte est ouverte ; après « ignorer », libérée au bout de 30 jours vérifiés.",
-    "pendingDecision": "Après une alerte ignorée sur une note toujours absente, v1 reste la dernière version de la note (02/12 : garder tant qu'aucune sauvegarde plus récente ne la remplace) ; PR #324 la libère après 30 jours. Lou n'a pas dit si « ignorer » vaut remplacement.",
+    "pendingDecision": "« Ignorer » une alerte vaut-il remplacement, autorisant à libérer après 30 jours la dernière version d'une note toujours absente ?",
     "pendingTheme": "retention-purge",
     "documentary": "40 days away, then 'ignore'",
     "versions": {
@@ -366,7 +366,7 @@
       "journal"
     ],
     "reviewerVerdict": "La dernière version expire 30 jours après la suppression.",
-    "pendingDecision": "Une suppression n'est pas une « sauvegarde plus récente » : Lou n'a pas dit si la décision du 02/12 garde la dernière version d'une note supprimée au-delà de 30 jours.",
+    "pendingDecision": "La dernière version d'une note supprimée est-elle gardée au-delà de 30 jours, une suppression n'étant pas une sauvegarde plus récente ?",
     "pendingTheme": "retention-purge",
     "documentary": "a deletion by Obsidian then 30 days",
     "versions": {
@@ -477,7 +477,10 @@
     "versions": {
       "v0": "t\n",
       "v1": "t\nligne de Lou\n",
-      "v2": "t\nautre\n"
+      "v2": "t\nautre\n",
+      "a30": "x30\n",
+      "a60": "x60\n",
+      "a90": "x90\n"
     },
     "events": [
       {
@@ -499,12 +502,33 @@
         "by": "external"
       },
       {
+        "at": 2591999000,
+        "device": "A",
+        "write": "a30",
+        "by": "A",
+        "path": "Autre.md"
+      },
+      {
         "at": 2592000000,
         "purge": true
       },
       {
+        "at": 5183999000,
+        "device": "A",
+        "write": "a60",
+        "by": "A",
+        "path": "Autre.md"
+      },
+      {
         "at": 5184000000,
         "purge": true
+      },
+      {
+        "at": 7775999000,
+        "device": "A",
+        "write": "a90",
+        "by": "A",
+        "path": "Autre.md"
       },
       {
         "at": 7776000000,
@@ -604,6 +628,7 @@
       "journal"
     ],
     "reviewerVerdict": "1 alerte : la purge ne passe pas avant la comparaison.",
+    "documentary": "Obsidian must quit after the overwrite is journaled and before it is checked (case D9); the comparator checks right after every write, so the check never waits for the reopening",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nimportant\n",
@@ -645,7 +670,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "statement": "1 alerte : la purge ne passe pas avant la comparaison."
     }
   },
   {
