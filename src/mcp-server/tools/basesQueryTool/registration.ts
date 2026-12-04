@@ -2,7 +2,6 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { BaseQueryFilterError } from "../../../services/baseQueryFilter.js";
 import type { HeadlessBaseSelectionService } from "../../../services/headlessBaseSelectionService.js";
-import { LocalBasesService } from "../../../services/localBasesService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
@@ -27,7 +26,6 @@ const TOOL_DESCRIPTION =
 export async function registerBasesQueryTool(
   server: McpServer,
   obsidianService: ObsidianRestApiService | undefined,
-  localBasesService?: LocalBasesService,
   headlessBaseSelection?: HeadlessBaseSelectionService,
 ): Promise<void> {
   const registrationContext: RequestContext =
@@ -43,7 +41,9 @@ export async function registerBasesQueryTool(
       server.registerTool(
         TOOL_NAME,
         {
-          description: headlessBaseSelection
+          description: headlessBaseSelection?.targetCompiler
+            ? "Check a targeted Base configuration on disk. Returns an explicit refusal; this experimental path does not serve rows."
+            : headlessBaseSelection
             ? "Read Markdown rows from a supported Base on disk using the live Bases Bridge row scope. Returns warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change."
             : TOOL_DESCRIPTION,
           inputSchema: {
@@ -64,7 +64,6 @@ export async function registerBasesQueryTool(
               params,
               handlerContext,
               obsidianService,
-              localBasesService,
               headlessBaseSelection,
             );
 

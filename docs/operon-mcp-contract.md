@@ -89,7 +89,8 @@ API after an exact `tasks.filter-query` grant. The caller must supply an exact
 catalog. A cold cached capability does not block the call: the Bridge negotiates
 only `tasks.filter-query` on first exact use. Status/index refreshes request no
 optional grant. Headless snapshots never attempt to reproduce plugin filter
-semantics.
+semantics, and local filesystem reads refuse it with
+`operon_filesystem_desktop_required` (`retryable: false`).
 
 The six additional Developer API reads are also live-only. They expose native
 runtime diagnostics, ranked finder, entity resolution, bounded relationship

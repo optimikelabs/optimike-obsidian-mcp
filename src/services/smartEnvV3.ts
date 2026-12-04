@@ -52,7 +52,7 @@ export type SmartBlockCandidate = {
   fileIndex: number;
   /** `smartTextHash` of the embedded lines, as Smart Connections read them. */
   readHash: string;
-  /** Encoding time when collecting bootstrap metadata. */
+  /** Encoding time in Unix milliseconds, when recorded by the producer. */
   encodedAt?: number;
 };
 
@@ -189,10 +189,14 @@ export async function loadSmartEnvV3(baseDir: string): Promise<SmartVec[] | null
 // The frontmatter block holds YAML properties, not prose an agent would quote.
 const FRONTMATTER_BLOCK = /^#+---frontmatter---/u;
 
+function vectorTimestamp(at: unknown): number | undefined {
+  return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at < Date.UTC(10000, 0)
+    ? at : undefined;
+}
+
 function blockCandidates(
   blocks: SourceRecord["blocks_data"],
   fingerprint: string,
-  bootstrapMetadata?: boolean,
 ): SmartBlockCandidate[] | undefined {
   if (!blocks || typeof blocks !== "object") return undefined;
   const candidates: SmartBlockCandidate[] = [];
@@ -222,7 +226,7 @@ function blockCandidates(
       lineEnd: lines[1],
       fileIndex: index,
       readHash: reference.read_hash,
-      ...(bootstrapMetadata && typeof reference.at === "number" && { encodedAt: reference.at }),
+      encodedAt: vectorTimestamp(reference.at),
     });
   }
   return candidates.length ? candidates : undefined;
@@ -362,7 +366,7 @@ export async function readSmartEnvV3References(
           readHash: source.last_read?.hash ?? source.last_import?.hash,
           tags: Array.isArray(source.metadata?.tags) ? source.metadata.tags : undefined,
           blocks: options.blocks
-            ? blockCandidates(source.blocks_data, fingerprint, options.strict)
+            ? blockCandidates(source.blocks_data, fingerprint)
             : undefined,
           ...(options.strict && { blockSelection: source.block_embedding_selection }),
         });
@@ -507,7 +511,8 @@ async function readNoteVectors(
       title: path.basename(notePath, path.extname(notePath)),
       tags: source.tags,
       model: modelKey,
-      ...(expectedCount !== undefined && { readHash: reference.read_hash }),
+      readHash: reference.read_hash,
+      encodedAt: vectorTimestamp(reference.at),
       vec,
     });
   }

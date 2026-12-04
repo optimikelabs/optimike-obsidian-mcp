@@ -2,6 +2,7 @@ name: P1 Governed Frontmatter
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/p1-governed-frontmatter.yml"
       - "src/services/frontmatterPatchCompiler.ts"
@@ -19,8 +20,13 @@ on:
       - "docs/adr/ADR-Governed-Frontmatter-P1.md"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   p1-contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +43,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: node scripts/test-governed-frontmatter-model.mjs
       - run: npm run build
       - run: node scripts/test-frontmatter-p1-compiler.mjs

@@ -10,6 +10,10 @@ import { z } from "zod/v3";
 import {
   configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
 } from "../../../services/headlessVaultReader.js";
+import {
+  DIRECT_LISTING_PROBE_BUDGET, type HeadlessVaultReader,
+} from "../../../services/headlessVaultFilesystem.js";
+import { normalizeVaultPathIdentity } from "../../../services/vaultPathIdentity.js";
 import type { NoteReadObservation } from "../noteReadResult.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
@@ -127,7 +131,6 @@ interface CompactFileEntry {
  */
 export interface ObsidianListNotesResponse {
   headlessRead?: DirectVaultFreshness;
-  omittedAmbiguousEntries?: number;
   directoryPath: string;
   tree?: string;
   entries?: CompactFileEntry[];
@@ -306,6 +309,107 @@ async function buildFileTree(
   return treeNodes;
 }
 
+function listingRequiresObsidian(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+    "This listing needs Obsidian Desktop's file index.", { reasonCode: "listing_requires_obsidian" });
+}
+
+/**
+ * The folder key Desktop's file index would hold for `dirPath`, accepted only
+ * in that exact spelling, with one optional trailing slash; "" for the root.
+ * The live route builds descendant paths from the raw request, so only a
+ * canonical request lists the same folders on both routes.
+ */
+function canonicalFolder(dirPath: string): string | undefined {
+  if (dirPath === "" || dirPath === "/") return "";
+  const folder = dirPath.endsWith("/") ? dirPath.slice(0, -1) : dirPath;
+  return folder.split("/").every(part => part && part === part.trim() &&
+    !/^\.|\.$|[\p{Cc}:\\]/u.test(part) && part === normalizeVaultPathIdentity(part)) ? folder : undefined;
+}
+
+/**
+ * The direct listing answers only where it can give Local REST's listing
+ * exactly. It refuses the whole listing when the requested scope holds an
+ * entry the reader cannot show as Desktop does: a symbolic link or junction,
+ * a name the reader refuses, a path the user excluded, a name collision, or a
+ * folder whose visibility in Desktop is unknown. Local REST derives folders
+ * from Vault.getFiles(), so a folder appears only when a file lies under it.
+ */
+async function buildDirectFileTree(
+  reader: HeadlessVaultReader,
+  params: ObsidianListNotesInput,
+  context: RequestContext,
+): Promise<FileTreeNode[]> {
+  const { dirPath, recursionDepth } = params;
+  const lookup = canonicalFolder(dirPath);
+  if (lookup === undefined) throw listingRequiresObsidian();
+  type Listing = Awaited<ReturnType<HeadlessVaultReader["listDirectory"]>>;
+  const listings = new Map<string, Listing>();
+  let budget = DIRECT_LISTING_PROBE_BUDGET;
+  const spend = (entries: number) => {
+    budget -= entries;
+    if (budget < 0) throw listingRequiresObsidian();
+  };
+  // Folders below the requested depth are read only to learn whether Desktop lists them.
+  const level = (folder: string) => folder === lookup ? 0
+    : (lookup ? folder.slice(lookup.length + 1) : folder).split("/").length;
+  const listFolder = async (folder: string): Promise<Listing> => {
+    let listing = listings.get(folder);
+    if (!listing) {
+      const probed = recursionDepth !== -1 && level(folder) > recursionDepth;
+      listing = await reader.listDirectory(folder, probed ? spend : undefined);
+      listings.set(folder, listing);
+    }
+    return listing;
+  };
+
+  try {
+    await listFolder(lookup);
+  } catch (error) {
+    const unresolved = error instanceof McpError && [
+      BaseErrorCode.NOT_FOUND, BaseErrorCode.FORBIDDEN, BaseErrorCode.CONFLICT,
+    ].includes(error.code);
+    if (!lookup || !unresolved) throw error;
+    // The reader also misses an excluded folder, a link or a name collision: Desktop may list those.
+    throw await reader.desktopIndexEntry(lookup) === "absent"
+      ? new McpError(BaseErrorCode.NOT_FOUND, "The requested vault entry is unavailable.")
+      : listingRequiresObsidian();
+  }
+
+  type Visibility = "file" | "none" | "unknown";
+  const visibilities = new Map<string, Visibility>();
+  const visibility = async (folder: string): Promise<Visibility> => {
+    const known = visibilities.get(folder);
+    if (known) return known;
+    const listing = await listFolder(folder);
+    let result: Visibility = listing.entries.some(name => !name.endsWith("/")) ? "file"
+      : listing.unsupportedEntries ? "unknown" : "none";
+    for (const name of listing.entries) {
+      if (result === "file") break;
+      if (!name.endsWith("/")) continue;
+      const child = await visibility(path.posix.join(folder, name.slice(0, -1)));
+      if (child !== "none") result = child;
+    }
+    visibilities.set(folder, result);
+    return result;
+  };
+
+  return buildFileTree(dirPath || "/", 0, params, context, async directory => {
+    const folder = directory.replace(/^\/+|\/+$/gu, "");
+    const listing = await listFolder(folder);
+    if (listing.unsupportedEntries) throw listingRequiresObsidian();
+    const entries = [];
+    for (const name of listing.entries) {
+      const shown = name.endsWith("/") ? await visibility(path.posix.join(folder, name.slice(0, -1))) : "file";
+      if (shown === "unknown") throw listingRequiresObsidian();
+      if (shown === "file") entries.push(name);
+    }
+    // Local REST sorts its keys by UTF-16 code unit; the tree sort below keeps
+    // that order for names localeCompare ranks equal.
+    return entries.sort();
+  }, false);
+}
+
 // ====================================================================================
 // Core Logic Function
 // ====================================================================================
@@ -346,18 +450,10 @@ export const processObsidianListNotes = async (
       err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
     let fileTree: FileTreeNode[];
-    let omittedAmbiguousEntries = 0;
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
       if (directReader) {
-        fileTree = await buildFileTree(
-          effectiveDirPath, 0, params, buildTreeContext, async directory => {
-            const result = await directReader.listDirectory(directory);
-            omittedAmbiguousEntries += result.omittedAmbiguousEntries;
-            return result.entries;
-          },
-          false,
-        );
+        fileTree = await buildDirectFileTree(directReader, params, buildTreeContext);
       } else if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
           await vaultCacheService?.buildVaultCache();
@@ -418,7 +514,6 @@ export const processObsidianListNotes = async (
 
     const directMetadata = directReader ? {
       headlessRead: directVaultFreshness(readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync()),
-      omittedAmbiguousEntries,
     } : undefined;
 
     // --- Step 2: Format the tree and count entries ---

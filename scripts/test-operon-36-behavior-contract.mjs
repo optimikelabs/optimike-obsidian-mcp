@@ -421,7 +421,6 @@ const workflow = await readFile(
 for (const required of [
   "scripts/smoke-operon-36-behaviors-live.mjs",
   "scripts/test-operon-36-behavior-contract.mjs",
-  "npm --prefix plugins/obsidian-operon-bridge ci",
   "npm run test:operon-canary-path-safety",
   "npm run test:operon-36-behavior-contract",
 ]) {
@@ -431,9 +430,13 @@ for (const required of [
     `Operon CI is missing ${required}.`,
   );
 }
-const bridgeInstallIndex = workflow.indexOf(
-  "npm --prefix plugins/obsidian-operon-bridge ci",
+// The install goes through the retrying composite action; a raw npm ci is
+// still recognised so the gate does not depend on how it is spelled.
+const bridgeInstall = workflow.match(
+  /uses: \.\/\.github\/actions\/npm-ci\s+with:\s+working-directory: plugins\/obsidian-operon-bridge\b|npm --prefix plugins\/obsidian-operon-bridge ci\b/u,
 );
+assert.ok(bridgeInstall, "Operon CI is missing the Operon Bridge dependency install.");
+const bridgeInstallIndex = bridgeInstall.index;
 const pathSafetyIndex = workflow.indexOf(
   "npm run test:operon-canary-path-safety",
 );

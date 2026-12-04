@@ -159,16 +159,56 @@ type StoredTask = {
   id: string; description: string; line: number | null;
   fields: Record<string, OperonFieldValue>; tags: string[];
   unsupportedScheduleFields: ReadonlySet<ScheduleValueField>;
+  hiddenFields?: ReadonlySet<string>;
   checkbox?: OperonTask["checkbox"]; properties?: RecordValue;
 };
 
 const storedCounters = new Set(builtInKeys.filter(key => key === "progress" || /(?:Subtask|Descendant)Count$/u.test(key)));
 
+// Desktop projects recurrence separately and omits stored graph counters,
+// runtime tracker/duration/estimate aggregates, internal reminders and timezone.
+const nonPublicTaskFields = new Set([
+  ...storedCounters,
+  "repeat", "repeatSeriesId", "repeatOccurrenceDate", "datetimeRepeatEnd",
+  "duration", "totalDuration", "totalEstimate", "activeTracker", "trackers",
+  "reminderDatetimes", "reminderRules", "timezone",
+]);
+
+export const internalStoredFields = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
+export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
+const projectedTasks = new WeakMap<OperonTask, OperonTask>();
+
+// The Bridge writes no field whose value is an empty string or an empty list.
+const emptyFieldValue = (value: unknown) => value === "" || (Array.isArray(value) && value.length === 0);
+
+/** The task as the Bridge exposes it: without internal stored keys or empty values. */
+export function filesystemTaskForRead(task: OperonTask): OperonTask {
+  const cached = projectedTasks.get(task);
+  if (cached) return cached;
+  const hidden = internalStoredFields.get(task.fields);
+  const fields = Object.fromEntries(
+    Object.entries(task.fields).filter(([key, value]) =>
+      (hidden ? !hidden.has(key) : !nonPublicTaskFields.has(key)) && !emptyFieldValue(value)),
+  );
+  for (const map of [filesystemDateSources, internalStoredFields] as const) {
+    const value = map.get(task.fields);
+    if (value !== undefined) (map as WeakMap<OperonTask["fields"], unknown>).set(fields, value);
+  }
+  const projected = { ...task, fields };
+  projectedTasks.set(task, projected);
+  return projected;
+}
+
 const runtimeFields = new Set(["activeTracker", "duration", "totalDuration", "totalEstimate",
   "locator", "representation", "pinned", "checkbox"]);
 
 export function supportsFilesystemField(field: string, configuration: FilesystemConfiguration): boolean {
-  if (field.startsWith("_") || storedCounters.has(field) || runtimeFields.has(field)) return false;
+  if (field.startsWith("_") || runtimeFields.has(field)) return false;
+  const custom = configuration.keys.find(key => key.canonicalKey === field && !key.isSystem);
+  if (custom) return custom.enabled && !custom.isInternal;
+  // Internal stored keys are absent from the projected fields. A filter on
+  // them is refused rather than answered with an empty result.
+  if (nonPublicTaskFields.has(field)) return false;
   const mapping = configuration.keys.find(key => key.canonicalKey === field);
   if (mapping) return mapping.enabled && !mapping.isInternal;
   return managed.has(field) || field === "description" || field === "tags";
@@ -207,11 +247,13 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   const mappings = new Map(configuration.keys.map(k => [k.visiblePropertyName, k]));
   const types = new Map(configuration.keys.map(k => [k.canonicalKey, k.type]));
   const fields: Record<string, OperonFieldValue> = Object.create(null);
+  const hiddenFields = new Set<string>();
   const unsupportedScheduleFields = new Set<ScheduleValueField>();
   let unsupportedStoredField = false;
   const yamlDisplayTitle = !inline && yamlDisplayTitleConfigurations.has(configuration);
   for (const [key, value] of entries) {
-    const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
+    const mapping = mappings.get(key);
+    const canonical = mapping?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
     if (!inline && (key === "tags" || key === "position" || key === "pinned" || key.startsWith("_") ||
         (key === "title" && canonical !== displayTitleField))) continue;
     if (yamlDisplayTitle && canonical === displayTitleField && typeof value !== "string") continue;
@@ -250,25 +292,60 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
     } else {
       fields[canonical] = decoded;
     }
+    const isCustomMapped = Boolean(mapping && !mapping.isSystem && !mapping.isInternal && mapping.enabled);
+    if (!isCustomMapped && nonPublicTaskFields.has(canonical)) {
+      hiddenFields.add(canonical);
+    } else {
+      hiddenFields.delete(canonical);
+    }
   }
-  return { fields, unsupportedScheduleFields, unsupportedStoredField };
+  return { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField };
 }
 
 const frontmatterEnvelope = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 const validId = /^[a-z0-9]{7}$/u;
 const tagToken = /#([\p{L}\p{N}\p{M}_/-]+)/gu;
-const wikiBody = /(?:\\[\s\S]|[^\[\]\\]|\[(?!\[)|\](?!\]))*/u.source;
-const simpleLinkLabel = /\[(?:\\[\s\S]|[^\[\]\\])*\]/u.source;
-const simpleLinkTarget = /(?:<[^\s<>\x00-\x1f\x7f]*>|(?:\\[!-\/:-@\[-\x60{-~]|[^\s()<>\x00-\x1f\x7f\\]|\([^\s()<>\x00-\x1f\x7f]*\))+)/u.source;
-const linkTitle = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\))/u.source;
-const protectedMarkdown = new RegExp([
-  // If a run has no closing match, consume it whole. An escape may have
-  // already consumed its first backtick before this alternative is reached.
-  /(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\x60+/u.source,
-  "\\[\\[" + wikiBody + "\\]\\]",
-  "(?:\\\\!|!)?" + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + linkTitle + ")?\\s*)?\\)",
-  /<[a-z][a-z0-9+.-]{1,31}:(?:\\[^<>\s\x00-\x1f\x7f]|[^<>\\\s\x00-\x1f\x7f])*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
-].join("|"), "giu");
+const wikiCharacter = /(?:\\[\s\S]|[^\[\]\\]|\[(?!\[)|\](?!\]))/u.source;
+const wikiLink = "\\[\\[" + wikiCharacter + "*\\]\\]";
+const nestedWikiLink = "\\[\\[(?:" + wikiCharacter + "|" + wikiLink + ")*\\]\\]";
+const labelCharacter = /(?:\\[\s\S]|[^\[\]\\])/u.source;
+const simpleLinkLabel = "\\[" + labelCharacter + "*\\]";
+const nestedLinkLabel = "\\[(?:" + labelCharacter + "|" + simpleLinkLabel + ")*\\]";
+const bareLinkTarget = /(?:\\[!-\/:-@\[-\x60{-~]|[^\s()<>\x00-\x1f\x7f\\]|\([^\s()<>\x00-\x1f\x7f]*\))+/u.source;
+const simpleLinkTarget = "(?:<[^\\s<>\\x00-\\x1f\\x7f]*>|" + bareLinkTarget + ")";
+const quotedLinkTitle = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/u.source;
+const parentheticalLinkTitle = /\((?:\\[\s\S]|[^()\\])*\)/u.source;
+const linkTitle = "(?:" + quotedLinkTitle + "|" + parentheticalLinkTitle + ")";
+const linkTitleInProse = "(?:" + quotedLinkTitle + "|" +
+  /\((?:\\[\s\S]|[^()\\]|\((?:\\[\s\S]|[^()\\])*\))*\)/u.source + ")";
+
+const imagePrefix = "(?:\\\\!|!)?";
+
+function markdownTokens(wiki: string, title: string, extraLink?: string) {
+  return [
+    // If a run has no closing match, consume it whole. An escape may have
+    // already consumed its first backtick before this alternative is reached.
+    /(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\x60+/u.source,
+    wiki,
+    imagePrefix + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + title + ")?\\s*)?\\)",
+    ...(extraLink ? [extraLink] : []),
+    /<[a-z][a-z0-9+.-]{1,31}:(?:\\[^<>\s\x00-\x1f\x7f]|[^<>\\\s\x00-\x1f\x7f])*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
+  ];
+}
+
+const legacyLinkTitle = "(?:" + quotedLinkTitle + "|" + /\((?:\\[\s\S]|[^)\\])*\)/u.source + ")";
+const protectedMarkdown = new RegExp(markdownTokens(wikiLink, legacyLinkTitle).join("|"), "giu");
+// Operon leaves a destination with literal spaces in prose. Markdown inside
+// its title can still protect tags, independently of the surrounding link.
+const nestedBareLink = imagePrefix + nestedLinkLabel + "\\(" + bareLinkTarget + "\\)";
+const angleMarkdownTokens = markdownTokens(nestedWikiLink, linkTitle, nestedBareLink);
+const angleProtectedMarkdown = new RegExp(angleMarkdownTokens.join("|"), "giu");
+const proseAngleTarget = /<[^<>\[\]\\\x00-\x1f\x7f]* [^<>\[\]\\\x00-\x1f\x7f]*>/u.source;
+const proseAngleLink = simpleLinkLabel + "\\(\\s*" + proseAngleTarget +
+  "(?:\\s+(?<proseAngleTitle>" + linkTitleInProse + "))?\\s*\\)";
+const classifiedAngleMarkdown = new RegExp([...angleMarkdownTokens, proseAngleLink].join("|"), "giu");
+const angleLinkStart = /\]\(\s*</u;
+const linkMarker = /\[\[|\]\(/u;
 
 function stripTimePrefix(text: string): string {
   if (/^\d{1,2}:\d{2}\s+-\s+\d{1,2}:\d{2}(?:\s|$)/u.test(text)) return text;
@@ -294,10 +371,10 @@ function readInlineParts(text: string) {
   return { fields, parts };
 }
 
-function transformProse(text: string, transform: (part: string) => string) {
+function transformProse(text: string, markdown: RegExp, transform: (part: string) => string) {
   let output = "";
   let offset = 0;
-  for (const token of text.matchAll(protectedMarkdown)) {
+  for (const token of text.matchAll(markdown)) {
     // A native escaped image has overlapping escape and image ranges.
     const value = token[0].startsWith("\\![") ? "\\!" + token[0].slice(1) : token[0];
     output += transform(text.slice(offset, token.index)) + value;
@@ -306,22 +383,30 @@ function transformProse(text: string, transform: (part: string) => string) {
   return output + transform(text.slice(offset));
 }
 
-const spacedAngleLink = new RegExp(
-  simpleLinkLabel + "\\(\\s*" + /<[^<>\[\]\\\x00-\x1f\x7f]* [^<>\[\]\\\x00-\x1f\x7f]*>/u.source +
-    "(?:\\s+" + linkTitle + ")?\\s*\\)", "gu",
-);
-
-function hasAmbiguousLinks(text: string): boolean {
-  // A nested label or an unexpected destination may change which tags are visible.
-  // Leave these links to Desktop when the bounded Markdown decoder cannot classify them.
-  // Operon leaves a destination with literal spaces in prose. Its whitespace
-  // and tags are processed normally, even though the link is unambiguous here.
-  const unclassified = text.replace(protectedMarkdown, " ").replace(spacedAngleLink, " ");
-  return /\[\[|\]\(/u.test(unclassified);
+function hasAmbiguousLinks(text: string, parts: string[], hasAngleLink: boolean): boolean {
+  if (!hasAngleLink) return linkMarker.test(text.replace(protectedMarkdown, " "));
+  // Classify whole tokens in source order. Removing inner markup first can
+  // make an invalid outer link look as if it had a valid title or label.
+  let boundary = 0;
+  const fieldBoundaries = parts.slice(0, -1).map(part => boundary += part.length);
+  let offset = 0;
+  for (const token of text.matchAll(classifiedAngleMarkdown)) {
+    if (linkMarker.test(text.slice(offset, token.index))) return true;
+    const title = token.groups?.proseAngleTitle;
+    if (title && linkMarker.test(title.replace(angleProtectedMarkdown, " "))) return true;
+    const end = token.index + token[0].length;
+    const angleStart = angleLinkStart.exec(token[0]);
+    // A field can split up an otherwise protected link. The joined prose
+    // cannot qualify its inner markup for the earlier, per-part tag pass.
+    if (angleStart && linkMarker.test(token[0].slice(angleStart.index + angleStart[0].length)) &&
+        fieldBoundaries.some(boundary => boundary > token.index && boundary < end)) return true;
+    offset = end;
+  }
+  return linkMarker.test(text.slice(offset));
 }
 
-function stripProseTags(part: string, tags: string[]): string {
-  const ranges = [...part.matchAll(protectedMarkdown)];
+function stripProseTags(part: string, tags: string[], markdown: RegExp): string {
+  const ranges = [...part.matchAll(markdown)];
   let rangeIndex = 0;
   return part.replace(tagToken, (token, tag: string, start: number) => {
     while (rangeIndex < ranges.length && ranges[rangeIndex].index + ranges[rangeIndex][0].length <= start) rangeIndex++;
@@ -332,11 +417,11 @@ function stripProseTags(part: string, tags: string[]): string {
   });
 }
 
-function taskDescription(parts: string[], tags: string[]) {
+function taskDescription(parts: string[], tags: string[], markdown: RegExp) {
   // After fields and tags are removed, code spans or links may become
   // contiguous again and retain their whitespace.
-  const prose = parts.map(part => stripProseTags(part, tags)).join("");
-  return transformProse(prose, text => text.replace(/\s+/gu, " ")).trim();
+  const prose = parts.map(part => stripProseTags(part, tags, markdown)).join("");
+  return transformProse(prose, markdown, text => text.replace(/\s+/gu, " ")).trim();
 }
 
 const fileCheckbox = (flags?: { isFinished: boolean; isCancelled: boolean }): OperonTask["checkbox"] =>
@@ -347,7 +432,10 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const lines = content.split("\n");
   const tasks: StoredTask[] = [];
   let invalidFrontmatter = false;
-  let unsupportedTaskSyntax = false;
+  let invalidFrontmatterId: string | null = null;
+  let unknownTaskInventory = false;
+  const unknownTaskEntries: { source: "file" | "inline"; id: string | null }[] = [];
+  const unsupportedLinkTaskIds: (string | null)[] = [];
   const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
     try {
@@ -360,29 +448,52 @@ export function parseOperonMarkdown(content: string, path: string, configuration
         // Include parsed keys for quoted YAML keys that use character escapes.
         invalidFrontmatter = isMap(yaml.contents) && yaml.contents.items.some(({ key }) =>
             isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+        if (invalidFrontmatter && isMap(yaml.contents)) {
+          const idPairs = yaml.contents.items.filter(({ key }) =>
+            isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+          const idValues = idPairs.map(({ value }) =>
+            isScalar(value) && (typeof value.value === "string" || typeof value.value === "number")
+              ? String(value.value).trim()
+              : null);
+          const candidate = idValues.length === 1 && idValues[0] && validId.test(idValues[0]) ? idValues[0] : null;
+          const hasEscapesOrAliases = /[&*]|\\(?:u|x|U)/u.test(frontmatter[1]);
+          const idMentions = [...new Set(idNames)].reduce((count, name) => {
+            const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+            return count + (frontmatter[1].match(new RegExp(`\\b${escaped}\\b`, "gu"))?.length ?? 0);
+          }, 0);
+          if (candidate && !hasEscapesOrAliases && idMentions === 1) {
+            invalidFrontmatterId = candidate;
+          }
+        }
       }
       const raw = yaml.errors.length ? {} : object(yaml.toJS({ maxAliasCount: 0 }));
-      const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
+      const { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
       const yamlId = raw.operonId;
       const directId = typeof yamlId === "string" || typeof yamlId === "number" ? String(yamlId) : "";
       const id = directId || Object.entries(raw).find(([key, value]) => typeof value === "string" &&
         (key === "operonId" || configuration.keys.some(mapping =>
           mapping.canonicalKey === "operonId" && mapping.visiblePropertyName === key)))?.[1];
-      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) unsupportedTaskSyntax = true;
+      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "file", id });
+      }
       if (typeof id === "string" && validId.test(id) && !unsupportedStoredField) {
+        // As the Bridge does, every mapping excludes its canonical key and its
+        // visible name. Internal stored keys stay out of properties too.
         const known = new Set([...managed, "tags", "cssclasses", "position",
           ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
         const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
         const tagValues = typeof raw.tags === "string" ? raw.tags.split(/[;,]/u) : array(raw.tags);
         const tags = tagValues.map(tag => String(tag).trim()).filter(Boolean);
         tasks.push({
-          id, line: null, fields, unsupportedScheduleFields, tags,
+          id, line: null, fields, hiddenFields, unsupportedScheduleFields, tags,
           description: posix.basename(path).replace(/\.md$/iu, ""),
           properties: Object.keys(properties).length ? properties : undefined,
         });
       }
     } catch {
       invalidFrontmatter = true;
+      invalidFrontmatterId = null;
     }
   }
 
@@ -399,26 +510,42 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     if (!match) continue;
     const checkbox = match[1] === " " ? "open" : match[1] === "-" ? "cancelled" : "done";
     const { fields: entries, parts } = readInlineParts(line.slice(match[0].length));
+    const prose = parts.join("");
+    const hasAngleLink = angleLinkStart.test(prose);
     if (parts.some(part => part.includes("{{"))) {
       // Unclosed or nested syntax beyond the decoder can hide an identifier.
-      unsupportedTaskSyntax = true;
+      if (hasAngleLink) unsupportedLinkTaskIds.push(null);
+      else {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "inline", id: null });
+      }
       continue;
     }
-    const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
+    const { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
     const id = fields.operonId;
     if (typeof id !== "string" || !id) continue;
-    if (unsupportedStoredField || hasAmbiguousLinks(parts.join(""))) {
-      unsupportedTaskSyntax = true;
+    if (unsupportedStoredField) {
+      unknownTaskInventory = true;
+      unknownTaskEntries.push({ source: "inline", id });
+      continue;
+    }
+    if (hasAmbiguousLinks(prose, parts, hasAngleLink)) {
+      if (hasAngleLink) unsupportedLinkTaskIds.push(id);
+      else {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "inline", id });
+      }
       continue;
     }
     const tags: string[] = [];
-    const description = taskDescription(parts, tags);
+    const description = taskDescription(parts, tags, hasAngleLink ? angleProtectedMarkdown : protectedMarkdown);
     for (const [key, value] of entries) {
       if (key === "tags") tags.push(...decodeInlineValue(value, false).split(/[;,]/u).map(tag => tag.trim().replace(/^#/u, "")).filter(Boolean));
     }
-    tasks.push({ id, checkbox, description, line: i + 1, fields, unsupportedScheduleFields, tags });
+    tasks.push({ id, checkbox, description, line: i + 1, fields, hiddenFields, unsupportedScheduleFields, tags });
   }
-  return { tasks, invalidFrontmatter, unsupportedTaskSyntax };
+  return { tasks, invalidFrontmatter, invalidFrontmatterId, unknownTaskInventory, unknownTaskEntries, unsupportedLinkTaskIds,
+    unsupportedTaskSyntax: unknownTaskInventory || unsupportedLinkTaskIds.length > 0 };
 }
 
 export function formatOperonLocalTime(time: number | Date, timeZone?: string): string {
@@ -429,27 +556,23 @@ export function formatOperonLocalTime(time: number | Date, timeZone?: string): s
   return [parts.year, parts.month, parts.day].join("-") + "T" + [parts.hour, parts.minute, parts.second].join(":");
 }
 
-// Keep stored values for the native filter contract without exposing them as DTO fields.
-export const storedPriorities = new WeakMap<OperonTask["fields"], string>();
-export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
-
 export function projectFilesystemTask(
   stored: StoredTask, path: string, stat: { mtime: number; birthtime?: number }, configuration: FilesystemConfiguration, timeZone?: string,
 ): OperonTask {
   const fields = { ...stored.fields };
+  internalStoredFields.set(fields, stored.hiddenFields ?? new Set());
   const source = stored.line === null ? "file" : "inline";
   delete fields.operonId;
   if (stored.description) fields.description = stored.description;
   const rawTags = source === "file" ? stored.tags : [...new Set(stored.tags)];
   if (rawTags.length) fields.tags = rawTags;
   const storedPriority = scalar(fields.priority);
-  if (typeof fields.priority === "string") storedPriorities.set(fields, fields.priority);
   const priority = resolveOperonPriorityStableId(fields.priority, configuration.priorities.items) ?? storedPriority;
   if (priority) fields.priority = priority;
   if (source === "file") {
     // Desktop's modification time participates even when a value was stored.
     filesystemDateSources.set(fields, new Set(["datetimeModified", ...(!fields.datetimeCreated ? ["datetimeCreated"] : [])]));
-    if (!fields.datetimeCreated && stat.birthtime && stat.birthtime > 0) {
+    if (!fields.datetimeCreated && typeof stat.birthtime === "number" && Number.isFinite(stat.birthtime)) {
       fields.datetimeCreated = formatOperonLocalTime(stat.birthtime, timeZone);
     }
     // Operon resolves the effective modification timestamp before the Bridge reads it.
@@ -461,7 +584,11 @@ export function projectFilesystemTask(
       }
     }
   }
-  const field = (name: string) => storedScalar(fields[name]);
+  // The Bridge reports a blank stored value as null.
+  const field = (name: string) => {
+    const value = storedScalar(fields[name]);
+    return value?.trim() ? value : null;
+  };
   const status = field("status");
   const matches = configuration.workflow.pipelines.flatMap(pipeline =>
     pipeline.statuses.filter(definition => definition.value === status?.trim()).map(definition => ({ pipeline, definition })));

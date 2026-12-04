@@ -19,11 +19,50 @@ Le lanceur télécharge [le paquet Debian officiel d’Obsidian 1.15.1](https://
 
 La [procédure Xvfb sans installation système](native-oracle.md#capture) extrait les paquets Ubuntu sous `~/tmp`. L’option `--deb` réutilise une copie du paquet épinglé. Le fichier de sortie doit être nouveau. Le dossier Xvfb portable et le fichier de sortie restent sous la responsabilité de l’opérateur.
 
+Après `npm ci`, ajoutez `--bases-view-selection` pour capturer les limites de vue et les
+filtres sur les fichiers. Ce corpus appelle le gestionnaire natif `base:query`
+sur les vues d’origine et conserve les lignes JSON ordonnées et leur
+frontmatter en cache. Après compilation du serveur, rejouez la capture avec
+`node --test scripts/test-headless-bases-selection.mjs`. Dans un checkout
+isolé, `node scripts/mutate-headless-bases-selection.mjs --view-selection`
+éprouve les mêmes cas en modifiant le build le temps de chaque mutation.
+
+Le [corpus des filtres enregistrés](../scripts/native-oracle/fixtures/bases-filter-lexing-1.15.1.json)
+contient les notes de synthèse, les expressions et les résultats relevés hors
+ligne avec l’analyseur de formules, les opérateurs et le lecteur de frontmatter
+de la version épinglée. Il comprend les 691 observations de la relecture et
+une série de variantes de séparateurs. Pour `"invalid"`, la CI exige un refus,
+même si le filtre invalide de Desktop ne renvoie aucune ligne. Pour une
+expression valide, un refus explicite est également accepté. Les captures du
+prédicat de dossier vérifient les lignes indépendamment des contraintes de
+langue et de tri du service.
+
+Pour capturer la pagination et la portée de l’inventaire via la route réelle du
+Bridge, compilez le plugin avec `npm ci --prefix plugins/obsidian-bases-bridge`
+puis `npm run build --prefix plugins/obsidian-bases-bridge`. Passez ensuite
+`--bases-bridge-query plugins/obsidian-bases-bridge/build` à la commande de
+capture. Le lanceur installe ce build dans le coffre isolé et appelle le
+gestionnaire de requête dans Desktop. Le même test de rejeu vérifie la capture.
+
 ### Données lues
 
 - Inventaire via `Vault.getFiles()` et SHA-256 du contenu lu par `Vault.read()` pour chaque chemin Markdown. La capture indique le système de fichiers du coffre synthétique.
 - Frontmatter, tags, liens du corps, embeds, liens de propriétés et résolutions via `MetadataCache` et `getAllTags`. Le plugin attend que le cache soit prêt, que les compteurs internes d’indexation et de résolution de la version épinglée atteignent zéro et que chaque note possède ses deux tables de résolution. Il échoue si ces données manquent.
 - Chemins produits par `BasesView.data.data` au rappel `onDataUpdated`, grâce à [l’API publique des vues Bases](https://docs.obsidian.md/plugins/guides/bases-view). Le corpus définit une vue nommée par fichier. La capture substitue le type de vue sur disque pour lire les lignes du moteur natif et conserve les filtres et le YAML à l’octet près. La capture retient la dernière mise à jour après 250 ms sans nouveau rappel, y compris si elle contient zéro ligne. Un échec d’enregistrement ou d’ouverture, l’absence de rappel ou une vue qui ne se stabilise pas est signalé comme indisponible.
+
+### Essais avec Desktop Windows
+
+La capture Linux utilise son propre écran. Pour un essai séparé qui lance
+Obsidian.exe avec un profil jetable, transmettre le PID et le profil relevés au
+lancement à [`windowsWindowPlacement({ pid, profile })`](../scripts/native-oracle/windows-window.mjs).
+Évaluer l’expression renvoyée par CDP dès que la page est disponible. Réessayer
+pendant l’initialisation ou si l’évaluation renvoie null. En cas de succès,
+elle renvoie les dimensions et la position d’une fenêtre de taille normale,
+hors de tous les écrans. Obsidian recentre les positions hors écran enregistrées
+dans le profil, donc la fenêtre peut apparaître brièvement avant la connexion CDP.
+
+Pour regarder un essai Windows, définir `OBSIDIAN_ORACLE_SHOW_WINDOW=1`.
+La fonction renvoie alors null côté Node. La capture Xvfb garde son écran privé.
 
 ## Relecture
 

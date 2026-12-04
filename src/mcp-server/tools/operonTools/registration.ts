@@ -103,7 +103,7 @@ async function runTool(
           type: "text" as const,
           text: JSON.stringify(
             {
-              ...filesystem?.provenance(),
+              ...filesystem?.provenance(error),
               ...publicMcpToolErrorPayload(error, {
                 operation: toolName,
                 toolName,
@@ -129,7 +129,7 @@ async function runTool(
 const RECOVERY_BLOCKED_NOTICE =
   "UNAVAILABLE in this runtime: OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set, so every call is refused with reasonCode operon_recovery_blocked_by_path_scope (a refusal, not an empty list; retrying cannot succeed). Do not call it; ask the vault owner to review uncertain Operon mutations. ";
 
-export async function registerOperonTools(server: McpServer, cache?: VaultCacheService): Promise<void> {
+export async function registerOperonTools(server: McpServer, cache?: VaultCacheService, readsOnly = false): Promise<void> {
   const filesystem = configuredFilesystemOperonReads() ? filesystemOperonService(cache) : undefined;
   const service = new OperonService();
   const reader = filesystem ?? service;
@@ -208,7 +208,7 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
     "operon_query_saved_filter",
     {
       description: filesystem
-        ? "Evaluate a saved filter from the local Operon settings by exact ID. Unsupported conditions and sorts are refused."
+        ? "Saved Operon filters require the live Obsidian Desktop Bridge. Without it, this tool always refuses with operon_filesystem_desktop_required; use operon_query_tasks for local reads."
         : "Evaluate one saved Operon filter through Operon's native filter engine. filterSetId must be an exact ID obtained from Operon's UI/configuration or an operator workflow; Operon 3.2 can execute a filter but does not expose the saved-filter catalog through its official Developer API. optional scopePath limits results to one note or folder. This capability is live-only because headless snapshots cannot reproduce plugin filter semantics.",
       inputSchema: filesystem
         ? filesystemReadInput(FilesystemOperonFilterQuerySchema.shape)
@@ -221,6 +221,7 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
         reader.querySavedFilter(params),
       ),
   );
+  if (readsOnly) return;
   server.registerTool(
     "operon_get_task",
     {

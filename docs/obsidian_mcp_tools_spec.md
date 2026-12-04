@@ -87,7 +87,7 @@ The family is live/hybrid-live only and has no recover or undo operation. Missin
 - `obsidian_read_note`: read a vault note by path, with cache fallback and a
   top-level `sha256` of the returned Markdown encoded as UTF-8.
 - `obsidian_note_links`: live/hybrid-live only. Observe a bounded semantic neighborhood from Obsidian Desktop public `MetadataCache` APIs: outgoing links, embeds and frontmatter links with effective resolution; requested subpaths with heading/block validity when demonstrable; unresolved aggregates; and backlinks reconstructed from resolved relations. It reports provenance, truncation, explicit collection availability, a best-effort non-atomic snapshot and cache freshness as `unknown` when the public API cannot prove it. An unavailable source cache reports `coverage.outgoing.total: null` rather than fabricating zero links. It performs no write and makes no graph-preservation claim.
-- `obsidian_list_notes`: list notes and folders, using REST or cache/filesystem.
+- `obsidian_list_notes`: list vault files and folders using REST or cache/filesystem. The [direct reader](headless-server-profile.md#optional-direct-note-reads) includes attachments and derives folders from visible file paths.
 - `obsidian_global_search`: text/regex search across cached vault content.
 - `obsidian_update_note`: live REST note update for an explicit `filePath` or
   the live `activeFile`, or guarded headless append/prepend for an explicit
@@ -322,12 +322,31 @@ The former `smart_search` and `smart-search` aliases were physically removed in
 Semantic query execution still needs a reachable query embedder provider (Ollama, OpenAI-compatible, or the Smart Connections built-in model through the optional `@huggingface/transformers` package). The
 semantic manifest/vector metadata are cached locally for faster warm refreshes.
 
+Each search reports `indexFreshness`. On success, `freshness: "approximate"` accompanies
+`model`, `latestVectorAt`, `storeModifiedAt`, `indexedNotes`, `staleNotes`,
+`missingNotes`, `unknownNotes`, `countedAt` and `method: "mtime_gt_vector_at_plus_1s"`.
+`staleNotesBasis: "mtime_lower_bound"` labels the timestamp-based lower bound.
+These unfiltered counts are cached per loaded note snapshot. A blank query has
+`freshness: "not_queried"`. An error includes `error.details.indexFreshness.status:
+"unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
+
+Each hit adds nullable `vector_at` (UTC ISO 8601), nullable `changed_since_vector`,
+and `change_method` (`read_hash`, `read_hash_match_mtime_newer`,
+`mtime_gt_vector_at_plus_1s`, `missing`, or `unavailable`). A changed note’s current snippet carries
+`snippet_freshness: "current_text_changed_since_vector"`. Section hits also report
+`note_vector_at`, `note_changed_since_vector` and `note_change_method` for their
+parent note. An inconclusive bounded section relocation yields a null change
+indicator. See the [headless profile](headless-server-profile.md#freshness-of-smart_semantic_search)
+for counting, timestamp fallbacks and hash limits.
+
 ## Bases
 
 - `bases_list`: list `.base` definitions via Bases Bridge REST or local fallback.
-- `bases_get_schema`: inspect a `.base` schema via REST or local fallback.
-- `bases_query`: query Bases via REST, or simple local fallback filters in
-  headless modes. In live queries with Bases Bridge 1.3.2, Obsidian's engine
+- `bases_get_schema`: inspect a `.base` schema via the Bases Bridge REST; headless modes refuse with `base_schema_requires_obsidian`.
+- `bases_query`: query Bases via REST, or via the
+  [disk selector](headless-server-profile.md#filesystem-bases-selection) in
+  headless modes. The selector serves only a page it can prove and otherwise
+  returns `base_query_requires_obsidian`. In live queries with Bases Bridge 1.3.2, Obsidian's engine
   applies Base and view filters, view sort and view limit in both `evaluate`
   modes (`source: "engine"`). `evaluate: false` omits formula columns and
   `computed`. Obsidian still evaluates formulas needed by the view. Request
@@ -497,7 +516,7 @@ exact plugin engine semantics remains outside the current headless surface.
 
 ## Dedicated frontmatter reads and operational profile
 
-`obsidian_get_frontmatter`: read-only live/hybrid key access using filePath and key; no set/delete/value inputs. `operational` retains complete workflows while suppressing redundant direct note/frontmatter mutations and reserving whole-Base replacement for `full`. See [Tool Surface Profiles](tool-surface-profiles.md).
+`obsidian_get_frontmatter` reads one key using `filePath` and `key`. It is available through Desktop and through the optional [direct Markdown reader](headless-server-profile.md#optional-direct-note-reads) in `headless-readonly`. `operational` retains complete workflows while suppressing redundant direct note/frontmatter mutations and reserving whole-Base replacement for `full`. See [Tool Surface Profiles](tool-surface-profiles.md).
 
 
 ### Pin and batch update (Developer API V1)

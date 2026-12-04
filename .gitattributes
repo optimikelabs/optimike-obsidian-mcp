@@ -3,3 +3,6 @@
 docs/obsidian-api/obsidian_rest_api_spec.yaml text eol=lf whitespace=-blank-at-eol
 docs/obsidian-api/obsidian_rest_api_spec.json text eol=lf
 docs/obsidian-api/source.json text eol=lf
+
+# Keep the composite action compatible with Bash on Windows checkouts.
+.github/actions/npm-ci/retry.sh text eol=lf

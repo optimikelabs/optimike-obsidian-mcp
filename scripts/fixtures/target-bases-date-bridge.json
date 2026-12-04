@@ -1,0 +1,32 @@
+{
+  "obsidian": "1.15.1",
+  "bridge": "1.3.2",
+  "locale": "en-US",
+  "source": "engine",
+  "base": "filters: file.path == \"Data/Alpha.md\"\nformulas:\n  a: 'iso.isType(\"date\")'\n  b: 'iso.isType(\"string\")'\n  c: 'date(iso)'\n  d: 'iso'\n  e: 'list[0].isType(\"date\")'\n  f: 'link(\"Beta\")'\n  g: 'iso == \"2025-01-03\"'\nviews:\n  - type: table\n    name: Rows\n    order: [file.name]\n",
+  "input": {
+    "file": "Data/Alpha.md",
+    "properties": {
+      "iso": "2025-01-03",
+      "words": "now",
+      "list": [
+        "2025-01-03"
+      ]
+    }
+  },
+  "files": [
+    "Ready.md",
+    "Probe.md",
+    "Data/Beta.md",
+    "Data/Alpha.md"
+  ],
+  "computed": {
+    "a": "true",
+    "b": "false",
+    "c": "2025-01-03",
+    "d": "2025-01-03",
+    "e": "true",
+    "f": "[[Beta]]",
+    "g": "true"
+  }
+}

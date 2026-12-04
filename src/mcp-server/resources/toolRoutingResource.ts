@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import "../../config/toolProfileCli.js";
-import { installToolProfileRegistrationGate } from "../toolProfileRuntime.js";
+import { installToolProfileRegistrationGate, restrictedToolNames } from "../toolProfileRuntime.js";
 
 export const TOOL_ROUTING_RESOURCE_URI =
   "optimike://guides/tool-routing" as const;
@@ -13,8 +13,8 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
 ## Canonical priorities
 
 - Read, list and exact text search: use the dedicated read/search tools.
-- Frontmatter key reads: use \`obsidian_get_frontmatter\` in live/hybrid mode.
-  It is read-only and does not accept mutation inputs.
+- Frontmatter key reads: use \`obsidian_get_frontmatter\` where available.
+  It reads through Desktop or the optional direct Markdown reader and accepts only a path and a key.
 - Semantic search: use \`smart_semantic_search\`. It is the only registered
   semantic-search tool in 3.0.
 - Operon-managed tasks: use \`operon_list_tasks\` or \`operon_query_tasks\`. Use
@@ -74,6 +74,15 @@ closed next action. It never applies or recovers an operation.
 There is intentionally no generic public \`operation_*\` surface.
 `;
 
+const HEADLESS_PUBLICATION_GUIDANCE = `
+## Headless Markdown publication
+
+A receipt with \`applyAllowed: true\` can continue with steps 3 and 4. There
+is no recover step: status settles an interrupted publication from the
+journal and the note, without writing again. A \`refusal\` names the reason.
+With \`mutationMayHaveApplied: true\`, read the note before planning again.
+`;
+
 const HEADLESS_PLANNING_GUIDANCE = `
 ## Headless Markdown plans
 
@@ -82,10 +91,11 @@ and use the matching status tool to inspect it. A receipt with
 \`applyAllowed: false\` never authorizes a direct write.
 `;
 
-export function registerToolRoutingResource(server: McpServer, planningOnlyFamilies?: readonly string[]): void {
+export function registerToolRoutingResource(server: McpServer, planningOnlyFamilies?: readonly string[],
+  publishingFamilies: readonly string[] = [], publicationSession = publishingFamilies.length > 0): void {
   // server.ts calls this bootstrap point before registering any MCP tools.
   // Install the selected profile first so hidden tools never reach tools/list.
-  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies);
+  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies, publishingFamilies, publicationSession);
 
   server.registerResource(
     "optimike-tool-routing",
@@ -96,14 +106,21 @@ export function registerToolRoutingResource(server: McpServer, planningOnlyFamil
         "Canonical precedence between direct, compatibility and governed Optimike MCP tools.",
       mimeType: "text/markdown",
     },
-    async () => ({
-      contents: [
-        {
-          uri: TOOL_ROUTING_RESOURCE_URI,
-          mimeType: "text/markdown",
-          text: TOOL_ROUTING_RESOURCE_TEXT + (planningOnlyFamilies?.length ? HEADLESS_PLANNING_GUIDANCE : ""),
-        },
-      ],
-    }),
+    async () => {
+      const visible = restrictedToolNames(server);
+      const text = visible
+        ? [
+            "# Optimike MCP tool routing",
+            "",
+            "Use the narrowest exposed tool that owns the required guarantee. Follow the tool's input and result contract.",
+            "",
+            ...[...visible].sort().map((name) => "- " + name),
+          ].join("\n") + "\n"
+        : TOOL_ROUTING_RESOURCE_TEXT + (planningOnlyFamilies?.length ? HEADLESS_PLANNING_GUIDANCE : "")
+          + (publishingFamilies.length ? HEADLESS_PUBLICATION_GUIDANCE : "");
+      return {
+        contents: [{ uri: TOOL_ROUTING_RESOURCE_URI, mimeType: "text/markdown", text }],
+      };
+    },
   );
 }

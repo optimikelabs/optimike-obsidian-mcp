@@ -52,9 +52,10 @@ export type OperationReceipt = {
       | "unverified";
   };
   refusal?: {
-    reasonCode: "note_write_bridge_upgrade_required";
+    observedVaultPath?: string;
+    reasonCode: string;
     message: string;
-    mutationMayHaveApplied: false;
+    mutationMayHaveApplied: boolean;
   };
   datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
     frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string } };

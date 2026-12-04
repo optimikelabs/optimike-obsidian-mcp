@@ -6,28 +6,65 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
-## Optional filesystem Bases selection
+## Filesystem Bases selection
 
-Set `OBSIDIAN_HEADLESS_BASES_SELECTION=true` with `OBSIDIAN_RUNTIME_MODE=headless-readonly`
-and a configured vault with the shared cache enabled to use strict disk
-selection for `bases_query`. It reads the Base and inventory directly from
-the vault. The row set follows the native `base:query` handler used by the live
-Bases Bridge. Only Markdown files, including uppercase `.MD`, can be rows.
-The Bases interface can also display attachments.
+Without Obsidian, `bases_query` reads the Base and its inventory directly from
+the configured vault in `headless-readonly`, `headless-guarded` and
+`headless-filesystem`. The row set follows the native `base:query` handler used
+by the live Bases Bridge. Only Markdown files, including uppercase `.MD`, can be
+rows. The Bases interface can also display attachments.
 Give the exact vault-relative `.base` path and optionally an exact view name.
-An omitted name selects the first view. List and schema reads keep their
-existing behavior.
+An omitted name selects the first view. `bases_list` keeps its existing
+listing.
 
-The disk selector supports table views with path and extension comparisons,
-`file.inFolder()`, and nested `and`, `or` and single-operand `not` lists.
-Additional request filters can use the Bridge's JSON property tables on
-supported file values and a restricted subset of YAML frontmatter, including
-simple strings, dates returned as strings, and simple lists.
-Multi-row results require an explicit numeric request sort with no remaining
-ties before pagination. This request sort can override a supported stored
-view sort. Table column widths do not affect selection. Unused formula
-declarations are allowed when evaluation is off. Unsupported expressions,
-formula evaluation, stored view limits and ambiguous identities require Desktop.
+`bases_get_schema` is served only by the Bases Bridge. In every headless mode
+it returns `base_schema_requires_obsidian` (`SERVICE_UNAVAILABLE`,
+`retryable: false`) for any Base, without reading the file: a schema rebuilt
+from the `.base` YAML would differ from the Desktop answer. Open Obsidian
+Desktop with the live runtime to read a schema.
+
+The shared cache never serves Base rows. A reply carries the selector's exact
+page, total and values, or a refusal. A query the selector cannot prove returns
+`base_query_requires_obsidian`. In `headless-readonly`, set
+`OBSIDIAN_HEADLESS_BASES_SELECTION=true` to receive the selector's own
+refusal, `base_row_selection_requires_desktop`, instead.
+
+The disk selector supports table views, path and extension comparisons,
+`file.inFolder()`, literal `file.path.startsWith("…")` and
+`file.hasProperty("…")`, and simple saved property equality and inequality.
+Property presence uses the exact key, including when its value is empty or null
+and the frontmatter is supported. Filter groups support `and`, `or` and
+single-operand `not`. Unary `!` can negate a supported file call directly,
+or a supported expression in parentheses. Request filters can use the Bridge's
+JSON property tables on supported file values and a restricted subset of YAML
+frontmatter. Dates and links in saved comparisons require Desktop.
+
+Saved filters recognize ASCII space, tab, LF and CR as separators.
+Other Unicode separators, format characters and controls outside strings
+require Desktop. String arguments retain their literal spelling before the
+individual operator interprets them. The tokens `true`, `false` and `null`
+cannot be used as bare property names, including after `note.`.
+
+A stored view limit accepts a nonnegative safe integer. Zero leaves the view
+unlimited. A positive limit keeps the first rows in the proven native view
+order, before request filtering, sorting and pagination. A request's numeric
+sort then takes precedence. Ties use the native order when it can be established. The selector checks natural path order and then the saved
+view sort, or the default filename sort. Supported saved sorts use filenames,
+paths or numeric properties with missing values last. The local selector
+requires an unambiguous ASCII path order that agrees across the checked Desktop
+collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+Tied rows whose paths contain a run of four or more digits below the folder
+they share also require Desktop.
+Without an explicit request page size, the service uses the stored limit,
+clamped to 1–500, or 20 when the view has no limit.
+If Node.js ICU lacks any of those locales, the selector returns
+`base_order_locale_unavailable`. Pagination follows sorting.
+
+Desktop parses all views, so a malformed view still causes a refusal.
+Selection checks apply to the requested view. With formula evaluation disabled,
+table, card and list presentation options and unused formula columns are
+supported. Active formula sorts, grouped row selection, unsupported limit
+values and ambiguous identities require Desktop.
 
 The selector checks Obsidian's Excluded files setting in
 `.obsidian/app.json` before and after the query. It applies path prefixes and
@@ -35,6 +72,10 @@ simple slash-delimited expressions. Unreadable settings (including an `app.json`
 with a UTF-8 BOM), unsupported
 expressions and detected alternate config directories require Desktop.
 MCP path exclusions cause a refusal if a candidate can still be selected.
+A regular file whose basename contains a colon can be set aside only if a
+required, positive `file.inFolder()` or literal `file.path.startsWith()` on the
+Base or active view proves its parent directory is disjoint from the selection.
+A prefix must establish at least one complete folder component.
 A change detected during the read is transient. Retry the query after the
 vault settles.
 
@@ -43,6 +84,47 @@ Successful responses report `source: filesystem-selection`,
 `baseSnapshot` bound to the local vault. This is a checked local
 disk observation and upstream Sync freshness remains unknown. The setting is
 off by default and has no effect in the other runtime modes.
+
+### Experimental targeted configuration compiler
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` opts into compilation in
+`headless-readonly` and takes precedence over strict Bases selection. It is
+off by default. This stage never serves rows. An admitted configuration
+returns `target_execution_unavailable` until public evaluation is enabled.
+
+The compiler maps dependencies in global and selected view filters, stored
+columns, sorts, grouping, configured properties and all emitted formulas.
+It requires `evaluate:true` and refuses additional request filters and sorts.
+Refusals identify the rejected construction using a structural position and,
+where applicable, an expression offset. They omit the expression and view name.
+An unconditional `file.ctime` or `file.mtime` dependency returns
+`file_date_provenance` at compilation. Inside an `if` result branch, the
+evaluator refuses only if that branch reads the file date. A row refusal
+invalidates the entire view. A stored sort key absent from the view's
+order is recorded as inactive.
+
+
+The targeted evaluator is available internally for row filters and computed
+formulas. Public requests still receive a refusal at this stage. Ordering,
+pagination, result projection and snapshot confirmation are required before
+public execution. The evaluator uses the Bridge's `base:query` contract.
+The older BasesView API is outside its scope. A dedicated native control
+confirmed that a hidden `file.mtime` sort is ignored across both Bridge pages.
+Visible timestamp dependencies and timestamp dependencies of formulas remain
+blocked. `columnSize` keys are mapped as display-only.
+
+Formula dates accept validated ISO calendar days. Note properties also
+admit ISO local date-times with explicit Paris or Los Angeles timezone
+context when the local time maps to exactly one instant. Offset-bearing values remain
+unqualified. Clock-dependent strings
+such as `now` and `today` are refused. Link equality uses a proven target
+from the same complete Markdown inventory. Missing targets, aliases as
+targets, ambiguous suffixes and unproven formula link contexts are refused.
+An alias used only as a display label does not change target identity.
+Text `contains` ignores case for qualified characters, while list membership
+is case sensitive. String comparisons keep text ordering. An empty value
+stays empty during evaluation and renders as `null` at the Bridge boundary.
+
 
 ## Optional filesystem links
 
@@ -117,25 +199,107 @@ vault-relative paths and extracted link text.
 ## Optional direct note reads
 
 Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
-`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
-from the local filesystem. They work before the shared cache is ready. This
-setting leaves search, Tasks and Bases on their existing backends.
+`obsidian_read_note`, `obsidian_get_frontmatter` and `obsidian_list_notes` read
+from the local filesystem before the shared cache is ready.
 
 Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
 case-sensitive path first, then accept a unique case-insensitive match. Multiple
 matches return a conflict asking for the exact path. The shared cache silently
-uses the first matching entry in its index. Directory lists include empty
-folders and omit symbolic links, hidden entries and exclusions.
-`omittedAmbiguousEntries` counts entries omitted for normalization collisions
-across the directories visited, before response filters and pagination.
+uses the first matching entry in its index. Local REST lists paths from
+`Vault.getFiles()`, including attachments of any extension and files without
+an extension. Folder entries come from descendant file paths, so a folder
+without a file at any depth is omitted, even at depth zero. Direct listings
+apply the same rule. Dot-prefixed entries, including `.obsidian`, are hidden on
+both routes.
 
-Direct reads, listings and runtime status report `headlessRead.source` as
+A direct listing is served only for a folder path written exactly as Desktop's
+file index keys it: no empty, `.` or `..` segment, no space or dot at the start
+or end of a segment, no control character, `:` or `\`, and the exact case and
+Unicode form of the folder (NFC, NBSP as a space). One trailing slash is
+accepted, and the root is `""` or `"/"`. Any other spelling, such as
+`" Space"`, `"Space "`, `"/Space"`, `"Scope/."` or `"../vault"`, returns
+`listing_requires_obsidian`: the live route lists descendants from the raw
+request, so only a canonical path lists the same folders on both routes. A
+canonical path absent from the disk returns `NOT_FOUND`, the error for Local
+REST's HTTP 404; the live MCP route turns that 404 into an empty listing.
+
+The direct listing refuses the whole listing with `listing_requires_obsidian`,
+whatever the filters, when the requested scope, down to the requested depth,
+holds an entry it cannot show as Desktop does:
+
+- a symbolic link or junction;
+- a name containing `:`, `\` or a control character (U+0000 to U+001F,
+  U+007F to U+009F);
+- a path covered by a pattern added in `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`;
+- two names that differ only by letter case (compared lower-cased, so `ẞ`
+  and `ß` too), NFC/NFD form or NBSP, in one listed folder or along the
+  requested path: Desktop may index only one of them;
+- a folder, in the scope or just below it, in which the reader finds no file
+  at any depth but finds such entries: Desktop may or may not list it.
+
+Names matched by the built-in MCP exclusions (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` and the other default patterns)
+are listed, as Local REST lists them. A listing reads names only. The patterns
+the user adds keep the refusal, since they can express a privacy expectation.
+Dot-prefixed entries stay hidden on both routes.
+
+To decide whether Desktop lists a folder below the requested depth, the reader
+looks for a file under it. This check has a budget of 65,536 directory entries
+per request. Every directory read counts, including the reads that resolve a
+folder from the vault root. A folder is read whole before its entries count, so
+the last read can pass the budget by the size of that folder; the listing then
+returns `listing_requires_obsidian`. Folders within the requested depth are
+listed rather than probed and do not count.
+
+Obsidian's **Excluded files** and **Show all file types** settings affect its UI
+and search features. Local REST does not apply those settings to its listing.
+
+`obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
 behind Sync. The optional Sync receipt described below supplies the last observed
 pull. With no valid evidence, `upstreamSync` is `unknown`.
 
-Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
-and line endings, and refuse notes over 16 MiB or with multiple hard links.
+Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
+UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
+`obsidian_get_frontmatter` returns the Desktop key-read shape from Markdown.
+The requested path is first prepared by the same code as the Local REST
+request: surrounding whitespace and slashes are removed, and `.` and `..`
+segments are resolved. Local REST then looks the path up exactly in Desktop's
+file index, so the direct read answers only for the indexed spelling: same
+case, NFC, NBSP and narrow NBSP as spaces, `/` separators. Other spellings and
+absent files are not found, as on Desktop. An existing file Desktop indexes
+but the direct reader does not serve (another extension, an excluded path, a
+name with `:`, a file behind a link out of the vault) returns
+`frontmatter_requires_obsidian`, as do folders. So does a YAML block over
+8 KiB, or one past the structural limits checked by the YAML lexer before any
+parsing: 128 map keys, 512 collection entries, 16 nested flow collections,
+16 aliases, 32 anchors and tags, 1,024 tokens. These limits bound the cost of
+the parse, which runs twice and grows quadratically with the keys of a map.
+Plain YAML dates stay strings, and explicit or implicit null values stay null.
+An absent frontmatter or key yields a success response with no `value` field.
+The key input must be nonempty and `position` is reserved by Local REST.
+Malformed or unsupported YAML, unclosed frontmatter, and syntax for which the
+text and Desktop cache interpretations differ return `frontmatter_requires_obsidian`.
+Desktop can report `metadataCacheStale` when its cache lags the file. A disk-only
+read has no observation of that cache.
+
+With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
+as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
+The match with Desktop covers the text. Other non-Markdown files are reported
+as not found, and the cache route keeps refusing `.base` files.
+Larger `.base` files return `VALIDATION_ERROR` with reason
+`headless_base_file_too_large` and a message that states the 256 KiB limit.
+Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
+Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
+does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
+birthtime, as Desktop reports it on the same disk, or the change time where the
+filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Linux, this includes reported birthtimes before 1970. A zero value falls
+back to the change time.
+On Windows, the reported birthtime is used even when it is the epoch itself.
+The cache route keeps reporting the change time. With
+`OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from
+the Frontmatter Date Manager property instead, in direct reads too (see below).
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an
@@ -157,7 +321,7 @@ and path normalization collisions. Live and hybrid ignore this setting.
   verify the file identity and version during reading. With this setting, the
   cache route reads the file on disk without waiting for the inventory scan.
   The bounded reader rejects multiple hard links, files larger than 16 MiB,
-  Markdown with invalid UTF-8 or NUL bytes, and ambiguous paths. A missing note
+  Markdown with invalid UTF-8, and ambiguous paths. A missing note
   still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
   direct reads. Successful reads report `observedAt` and `mtime` in epoch
   milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
@@ -184,27 +348,62 @@ and path normalization collisions. Live and hybrid ignore this setting.
 Set `OBSIDIAN_HEADLESS_OPERON_READS=true` in a `headless-*` mode with the
 shared cache enabled and `OBSIDIAN_CACHE_SOURCE=filesystem`. The `tasks`,
 `full` and `operational` profiles can read Operon status, configuration,
-tasks, validation, supported saved filters and stored or derived relationships.
+tasks, validation and stored or derived relationships.
 Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
+Task lists, queries, single-task reads and relationships return
+`operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
+building or changes during the read. A note the cache failed to read returns
+`operon_filesystem_note_unreadable` (`retryable: true`, with `affectedNoteCount`)
+only for reads whose scope can include it; retry with `forceRefresh: true`, and
+run `operon_validate` (`unreadable_note`) if it persists. When the list of failed
+paths is unknown or truncated, every read is refused this way. Permanent
+inventory gaps in scope (invalid frontmatter or unsupported task syntax) return
+`operon_filesystem_inventory_incomplete` (`retryable: false`, with
+`affectedNoteCount`); run `operon_validate` or `operon_status` to inspect and
+fix the affected notes, or narrow the request scope to exclude them. A custom
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` (any pattern beyond the defaults) cannot be
+compared with a request scope: while one is set, every Operon task read returns
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` can follow links across the whole vault, so any of
+these gaps anywhere in the vault refuses it, and `affectedNoteCount` then counts
+the whole vault. Task lists and queries break ties by `operonId` as Desktop does.
+Task reads expose normalized recurrence in `recurrence`. As on Desktop, `fields`
+holds no empty string or empty list, and blank dates are `null`. Internal stored
+keys (graph counters, raw recurrence keys, runtime duration/estimate/tracker
+fields, internal reminders and timezone) appear neither in `fields` nor in
+file-task `properties`; filtering and search run after this projection. A
+`fieldEquals`, `fieldIncludes` or `propertyEquals` filter on one of these keys
+returns `operon_filesystem_filter_unsupported` instead of an empty result. A custom field mapped to one of these names stays
+readable and filterable. File-task `properties` omit, as the Bridge does, the
+canonical key and the visible name of every field mapping. Desktop-only reads
+return `operon_filesystem_desktop_required` (`retryable: false`).
 
-Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
-runtime-only expressions. Project-tree conditions can match tasks and their
-descendants across a complete vault inventory. A project-tree condition with
-an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
-can differ from Desktop's order within a tied group. The API returns flat task
-pages. Group and subgroup settings apply in the Operon UI. Stored appointments
-use local wall time. Relative saved filters require an explicit `OPERON_TIMEZONE`.
-The response identifies the fallback zone used for other reads. A malformed
-appointment stays visible as stored and filters depending on it are refused.
+Saved filters always require the Desktop Bridge. Native Operon cuts
+saved-filter pages itself, and its order among tasks that tie on every sort key
+is not known, so a page read from disk could hold other tasks than the Desktop
+page. Without Obsidian, `operon_query_saved_filter` returns
+`operon_filesystem_desktop_required` (`retryable: false`) before any cache
+read, whatever the filter contains: unknown conditions or sorts, an unknown
+filter ID and other Operon versions get the same refusal. Only malformed
+arguments keep their `VALIDATION_ERROR`. Use `operon_query_tasks` for local
+reads: like the Bridge, it sorts the whole inventory and breaks ties by
+`operonId` before cutting the page. The native filter captures stay in
+`scripts/native-oracle/fixtures` for later work.
+Stored appointments use local wall time. The response reports the time zone
+used (`timeZone`, `timeZoneSource`). A malformed appointment stays visible as stored and queries depending on
+it are refused.
 Queries that depend on task-file dates derived from the synchronized copy are
-refused. Duplicate task IDs require the Desktop Bridge for task listings and
-saved filters. Text search can be refused if its scope includes a file task
-with a filesystem-derived date. Path and source filters narrow that scope.
+refused. Duplicate task IDs require the Desktop Bridge for task listings.
+Text search can be refused if its scope includes a file task with a
+filesystem-derived date. Path and source filters narrow that scope.
+An ambiguous inline link with an angle-bracket destination is refused when it can affect the requested tasks
+(`operon_filesystem_task_link_unsupported`). Task IDs, paths and source filters can
+exclude affected tasks.
 Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
-disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
+disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan.
 Native ranking, inferred relationships, active timers and Operon writes
 require the live Bridge. The opt-in is ignored by live and hybrid runtimes.
 
@@ -262,31 +461,145 @@ only its descendants. Combined text and frontmatter plans require both families.
 Using the exact on-disk spelling is required.
 
 The selected families expose plan and status. A plan writes its seal to a private
-journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+journal outside the vault. Each receipt has `applyAllowed: false`, except a
+new-note plan when creation without Obsidian is enabled (next section). The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
 in the sealed content. The planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
-previous receipt can still be consulted by reference. Each new Sync receipt
-invalidates all pending plans, even when the pull leaves the vault unchanged.
-This is intentional. A seal is valid only for the Sync receipt it recorded.
+previous receipt can still be consulted by reference. A newer receipt from the
+same vault and the same Sync client keeps a plan valid when its last pull
+started no earlier than the sealed one. An older pull, a running Sync, another
+vault or another client invalidates the plan.
 Offline body proposals can also bind the original vault fingerprint and base
 SHA-256 through the text plan tool's `proposal` argument.
+
+### Creating new notes without Obsidian (laboratory)
+
+This mode publishes sealed `note-create` plans while Obsidian is closed. It
+creates new notes only. It never edits, moves or deletes a note.
+
+| Variable | Value |
+| --- | --- |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` | `note-create` |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES` | Comma-separated directories where agents may create notes |
+| `OBSIDIAN_HEADLESS_CREATE_PROTECTION` | `unprotected-lab` or `linux-mount`; the server refuses to start without it |
+| `OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY` | Absolute private directory on the vault's volume, outside the vault |
+
+**How a note is created.** In this session, `obsidian_note_create_apply` is
+the only tool that can add a file to the vault. `obsidian_note_create_plan`,
+`obsidian_note_create_status` (which settles a creation without any new effect
+on the vault) and the read tools stay available. Every other writing tool is
+hidden, and a call to one is refused with `headless_publication_create_only`.
+Under the vault lock,
+the server checks Sync, the date policy, the parent directory, the absence of
+the name, names that Obsidian treats as the same note, the allowed directory
+and the protection. It writes the sealed bytes to a private file in the staging
+directory, checks all of that again, and then links the private file to the new
+note name. That link is its only operation on a vault path. The server never
+removes, renames, truncates or opens for writing any vault path; it opens the
+new note for reading only, to check it. After the link, it checks the note,
+removes the private file only after confirming that it is still the file it
+created, and checks the note again before it answers `committed`. Both checks
+are the same: under the sealed path, the file the server linked (same device
+and inode), the sealed bytes (size, modification time and SHA-256 of the
+content), the same directories, and no other name in the directory that
+Obsidian treats as the same note (letter case, NFC or NFD form, non-breaking
+space). The journal records the path as spelled on disk, so a parent folder
+named in NFD or with a non-breaking space is found again.
+
+**What the outcome means.**
+
+| Outcome | Meaning |
+| --- | --- |
+| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
+| `conflict` or `rejected` | Nothing was linked. This plan left the vault unchanged. |
+| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced` or `publication_private_file_missing`. Nothing is removed from the vault. |
+| `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. |
+
+Status settles an interrupted creation from the private journal. It never runs
+the creation again and never writes to the vault. A settled idempotency key
+returns its recorded outcome, even if the note was deleted since.
+`committed` is never returned while the private file still exists.
+If Sync is running when the server checks it, before or after writing the
+private file, nothing is linked and the plan stays valid: send the same apply
+again once Sync is idle (`headless_markdown_sync_running_retry`).
+
+**What the server refuses at startup.** `headless_create_protection_unset`
+when no protection is set; `headless_create_protection_unavailable` for
+`windows-handle`, or for `linux-mount` outside Linux;
+`headless_create_protection_missing` when a `linux-mount` directory is not a
+first-level mount point that the server sees, or when its mount source no
+longer exists; `headless_create_staging_invalid` for a staging directory inside
+the vault or inside an allowed directory, including its mount source and any
+other name of it (symbolic link, junction, second bind mount), compared by
+device and inode after links are resolved and before anything is created there;
+and
+`headless_create_staging_other_volume` when the staging directory is not on the
+same volume, or Linux mount, as every allowed directory. The default staging
+directory is under `%LOCALAPPDATA%` or `$XDG_STATE_HOME`, so a vault on
+another drive needs `OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY`. Do not put it
+in a folder that a sync tool copies.
+
+**Protection.**
+
+- `unprotected-lab` is for laboratory vaults. Another process can still move
+  the note or one of its directories between the link and the check. The
+  server detects it and reports "published, then moved"; it cannot prevent it.
+- `linux-mount` requires each allowed directory to be a mount point at the
+  first level of the vault, for example a bind mount. Moving the note or a
+  subdirectory out of it then fails with `EXDEV`, and renaming the mount point
+  fails with `EBUSY`. The server links through the mount source, then checks
+  the note through its vault path. The staging directory must be on the mount
+  that holds that source.
+- `windows-handle` is reserved. This version refuses it. Windows and macOS can
+  run only the laboratory mode.
+
+**What is not protected.**
+
+- With `linux-mount`, renaming the vault itself or the mount source directory
+  is not prevented, and `rm -rf` on an allowed directory deletes its files
+  before it fails on the mount point.
+- The server checks only its own view of mounts. Run Sync in the same mount
+  namespace, or Sync will not see the notes.
+- `committed` describes the note at the last check, made after the private
+  file is removed (after an interruption, when status settles the creation).
+  A change after that check, such as an edit, a move or a sibling name that
+  Obsidian confuses with the note, is not detected: it is a later change to an
+  existing note. The check reads the file, then its directories, then the
+  names beside it. A change made during that check and undone before the
+  matching read ends is not detected either.
+- R2 cannot undo a creation. Remove an unwanted note by hand or in Obsidian.
+- On Windows, the new directory entry is not flushed with the directory
+  (Windows refuses it); it relies on the NTFS journal.
+- The vault lock lives under the home directory of the operating system
+  account, in `AppData\Local\optimike-mcp\headless` on Windows and
+  `~/.local/state/optimike-mcp/headless` elsewhere. It ignores `LOCALAPPDATA`
+  and `XDG_STATE_HOME`, so all instances of one account share one lock per
+  vault. Two instances run by different accounts do not share it. An account
+  without a passwd entry, such as a container started with an unmapped UID,
+  uses `HOME`. A container with a read-only root filesystem must mount that
+  directory as writable.
+
+`node scripts/test-headless-note-create.mjs` runs this mode on a synthetic
+vault, with an interruption at each step and an audit of every system call that
+names a vault path.
 
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
 verified filesystem statistics for `obsidian_read_note` in a `headless-*` mode.
-The default is `false`. A JSON read or a Markdown read with `includeStat: true`
-then verifies the cache-matched note against disk. If that observation fails,
+The default is `false`. A JSON read (cache route only) or a Markdown read with
+`includeStat: true` then verifies the cache-matched note against disk. If that observation fails,
 the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time. `statProvenance` identifies it as local-only because Sync replicas
-can have different birthtimes.
+change time when the birthtime is zero, on Windows too: only direct reads and
+search trust a Windows epoch birthtime. `statProvenance` identifies it as
+local-only because Sync replicas can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
-with minute or second precision. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
+with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
 timezone to the same zone. Missing settings, disabled tracking, excluded
 notes and invalid or ambiguous dates produce `N/A` with a reason. The read
 policy refreshes after two seconds.
@@ -325,13 +638,21 @@ setting.
   versions against disk. A matching version can reuse text for at most 60
   seconds from the read. Files whose modification or change time was within two
   seconds of the read are re-read and compared by content. A writer that
-  preserves an older version's size and both timestamps (possible on Windows)
-  can leave stale text eligible for reuse for up to 60 seconds from the read.
+  preserves an older version's size, birthtime, modification time and change
+  time (possible on Windows) can leave stale text eligible for reuse for up to
+  60 seconds from the read.
   A detected change during the search
   returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
+- Search `createdTime` uses the same local creation-time observation as a direct
+  note read. It uses the filesystem birthtime, including the Unix epoch on
+  Windows, and falls back to the change time when birthtime is unavailable.
+  `modifiedTime` uses the filesystem modification time. If either timestamp is
+  outside the supported date range, both fields for that result show `N/A`.
+  `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE` applies to note reads, so search
+  continues to report filesystem dates when that option is enabled.
 - When a request uses cached text, including for counts and empty results,
   `headlessRead.freshness` is `"cached"`. `maxCacheAgeSeconds` gives the
   greatest age at reuse, rounded up to seconds. With
@@ -354,12 +675,27 @@ setting.
   fails to stop within 1.5 seconds is terminated. Idle workers release their
   caches after 10 seconds.
 
+### Freshness of `smart_semantic_search`
+
+In both `live` and `headless-readonly`, this tool ranks the vectors stored by Smart Connections. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.
+
+- `indexFreshness.latestVectorAt` is the latest recorded UTC vector timestamp in the loaded note index, including sections when requested. `storeModifiedAt` is the latest modification of the observed store files. A recent store write alone cannot establish that all vectors are current.
+- `indexFreshness.staleNotes` is a timestamp-based lower bound (`staleNotesBasis: "mtime_lower_bound"`). It counts indexed files modified **more than one second** after their note vector. Same-second edits and edits with a restored timestamp can escape the count. Touching a file can add it to the count even if the text is unchanged. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the unfiltered count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it. `timings_ms.index_freshness` measures time spent obtaining the summary.
+- Every hit includes `vector_at`, `changed_since_vector` and `change_method`. Notes compare the current text's 32-bit hash to the vector's `read_hash`. When the hashes match and the file is more than one second newer than the vector, the comparison is inconclusive (`null`, `read_hash_match_mtime_newer`). With timestamps alone, only a file beyond that threshold produces a positive change signal. A note snippet with a different hash carries `snippet_freshness: "current_text_changed_since_vector"`.
+- Sections compare the indexed or relocated lines. The independent `note_changed_since_vector`, `note_vector_at` and `note_change_method` describe the whole note. The section lines can still be located after an edit elsewhere in the note, while the section vector's freshness can be inconclusive.
+- In `live`, linked files can supply snippets with unknown freshness. Headless modes omit snippets for symbolic and hard links. With `with_snippets: false`, a file above the 16 MiB direct-read limit is skipped when checking its text, yielding `change_method: "unavailable"`.
+
+`freshness: "approximate"` identifies a dated observation. Smart Connections' `hash32` uses only the low byte of each UTF-16 code unit. Replacing `i` (U+0069) with `ũ` (U+0169), for example, leaves the hash unchanged. A collision can still go undetected when timestamps do not signal the edit. Unknown timestamps or comparisons are `null`. A deleted file can still rank with `change_method: "missing"`. Search errors include `error.details.indexFreshness.status: "unavailable"` and continue to carry `indexFreshness.freshness: "unavailable"`.
+
 ### Optional hybrid ranking
 
 Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
 query encoder as described in [Semantic index producer](semantic-index-producer.md).
+
+Shared-cache search, including hybrid mode without the API, refuses `mode: ranked`
+with `headless_search_ranked_unavailable`. Use exact mode for lexical results. A disk read requested with `freshRead: true` requires direct filesystem search and otherwise returns `headless_search_fresh_read_unavailable`.
 
 Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
 using reciprocal rank fusion, then paginates at most 100 results. On hybrid
@@ -442,14 +778,18 @@ The snapshot is not a full backup strategy, but it gives a fast local rollback p
 
 ### Filesystem authority
 
-The Markdown planner uses the filesystem authority to sample Sync admission. For
-each physical vault, it uses one local directory for the lock and the journal,
-shared across profiles and outside the vault. The default root is
+The Markdown planner uses the filesystem authority to sample Sync admission.
+For each physical vault, the journal lives in one local directory, shared
+across profiles and outside the vault. The default root is
 `optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or
 `~/.local/state`. All processes allowed to govern the same vault need the same
 physical authority root, including profiles that have separate application
 state. Use a private local, nonsynchronized directory. A consumer supplying an
-explicit root must give the same one to all profiles using that vault.
+explicit root must give the same one to all profiles using that vault. The
+vault lock does not follow that root: it lives under the home directory of the
+operating system account (`AppData\Local\optimike-mcp\headless` on Windows,
+`~/.local/state/optimike-mcp/headless` elsewhere), so instances of one account
+with different state directories still share one lock per vault.
 
 A dedicated process owns the lock. After 60 seconds by default, the supervisor
 requests cooperative cancellation. The worker stops at a clean boundary.
@@ -489,7 +829,9 @@ temporarily inaccessible database is preserved. If the private state still
 blocks recovery, the error names the affected file and the action to take.
 
 The 8 MiB metadata journal purges terminal records after 30 days and retains
-pending reservations. It excludes paths and bodies. A separate local SQLite
+pending reservations. It excludes note bodies. It excludes paths too, except
+the vault-relative path of each note created without Obsidian, which status
+needs to settle that creation. A separate local SQLite
 file holds the pending vault-relative path and before/after images, capped at
 2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
 The reservation and images are committed before staging or replacing the note.
@@ -523,3 +865,76 @@ Never use this phase to edit existing production notes until the server profile 
 ## Server Go/No-Go
 
 Go when `test:runtime`, `smoke:headless-server-profile`, a short then longer long-run validation, and `npm pack --dry-run` are green. No-go if the server vault still shares the live Desktop location, the cache lives inside the vault, or writes are enabled before snapshot/rollback.
+
+## Sample live reads in the lab
+
+Node 24.10 or later provides the SQLite authorizer used by this diagnostic.
+Set `MCP_SHADOW_PARITY=true` and `MCP_SHADOW_SAMPLE_RATE` to a number greater
+than 0 and at most 1 on a **live lab server** with `OBSIDIAN_VAULT` set. A zero,
+missing or invalid rate leaves the diagnostic off. The server samples delivered
+MCP results and replays eligible requests in a separate read-only process.
+The client receives the usual response. The launcher's filesystem allowlist
+grants the worker read access to the selected vault or replica and the app's
+`dist/`, `node_modules/` and `package.json`. It grants no filesystem writes,
+and the worker skips dotenv and receives neither REST settings nor the journal
+key. The live SQLite connection stays in the server. The worker's cache and
+link index share a single guarded in-memory SQLite connection. Keep secrets
+outside the readable locations and any symlink targets reachable from them.
+The [Node 24 permission model](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+does not restrict network access or extend these process-level permissions to
+worker threads. The replay process and its search threads run trusted
+application code and dependencies.
+
+Notes use direct reads and the worker projects typed frontmatter from
+Markdown. `obsidian_list_notes` samples are inconclusive (`scope`).
+Live inventories can include files and directories that the Markdown-only
+replay omits. A Markdown extension filter alone cannot establish equal
+directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list and query requests
+refresh their private cache before each replay. Without Desktop, saved filters
+are refused and recorded as refusals. Bases uses strict filesystem
+selection. Search defaults to lexical with fresh reads. For an offline hybrid
+run, also set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`,
+`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the absolute
+`MCP_SHADOW_MODEL_ROOT` for a preloaded Transformers model matching the index.
+Keep the model and semantic index, including its generation pointer, within
+the selected vault or replica. Install the optional Transformers package and
+its native inference dependency from a trusted source. The model loader disables remote models and
+filesystem caching. A lexical fallback for a hybrid attempt is inconclusive.
+Operon finder and opaque continuation cursors are also inconclusive.
+
+By default the worker reads the live vault from disk. An absolute
+`MCP_SHADOW_REPLICA` can point at a separate copy. In that case the observation
+requires a current `OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to that copy and stable
+across the replay. The coordinator reads the receipt outside the worker. A
+running or changed receipt makes a sample inconclusive.
+These observations describe a bounded replay, not an atomic snapshot across
+Desktop and disk. Comparisons cover response fields such as note text,
+properties, link neighborhoods, members and order, ignoring backend-specific
+receipts, timestamps and other provenance fields. Missing data, refused reads,
+crashes and timeouts are excluded from the agreement rate.
+
+The default minimum gap is 15 seconds (`MCP_SHADOW_MIN_INTERVAL_MS`). At a zero
+gap the queue is bounded by `MCP_SHADOW_QUEUE_SIZE` (4 by default). Cold and warm
+budgets default to 30 and 5 seconds (`MCP_SHADOW_COLD_BUDGET_MS` and
+`MCP_SHADOW_BUDGET_MS`). The rate applies to requests with capacity, so the
+number compared can be smaller than the requested fraction under load. A
+worker is reused across samples and stops after five minutes idle.
+
+In an independent one-hour Windows run on 8,800 synthetic notes at 10% and
+the default gap, the previous 30-second idle limit caused 33 starts for 139
+samples. Worker CPU totaled at least 74 seconds, with a median of 2.0 seconds
+per worker and a peak working set of 155 MiB. The live server used about 1.1
+extra CPU seconds over the hour. The five-minute idle limit trades longer
+memory retention between samples for fewer cold starts. CPU use varies with
+sample spacing, tool mix and vault size.
+
+Run `node dist/shadow-parity.js report` after a build. The private state lives
+under the normal local application state or `MCP_SHADOW_STATE_DIR`, outside the
+vault, replica and repository. Use a user-private directory. The report counts
+agreements, differences and inconclusive reads. The journal contains bounded
+shapes, outcome codes and keyed request and path fingerprints. Share only the
+`shadow.jsonl` journal when needed. The containing folder also has
+`fingerprint.key`, which must stay private. The `pause` and `resume` commands
+use the same state directory and require `OBSIDIAN_VAULT` in their environment.
+The separate [scheduled native judge](../scripts/native-oracle/host-judge/README.md)
+remains available for the synthetic Sync bench.

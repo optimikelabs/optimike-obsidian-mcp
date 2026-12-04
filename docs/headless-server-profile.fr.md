@@ -8,30 +8,72 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
-## Sélection Bases sur disque en option
+## Sélection Bases sur disque
 
-Définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` avec
-`OBSIDIAN_RUNTIME_MODE=headless-readonly`, un coffre configuré et le cache
-partagé activé pour que `bases_query` sélectionne directement sur disque.
-Le fichier Base et son inventaire sont relus dans le coffre. La sélection suit
-le gestionnaire natif `base:query` utilisé par le Bridge Bases en mode live.
-Seuls les fichiers Markdown, y compris les extensions `.MD` en majuscules,
-peuvent figurer dans les résultats. L’interface Bases peut aussi afficher des
-pièces jointes. Donner le chemin relatif exact du
-fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
-première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
+Sans Obsidian, `bases_query` relit la Base et son inventaire directement dans
+le coffre configuré en modes `headless-readonly`, `headless-guarded` et
+`headless-filesystem`. La sélection suit le gestionnaire natif `base:query`
+utilisé par le Bridge Bases en mode live. Seuls les fichiers Markdown, y compris
+les extensions `.MD` en majuscules, peuvent figurer dans les résultats.
+L’interface Bases peut aussi afficher des pièces jointes. Donner le chemin
+relatif exact du fichier `.base` et, si nécessaire, le nom exact de la vue.
+Sans nom, la première vue est utilisée. `bases_list` garde sa liste habituelle.
 
-Le sélecteur accepte les vues de type table avec comparaisons de chemin et
-d’extension, `file.inFolder()` et groupes imbriqués `and`, `or` et `not`
-à un seul opérande. Les filtres de requête peuvent utiliser les tables de
-propriétés JSON du Bridge sur les champs de fichier et sur certaines valeurs
-YAML, dont les chaînes simples, les dates rendues en chaînes et les listes
-simples. Plusieurs lignes exigent un tri numérique explicite sans égalité
-restante avant la pagination. Ce tri peut remplacer un tri de vue pris en
-charge. La largeur des colonnes ne change pas la sélection. Les formules
-déclarées et inutilisées sont admises si leur évaluation est désactivée.
-Les expressions hors périmètre, l’évaluation de formules, les limites de
-vue et les identités ambiguës exigent Desktop.
+`bases_get_schema` n’est servi que par le Bridge Bases. Dans tous les modes
+headless, il renvoie `base_schema_requires_obsidian` (`SERVICE_UNAVAILABLE`,
+`retryable: false`) pour toute Base, sans lire le fichier : un schéma
+reconstruit depuis le YAML du `.base` différerait de la réponse de Desktop.
+Ouvrir Obsidian Desktop avec le runtime live pour lire un schéma.
+
+Le cache partagé ne sert jamais de lignes de Base. Une réponse porte la page,
+le total et les valeurs exacts du sélecteur, ou un refus. Une requête que le
+sélecteur ne peut pas prouver renvoie `base_query_requires_obsidian`. En
+`headless-readonly`, définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` pour
+recevoir à la place le refus propre au sélecteur,
+`base_row_selection_requires_desktop`.
+
+Le sélecteur accepte les vues de type table, les comparaisons de chemin et
+d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
+`file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples
+d’égalité et d’inégalité sur des propriétés. Le test de présence respecte la
+casse de la clé, même si sa valeur est vide ou nulle et que le frontmatter est
+pris en charge. Les filtres acceptent les groupes `and`, `or` et `not` à un
+seul opérande. L’opérateur `!` peut nier directement un appel de fichier pris
+en charge, ou une expression prise en charge entre parenthèses. Les filtres de
+requête peuvent utiliser les tables de propriétés JSON du Bridge sur les champs
+de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
+impliquant des dates ou des liens exigent Desktop.
+
+Dans les filtres enregistrés, les séparateurs reconnus sont l’espace ASCII,
+la tabulation et les sauts de ligne LF et CR. Les autres séparateurs Unicode,
+caractères de format et caractères de contrôle hors des chaînes exigent
+Desktop. Chaque opérateur reçoit les chaînes avec leur graphie littérale.
+Les mots `true`, `false` et `null` sont réservés et ne peuvent pas servir de
+noms de propriété nus, même après `note.`.
+
+La limite de vue accepte un entier positif ou nul représentable exactement en
+JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
+premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la
+pagination de la requête. Le tri numérique de la requête est alors prioritaire.
+Ses égalités sont départagées par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
+naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
+défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
+propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
+de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
+même manière dans les langues fournies avec Obsidian 1.15.1. Des lignes à
+égalité dont le chemin contient au moins quatre chiffres consécutifs sous leur
+dossier commun exigent aussi Desktop. Si l’ICU de
+Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
+`base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
+page explicite, le service prend la limite de vue bornée entre 1 et 500,
+ou 20 si la vue n’a pas de limite.
+
+Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
+sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les
+options d’affichage des tables, cartes et listes et les colonnes de formules
+inutilisées sont prises en charge. Le tri actif sur une formule, les groupes
+qui filtrent les lignes, les valeurs de limite non prises en charge et les
+identités ambiguës exigent Desktop.
 
 Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
 `.obsidian/app.json` avant et après la requête. Il applique les préfixes de
@@ -39,7 +81,11 @@ chemin et les expressions simples entre barres obliques. Un réglage illisible
 (y compris un `app.json` avec un BOM UTF-8),
 une expression hors périmètre ou un dossier de configuration alternatif
 détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
-peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+peut encore entrer dans la sélection. Un fichier ordinaire dont le nom contient
+un deux-points peut être écarté uniquement si un filtre positif et obligatoire
+`file.inFolder()` ou `file.path.startsWith()` de la Base ou de la vue active
+prouve que son dossier est hors de la sélection. Un préfixe doit désigner au
+moins un composant de dossier complet. Un changement détecté pendant la lecture
 est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,
@@ -47,6 +93,50 @@ Une réponse acceptée indique `source: filesystem-selection`,
 `baseSnapshot` lié au coffre local. La réponse reflète une
 observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
+
+### Compilateur expérimental de configurations ciblées
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` active la compilation en
+`headless-readonly` et prend la priorité sur la sélection stricte des Bases.
+Cette option est désactivée par défaut. Cette étape ne renvoie aucune ligne.
+Une configuration admise renvoie `target_execution_unavailable` tant que
+l'exécution publique n'est pas activée.
+
+Le compilateur relève les dépendances des filtres globaux et de la vue choisie,
+des colonnes, tris, regroupements, propriétés configurées et formules renvoyées.
+Il exige `evaluate:true` et refuse les filtres et tris ajoutés par la requête.
+Les refus indiquent la position de la construction et, selon le cas, la
+position dans l'expression. Ils omettent l'expression et le nom de la vue.
+Une dépendance inconditionnelle à `file.ctime` ou `file.mtime` renvoie
+`file_date_provenance` à la compilation. Dans une branche de résultat de
+`if`, l'évaluateur refuse seulement si cette branche lit la date du fichier.
+Le refus d'une ligne invalide toute la vue. Une clé de tri absente de
+l'ordre des colonnes est relevée comme inactive.
+
+
+L'évaluateur ciblé fonctionne en interne pour les filtres par ligne et les
+formules calculées. Les requêtes publiques renvoient toujours un refus à
+cette étape. L'ordre, la pagination, la projection des résultats et la
+confirmation du snapshot restent nécessaires pour servir des lignes.
+L'évaluateur suit le contrat `base:query` du Bridge. L'ancienne API
+BasesView reste hors périmètre. Un contrôle natif dédié confirme qu'un
+tri masqué sur `file.mtime` est ignoré sur les deux pages du Bridge.
+Les dépendances actives aux dates et les dates utilisées par une formule
+restent bloquées. Les clés de `columnSize` sont relevées pour l'affichage.
+
+Les dates de formule acceptent les jours calendaires ISO validés. Les
+propriétés de note admettent aussi les dates-heures ISO locales avec un
+fuseau explicite Paris ou Los Angeles, lorsque l’heure locale correspond à un seul instant. Les
+valeurs avec décalage restent refusées. Les chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
+L'égalité des liens exige une cible prouvée dans le même inventaire
+Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
+les suffixes ambigus et les contextes de formule non prouvés sont refusés.
+Un alias d'affichage conserve l'identité de la cible.
+La recherche `contains` dans le texte ignore la casse pour les caractères
+qualifiés, et la recherche dans une liste la respecte. Les comparaisons
+entre chaînes gardent l'ordre textuel. Une valeur vide reste vide pendant
+l'évaluation et devient `null` à la sortie du Bridge.
+
 
 ## Liens filesystem facultatifs
 
@@ -124,29 +214,124 @@ liens extraits.
 ## Lecture directe facultative des notes
 
 Définir `OBSIDIAN_HEADLESS_DIRECT_READS=true` en mode `headless-readonly` pour
-que `obsidian_read_note` et `obsidian_list_notes` lisent les notes Markdown et
-les dossiers sur le disque, même avant que le cache partagé soit prêt. La
-recherche, Tasks et Bases gardent leurs sources actuelles.
+que `obsidian_read_note`, `obsidian_get_frontmatter` et `obsidian_list_notes`
+lisent sur le disque, même avant que le cache partagé soit prêt.
 
 La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
 ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
 puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
 un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
 partagé choisit silencieusement la première correspondance dans son index.
-Les listes incluent les dossiers vides et ignorent les liens symboliques,
-les entrées cachées et les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
-collision de normalisation dans les dossiers parcourus, avant les filtres de
-réponse et la pagination.
+Local REST liste les chemins renvoyés par `Vault.getFiles()`, pièces jointes de
+toute extension et fichiers sans extension compris. Les dossiers de la liste
+viennent des chemins de leurs fichiers : un dossier sans fichier, à quelque
+profondeur que ce soit, est écarté, même à la profondeur zéro. La liste directe
+applique la même règle. Les entrées dont le nom commence par un point, dont
+`.obsidian`, sont cachées des deux côtés.
 
-Les lectures directes, les listes et le statut indiquent `headlessRead.source`
+La liste directe n'est servie que pour un chemin de dossier écrit exactement
+comme la clé de l'index de fichiers de Desktop : aucun segment vide, `.` ou
+`..`, pas d'espace ni de point en tête ou en fin de segment, aucun caractère de
+contrôle, `:` ou `\`, et la casse et la forme Unicode exactes du dossier (NFC,
+NBSP ramené à l'espace). Une barre oblique finale est acceptée, et la racine
+s'écrit `""` ou `"/"`. Toute autre écriture, comme `" Space"`, `"Space "`,
+`"/Space"`, `"Scope/."` ou `"../vault"`, renvoie `listing_requires_obsidian` :
+la voie live liste les descendants à partir de la saisie brute, et seul un
+chemin canonique liste les mêmes dossiers des deux côtés. Un chemin canonique
+absent du disque renvoie `NOT_FOUND`, l'erreur qui correspond au 404 HTTP de
+Local REST ; la voie MCP live transforme ce 404 en liste vide.
+
+La liste directe refuse la liste entière avec `listing_requires_obsidian`,
+quels que soient les filtres, quand la portée demandée, jusqu'à la profondeur
+demandée, contient une entrée qu'elle ne sait pas montrer comme Desktop :
+
+- un lien symbolique ou une jonction ;
+- un nom contenant `:`, `\` ou un caractère de contrôle (U+0000 à U+001F,
+  U+007F à U+009F) ;
+- un chemin visé par un motif ajouté dans `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` ;
+- deux noms qui ne diffèrent que par la casse (comparés en minuscules, donc
+  `ẞ` et `ß` aussi), la forme NFC/NFD ou un NBSP, dans un dossier listé ou le
+  long du chemin demandé : Desktop peut n'en indexer qu'un ;
+- un dossier, dans la portée ou juste en dessous, où le lecteur ne trouve
+  aucun fichier, à aucune profondeur, mais trouve de telles entrées : Desktop
+  peut le lister ou non.
+
+Les noms visés par les exclusions MCP par défaut (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` et les autres motifs par défaut)
+sont listés, comme Local REST les liste. Une liste ne lit que des noms. Les
+motifs ajoutés par l'utilisateur gardent le refus, car ils peuvent exprimer
+une attente de confidentialité. Les entrées dont le nom commence par un point
+restent cachées des deux côtés.
+
+Pour savoir si Desktop liste un dossier situé sous la profondeur demandée, le
+lecteur y cherche un fichier. Cette vérification dispose d'un budget de
+65 536 entrées de dossier par requête. Chaque lecture de dossier compte, y
+compris celles qui résolvent un dossier depuis la racine du coffre. Un dossier
+est lu en entier avant que ses entrées comptent : la dernière lecture peut donc
+dépasser le budget de la taille de ce dossier, et la liste renvoie alors
+`listing_requires_obsidian`. Les dossiers situés dans la profondeur demandée
+sont listés, pas sondés, et ne comptent pas.
+
+Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+types de fichiers** concernent l'interface et la recherche. Local REST ne les
+applique pas à sa liste.
+
+`obsidian_read_note`, `obsidian_list_notes` et le statut indiquent `headlessRead.source`
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
 être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 `unknown`.
 
-La lecture accepte le Markdown UTF-8 sans octet NUL et conserve le BOM UTF-8
-et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
-qui ont plusieurs liens physiques. Ces fichiers peuvent apparaître dans les
+La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
+le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
+qui ont plusieurs liens physiques.
+`obsidian_get_frontmatter` reprend la forme de réponse Desktop pour une clé
+dans une note Markdown. Le chemin demandé est d'abord préparé par le même code
+que la requête Local REST : les espaces et les barres obliques qui l'entourent
+sont retirés, et les segments `.` et `..` sont résolus. Local REST cherche
+ensuite ce chemin tel quel dans l'index de Desktop : la lecture directe ne
+répond donc que pour l'écriture indexée, avec la même casse, en NFC, NBSP et
+NNBSP ramenés à l'espace, et des séparateurs `/`. Les autres écritures et les
+fichiers absents sont introuvables, comme dans Desktop. Un fichier existant
+que Desktop indexe mais que le lecteur direct ne sert pas (une autre
+extension, un chemin exclu, un nom avec `:`, un fichier derrière un lien qui
+sort du coffre) renvoie `frontmatter_requires_obsidian`, de même qu'un dossier.
+C'est aussi le cas d'un bloc YAML de plus de 8 Kio, ou qui dépasse les limites
+de structure vérifiées par l'analyseur lexical YAML avant toute analyse :
+128 clés, 512 éléments de collection, 16 collections en ligne imbriquées,
+16 alias, 32 ancres et étiquettes, 1 024 jetons. Ces limites bornent le coût
+de l'analyse, faite deux fois et qui croît comme le carré du nombre de clés
+d'un dictionnaire. Les dates YAML simples restent des chaînes et les
+valeurs nulles explicites ou implicites restent nulles. Si le frontmatter ou
+la clé manque, la lecture réussit et la réponse omet le champ `value`.
+La clé passée en entrée doit être non vide et Local REST réserve `position`.
+Le YAML invalide ou non pris en charge, le frontmatter non fermé et les cas où
+le texte et le cache Desktop interprètent le YAML différemment renvoient
+`frontmatter_requires_obsidian`. Desktop peut signaler un retard de son cache
+avec `metadataCacheStale`. La lecture sur disque ne peut pas observer ce cache.
+
+Avec la lecture directe, `obsidian_read_note`
+renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
+la même recherche insensible à la casse que pour les notes. La correspondance
+avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés
+comme introuvables, et la route du cache continue de refuser les fichiers `.base`.
+Au-delà de 256 Kio, la lecture directe d'un fichier `.base` renvoie
+`VALIDATION_ERROR` avec le motif `headless_base_file_too_large` et un message
+qui indique cette limite.
+La lecture directe refuse `format: "json"` avec `note_json_requires_obsidian` :
+le JSON de Desktop ajoute des listes de liens, des rétroliens et des métadonnées
+que le disque seul ne reproduit pas encore. Avec `includeStat: true`,
+`stats.createdTime` est la date de naissance du fichier, comme Desktop la donne
+sur le même disque, ou la date de changement si le système de fichiers n'en
+fournit pas. Une autre copie Sync a ses propres dates de naissance.
+Sous Linux, une date de naissance antérieure à 1970 est utilisée si elle est
+fournie. Une valeur nulle fait utiliser la date de changement.
+Sous Windows, la date de naissance donnée par le système sert même quand elle
+vaut l'origine des temps (1970). La route du cache continue de donner la date de
+changement. Avec `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`,
+`stats.createdTime` vient plutôt de la propriété de Frontmatter Date Manager,
+y compris en lecture directe (voir plus bas).
+Les fichiers à liens multiples peuvent apparaître dans les
 listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
 renvoie un conflit si le changement persiste. Un fichier partiellement écrit
 peut sembler stable si l'écriture marque une pause. Les listes récursives
@@ -169,8 +354,8 @@ Les modes live et hybrid ignorent ce réglage.
   d’une note vérifie l’identité et la version du fichier. Avec ce réglage, la
   voie cache lit le fichier sur disque sans attendre le scan de l’inventaire.
   Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
-  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide ou des octets
-  nuls, et les chemins ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
+  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide et les chemins
+  ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
   sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
   `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
   le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
@@ -197,34 +382,71 @@ Les modes live et hybrid ignorent ce réglage.
 Activer `OBSIDIAN_HEADLESS_OPERON_READS=true` dans un mode `headless-*` avec
 le cache partagé activé et `OBSIDIAN_CACHE_SOURCE=filesystem`. Les profils
 `tasks`, `full` et `operational` peuvent lire le statut, la configuration, les
-tâches, la validation, les filtres enregistrés pris en charge et les relations
-stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
+tâches, la validation et les relations stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
 et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
+Les listes, requêtes, lectures unitaires et relations renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
+construction du cache ou lorsqu’il change pendant la lecture. Une note que le
+cache n’a pas pu lire renvoie `operon_filesystem_note_unreadable`
+(`retryable: true`, avec `affectedNoteCount`), seulement pour les lectures dont
+la portée peut l’inclure ; réessayer avec `forceRefresh: true`, puis lancer
+`operon_validate` (`unreadable_note`) si le refus persiste. Si la liste des
+chemins en échec est inconnue ou tronquée, toutes les lectures sont refusées
+ainsi. Les lacunes permanentes dans le périmètre demandé (frontmatter invalide
+ou syntaxe de tâche hors décodeur) renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`, avec
+`affectedNoteCount`) ; utiliser `operon_validate` ou `operon_status` pour
+repérer et corriger les notes concernées, ou restreindre la portée de la
+requête pour les exclure. Un `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` personnalisé
+(tout motif en plus de ceux par défaut) ne peut pas être comparé à une portée :
+tant qu’il est défini, toutes les lectures de tâches Operon renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` peut suivre des liens dans tout le coffre : une de
+ces lacunes n’importe où dans le coffre le fait refuser, et `affectedNoteCount`
+compte alors tout le coffre. Les listes et requêtes de tâches départagent les
+ex æquo par `operonId`, comme Desktop. Les lectures de tâches renvoient la
+récurrence normalisée dans `recurrence`. Comme sur Desktop, `fields` ne contient
+ni chaîne vide ni liste vide, et une date vide vaut `null`. Les clés internes
+stockées (compteurs du graphe, clés brutes de récurrence, champs runtime de
+durée/estimation/suivi, rappels internes et fuseau horaire) n’apparaissent ni
+dans `fields` ni dans les `properties` des tâches-fichiers ; le filtrage et la
+recherche s’appliquent après cette projection. Un filtre `fieldEquals`,
+`fieldIncludes` ou `propertyEquals` sur
+l’une de ces clés renvoie `operon_filesystem_filter_unsupported` au lieu d’un
+résultat vide. Un champ personnalisé qui porte l’un de ces noms reste lisible et
+filtrable. Comme le Bridge, les `properties` des tâches-fichiers omettent la clé
+canonique et le nom visible de chaque correspondance de champ. Les lectures
+réservées à Desktop renvoient `operon_filesystem_desktop_required`
+(`retryable: false`).
 
-L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
-et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
-d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
-complet du coffre. Si la requête précise un chemin, cette condition exige le
-Bridge Desktop. Les ex æquo
-sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
-différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
-réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous
-stockés utilisent l’heure locale.
-Les filtres relatifs exigent un `OPERON_TIMEZONE` explicite. La réponse indique le
-fuseau de repli pour les autres lectures. Un rendez-vous mal formé reste
-visible tel qu’il est stocké. Les filtres qui en dépendent sont refusés,
-ainsi que les requêtes qui dépendent des dates de tâches-fichiers issues
-de la copie synchronisée.
+Les filtres enregistrés exigent toujours le Bridge Desktop. Operon coupe
+lui-même les pages d’un filtre enregistré, et l’ordre qu’il donne aux tâches
+ex æquo sur toutes les clés de tri n’est pas connu : une page lue sur le disque
+pourrait contenir d’autres tâches que la page Desktop. Sans Obsidian,
+`operon_query_saved_filter` renvoie donc `operon_filesystem_desktop_required`
+(`retryable: false`) avant toute lecture du cache, quel que soit le contenu du
+filtre : condition ou tri inconnu, identifiant de filtre inconnu ou autre
+version d’Operon reçoivent le même refus. Seuls les arguments mal formés gardent
+leur `VALIDATION_ERROR`. Pour lire en local, utiliser `operon_query_tasks` :
+comme le Bridge, il trie tout l’inventaire et départage les ex æquo par
+`operonId` avant de couper la page. Les captures natives de filtres restent
+dans `scripts/native-oracle/fixtures` pour un travail ultérieur.
+Les rendez-vous stockés utilisent l’heure locale. La réponse indique le fuseau
+utilisé (`timeZone`, `timeZoneSource`). Un rendez-vous mal formé reste visible
+tel qu’il est stocké. Les requêtes qui en dépendent sont refusées, ainsi que
+celles qui dépendent des dates de tâches-fichiers issues de la copie
+synchronisée.
 La recherche texte peut être refusée si son périmètre contient une tâche-fichier
 dont une date vient du système de fichiers. Les filtres de chemin ou de source
-limitent ce périmètre. Les listes et les filtres enregistrés passent par le
-Bridge Desktop en cas d’identifiant dupliqué. Les lectures du cache
+limitent ce périmètre. Les listes passent par le Bridge Desktop en cas
+d’identifiant dupliqué. Un lien Markdown ambigu dont la
+destination est entre chevrons entraîne un refus s’il peut affecter les tâches demandées
+(`operon_filesystem_task_link_unsupported`). Les critères d’identifiant, de chemin ou
+de source peuvent exclure les tâches concernées. Les lectures du cache
 annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
-changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
-y compris pour un filtre enregistré.
+changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan.
 Le classement natif, les relations inférées, les minuteurs et les écritures
 Operon exigent le Bridge live. L’activation est ignorée en live et hybride.
 
@@ -285,32 +507,153 @@ frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
 le disque.
 
 Les familles activées exposent le plan et son statut. Le plan enregistre son
-sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
-réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
-les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
-reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
-aucune référence. Un reçu de plan existant reste consultable par sa référence.
-Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
-laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
-reçu Sync qu’il a enregistré.
+sceau dans un journal privé hors du coffre, avec `applyAllowed: false`, sauf un
+plan de nouvelle note quand la création sans Obsidian est activée (section
+suivante). Les réglages de Frontmatter Date Manager et le fuseau du coffre
+servent à préparer les dates dans le contenu scellé. Chaque fichier du coffre
+reste intact. Un reçu Sync absent, périmé ou en cours bloque tout nouveau plan
+et ne fournit aucune référence. Un reçu de plan existant reste consultable par
+sa référence. Un reçu plus récent du même coffre et du même client Sync garde
+le plan valide si son dernier pull a commencé au plus tôt avec celui du sceau.
+Un pull plus ancien, un Sync en cours, un autre coffre ou un autre client
+invalide le plan.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
+
+### Créer des notes sans Obsidian (laboratoire)
+
+Ce mode publie des plans `note-create` scellés pendant qu’Obsidian est fermé.
+Il crée seulement des notes neuves. Il ne modifie, ne déplace et ne supprime
+jamais une note.
+
+| Variable | Valeur |
+| --- | --- |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` | `note-create` |
+| `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES` | Dossiers où les agents peuvent créer des notes, séparés par des virgules |
+| `OBSIDIAN_HEADLESS_CREATE_PROTECTION` | `unprotected-lab` ou `linux-mount` ; sans elle, le serveur refuse de démarrer |
+| `OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY` | Dossier privé absolu sur le volume du coffre, hors du coffre |
+
+**Comment une note est créée.** Dans cette session, `obsidian_note_create_apply`
+est le seul outil qui peut ajouter un fichier au coffre.
+`obsidian_note_create_plan`, `obsidian_note_create_status` (qui règle une
+création sans nouvel effet sur le coffre) et les outils de lecture restent
+disponibles. Tous les autres outils d’écriture sont masqués, et leur appel est
+refusé avec `headless_publication_create_only`. Sous le verrou du
+coffre, le serveur vérifie Sync, la politique de dates, le dossier parent,
+l’absence du nom, les noms qu’Obsidian confond avec lui, le dossier autorisé et
+la protection. Il écrit les octets scellés dans un fichier privé du dossier de
+préparation, revérifie tout, puis lie ce fichier privé au nom de la nouvelle
+note. Ce lien est sa seule opération sur un chemin du coffre. Le serveur ne
+supprime, ne renomme, ne tronque et n’ouvre en écriture aucun chemin du coffre ;
+il ouvre la nouvelle note en lecture seule, pour la vérifier. Après le lien, il
+vérifie la note, supprime le fichier privé seulement après avoir confirmé que
+c’est toujours le fichier qu’il a créé, puis vérifie la note de nouveau avant de
+répondre `committed`. Les deux vérifications sont les mêmes : sous le chemin
+scellé, le fichier lié par le serveur (même périphérique et même inode), les
+octets scellés (taille, date de modification et SHA-256 du contenu), les mêmes
+dossiers, et aucun autre nom du dossier qu’Obsidian confond avec la note (casse,
+forme NFC ou NFD, espace insécable). Le journal enregistre le chemin tel qu’il
+est écrit sur disque : un dossier parent nommé en NFD ou avec une espace
+insécable est donc retrouvé.
+
+**Ce que dit l’issue.**
+
+| Issue | Sens |
+| --- | --- |
+| `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le fichier privé a disparu. Ceci a été vérifié après la suppression du fichier privé. |
+| `conflict` ou `rejected` | Rien n’a été lié. Ce plan a laissé le coffre intact. |
+| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced` ou `publication_private_file_missing`. Rien n’est supprimé du coffre. |
+| `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. |
+
+Le statut règle une création interrompue à partir du journal privé. Il ne
+relance jamais la création et n’écrit jamais dans le coffre. Une clé
+d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
+supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
+existe. Si Sync tourne quand le serveur le vérifie, avant ou après l’écriture du
+fichier privé, rien n’est lié et le plan reste valide : renvoyez le même apply
+quand Sync est au repos (`headless_markdown_sync_running_retry`).
+
+**Ce que le serveur refuse au démarrage.** `headless_create_protection_unset`
+sans protection ; `headless_create_protection_unavailable` pour
+`windows-handle`, ou pour `linux-mount` hors de Linux ;
+`headless_create_protection_missing` quand un dossier `linux-mount` n’est pas un
+point de montage de premier niveau que le serveur voit, ou quand la source de
+son montage n’existe plus ; `headless_create_staging_invalid` pour un dossier de
+préparation situé dans le coffre ou dans un dossier autorisé, y compris la
+source de son montage et tout autre nom de celle-ci (lien symbolique, jonction,
+second montage `bind`), comparés par périphérique et inode après résolution des
+liens et avant toute création ; et `headless_create_staging_other_volume` quand ce dossier n’est pas
+sur le même volume, ou le même montage Linux, que chaque dossier autorisé. Le
+dossier de préparation par défaut se trouve sous `%LOCALAPPDATA%` ou
+`$XDG_STATE_HOME` : un coffre sur un autre disque exige donc
+`OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY`. Ne le placez pas dans un dossier
+copié par un outil de synchronisation.
+
+**Protection.**
+
+- `unprotected-lab` sert aux coffres de laboratoire. Un autre processus peut
+  encore déplacer la note ou l’un de ses dossiers entre le lien et la
+  vérification. Le serveur le détecte et répond « publiée puis déplacée » ; il
+  ne peut pas l’empêcher.
+- `linux-mount` exige que chaque dossier autorisé soit un point de montage au
+  premier niveau du coffre, par exemple un montage `bind`. Déplacer la note ou
+  un sous-dossier hors de ce dossier échoue alors avec `EXDEV`, et renommer le
+  point de montage échoue avec `EBUSY`. Le serveur crée le lien par la source du
+  montage, puis vérifie la note par son chemin dans le coffre. Le dossier de
+  préparation doit se trouver sur le montage qui porte cette source.
+- `windows-handle` est réservé. Cette version le refuse. Windows et macOS ne
+  peuvent utiliser que le mode laboratoire.
+
+**Ce qui n’est pas protégé.**
+
+- Avec `linux-mount`, renommer le coffre lui-même ou le dossier source du
+  montage reste possible, et `rm -rf` sur un dossier autorisé supprime ses
+  fichiers avant d’échouer sur le point de montage.
+- Le serveur ne vérifie que sa propre vue des montages. Lancez Sync dans le même
+  espace de montage, sinon Sync ne verra pas les notes.
+- `committed` décrit la note lors de la dernière vérification, faite après la
+  suppression du fichier privé (après une interruption, quand le statut règle
+  la création). Un changement survenu après cette vérification, comme une
+  modification, un déplacement ou un nom voisin qu’Obsidian confond avec la
+  note, n’est pas détecté : c’est un changement ultérieur d’une note existante.
+  La vérification lit le fichier, puis ses dossiers, puis les noms voisins. Un
+  changement fait pendant cette vérification et annulé avant la fin de la
+  lecture correspondante n’est pas détecté non plus.
+- R2 ne sait pas annuler une création. Supprimez une note indésirable à la main
+  ou dans Obsidian.
+- Sous Windows, la nouvelle entrée n’est pas forcée sur disque avec son dossier
+  (Windows le refuse) ; elle repose sur le journal NTFS.
+- Le verrou du coffre se trouve sous le dossier personnel du compte du
+  système, dans `AppData\Local\optimike-mcp\headless` sous Windows et
+  `~/.local/state/optimike-mcp/headless` ailleurs. Il ignore `LOCALAPPDATA` et
+  `XDG_STATE_HOME` : toutes les instances d’un même compte partagent un verrou
+  par coffre. Deux instances lancées par des comptes différents ne le partagent
+  pas. Un compte sans entrée passwd, comme un conteneur lancé avec un UID non
+  déclaré, utilise `HOME`. Un conteneur dont la racine est en lecture seule doit
+  monter ce dossier en écriture.
+
+`node scripts/test-headless-note-create.mjs` exerce ce mode sur un coffre
+synthétique, avec une interruption à chaque étape et un audit de chaque appel
+système qui nomme un chemin du coffre.
 
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour
 activer les statistiques vérifiées sur disque dans `obsidian_read_note` en
-mode `headless-*`. La valeur par défaut est `false`. Une lecture JSON ou
-Markdown avec `includeStat: true` vérifie alors sur disque la note trouvée
-dans le cache. Si la vérification échoue, le service renvoie une erreur.
+mode `headless-*`. La valeur par défaut est `false`. Une lecture JSON (route du
+cache seulement) ou Markdown avec `includeStat: true` vérifie alors sur disque
+la note trouvée dans le cache. Si la vérification échoue, le service renvoie une erreur.
 
 `stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
 `content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime
-en repli. `statProvenance` indique que cette valeur est locale, car deux
+en repli quand la date de naissance vaut zéro, Windows compris : seules la
+lecture directe et la recherche gardent une naissance Windows à l'origine des
+temps. `statProvenance` indique que cette valeur est locale, car deux
 répliques Sync peuvent avoir des dates de naissance différentes.
 
 `stats.createdTime` utilise une propriété de création admissible de
-Frontmatter Date Manager, à la minute ou à la seconde. Régler
+Frontmatter Date Manager, à la minute ou à la seconde, en lecture directe comme
+sur la route du cache. Régler
 `OPTIMIKE_VAULT_TIMEZONE` sur le fuseau du processus. Un réglage manquant,
 un suivi désactivé, une note exclue ou une date invalide ou ambiguë donne
 `N/A` avec un motif. Les réglages de lecture sont relus après deux secondes.
@@ -354,13 +697,21 @@ option.
   réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
   modification ou de changement était à moins de deux secondes de la lecture,
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
-  taille et les deux dates d’une version plus ancienne (c’est possible sous
-  Windows) peut laisser un texte périmé réutilisable jusqu’à 60 secondes après
-  sa lecture. Si une nouvelle vérification
+  taille et les dates de naissance, de modification et de changement d’une
+  version plus ancienne (c’est possible sous Windows) peut laisser un texte
+  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une nouvelle vérification
   échoue après un changement, la recherche renvoie
   `headless_search_snapshot_changed`. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
+- Le champ `createdTime` de la recherche provient du même relevé local que
+  la date de création en lecture directe. Il utilise la date de naissance
+  du fichier, y compris l’époque Unix sous Windows, ou le ctime si cette
+  date est indisponible. `modifiedTime` utilise la date de modification sur
+  disque. Si l’une des dates dépasse la plage prise en charge, les deux champs
+  du résultat affichent `N/A`. `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE` s’applique
+  à la lecture des notes. La recherche continue d’afficher les dates du
+  système de fichiers lorsque cette option est activée.
 - Quand la recherche réutilise du texte en cache, même pour les totaux ou
   un résultat vide, `headlessRead.freshness` vaut `"cached"`.
   `maxCacheAgeSeconds` donne l’âge maximal au moment de la réutilisation,
@@ -387,6 +738,18 @@ option.
   il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
   son cache.
 
+### Fraîcheur de `smart_semantic_search`
+
+En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du magasin Smart Connections. Sans Desktop, l’encodeur de requête peut continuer à fonctionner tandis que les vecteurs des notes conservent leur ancienne valeur.
+
+- `indexFreshness.latestVectorAt` indique la date UTC du vecteur daté le plus récent parmi les notes de l’index chargé et les sections si elles sont demandées. `storeModifiedAt` est la dernière modification des fichiers du magasin pris en compte. Une écriture récente du magasin ne garantit pas la fraîcheur de toutes les notes.
+- `indexFreshness.staleNotes` est un minorant fondé sur la date de modification (`staleNotesBasis: "mtime_lower_bound"`). Il compte les fichiers indexés dont la date de modification dépasse de **plus d’une seconde** celle du vecteur. Les éditions dans la même seconde ou avec une date restaurée peuvent échapper au comptage. Un changement de date seul peut aussi faire entrer un fichier dans le compte. Le bloc donne le modèle, `indexedNotes`, la méthode et la fin du comptage (`countedAt`). Les fichiers manquants (`missingNotes`) et les comparaisons impossibles (`unknownNotes`) ont leurs propres compteurs. Le comptage porte sur l’index avant les filtres. Il est partagé jusqu’au prochain chargement ou rafraîchissement du cache. Avec un TTL nul, un rafraîchissement explicite ou un redémarrage renouvelle le comptage. `timings_ms.index_freshness` mesure le temps passé à obtenir ce bilan.
+- Chaque résultat indique `vector_at`, `changed_since_vector` et `change_method`. Pour une note, la comparaison porte sur le hash 32 bits du texte actuel et le `read_hash` du vecteur. Quand les deux hashes correspondent et que le fichier est plus récent de plus d’une seconde que le vecteur, la comparaison est indéterminée (`null`, `read_hash_match_mtime_newer`). Avec les dates seules, seul un écart supérieur à ce seuil signale une modification. Un extrait de note dont le hash diffère porte `snippet_freshness: "current_text_changed_since_vector"`.
+- Pour une section, le hash porte sur les lignes indexées ou retrouvées. `note_changed_since_vector`, `note_vector_at` et `note_change_method` décrivent séparément la note entière. Les lignes d’une section peuvent rester vérifiées après une édition ailleurs dans la note, alors que la fraîcheur du vecteur de la section reste indéterminée.
+- En mode `live`, les liens peuvent fournir un extrait avec une fraîcheur indéterminée. Les modes headless omettent les extraits des liens symboliques et des liens durs. Avec `with_snippets: false`, la vérification du texte saute les fichiers au-delà du plafond de lecture directe de 16 Mio et retourne `change_method: "unavailable"`.
+
+La valeur `freshness: "approximate"` signale une observation datée. Le `hash32` de Smart Connections utilise seulement l’octet bas de chaque unité UTF-16. Remplacer `i` (U+0069) par `ũ` (U+0169) conserve par exemple le même hash. Une collision peut passer inaperçue si la date de modification ne signale pas l’édition. Une date ou une comparaison inconnue vaut `null`. Un fichier supprimé peut encore figurer au même rang avec `change_method: "missing"`. Les erreurs de recherche portent `error.details.indexFreshness.status: "unavailable"` et conservent `indexFreshness.freshness: "unavailable"`.
+
 ### Classement hybride facultatif
 
 Activer `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` en plus de la recherche sur
@@ -394,6 +757,9 @@ disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
 `ranked`. Configurer `SMART_ENV_GENERATION_POINTER`,
 `SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
 [producteur d’index sémantique](semantic-index-producer.fr.md).
+
+La recherche sur cache partagé, y compris en mode hybride sans API, refuse `mode: ranked`
+avec `headless_search_ranked_unavailable`. Le mode exact sert les résultats lexicaux. Une lecture disque demandée avec `freshRead: true` exige la recherche directe et renvoie sinon `headless_search_fresh_read_unavailable`.
 
 Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
 vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100
@@ -480,13 +846,18 @@ Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local r
 ### Primitives d'écriture filesystem
 
 Le planificateur Markdown utilise cette bibliothèque pour l'admission Sync. Pour chaque coffre
-physique, le verrou et le journal utilisent un dossier d'état local commun aux
-profils et extérieur au coffre. Le dossier par défaut est
+physique, le journal utilise un dossier d'état local commun aux profils et
+extérieur au coffre. Le dossier par défaut est
 `optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou
 `~/.local/state`. Tous les processus qui gouvernent un même coffre doivent
 utiliser le même dossier d'autorité physique, même si leurs profils ont des
 dossiers d'état distincts. Utiliser un dossier local privé et non synchronisé.
 Un consommateur qui fournit un dossier explicite doit le partager entre profils.
+Le verrou du coffre ne suit pas ce dossier : il se trouve sous le dossier
+personnel du compte du système (`AppData\Local\optimike-mcp\headless` sous
+Windows, `~/.local/state/optimike-mcp/headless` ailleurs). Des instances d'un
+même compte avec des dossiers d'état distincts partagent donc un verrou par
+coffre.
 
 Un processus dédié détient le verrou. Après 60 secondes par défaut, le
 superviseur demande une annulation coopérative. Le worker s'arrête entre deux
@@ -528,8 +899,9 @@ inaccessible est conservée. Si l'état privé bloque encore la reprise, l'erreu
 indique le fichier concerné et la correction à apporter.
 
 Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
-après 30 jours et conserve les réservations en attente. Il exclut les chemins
-et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif
+après 30 jours et conserve les réservations en attente. Il exclut le texte des
+notes. Il exclut aussi les chemins, sauf le chemin relatif de chaque note créée
+sans Obsidian, dont le statut a besoin pour régler cette création. Un fichier SQLite local distinct garde le chemin relatif
 et les images avant/après, dans la limite de 2 Mio par image et 5 Mio pour le
 fichier, plus les fichiers temporaires de rollback SQLite. La réservation et
 les images sont enregistrées avant la préparation du fichier temporaire ou
@@ -564,3 +936,82 @@ Ne jamais utiliser cette phase pour modifier des notes de production existantes 
 ## Décision go/no-go serveur
 
 Go si `test:runtime`, `smoke:headless-server-profile`, une validation longue courte puis longue, et `npm pack --dry-run` sont verts. No-go si le vault serveur synchronise encore dans le même emplacement que le Desktop vivant, si le cache est dans le vault, ou si les écritures sont activées avant snapshot/rollback.
+
+## Échantillonner les lectures live au laboratoire
+
+La garde SQLite de ce diagnostic exige Node 24.10 ou plus récent. Sur un
+**serveur live de laboratoire** avec `OBSIDIAN_VAULT` renseigné, définir
+`MCP_SHADOW_PARITY=true` et `MCP_SHADOW_SAMPLE_RATE` à un nombre strictement
+positif et inférieur ou égal à 1. Un taux nul, absent ou invalide laisse le
+diagnostic désactivé. Le serveur échantillonne les résultats MCP transmis
+puis rejoue les requêtes admissibles dans un processus en lecture seule. Le
+client reçoit la réponse habituelle. Le lanceur donne au processus un accès
+en lecture au coffre ou à la copie choisie et à `dist/`, `node_modules/` et
+`package.json`. Il ne lui donne aucun droit d’écriture. Le processus ignore
+dotenv et ne reçoit ni les paramètres REST ni la clé du journal. La connexion
+SQLite live reste dans le serveur. Le cache et l’index de liens du processus
+utilisent la même connexion SQLite en mémoire, avec une garde chargée au
+démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
+liens symboliques accessibles depuis ces emplacements. Le
+[modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+ne restreint pas le réseau et ne transmet pas les permissions du processus
+aux threads de recherche. Le processus de rejeu et ses threads exécutent du
+code et des dépendances de confiance.
+
+Les notes sont lues directement et le processus extrait les propriétés typées
+du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
+(`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
+du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
+que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
+aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list
+et query prises en charge, il rafraîchit son cache avant chaque rejeu. Sans
+Desktop, les filtres enregistrés sont refusés et comptés comme refus. Bases utilise la sélection stricte sur disque. La recherche
+lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
+`OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
+`SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers
+un modèle Transformers déjà installé et compatible avec l’index. Le modèle,
+l’index sémantique et son pointeur de génération doivent se trouver dans le
+coffre ou la copie choisie. Installer le paquet Transformers facultatif et sa
+dépendance native depuis une source de confiance. Le chargement désactive les modèles distants et le cache disque.
+Un repli lexical d’une recherche hybride reste non concluant, comme le finder
+Operon et les curseurs opaques.
+
+Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
+`MCP_SHADOW_REPLICA` peut désigner une copie séparée. Dans ce cas, il faut un
+reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
+le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
+cours ou un reçu modifié rend l’échantillon non concluant.
+La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
+les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
+horodatages et autres champs de provenance propres au moteur sont exclus de
+la comparaison. Les données manquantes, refus, plantages et délais dépassés
+sont exclus du taux d’accord.
+
+L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
+vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
+de 30 secondes au démarrage, puis de 5 secondes (`MCP_SHADOW_COLD_BUDGET_MS` et
+`MCP_SHADOW_BUDGET_MS`). Le taux s’applique aux requêtes pour lesquelles une
+place est disponible. La fraction effectivement comparée peut baisser sous
+charge. Le processus est réutilisé entre les échantillons et s’arrête après
+cinq minutes d’inactivité.
+
+Lors d’une mesure indépendante d’une heure sous Windows sur 8 800 notes
+synthétiques, à 10 % et avec l’intervalle par défaut, l’ancienne limite
+d’inactivité de 30 secondes a entraîné 33 démarrages pour 139 échantillons.
+Les processus de rejeu ont consommé au moins 74 secondes de CPU, avec une
+médiane de 2,0 secondes par processus et un pic de mémoire résidente de
+155 Mio. Le serveur live a consommé environ 1,1 seconde de CPU supplémentaire
+sur l’heure. La limite de cinq minutes garde la mémoire allouée plus longtemps
+entre les échantillons et réduit les démarrages à froid. Le coût CPU dépend de
+l’espacement des échantillons, des outils sollicités et de la taille du coffre.
+
+Après compilation, `node dist/shadow-parity.js report` affiche les accords,
+les écarts et les cas non concluants. L’état reste dans le répertoire local
+de l’application ou dans `MCP_SHADOW_STATE_DIR`, hors coffre, copie et dépôt.
+Utiliser un dossier privé. Le journal contient des formes bornées, des codes
+et des empreintes à clé pour les requêtes et les chemins. Si un partage est
+nécessaire, transmettre seulement `shadow.jsonl`. Le dossier contient aussi
+`fingerprint.key`, qui reste privée. Les commandes `pause` et `resume`
+utilisent le même dossier et exigent `OBSIDIAN_VAULT` dans leur environnement.
+Le [juge natif planifié](../scripts/native-oracle/host-judge/README.fr.md)
+reste disponible pour le banc Sync synthétique.

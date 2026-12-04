@@ -230,6 +230,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "reasonCode",
   "validationIssues",
   "filterNode",
+  "targetBaseFeature",
+  "targetBaseConstruction",
+  "targetBaseOffset",
   // Bases engine refusal: bounded, schema-checked formula diagnosis.
   "formulaCheck",
   // Note-name refusal (shared rule): closed hint and a validated suggestion.
@@ -237,6 +240,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "suggestedPath",
   "suggestedName",
   "retryable",
+  "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
   "mutationMayHaveApplied",
@@ -255,6 +259,8 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const HEADLESS_SEARCH_MESSAGES = new Map([
+  ["headless_search_ranked_unavailable", "Ranked search requires direct local filesystem search. Hybrid fusion was not applied. Request exact mode for lexical results."],
+  ["headless_search_fresh_read_unavailable", "Fresh reads require direct local filesystem search. Omit freshRead to allow cached content."],
   ["headless_search_invalid_input", "Invalid input for local filesystem search. Check the directory, dates and matching mode."],
   ["headless_search_unsupported_query", "Local filesystem search cannot interpret Obsidian query syntax. Use plain text, or set useRegex for a JavaScript pattern."],
   ["headless_search_no_indexable_terms", "The ranked local filesystem search has no indexable terms. Use exact mode for stop words or single letters."],
@@ -288,6 +294,11 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_entry_changed",
   "headless_markdown_plan_changed",
   "headless_markdown_plan_forbidden",
+  "headless_markdown_publish_path_forbidden",
+  "headless_publication_create_only",
+  "headless_recovery_database_blocked",
+  "headless_markdown_invalid_path",
+  "headless_create_target_exists",
   "headless_markdown_plan_non_ordinary_path",
   "headless_markdown_plan_protected_key",
   "headless_note_path_spelling",
@@ -298,9 +309,15 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "proposal_base_changed",
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
+  "frontmatter_requires_obsidian",
+  "listing_requires_obsidian",
   "headless_note_too_large",
+  "headless_base_file_too_large",
   "headless_note_unsupported_encoding",
+  "note_json_requires_obsidian",
   "base_query_invalid_filter",
+  "base_query_requires_obsidian",
+  "base_schema_requires_obsidian",
   "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
@@ -341,6 +358,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_frontmatter",
   "ambiguous_base_view",
   "base_row_selection_requires_desktop",
+  "base_order_locale_unavailable",
   "base_query_row_disappeared",
   "base_query_selection_unavailable",
   "base_view_not_found",
@@ -668,6 +686,19 @@ function safeMcpErrorDetails(
     : undefined;
 }
 
+const TARGET_BASE_FEATURES = new Set([
+  "base_shape", "base_yaml", "base_yaml_structure", "column_size",
+  "evaluate_required", "expression_arity", "expression_date_literal", "expression_context", "expression_depth",
+  "expression_file_reference", "expression_function", "expression_reference", "expression_size_or_type",
+  "expression_syntax", "expression_token", "file_date_provenance", "filter_depth",
+  "filter_group", "formula_cycle", "formula_depth", "formula_identifier",
+  "formula_missing", "formulas_shape", "properties_shape", "property_options",
+  "property_reference", "request_filter", "request_sort", "sort_direction",
+  "sort_shape", "target_execution_unavailable", "unsupported_option", "view_columns",
+  "view_identity", "view_limit", "view_missing", "view_type",
+  "views_shape",
+]);
+
 function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "requestId") return UUID.test(value);
   if (field === "timestamp") {
@@ -689,6 +720,10 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
     return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
   }
   if (field === "filterNode") return isBaseQueryFilterNode(value);
+  if (field === "targetBaseFeature") return TARGET_BASE_FEATURES.has(value);
+  if (field === "targetBaseConstruction") {
+    return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
+  }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
@@ -723,6 +758,8 @@ function isSafeDiagnosticValue(
     ]).has(field);
   }
   if (typeof value === "number") {
+    if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
+    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
@@ -779,20 +816,42 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "The filesystem link index was written by a newer server version that shares this cache. Update or restart this server; it will not rewrite that index.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
+  if (reasonCode === "headless_publication_create_only")
+    return "Headless publication only creates new Markdown notes in configured agent directories.";
+  if (reasonCode === "headless_markdown_invalid_path")
+    return "Headless publication requires a visible, vault-relative Markdown path.";
+  if (reasonCode === "headless_create_target_exists")
+    return "Headless creation requires an absent target. The existing note was preserved.";
+  if (reasonCode === "headless_markdown_publish_path_forbidden")
+    return "Headless publication requires a target inside OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.";
   if (reasonCode === "headless_entry_changed")
     return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")
-    return "Direct note reads require UTF-8 Markdown without NUL bytes.";
+    return "Direct note reads require UTF-8 Markdown.";
   if (reasonCode === "headless_note_too_large")
     return "This note exceeds the 16 MiB limit for direct note reads.";
+  if (reasonCode === "headless_base_file_too_large")
+    return "This Base exceeds the 256 KiB limit for direct Base file reads.";
   if (reasonCode === "headless_note_hard_link")
     return "Direct reads refuse notes with multiple hard links.";
   if (reasonCode === "headless_note_case_ambiguous")
     return "Multiple notes match this case-insensitive vault path. Use the exact path.";
+  if (reasonCode === "note_json_requires_obsidian")
+    return "The JSON note format is not served without Obsidian yet. Read the note with format \"markdown\", or use Obsidian.";
+  if (reasonCode === "frontmatter_requires_obsidian")
+    return "The Markdown does not establish a matching frontmatter result. Use Obsidian Desktop to read its metadata cache.";
+  if (reasonCode === "listing_requires_obsidian")
+    return "Without Obsidian, a listing needs the folder path exactly as Obsidian Desktop indexes it (no surrounding spaces, dot segments or leading slash), and a scope without symbolic links, refused names, user exclusions or name collisions, within the read budget. Use Obsidian Desktop for this listing.";
+  if (reasonCode === "base_query_requires_obsidian")
+    return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
+  if (reasonCode === "base_schema_requires_obsidian")
+    return "Base schemas are only served by Obsidian's Bases Bridge. Open Obsidian Desktop with the live runtime and retry.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
     return "Property-table filters require Bases Bridge 1.3.1 or later. Update the Bridge bundle and retry.";
+  if (reasonCode === "base_order_locale_unavailable")
+    return "Node.js ICU is missing an Obsidian Desktop locale required to verify row order.";
   if (reasonCode === "base_row_selection_requires_desktop")
     return code === BaseErrorCode.CONFLICT
       ? "The vault changed during selection. This is transient; retry the query."
@@ -1367,7 +1426,7 @@ export function publicMcpToolErrorPayload(
      * from Streamable HTTP. */
     requestId?: string;
   },
-): Record<string, unknown> {
+) {
   const requestId = options.requestId ?? activeRequestCorrelationId();
   const handled = ErrorHandler.handleError(error, {
     operation: options.operation,

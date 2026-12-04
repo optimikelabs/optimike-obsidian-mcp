@@ -1,6 +1,7 @@
 name: Event-assisted cache
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'src/**'
       - 'tsconfig.json'
@@ -28,6 +29,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cache:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +45,6 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:cache-events
       - run: npm run test:log-privacy

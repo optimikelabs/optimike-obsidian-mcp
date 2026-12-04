@@ -33,6 +33,15 @@ for (const registrationMode of TOOL_REGISTRATION_MODES) {
       registrationMode,
       availableStaticRequirements: WITH_CACHE,
     });
+    const withDirectReads = compileToolProfileNames({
+      profile,
+      registrationMode,
+      availableStaticRequirements: [...WITH_CACHE, "direct-vault-read"],
+    });
+    const frontmatterVisible = LIVE_ENGINE_MODES.has(registrationMode);
+    assert.equal(names.includes("obsidian_get_frontmatter"), frontmatterVisible);
+    assert.equal(withDirectReads.includes("obsidian_get_frontmatter"),
+      frontmatterVisible || registrationMode === "headless-readonly");
     for (const name of LIVE_ENGINE_TOOLS) {
       assert.equal(
         names.includes(name),

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +13,7 @@ import type { App } from "obsidian";
 import { createDatePreparation } from "./datePreparation.js";
 import { EffectFence, EffectFenceRefused, type EffectFenceRegistry } from "./effectFence.js";
 import { createNoteCreateRoutes } from "./noteCreateRoutes.js";
+import { instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
 import { sha256 } from "./contract.js";
 import { noteCreateHash } from "../../../src/services/noteCreateContract.js";
 import { LegacyCas, LegacyRead } from "./legacyWireSchemas.js";
@@ -190,6 +193,29 @@ test("notes/cas admits the token inside vault.process; revocation before the cal
   assert.equal(content, "après\n");
   assert.equal((await invoke("POST", "/effect-fence/resolve", { contractVersion: 1, bindingFingerprint: "c".repeat(64), mode: "inspect", attempts: [], includeLegacy: false })).code, 409);
   assert.equal((await invoke("POST", "/effect-fence/resolve", { contractVersion: 1, bindingFingerprint: "b".repeat(64), mode: "delete", attempts: [], includeLegacy: false })).code, 400);
-  bridge.restLifecycle.stop();
+  // The actual mounted status handler attests the Desktop adapter's directory.
+  // Unmounting it must also revoke the backend's outstanding disk authority.
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "root-proof-")));
+  bridge.app.vault.adapter = { getBasePath: () => root };
+  const handler = handlers.get("GET /extensions/obsidian-atomic-write-bridge/status")!;
+  const listener = http.createServer((req, res) => handler(req, res));
+  listener.listen(0, "127.0.0.1");
+  try {
+    await once(listener, "listening");
+    const address = listener.address() as import("node:net").AddressInfo;
+    const challenge = randomUUID();
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) =>
+      http.get({ host: "127.0.0.1", port: address.port,
+        headers: { "X-Optimike-Instructions-Challenge": challenge } }, resolve).once("error", reject));
+    assert.equal(response.headers["x-optimike-instructions-proof"],
+      instructionsRootProof(challenge, root, lstatSync(root, { bigint: true }), response.socket.localPort, address.port));
+    const closed = once(response.socket, "close");
+    bridge.restLifecycle.stop();
+    await closed;
+  } finally {
+    listener.closeAllConnections();
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
   bridge.effectFence.dispose();
 });

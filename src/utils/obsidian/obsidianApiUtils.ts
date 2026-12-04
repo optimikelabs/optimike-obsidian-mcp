@@ -31,3 +31,18 @@ export function encodeVaultPath(filePath: string): string {
   // 4. Prepend the leading slash.
   return `/${encodedPath}`;
 }
+
+/**
+ * The decoded vault path Local REST looks up for a file request to
+ * `/vault${encodeVaultPath(filePath)}`. encodeURIComponent keeps "." and "..",
+ * so the HTTP client's URL parser resolves those segments; Local REST then
+ * decodes each segment and drops one trailing slash. Returns "" for the vault
+ * root (Local REST answers with a listing), and undefined for a request that
+ * no longer reaches the `/vault/` route.
+ */
+export function localRestVaultLookupPath(filePath: string): string | undefined {
+  const { pathname } = new URL(`/vault${encodeVaultPath(filePath)}`, "http://127.0.0.1");
+  if (!pathname.startsWith("/vault/")) return undefined;
+  const relative = pathname.slice("/vault/".length).split("/").map(decodeURIComponent).join("/");
+  return relative.endsWith("/") ? relative.slice(0, -1) : relative;
+}
