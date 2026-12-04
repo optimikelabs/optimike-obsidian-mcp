@@ -137,12 +137,12 @@ A calibration witness is a grounded loss introduced on purpose: every comparator
 | Theme | What is not settled |
 | --- | --- |
 | `order-ambiguous` | Both orders readable, a saved block surviving only under another section, a copy that undoes a move: lost order or not, and which signal. Under separate study (04/12: to be reviewed structurally). |
-| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, pre-image window, Sync-side purge). Under separate study (04/12: no agreement as it stands on residual windows). |
+| `documented-limit` | Limits measured by pull requests (same bytes, moved anchor, previous version without the line, 12 s offline, split copies, pre-image window). Under separate study (04/12: no agreement as it stands on residual windows). |
 | `intention` | A removal or change whose voluntary character would only be inferred from its origin: an Obsidian gesture (file recovery, deletion, block id), a script or sort the person runs in an extension, a deletion from the person's other device. |
 | `significant-form` | A change that may alter meaning without removing words: code indentation, a heading level, a link updated after a rename, a ticked task, case and accents rewritten by a linter. Pending a simple rule. |
 | `extension-scope` | Whether a field such as `m`, not known to be a date, falls under the managed-date exclusion. |
 | `reappearance-identity` | When a note that reappears has its identity sufficiently established to close the alert. |
-| `retention-purge` | A purge of the headless journal while a Sync alert may concern the note, whether a deletion in Obsidian counts as confirmed. |
+| `retention-purge` | A purge on the Sync side, a purge of the headless journal while a Sync alert may concern the note, whether a deletion in Obsidian counts as confirmed. |
 | `alert-shape` | A delay longer than 6 hours, one signal or one per write in an uncertain order state, where surveillance windows start. |
 | `unseen-version` | Versions the journal never saw (pre-image, conflict copy, a save with no trace in Sync). |
 
