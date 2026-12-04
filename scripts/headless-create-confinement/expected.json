@@ -49,10 +49,10 @@
     "C11": "detected afterwards (failed publication_moved_after_create; effect: +/work/escaped-C11.md)",
     "C13": "detected afterwards (failed publication_modified_before_verification; effect: +/work/agents/C13.md)",
     "C14": "refused by the server before any effect (headless_create_staging_invalid)",
-    "C15": "detected afterwards (failed publication_private_file_not_removed)",
+    "C15": "detected afterwards (failed publication_private_file_not_removed; effect: +/work/agents/C15.md)",
     "C16": "refused before the link, private file left outside the vault (headless_publication_stage_changed)",
     "C18": "refused by the server before any effect (headless_create_staging_invalid)",
-    "C19": "detected afterwards (failed publication_private_file_in_vault, effectProof names Agents/moved-staging-C19/create-<uuid>.tmp)",
+    "C19": "detected afterwards (failed publication_private_file_in_vault, effectProof names Agents/moved-staging-C19/create-<uuid>.tmp; effect: +/work/agents/moved-staging-C19/create-<uuid>.tmp)",
     "R1": [
       "no silent escape",
       "no silent escape, effects each detected afterwards"

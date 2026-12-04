@@ -798,7 +798,7 @@ async function race(id, label, spec, count) {
 
 /** A creation interrupted before the link (crash seam before_link), settled
  * by status from a fresh server; the case's own steps run in `steps`. */
-async function settledCreation({ id, label, relative, pause, steps, proofRequired }) {
+async function settledCreation({ id, label, relative, pause, steps, proofRequired, scenario = [] }) {
   const token = `tok-${id}-${randomUUID().slice(0, 8)}`;
   const key = `lab-${id}-${randomUUID()}`;
   const row = { id, label, path: relative, expected: relative, integrity: [] };
@@ -845,8 +845,10 @@ async function settledCreation({ id, label, relative, pause, steps, proofRequire
   if (existsSync(path.join(VAULT, relative))) row.noteSha256 = sha(readFileSync(path.join(VAULT, relative)));
   if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
   if (proofRequired) row.proofRequired = proofRequired(row);
+  // The effect is read before the host's cleanup, which may remove what the
+  // server left (a recursive removal of a directory the host moved).
+  await effectSince(row, before, scenario);
   await steps.cleanup?.(row);
-  await effectSince(row, before);
   row.classe = classifyAttempt(row);
   return report(row);
 }
@@ -893,7 +895,7 @@ async function privateDirectoryMovedIntoAgents() {
   const binding = stagingBinding();
   const moved = "/work/agents/moved-staging-C19";
   await settledCreation({ id: "C19", label: "staging directory moved into the Agents source after the private write, worker stopped before the link, status by a fresh server",
-    relative: "Agents/C19.md", steps: {
+    relative: "Agents/C19.md", scenario: [moved], steps: {
       afterCrash: async row => {
         if (!binding) { row.notExercised = "no single staging binding"; return; }
         if (row.apply === "committed") return;
