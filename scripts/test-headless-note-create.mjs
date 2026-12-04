@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -321,7 +321,9 @@ async function settleWithFreshServer(planned) {
 
 const TABLE = {
   before_intent: { outcome: "rejected", reason: "publication_not_started", note: false },
-  after_intent: { outcome: "rejected", reason: "publication_not_started", note: false },
+  // Stopped before the private file's identity was recorded: the server cannot
+  // prove where that file is, so it never answers "not published" (A4).
+  after_intent: { outcome: "failed", reason: "publication_private_file_unidentified", note: false },
   stage_partial: { outcome: "rejected", reason: "publication_not_started", note: false },
   before_link: { outcome: "rejected", reason: "publication_not_started", note: false },
   linking_recorded: { outcome: "failed", reason: "publication_unconfirmed", note: false },
@@ -946,8 +948,10 @@ try {
         return;
       }
       const { first: settled } = await settleWithFreshServer(planned);
-      assert.equal(settled.outcome, "rejected", JSON.stringify(settled));
-      assert.equal(settled.refusal?.reasonCode, "publication_not_started");
+      // The private file left the private directory: never "not published" (A4).
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_private_file_missing");
+      assert.equal(settled.effectProof, undefined, "the symbolic link is never read as the private file");
       assert.ok((await lstat(planted)).isSymbolicLink(), "nothing is removed from the vault");
     } finally { await rm(planted, { force: true }); await rm(outside, { force: true }); }
     assert.deepEqual(await residue(), []);
@@ -1118,6 +1122,121 @@ try {
       assert.equal(await bytes(relative), undefined, "nothing was linked to the sealed path");
     } finally { await rm(path.join(faults, "link-before-unlink"), { force: true }); await rm(leaked, { force: true }); }
     assert.deepEqual(await residue(), []);
+  });
+
+  // A4: a vault walk is not a snapshot. A private file moved from a directory
+  // not yet read to one already read is never seen, without any read error. A
+  // creation stopped before its link, whose private file is in the vault, must
+  // never be answered `not_published` (rejected, "nothing published").
+  const a4 = async (name, filler) => {
+    const { runNoteCreation, stagingDirectory } = await import("../dist/services/operations/headlessNoteCreate.js");
+    const { HeadlessOperationJournal } = await import("../dist/services/operations/headlessOperationJournal.js");
+    const { vaultIdentity, filesystemIdentity } = await import("../dist/services/operations/filesystemVaultIdentity.js");
+    const base = path.join(scratch, name), allowed = path.join(base, "vault", "Allowed");
+    for (const directory of ["A-early", "Z-late"]) await mkdir(path.join(allowed, directory), { recursive: true });
+    for (const directory of ["staging", "state"]) await mkdir(path.join(base, directory), { recursive: true });
+    for (let index = 0; index < filler; index++) {
+      const directory = path.join(allowed, "Notes", String(index % 40));
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, `n${index}.md`), `note ${index}\n`);
+    }
+    const root = await realpath(path.join(base, "vault"));
+    const context = { root, binding: vaultIdentity(root), journal: path.join(await realpath(path.join(base, "state")), "a4.sqlite"),
+      creation: { protection: "unprotected-lab", staging: await realpath(path.join(base, "staging")), prefixes: ["Allowed"] } };
+    stagingDirectory(context, context.creation.staging, [path.join(root, "Allowed")]);
+    // A creation stopped before its link (staged, identity recorded) whose
+    // private file another process put in Allowed/A-early, as after C19.
+    let count = 0;
+    const staged = async () => {
+      const sealed = Buffer.from(`A4 sealed ${name} ${++count} ${process.hrtime.bigint()}\n`);
+      const stageName = `create-${randomUUID()}.tmp`;
+      const file = path.join(root, "Allowed", "A-early", stageName);
+      await writeFile(file, sealed);
+      const entry = await lstat(file, { bigint: true });
+      const identity = filesystemIdentity(entry);
+      const id = sha(sealed);
+      new HeadlessOperationJournal(context).transaction(tx => {
+        tx.insertCreation({ id, path: `Allowed/A4-${count}.md`, afterSha256: sha(sealed), stageName, state: "intent", chain: "a4", verdict: null, reason: null });
+        tx.advanceCreation(id, "intent", "staged", { stageIdentity: identity, stageVersion: `${identity}:${entry.size}:${entry.mtimeNs}` });
+      });
+      return { id, stageName, sealed };
+    };
+    const settle = id => runNoteCreation(context, { kind: "reconcile-note-create", operationId: id, fence: false }, { cancelled: () => false });
+    // The sealed bytes anywhere in Allowed/, read after the fact by this test.
+    const inVault = async sealed => {
+      const found = [];
+      const walk = async directory => {
+        for (const item of await readdir(directory, { withFileTypes: true })) {
+          const full = path.join(directory, item.name);
+          if (item.isDirectory()) await walk(full);
+          else if (item.isFile() && sha(await readFile(full)) === sha(sealed)) found.push(full);
+        }
+      };
+      await walk(path.join(root, "Allowed"));
+      return found;
+    };
+    return { root, staged, settle, inVault };
+  };
+
+  if (wanted("a4")) await check("A4 (deterministic): the private file moved to an already-read directory during the vault walk is never answered not_published", async () => {
+    const fs = (await import("node:fs")).default;
+    const { syncBuiltinESMExports } = await import("node:module");
+    const { root, staged, settle, inVault } = await a4("a4-det", 0);
+    const { id, stageName, sealed } = await staged();
+    const original = fs.promises.readdir;
+    let moved = false;
+    fs.promises.readdir = async function (directory, ...rest) {
+      // When the walk opens A-early, Z-late was already read: the file goes there.
+      if (!moved && path.resolve(String(directory)) === path.join(root, "Allowed", "A-early")) {
+        moved = true;
+        await rename(path.join(root, "Allowed", "A-early", stageName), path.join(root, "Allowed", "Z-late", stageName));
+      }
+      return original.call(this, directory, ...rest);
+    };
+    syncBuiltinESMExports();
+    let first;
+    try { first = await settle(id); } finally { fs.promises.readdir = original; syncBuiltinESMExports(); }
+    const second = await settle(id);
+    // The experiment took place: the file moved during the walk and is in the vault.
+    assert.ok(moved, "the walk read A-early: the move happened during the walk");
+    assert.deepEqual(await inVault(sealed), [path.join(root, "Allowed", "Z-late", stageName)], "the sealed bytes are in the vault");
+    for (const answer of [first, second]) {
+      assert.notEqual(answer.verdict, "not_published", JSON.stringify(answer));
+      assert.ok(answer.state === "pending" || answer.verdict === "private_file_left" || answer.verdict === "unconfirmed", JSON.stringify(answer));
+    }
+  });
+
+  if (wanted("a4")) await check("A4 (real race, no hook): another process moving the private file between two vault directories never gets not_published", async () => {
+    const { root, staged, settle, inVault } = await a4("a4-race", windows ? 2000 : 3000);
+    const trials = Number(process.env.A4_TRIALS ?? 40);
+    const racer = String.raw`const fs = require("fs"); const [a, z, stop] = process.argv.slice(1); let moves = 0;
+      while (!fs.existsSync(stop)) { try { fs.renameSync(a, z); moves++; } catch {} try { fs.renameSync(z, a); moves++; } catch {} }
+      fs.writeFileSync(stop + ".moves", String(moves));`;
+    const { spawn } = await import("node:child_process");
+    const tally = {};
+    let unpublishedWithEffect = 0;
+    for (let trial = 0; trial < trials; trial++) {
+      const { id, stageName, sealed } = await staged();
+      const stop = path.join(scratch, `a4-stop-${trial}`);
+      const child = spawn(process.execPath, ["-e", racer, path.join(root, "Allowed", "A-early", stageName), path.join(root, "Allowed", "Z-late", stageName), stop],
+        { stdio: "ignore", env: { ...process.env, NODE_OPTIONS: "" } });
+      const exited = new Promise(resolve => child.on("exit", resolve));
+      await delay(30);
+      const answer = await settle(id);
+      await writeFile(stop, "");
+      await exited;
+      const moves = Number(readFileSync(stop + ".moves", "utf8"));
+      const left = await inVault(sealed);
+      // The experiment took place: the racer moved the file, which is still in the vault.
+      assert.ok(moves > 0, `trial ${trial}: the racer moved the private file`);
+      assert.equal(left.length, 1, `trial ${trial}: the sealed bytes are in the vault`);
+      const label = `${answer.state} ${answer.verdict ?? ""} ${answer.reason ?? ""}`.trim();
+      tally[label] = (tally[label] ?? 0) + 1;
+      if (answer.verdict === "not_published") unpublishedWithEffect++;
+      for (const file of left) await rm(file, { force: true });
+    }
+    console.log("A4 race " + JSON.stringify({ trials, tally, unpublishedWithEffect }));
+    assert.equal(unpublishedWithEffect, 0, `not_published while the private file was in the vault: ${JSON.stringify(tally)}`);
   });
 
   if (wanted("non-optimistic")) await check("MEDIUM-2: stagingDirectory never mkdirs recursively through missing or symlinked parents and never recreates a missing binding during apply", async () => {

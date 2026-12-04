@@ -42,7 +42,7 @@ function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
   return move(journal, plan, "failed", reason, left);
 }
 
-/** Apply one sealed creation. A refusal before the intent leaves the vault untouched. */
+/** Apply one sealed creation. A refusal before the intent writes no file for it. */
 export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "planned") return reconcileHeadlessNoteCreate(journal, planner, plan);
@@ -104,12 +104,19 @@ const MESSAGES: Record<string, string> = {
   publication_name_collision: "Published next to a name that Obsidian treats as the same note. Nothing was removed: resolve the duplicate by hand.",
   publication_unconfirmed: "The creation may have happened, then the note was removed or replaced, or it never happened. It may have reached other devices.",
   publication_removed_or_replaced: "The note was created, then removed or replaced before verification. It may have reached other devices.",
-  publication_private_file_missing: "The private staging file disappeared before verification, so the note cannot be attributed. Read the path before planning again.",
+  publication_private_file_missing: "The private staging file left the private directory before the server could settle the creation, so it cannot prove where that file is, nor attribute a note. Read the path and the allowed directories before planning again.",
   publication_private_file_unexpected: "The file under the private staging name was replaced or had an unexpected second name outside the vault. It was kept; the outcome is unconfirmed.",
   publication_private_file_in_vault: "The private staging file, which holds the sealed bytes, is inside the vault: effectProof gives its path and SHA-256. Nothing was removed from the vault: remove that file by hand.",
   publication_private_file_search_incomplete: "The private staging file is not where it was written, and a vault directory could not be read while looking for it there. Nothing is concluded yet: request status again once the vault can be read.",
   publication_private_file_not_removed: "The note was published, but its private staging file was moved away before it could be removed and still exists: effectProof gives its name and SHA-256. Find and remove that file by hand.",
+  publication_private_file_other_name: "Nothing was linked by the server, but its private staging file was given another name before the server removed it, and that name may be in the vault: effectProof gives its SHA-256, and its path when a search found it. Find and remove that file by hand.",
+  publication_private_file_unidentified: "The creation stopped before its private staging file was identified, so the server cannot prove where that file is, if it was written. Read the allowed directories before planning again.",
 };
+
+/** What a `conflict` or `rejected` answer proves, and only that: before any
+ * link, the private file was never written, or it was removed and the kernel
+ * reported no name left for it. Other changes in the vault are not covered. */
+const NOT_PUBLISHED = "The server did not publish this creation: it made no link, and the private staging file it wrote, if any, has no name left (kernel link count 0 after its removal). This covers that file only, not other changes in the vault.";
 
 /** Public refusal of a headless creation receipt, if any. */
 export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
@@ -130,7 +137,7 @@ export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "h
   return { reasonCode: failure, mutationMayHaveApplied,
     message: MESSAGES[failure] ?? (mutationMayHaveApplied
       ? "The creation could not be confirmed. Read the path before planning again."
-      : "The sealed creation was not published. The vault is unchanged by this plan.") };
+      : NOT_PUBLISHED) };
 }
 
 export function unavailable(): never {

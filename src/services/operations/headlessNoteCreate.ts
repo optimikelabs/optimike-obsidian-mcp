@@ -24,7 +24,9 @@ import { HeadlessOperationJournal, type NoteCreation, type NoteCreationState } f
 
 export const VERDICT = {
   committed: "committed",
-  /** Nothing was linked: the vault is unchanged by this operation. */
+  /** Nothing was linked, and the private file this worker wrote, if any, has
+   * no name left on its volume (kernel link count 0 after its removal). Says
+   * nothing about any other change in the vault. */
   notPublished: "not_published",
   /** Linked, then the note or one of its directories moved: never committed. */
   moved: "moved",
@@ -270,33 +272,62 @@ function advance(context: FilesystemWriteWorkerContext, row: NoteCreation, to: N
   return journalOf(context).transaction(tx => tx.advanceCreation(row.id, row.state, to, fields));
 }
 
-/** Remove the private file only if it is still the one this worker created,
+// Never follows a link and never waits on a special file put in its place.
+const READ_NOTE = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * Remove the private file only if it is still the one this worker created,
  * and only from the private directory as checked just before. Before any
  * link (`unlinked`), or without a recorded identity, it must also have no
- * other name: removing this one would hide a second name, possibly in the vault. */
+ * other name: removing this one would hide a second name, possibly in the vault.
+ *
+ * The file is opened first and its link count read on that descriptor after
+ * the removal. Before any link, `removed` is a kernel proof about this file:
+ * it had one name, in the private directory, and now has none on its volume
+ * (link count 0), so no name of it is in the vault and none can be made
+ * again. `named`: the private name is gone but the file still has another
+ * name, made by someone else, possibly in the vault.
+ */
 async function removePrivate(context: FilesystemWriteWorkerContext, stage: string,
-  identity: string | null, unlinked: boolean): Promise<"removed" | "absent" | "kept" | "pending"> {
+  identity: string | null, unlinked: boolean): Promise<"removed" | "named" | "absent" | "kept" | "pending"> {
   let entry: BigIntStats;
   try { entry = await lstat(stage, { bigint: true }); } catch (error) {
     if (errno(error) === "ENOENT") return "absent";
     return "pending";
   }
+  const alone = unlinked || identity === null;
   if (!entry.isFile() || (identity !== null && filesystemIdentity(entry) !== identity)
-    || ((unlinked || identity === null) && entry.nlink !== 1n)) return "kept";
+    || (alone && entry.nlink !== 1n)) return "kept";
   if (await checkedStaging(context).catch(() => undefined) !== path.dirname(stage)) return "pending";
-  try { await unlink(stage); return "removed"; } catch (error) {
+  let file;
+  try { file = await open(stage, READ_NOTE); } catch (error) {
     return errno(error) === "ENOENT" ? "absent" : "pending";
   }
+  try {
+    const opened = await file.stat({ bigint: true });
+    // Another file under the private name since the lstat: decide again later.
+    if (!opened.isFile() || filesystemIdentity(opened) !== filesystemIdentity(entry)) return "pending";
+    let gone = false;
+    try { await unlink(stage); } catch (error) {
+      if (errno(error) !== "ENOENT") return "pending";
+      gone = true;
+    }
+    const after = await file.stat({ bigint: true });
+    if (!alone) return gone ? "absent" : "removed";
+    return after.nlink === 0n ? "removed" : "named";
+  } finally { await file.close(); }
 }
 
 type Verdict = { verdict: string; reason: string | null };
 const MISSING = "missing";
-// Never follows a link and never waits on a special file put in its place.
-const READ_NOTE = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 /** The private file, which holds the sealed bytes, was found in the vault. */
 const IN_VAULT = "publication_private_file_in_vault";
 /** The note has another name that this worker could not remove: its private file, moved away. */
 const NOT_REMOVED = "publication_private_file_not_removed";
+/** Before any link, the private file was given another name before this worker removed its private name. */
+const OTHER_NAME = "publication_private_file_other_name";
+/** Stopped before the private file's identity was recorded: where that file is cannot be proven. */
+const UNIDENTIFIED = "publication_private_file_unidentified";
 
 /** The vault could not be searched in full: nothing is concluded from it. */
 const SEARCH_INCOMPLETE = "publication_private_file_search_incomplete";
@@ -447,7 +478,7 @@ async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, 
  * removed the private name itself, the other name may also be the private file
  * moved away with its directory. */
 async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCreation,
-  removal: "removed" | "absent" | "kept"): Promise<Verdict> {
+  removal: "removed" | "named" | "absent" | "kept"): Promise<Verdict> {
   if (row.verdict !== VERDICT.committed) return { verdict: row.verdict!, reason: row.reason };
   const published = await checkPublished(context, row);
   if (published === MISSING) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
@@ -462,8 +493,8 @@ async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCrea
 
 /** What was left behind, for a creation settled with a private file left. */
 async function leftBehind(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<PrivateFile | undefined> {
-  if (row.reason !== IN_VAULT && row.reason !== NOT_REMOVED) return undefined;
-  return await privateFileInVault(context, row, { matchByIdentityAndContent: row.reason === IN_VAULT, excludeTargetPath: false })
+  if (row.reason !== IN_VAULT && row.reason !== NOT_REMOVED && row.reason !== OTHER_NAME) return undefined;
+  return await privateFileInVault(context, row, { matchByIdentityAndContent: row.reason !== NOT_REMOVED, excludeTargetPath: false })
     ?? { name: row.stageName, path: null, sha256: row.afterSha256 };
 }
 
@@ -502,12 +533,26 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
   }
   const stage = stageDir ? path.join(stageDir, row.stageName) : undefined;
   if (row.state === "intent" || row.state === "staged" || row.state === "link_refused") {
-    // No link ran. Remove the private file if it is still ours alone, then
-    // ALWAYS search the vault by name, identity and sealed content before
-    // concluding the vault is unchanged (covers hard links made between lstat
-    // and unlink, and renamed private files).
+    // No link ran. `not_published` needs a kernel proof about this worker's
+    // own file: the recorded file, removed from the private directory, has
+    // no name left (link count 0 on its open descriptor). A vault walk is
+    // never that proof: it is not a snapshot, and a file moved from a
+    // directory not yet read to one already read is never seen (A4). Without
+    // the proof the answer is `failed` or unknown; the walk only reports
+    // where the private file was seen, when it is.
     const removal = stage ? await removePrivate(context, stage, row.stageIdentity, true) : "absent";
     if (removal === "pending") return result(row);
+    if (removal === "removed" && row.stageIdentity !== null) {
+      if (row.state === "link_refused" && row.reason === SYNC_RUNNING_RETRY) {
+        // Sync started after the first admission: nothing was linked and the
+        // private file has no name left. The record is withdrawn so that the
+        // same plan can run again, as when the first admission sees Sync running.
+        journalOf(context).transaction(tx => tx.withdrawCreation(row.id, "link_refused"));
+        return { operationId: row.id, state: "absent" };
+      }
+      return result(advance(context, row, "settled", { verdict: VERDICT.notPublished,
+        reason: row.state === "link_refused" ? row.reason : "publication_not_started" }));
+    }
     if (await privateFileInVault(context, row, { matchByIdentityAndContent: true, excludeTargetPath: false })) {
       row = advance(context, row, "verified", { verdict: VERDICT.leftBehind, reason: IN_VAULT });
     } else if (!stage && stagingInvalid) {
@@ -515,15 +560,15 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
     } else if (removal === "kept") {
       // Our private file has a second name although no link was recorded.
       row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: UNEXPECTED });
-    } else if (row.state === "link_refused" && row.reason === SYNC_RUNNING_RETRY) {
-      // Sync started after the first admission: nothing was linked and the
-      // private file is gone. The record is withdrawn so that the same plan
-      // can run again, as when the first admission sees Sync running.
-      journalOf(context).transaction(tx => tx.withdrawCreation(row.id, "link_refused"));
-      return { operationId: row.id, state: "absent" };
+    } else if (removal === "named") {
+      // Another name of our private file was made before its removal: it may be in the vault.
+      row = advance(context, row, "verified", { verdict: VERDICT.leftBehind, reason: OTHER_NAME });
+    } else if (row.stageIdentity === null) {
+      // Stopped before the private file was identified: nothing proves where it is.
+      row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: UNIDENTIFIED });
     } else {
-      return result(advance(context, row, "settled", { verdict: VERDICT.notPublished,
-        reason: row.state === "link_refused" ? row.reason : "publication_not_started" }));
+      // The private file left the private directory: nothing proves it is not in the vault.
+      row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: "publication_private_file_missing" });
     }
   }
   if (row.state === "linking" || row.state === "linked") {
@@ -587,7 +632,7 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
   // Just before the private write: the private directory, checked again.
   let directory: string;
   try { directory = await checkedStaging(context); } catch (error) {
-    // Nothing was written: the creation ends here and the vault is unchanged.
+    // The private file was never opened: nothing was written for this creation.
     advance(context, row, "settled", { verdict: VERDICT.notPublished, reason: reasonCode(error) });
     throw error;
   }
