@@ -4,7 +4,8 @@
   "source": "src/mcp-server/toolSurfaceRegistry.ts",
   "assumedStaticRequirements": [
     "vault-cache",
-    "asset-policy"
+    "asset-policy",
+    "direct-vault-read"
   ],
   "toolCount": 113,
   "classificationCounts": {
@@ -303,6 +304,7 @@
       "external_runtime_status",
       "external_stat",
       "list_all_tasks",
+      "obsidian_get_frontmatter",
       "obsidian_global_search",
       "obsidian_list_notes",
       "obsidian_read_note",
@@ -543,6 +545,7 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_read_note",
@@ -711,6 +714,7 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_read_note",
@@ -853,6 +857,7 @@
         ],
         "headless-readonly": [
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_read_note",
@@ -1191,6 +1196,7 @@
           "external_runtime_status",
           "external_stat",
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_read_note",
@@ -1628,6 +1634,7 @@
           "external_runtime_status",
           "external_stat",
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_read_note",
@@ -3693,7 +3700,8 @@
       "annotationClass": "read-only",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-readonly"
       ],
       "profiles": [
         "standard",
@@ -3705,25 +3713,40 @@
       "profileModes": {
         "standard": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly"
         ],
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly"
         ],
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly"
         ]
-      }
+      },
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-readonly"
+          ],
+          "requires": [
+            "direct-vault-read"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_global_search",

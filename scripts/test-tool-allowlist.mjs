@@ -1,6 +1,6 @@
 import { isolatedStateDirectory, isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
@@ -93,6 +93,11 @@ for (const profile of ["full", "standard"]) {
 
       const list = await client.callTool(listRequest);
       assert.equal(list.isError, true, "direct calls to excluded tools must be refused");
+      const property = await client.callTool({
+        name: "obsidian_get_frontmatter",
+        arguments: { filePath: "Fixture.md", key: "status" },
+      });
+      assert.equal(property.isError, true, "the new direct read must respect the same allowlist");
     });
   });
 
@@ -100,7 +105,7 @@ for (const profile of ["full", "standard"]) {
     const expected = compileToolProfileNames({
       profile,
       registrationMode: "headless-readonly",
-      availableStaticRequirements: [],
+      availableStaticRequirements: ["direct-vault-read"],
     });
     for (const allowlist of [undefined, ""]) {
       await withClient(profile, allowlist, async (client) => {
@@ -127,6 +132,124 @@ test("an allowlist containing only unknown names exposes no tools", async () => 
 });
 
 const runtimeStatus = { name: "obsidian_runtime_status", arguments: {} };
+
+const unknownTool = "unknown_private_tool_marker";
+const absentToolCases = [
+  [listRequest.name, "SERVICE_UNAVAILABLE", "tool_not_exposed", /refresh the tool list/iu],
+  ["bases_functions", "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /open Obsidian/iu],
+  [unknownTool, "NOT_FOUND", "tool_unknown", /unknown tool/iu],
+];
+
+function assertToolRefusal(result, code, reasonCode, message) {
+  assert.equal(result.isError, true);
+  const { ok, error, requestId, ...extra } = JSON.parse(result.content[0].text);
+  assert.equal(ok, false);
+  assert.deepEqual(extra, {});
+  assert.equal(error?.code, code);
+  assert.equal(error.details.reasonCode, reasonCode);
+  assert.equal(error.details.retryable, false);
+  assert.match(requestId, /^[0-9a-f-]{36}$/u);
+  assert.deepEqual(error.details, { reasonCode, retryable: false, requestId });
+  assert.match(error.message, message);
+  for (const privateValue of [...allowedNames, unknownTool, "MCP_TOOL_ALLOWLIST"]) {
+    assert.ok(!JSON.stringify(result).includes(privateValue));
+  }
+}
+
+const unavailableWrites = [
+  "obsidian_update_note", "obsidian_search_replace", "obsidian_delete_note",
+  "obsidian_manage_frontmatter", "obsidian_manage_tags",
+  "bases_create", "bases_upsert_config", "bases_upsert_rows",
+];
+
+test("headless readonly stdio directs all eight unavailable writes to Desktop", async (t) => {
+  await withClient("full", undefined, async (client) => {
+    for (const name of unavailableWrites) {
+      await t.test(name, async () => {
+        assertToolRefusal(await client.callTool({ name, arguments: {} }),
+          "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /open Obsidian/iu);
+      });
+    }
+  });
+});
+
+test("headless readonly links refusal mentions the optional index and the index exposes links", async () => {
+  const name = "obsidian_note_links";
+  await withClient("full", undefined, async (client) => {
+    assertToolRefusal(await client.callTool({ name, arguments: {} }),
+      "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /enable the headless link index/iu);
+  });
+  await withClient("full", undefined, async (client) => {
+    assert.ok((await listNames(client)).includes(name));
+  }, { env: { OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_HEADLESS_LINK_INDEX: "true" } });
+});
+
+for (const [name, code, reasonCode, message] of absentToolCases) {
+  test(`headless stdio refuses ${name} with ${reasonCode}`, async () => {
+    await withClient("full", allowedNames.join(","), async (client) => {
+      assert.deepEqual(await listNames(client), allowedNames);
+      assertToolRefusal(await client.callTool({ name, arguments: {} }), code, reasonCode, message);
+    });
+  });
+}
+
+test("headless modern stdio returns typed invalid-params errors for absent tools", async () => {
+  await withClient("full", allowedNames.join(","), async (client) => {
+    for (const [name, , reasonCode, message] of absentToolCases) {
+      await assert.rejects(() => client.callTool({ name, arguments: {} }), (error) => {
+        assert.equal(error.code, -32602);
+        assert.equal(error.data?.reasonCode, reasonCode);
+        assert.equal(error.data?.retryable, false);
+        assert.match(error.message, message);
+        return true;
+      });
+    }
+  }, { env: { MCP_PROTOCOL_MODE: "dual" }, modern: true });
+});
+
+test("full live stdio refuses unknown tools and still lists Desktop tools", async () => {
+  await withMockRest(async (env) => {
+    await withClient("full", undefined, async (client) => {
+      assert.ok((await listNames(client)).includes("obsidian_get_frontmatter"));
+      assertToolRefusal(await client.callTool({ name: unknownTool, arguments: {} }),
+        "NOT_FOUND", "tool_unknown", /unknown tool/iu);
+    }, { env });
+    await withClient("full", undefined, async (client) => {
+      await assert.rejects(() => client.callTool({ name: unknownTool, arguments: {} }), {
+        code: -32602,
+        message: /The requested tool is unknown or unavailable\./u,
+      });
+    }, { env: { ...env, MCP_PROTOCOL_MODE: "dual" }, modern: true });
+  });
+});
+
+test("live stdio gives a typed refusal for an allowlist-hidden tool", async () => {
+  await withMockRest(async (env) => {
+    await withClient("full", allowedNames.join(","), async (client) => {
+      assertToolRefusal(await client.callTool(listRequest),
+        "SERVICE_UNAVAILABLE", "tool_not_exposed", /refresh the tool list/iu);
+    }, { env });
+  });
+});
+
+test("headless status reports Local REST as unused without probing it", async () => {
+  await withMockRest(async (live, requestCount) => {
+    const env = { ...live, OBSIDIAN_RUNTIME_MODE: "headless-readonly" };
+    await withClient("full", allowedNames.join(","), async (client) => {
+      const result = await client.callTool(runtimeStatus);
+      assert.equal(result.isError, false);
+      const { capabilityManifest } = JSON.parse(result.content[0].text);
+      const localRest = capabilityManifest.capabilities.find(({ id }) => id === "local-rest");
+      assert.equal(localRest.available, false);
+      assert.equal(localRest.reasonCode, "local_rest_not_used_headless");
+      assert.equal(localRest.nextAction, "none");
+      for (const privateValue of [live.OBSIDIAN_API_KEY, live.OBSIDIAN_BASE_URL, "OBSIDIAN_API_KEY", "OBSIDIAN_BASE_URL"]) {
+        assert.ok(!JSON.stringify(result).includes(privateValue));
+      }
+      assert.equal(requestCount(), 0);
+    }, { env });
+  });
+});
 
 async function assertVisibleManifestTools(client) {
   const exposed = await listNames(client);
@@ -179,9 +302,96 @@ function withProxy(runtime, bearer, profile, allowlist, run, protocolMode = "leg
 
 async function assertProxyHidden(client, request) {
   const result = await client.callTool(request);
-  assert.equal(result.isError, true, `${request.name} must be refused`);
-  assert.equal(JSON.parse(result.content[0].text).error, "tool_not_exposed");
+  assertToolRefusal(result, "SERVICE_UNAVAILABLE", "tool_not_exposed", /refresh the tool list/iu);
 }
+
+function assertModernToolRefusal(reasonCode, message) {
+  return (error) => {
+    assert.equal(error.code, -32602);
+    assert.deepEqual(Object.keys(error.data ?? {}).sort(), ["reasonCode", "requestId", "retryable"]);
+    assert.equal(error.data.reasonCode, reasonCode);
+    assert.equal(error.data.retryable, false);
+    assert.match(error.message, message);
+    return true;
+  };
+}
+
+test("headless stdio proxy returns typed refusals before backend dispatch", async (t) => {
+  const runtime = await fixture({ MCP_TOOL_ALLOWLIST: "", MCP_HTTP_MAX_SESSIONS: "10" });
+  const calls = [];
+  // Observe the actual HTTP hop while leaving dispatch to the real backend.
+  const relay = createServer((req, res) => {
+    if (req.method === "POST") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (request.method === "tools/call") calls.push(request.params.name);
+      });
+    }
+    const upstream = httpRequest(runtime.base + req.url, {
+      method: req.method,
+      headers: req.headers,
+    }, (reply) => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+      res.once("close", () => reply.destroy());
+    });
+    upstream.on("error", () => res.destroy());
+    req.pipe(upstream);
+  });
+  await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  try {
+    const observed = { base: `http://127.0.0.1:${relay.address().port}` };
+    const bearer = await token("allowlist-headless-proxy");
+    const cases = [
+      ["operon_status", "SERVICE_UNAVAILABLE", "tool_not_exposed", /refresh the tool list/iu],
+      ...absentToolCases.slice(1),
+      ["obsidian_update_note", "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /open Obsidian/iu],
+      ["obsidian_note_links", "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /enable the headless link index/iu],
+    ];
+    await t.test("backend full catalogue would dispatch the profile-hidden tool", async () => {
+      await withProxy(observed, bearer, "full", undefined, async (client) => {
+        assert.ok((await listNames(client)).includes("operon_status"));
+        await client.callTool({ name: "operon_status", arguments: {} });
+      });
+      assert.deepEqual(calls.splice(0), ["operon_status"]);
+    });
+    await withProxy(observed, await token("allowlist-headless-standard"), "standard", undefined, async (client) => {
+      const { tools, _meta } = await client.listTools();
+      assert.equal(_meta?.["optimike.net/toolCallSurface"], undefined);
+      for (const [name, code, reasonCode, message] of cases) {
+        await t.test(name, async () => {
+          assert.ok(!tools.some((tool) => tool.name === name));
+          assertToolRefusal(await client.callTool({ name, arguments: {} }), code, reasonCode, message);
+        });
+      }
+    });
+    await t.test("modern client gets typed invalid params over stdio", async () => {
+      await withClient("standard", allowedNames.join(","), async (client) => {
+        for (const [name, , reasonCode, message] of cases) {
+          await assert.rejects(() => client.callTool({ name, arguments: {} }),
+            assertModernToolRefusal(reasonCode, message));
+        }
+      }, {
+        entry: proxyEntrypoint,
+        env: {
+          ...proxyEnv(observed, await token("allowlist-headless-modern")),
+          // The backend's mode owns the classification even when the proxy is configured differently.
+          OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
+        },
+        modern: true,
+      });
+    });
+    await t.test("none of the refused calls reached the backend", () => {
+      assert.deepEqual(calls, []);
+    });
+  } finally {
+    relay.closeAllConnections();
+    await new Promise((resolve) => relay.close(resolve));
+    await runtime.close();
+  }
+});
 
 test("live proxy selects standard before applying either allowlist", async () => {
   const direct = "obsidian_manage_frontmatter";
@@ -324,7 +534,9 @@ async function assertInstructionsRefusal(client) {
 }
 
 async function withMockRest(run) {
+  let requests = 0;
   const rest = createServer((request, response) => {
+    requests++;
     if (request.url === "/") {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({
@@ -343,7 +555,7 @@ async function withMockRest(run) {
       OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "synthetic-only",
       OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
       OBSIDIAN_STARTUP_BLOCKING: "true", OBSIDIAN_ENABLE_CACHE: "false", MCP_WRITE_MODE: "full",
-    });
+    }, () => requests);
   } finally {
     await new Promise((resolve) => rest.close(resolve));
   }
@@ -417,7 +629,13 @@ test("proxy rechecks the profile before a call after late canonical registration
       await withClient("standard", process.env.MCP_TOOL_ALLOWLIST, async (client) => {
         assert.deepEqual(await listNames(client), [direct, runtimeStatus.name]);
         registered = true;
-        await assertProxyHidden(client, { name: direct, arguments: {} });
+        const request = { name: direct, arguments: {} };
+        if (modern) {
+          await assert.rejects(() => client.callTool(request),
+            assertModernToolRefusal("tool_not_exposed", /refresh the tool list/iu));
+        } else {
+          await assertProxyHidden(client, request);
+        }
         assert.equal(directRuns, 0);
         assert.deepEqual(await listNames(client), [govern, runtimeStatus.name]);
       }, { entry: proxyEntrypoint, env: proxyEnv(runtime), modern });

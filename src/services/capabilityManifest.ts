@@ -69,6 +69,7 @@ export type CapabilityReasonCode =
   | "tool_allowlist_hidden"
   | "runtime_mode_unavailable"
   | "runtime_not_initialized"
+  | "local_rest_not_used_headless"
   | "local_rest_not_configured"
   | "local_rest_unreachable"
   | "probe_slow"
@@ -482,6 +483,9 @@ function entry(
 function localRestCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.registrationMode.startsWith("headless-")) {
+    return entry(input, "local-rest", false, false, "local_rest_not_used_headless", "none");
+  }
   if (input.localRest.state === "timed_out") {
     return entry(input, "local-rest", false, false,
       "probe_slow", "retry_capability_probe");
@@ -507,9 +511,7 @@ function localRestCapability(
       "verify_local_rest_credentials",
     );
   }
-  const configured =
-    input.registrationMode !== "hybrid-degraded" &&
-    !input.registrationMode.startsWith("headless-");
+  const configured = input.registrationMode !== "hybrid-degraded";
   return entry(
     input,
     "local-rest",
@@ -523,9 +525,13 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  const directReadTools = ["obsidian_read_note", "obsidian_list_notes"];
+  if (input.directVaultReadAvailable && input.visibleToolNames.includes("obsidian_get_frontmatter")) {
+    directReadTools.push("obsidian_get_frontmatter");
+  }
   if (input.directVaultSearchAvailable) {
     const preferredTools = [
-      ...(input.directVaultReadAvailable || input.cacheReady ? ["obsidian_read_note", "obsidian_list_notes"] : []),
+      ...(input.directVaultReadAvailable || input.cacheReady ? directReadTools : []),
       "obsidian_global_search",
     ];
     return { ...entry(input, "vault-read", true, true, "ready", "none"), preferredTools };
@@ -536,7 +542,7 @@ function vaultReadCapability(
       ...entry(input, "vault-read", available, available,
         available ? "ready" : "vault_backend_unavailable",
         available ? "none" : "check_vault_filesystem"),
-      preferredTools: ["obsidian_read_note", "obsidian_list_notes"],
+      preferredTools: directReadTools,
     };
   }
   const restReady =
@@ -1545,6 +1551,7 @@ export async function collectCapabilityManifest(options: {
   const staticRequirements: ToolStaticRequirement[] = [];
   if (options.vaultCacheAvailable) staticRequirements.push("vault-cache");
   if (config.assetImportEnabled) staticRequirements.push("asset-policy");
+  if (options.directVaultReadAvailable !== undefined) staticRequirements.push("direct-vault-read");
   const profileToolNames = compileToolProfileNames({
     profile: options.profile,
     registrationMode: "live",
@@ -1564,15 +1571,16 @@ export async function collectCapabilityManifest(options: {
     "semanticCache",
     "enabled",
   );
-  const localRestProbe =
-    options.probes?.localRest ??
-    (options.obsidianService
-      ? () =>
-          options.obsidianService!.probeStatus(
-            context,
-            CAPABILITY_PROBE_TIMEOUT_MS,
-          )
-      : undefined);
+  const localRestProbe = options.registrationMode.startsWith("headless-")
+    ? undefined
+    : options.probes?.localRest ??
+      (options.obsidianService
+        ? () =>
+            options.obsidianService!.probeStatus(
+              context,
+              CAPABILITY_PROBE_TIMEOUT_MS,
+            )
+        : undefined);
   const atomicWriteProbe =
     options.probes?.atomicWrite ??
     (options.obsidianService

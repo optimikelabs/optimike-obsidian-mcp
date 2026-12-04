@@ -70,7 +70,7 @@ export type ToolAnnotationClass =
   | "governed-mutation";
 
 export type GovernedLifecycleRole = "plan" | "apply" | "status" | "recover";
-export type ToolStaticRequirement = "vault-cache" | "asset-policy";
+export type ToolStaticRequirement = "vault-cache" | "asset-policy" | "direct-vault-read";
 
 export interface ToolAvailabilityRule {
   modes: readonly ToolRegistrationMode[];
@@ -374,8 +374,9 @@ const OPERON_MUTATION_TOOLS = [
 ] as const;
 
 export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
-  defineTool("obsidian_get_frontmatter", "notes.read", "frontmatter-read", LIVE_MODES, {
+  defineTool("obsidian_get_frontmatter", "notes.read", "frontmatter-read", [...LIVE_MODES, "headless-readonly"], {
     annotationClass: "read-only",
+    availabilityRules: [{ modes: ["headless-readonly"], requires: ["direct-vault-read"] }],
   }),
   ...governedFamily("asset_import", "assets.governed", "asset-import").map(entry => ({...entry, availabilityRules: [{modes: LIVE_MODES, requires: ["asset-policy" as const]}]})),
   defineTool("obsidian_read_note", "notes.read", "notes-core", ALL_MODES),
@@ -687,14 +688,25 @@ export interface CompileToolSurfaceInput {
   publicationSession?: boolean;
 }
 
+export function toolCanRegisterInMode(
+  entry: ToolSurfaceEntry,
+  registrationMode: ToolRegistrationMode,
+  planningOnlyFamilies: readonly string[] = [],
+  publishingFamilies: readonly string[] = [],
+): boolean {
+  return entry.registrationModes.includes(registrationMode) ||
+    (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
+      (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
+        (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))));
+}
+
 function staticRequirementsSatisfied(
   entry: ToolSurfaceEntry,
   registrationMode: ToolRegistrationMode,
   availableStaticRequirements: readonly ToolStaticRequirement[] | undefined,
 ): boolean {
-  // Optional asset publication is not assumed configured by legacy callers.
-  if (!availableStaticRequirements) return entry.family !== "asset-import";
-  const available = new Set<ToolStaticRequirement>(availableStaticRequirements);
+  // Legacy callers assume the shared cache. The other requirements are opt-ins.
+  const available = new Set<ToolStaticRequirement>(availableStaticRequirements ?? ["vault-cache"]);
   return (entry.availabilityRules ?? [])
     .filter((rule) => rule.modes.includes(registrationMode))
     .every((rule) =>
@@ -731,10 +743,7 @@ export function compileToolSurface({
     (entry) =>
       selectedGroups.has(entry.group) &&
       (registrationMode !== "headless-filesystem" || !publicationSession || allowedInPublicationSession(entry, publishingFamilies)) &&
-      (entry.registrationModes.includes(registrationMode) ||
-        (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
-          (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
-            (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))))) &&
+      toolCanRegisterInMode(entry, registrationMode, planningOnlyFamilies, publishingFamilies) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,

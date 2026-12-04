@@ -164,7 +164,7 @@ async function admit(context: FilesystemWriteWorkerContext, command: NoteCreatio
   // The longest allowed directory that contains the parent.
   let grant: { directory: string; prefix: string } | undefined;
   for (const prefix of creation.prefixes) {
-    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, true).catch(() => undefined);
+    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined);
     if (directory && (parent === directory || parent.startsWith(directory + path.sep))
       && (!grant || directory.length > grant.directory.length)) grant = { directory, prefix };
   }
@@ -413,7 +413,7 @@ export async function checkNoteCreationConfiguration(context: Pick<FilesystemWri
   assertProtectionAvailable(creation.protection);
   const staging = stagingDirectory(context, creation.staging);
   for (const prefix of creation.prefixes) {
-    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, true).catch(() => undefined);
+    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined);
     // A missing directory is checked before each creation; a mount cannot be missing.
     if (directory || creation.protection === "linux-mount") {
       publicationSite(creation.protection, context.root, directory ?? path.join(context.root, prefix), prefix, staging);

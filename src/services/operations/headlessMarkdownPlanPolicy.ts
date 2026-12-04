@@ -45,7 +45,7 @@ export async function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, tar
     const prefixes = config.headlessMarkdownApplyAllowedPathPrefixes;
     if (index < 0 || !prefixes.length) throw new McpError(BaseErrorCode.FORBIDDEN, PUBLICATION_SCOPE_MESSAGE, { reasonCode: PUBLICATION_SCOPE });
     let parent;
-    try { parent = await resolveUniqueVaultDiskPath(root, target.slice(0, index), true); }
+    try { parent = await resolveUniqueVaultDiskPath(root, target.slice(0, index), { directoryAliases: true }); }
     catch (error) {
       if (error instanceof McpError && error.details?.reasonCode) throw error;
       throw new McpError(BaseErrorCode.FORBIDDEN, PUBLICATION_SCOPE_MESSAGE, { reasonCode: PUBLICATION_SCOPE });

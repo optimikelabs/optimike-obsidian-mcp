@@ -240,6 +240,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "suggestedPath",
   "suggestedName",
   "retryable",
+  "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
   "mutationMayHaveApplied",
@@ -308,12 +309,15 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "proposal_base_changed",
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
+  "frontmatter_requires_obsidian",
+  "listing_requires_obsidian",
   "headless_note_too_large",
   "headless_base_file_too_large",
   "headless_note_unsupported_encoding",
   "note_json_requires_obsidian",
   "base_query_invalid_filter",
   "base_query_requires_obsidian",
+  "base_schema_requires_obsidian",
   "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
@@ -755,6 +759,7 @@ function isSafeDiagnosticValue(
   }
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
+    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
@@ -833,8 +838,14 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "Multiple notes match this case-insensitive vault path. Use the exact path.";
   if (reasonCode === "note_json_requires_obsidian")
     return "The JSON note format is not served without Obsidian yet. Read the note with format \"markdown\", or use Obsidian.";
+  if (reasonCode === "frontmatter_requires_obsidian")
+    return "The Markdown does not establish a matching frontmatter result. Use Obsidian Desktop to read its metadata cache.";
+  if (reasonCode === "listing_requires_obsidian")
+    return "Without Obsidian, a listing needs the folder path exactly as Obsidian Desktop indexes it (no surrounding spaces, dot segments or leading slash), and a scope without symbolic links, refused names, user exclusions or name collisions, within the read budget. Use Obsidian Desktop for this listing.";
   if (reasonCode === "base_query_requires_obsidian")
     return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
+  if (reasonCode === "base_schema_requires_obsidian")
+    return "Base schemas are only served by Obsidian's Bases Bridge. Open Obsidian Desktop with the live runtime and retry.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

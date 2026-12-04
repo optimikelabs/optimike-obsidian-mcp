@@ -138,6 +138,34 @@ dans la liste. Avec `full`, tous les outils enregistrés sont candidats. Les
 outils exclus disparaissent de `tools/list` et leurs appels directs via
 `tools/call` sont refusés.
 
+Sur le serveur en mode sans Obsidian, un appel fondé sur un catalogue périmé
+peut renvoyer ces refus via MCP direct ou le proxy stdio.
+
+| `reasonCode` | Action du client |
+| --- | --- |
+| `tool_not_exposed` | Actualiser `tools/list` et choisir un outil disponible. |
+| `tool_requires_obsidian` | Ouvrir Obsidian Desktop, se connecter au runtime live et actualiser `tools/list`. |
+| `tool_unknown` | Actualiser `tools/list` et vérifier le nom de l’outil. |
+
+Ces refus au niveau de l’outil portent `retryable: false`. Avec le protocole
+historique, les champs figurent dans `error.details`, avec le code
+`SERVICE_UNAVAILABLE` pour un outil connu et `NOT_FOUND` pour un outil
+inconnu. Avec le protocole moderne, en mode live comme sans Obsidian, le
+refus est une erreur JSON-RPC `-32602` dont `error.data` porte les champs,
+et non un résultat d’outil marqué `isError`. En mode live,
+`tool_not_exposed` s’applique aussi aux outils masqués par le profil ou la
+liste d’autorisation.
+
+En mode sans Obsidian et en lecture seule, activer l’index de liens avec un
+cache sur disque permet aussi d’utiliser `obsidian_note_links` sur les
+surfaces qui l’exposent. Côté Operon, un outil disponible peut renvoyer
+`operon_filesystem_desktop_required` (#353) au niveau de l’opération. Ce code
+indique que l’opération exige Desktop alors que l’outil est accessible.
+
+En mode sans Obsidian, `obsidian_runtime_status` indique
+`local_rest_not_used_headless` pour Local REST dans le manifeste des
+capacités. Le serveur ne sonde pas Local REST et ne demande aucune configuration.
+
 Définissez la variable dans le processus serveur pour restreindre le stdio
 direct et toutes les routes de profil HTTP. Lorsqu’il se connecte à un backend
 déjà démarré, le proxy stdio s’appuie sur le profil calculé à partir de

@@ -9,7 +9,7 @@ export const PUBLICATION_SCOPE_MESSAGE = "Headless publication requires a target
 export async function withinPublicationDirectories(root: string, parent: string, prefixes: string[]) {
   for (const prefix of prefixes) {
     let directory;
-    try { directory = await resolveUniqueVaultDiskPath(root, prefix, true); }
+    try { directory = await resolveUniqueVaultDiskPath(root, prefix, { directoryAliases: true }); }
     catch (error) {
       if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) continue;
       throw error;

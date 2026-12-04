@@ -1,6 +1,7 @@
 name: MCP 2026 dual-stack
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       [
         "src/**",
@@ -17,6 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   matrix:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +64,7 @@ jobs:
           path: ${{ runner.temp }}/mcp-2026-evidence
           if-no-files-found: error
   gateway:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

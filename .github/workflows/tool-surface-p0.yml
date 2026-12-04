@@ -2,6 +2,7 @@ name: Tool Surface P0
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/mcp-server/**"
       - "scripts/test-tool-surface-registry.mjs"
@@ -25,6 +26,7 @@ concurrency:
 
 jobs:
   registry:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -1,11 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { ProtocolError, type McpServer } from "@modelcontextprotocol/server";
+import {
+  ProtocolError,
+  type McpServer,
+  type RegisteredTool,
+  type RequestTypeMap,
+} from "@modelcontextprotocol/server";
 import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
 import { configuredHeadlessMarkdownPublications } from "../services/operations/headlessMarkdownPlanPolicy.js";
 import { allowedInPublicationSession, getToolSurfaceEntry } from "./toolSurfaceRegistry.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { withActiveToolName } from "../utils/internal/activeTool.js";
+import {
+  classifyUnavailableTool,
+  TOOL_CALL_SURFACE_META,
+  toolCallRefusal,
+  type ToolCallSurface,
+} from "./toolCallRefusals.js";
 import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
 
@@ -54,11 +65,18 @@ export function publicationToolRefusal(name: string) {
 /**
  * Install before any tools. Uses only public SDK registration APIs; no access
  * to createToolError, _registeredTools or _toolHandlersInitialized. The SDK's
- * input/output validation and unknown/disabled-tool failures are untrusted.
+ * input/output validation and raw error messages are untrusted.
  * An application callback's deliberately returned error is distinguished by
  * request-local provenance, retaining governed recovery metadata unchanged.
  */
-export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer, publicationSession = false): void {
+export function installMcpSdkToolErrorPrivacyBoundary(
+  server: McpServer,
+  { refuseUnavailable, publicationSession = false }: {
+    refuseUnavailable?: (name: string, modern: boolean) => ReturnType<typeof toolCallRefusal> | undefined;
+    /** The publication admission refusal precedes any other visibility check. */
+    publicationSession?: boolean;
+  } = {},
+): void {
   if (sdkBoundaries.has(server)) return;
   if (
     typeof server.server?.assertCanSetRequestHandler !== "function" ||
@@ -79,24 +97,25 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer, publica
     return register(
       method,
       ...args.slice(0, -1),
-      async (...callbackArgs: any[]) =>
-        toolInvocation.run({ applicationError: false }, async () => {
+      async (request: RequestTypeMap["tools/call"], ...callbackArgs: any[]) => {
+        const modern = server.server.getNegotiatedProtocolVersion() === "2026-07-28";
+        const refusal = (publicationSession ? publicationToolRefusal(request.params.name) : undefined) ??
+          refuseUnavailable?.(request.params.name, modern);
+        if (refusal) return refusal;
+
+        return toolInvocation.run({ applicationError: false }, async () => {
           try {
-            if (publicationSession) {
-              const refusal = publicationToolRefusal(callbackArgs[0]?.params?.name);
-              if (refusal) return refusal;
-            }
-            const result = await callback(...callbackArgs);
+            const result = await callback(request, ...callbackArgs);
             if (
               result?.isError === true &&
               !toolInvocation.getStore()?.applicationError
             ) {
               return opaqueSdkFailure();
             }
-            captureShadow?.(callbackArgs[0], result);
+            captureShadow?.(request, result);
             return result;
           } catch (error) {
-            if (server.server.getNegotiatedProtocolVersion() === "2026-07-28") {
+            if (modern) {
               // Modern unknown/disabled tools are protocol errors, not tool
               // execution errors. Preserve that distinction without echoing the
               // SDK's caller-controlled message or arbitrary data.
@@ -117,16 +136,45 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer, publica
             }
             return opaqueSdkFailure();
           }
-        }),
+        });
+      },
     );
   }) as typeof server.server.setRequestHandler;
   sdkBoundaries.add(server);
 }
 
 /** Preserve the established application error envelope before SDK handling. */
-export function installMcpToolPublicErrorBoundary(server: McpServer): void {
+export function installMcpToolPublicErrorBoundary(
+  server: McpServer,
+  surface?: ToolCallSurface & { advertiseOnCatalogue?: boolean; publicationSession?: boolean },
+): void {
   if (applicationBoundaries.has(server)) return;
-  installMcpSdkToolErrorPrivacyBoundary(server);
+  // The profile gate updates these same SDK handles, including their enabled state.
+  const handles = new Map<string, RegisteredTool>();
+  if (surface?.advertiseOnCatalogue) {
+    const { advertiseOnCatalogue: _, publicationSession: __, ...metadata } = surface;
+    const setHandler = server.server.setRequestHandler.bind(server.server) as Registrar;
+    server.server.setRequestHandler = ((method: string, ...args: any[]) => {
+      if (method !== "tools/list") return setHandler(method, ...args);
+      const callback = args.at(-1) as Callback;
+      return setHandler(method, ...args.slice(0, -1), async (...parameters: any[]) => {
+        const result = await callback(...parameters);
+        return { ...result, _meta: { ...result._meta, [TOOL_CALL_SURFACE_META]: metadata } };
+      });
+    }) as typeof server.server.setRequestHandler;
+  }
+  installMcpSdkToolErrorPrivacyBoundary(server, {
+    publicationSession: surface?.publicationSession,
+    refuseUnavailable: surface && ((name, modern) => {
+      const handle = handles.get(name);
+      if (handle?.enabled) return;
+      const reason = classifyUnavailableTool(name, Boolean(handle), surface);
+      // Keep modern Desktop's established generic protocol error for unknown names.
+      if (modern && reason === "tool_unknown" &&
+          (surface.registrationMode === "live" || surface.registrationMode === "hybrid-live")) return;
+      return toolCallRefusal(reason, modern, name, surface);
+    }),
+  });
   const register = server.registerTool.bind(server) as Registrar;
   server.registerTool = ((
     name: string,
@@ -135,7 +183,7 @@ export function installMcpToolPublicErrorBoundary(server: McpServer): void {
   ) => {
     if (typeof callback !== "function")
       throw new Error("Invalid MCP tool callback.");
-    return register(name, configuration, async (...args: any[]) => {
+    const handle: RegisteredTool = register(name, configuration, async (...args: any[]) => {
       let result: any;
       try {
         result = await withActiveToolName(name, () => callback(...args));
@@ -161,6 +209,8 @@ export function installMcpToolPublicErrorBoundary(server: McpServer): void {
       if (state) state.applicationError = result?.isError === true;
       return result;
     });
+    if (surface) handles.set(name, handle);
+    return handle;
   }) as typeof server.registerTool;
   applicationBoundaries.add(server);
 }

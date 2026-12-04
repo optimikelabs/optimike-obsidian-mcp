@@ -17,8 +17,13 @@ utilisé par le Bridge Bases en mode live. Seuls les fichiers Markdown, y compri
 les extensions `.MD` en majuscules, peuvent figurer dans les résultats.
 L’interface Bases peut aussi afficher des pièces jointes. Donner le chemin
 relatif exact du fichier `.base` et, si nécessaire, le nom exact de la vue.
-Sans nom, la première vue est utilisée. La liste et le schéma suivent leur
-parcours habituel.
+Sans nom, la première vue est utilisée. `bases_list` garde sa liste habituelle.
+
+`bases_get_schema` n’est servi que par le Bridge Bases. Dans tous les modes
+headless, il renvoie `base_schema_requires_obsidian` (`SERVICE_UNAVAILABLE`,
+`retryable: false`) pour toute Base, sans lire le fichier : un schéma
+reconstruit depuis le YAML du `.base` différerait de la réponse de Desktop.
+Ouvrir Obsidian Desktop avec le runtime live pour lire un schéma.
 
 Le cache partagé ne sert jamais de lignes de Base. Une réponse porte la page,
 le total et les valeurs exacts du sélecteur, ou un refus. Une requête que le
@@ -209,21 +214,69 @@ liens extraits.
 ## Lecture directe facultative des notes
 
 Définir `OBSIDIAN_HEADLESS_DIRECT_READS=true` en mode `headless-readonly` pour
-que `obsidian_read_note` et `obsidian_list_notes` lisent les notes Markdown et
-les dossiers sur le disque, même avant que le cache partagé soit prêt. La
-recherche, Tasks et Bases gardent leurs sources actuelles.
+que `obsidian_read_note`, `obsidian_get_frontmatter` et `obsidian_list_notes`
+lisent sur le disque, même avant que le cache partagé soit prêt.
 
 La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
 ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
 puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
 un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
 partagé choisit silencieusement la première correspondance dans son index.
-Les listes incluent les dossiers vides et ignorent les liens symboliques,
-les entrées cachées et les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
-collision de normalisation dans les dossiers parcourus, avant les filtres de
-réponse et la pagination.
+Local REST liste les chemins renvoyés par `Vault.getFiles()`, pièces jointes de
+toute extension et fichiers sans extension compris. Les dossiers de la liste
+viennent des chemins de leurs fichiers : un dossier sans fichier, à quelque
+profondeur que ce soit, est écarté, même à la profondeur zéro. La liste directe
+applique la même règle. Les entrées dont le nom commence par un point, dont
+`.obsidian`, sont cachées des deux côtés.
 
-Les lectures directes, les listes et le statut indiquent `headlessRead.source`
+La liste directe n'est servie que pour un chemin de dossier écrit exactement
+comme la clé de l'index de fichiers de Desktop : aucun segment vide, `.` ou
+`..`, pas d'espace ni de point en tête ou en fin de segment, aucun caractère de
+contrôle, `:` ou `\`, et la casse et la forme Unicode exactes du dossier (NFC,
+NBSP ramené à l'espace). Une barre oblique finale est acceptée, et la racine
+s'écrit `""` ou `"/"`. Toute autre écriture, comme `" Space"`, `"Space "`,
+`"/Space"`, `"Scope/."` ou `"../vault"`, renvoie `listing_requires_obsidian` :
+la voie live liste les descendants à partir de la saisie brute, et seul un
+chemin canonique liste les mêmes dossiers des deux côtés. Un chemin canonique
+absent du disque renvoie `NOT_FOUND`, l'erreur qui correspond au 404 HTTP de
+Local REST ; la voie MCP live transforme ce 404 en liste vide.
+
+La liste directe refuse la liste entière avec `listing_requires_obsidian`,
+quels que soient les filtres, quand la portée demandée, jusqu'à la profondeur
+demandée, contient une entrée qu'elle ne sait pas montrer comme Desktop :
+
+- un lien symbolique ou une jonction ;
+- un nom contenant `:`, `\` ou un caractère de contrôle (U+0000 à U+001F,
+  U+007F à U+009F) ;
+- un chemin visé par un motif ajouté dans `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` ;
+- deux noms qui ne diffèrent que par la casse (comparés en minuscules, donc
+  `ẞ` et `ß` aussi), la forme NFC/NFD ou un NBSP, dans un dossier listé ou le
+  long du chemin demandé : Desktop peut n'en indexer qu'un ;
+- un dossier, dans la portée ou juste en dessous, où le lecteur ne trouve
+  aucun fichier, à aucune profondeur, mais trouve de telles entrées : Desktop
+  peut le lister ou non.
+
+Les noms visés par les exclusions MCP par défaut (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` et les autres motifs par défaut)
+sont listés, comme Local REST les liste. Une liste ne lit que des noms. Les
+motifs ajoutés par l'utilisateur gardent le refus, car ils peuvent exprimer
+une attente de confidentialité. Les entrées dont le nom commence par un point
+restent cachées des deux côtés.
+
+Pour savoir si Desktop liste un dossier situé sous la profondeur demandée, le
+lecteur y cherche un fichier. Cette vérification dispose d'un budget de
+65 536 entrées de dossier par requête. Chaque lecture de dossier compte, y
+compris celles qui résolvent un dossier depuis la racine du coffre. Un dossier
+est lu en entier avant que ses entrées comptent : la dernière lecture peut donc
+dépasser le budget de la taille de ce dossier, et la liste renvoie alors
+`listing_requires_obsidian`. Les dossiers situés dans la profondeur demandée
+sont listés, pas sondés, et ne comptent pas.
+
+Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+types de fichiers** concernent l'interface et la recherche. Local REST ne les
+applique pas à sa liste.
+
+`obsidian_read_note`, `obsidian_list_notes` et le statut indiquent `headlessRead.source`
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
 être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
@@ -231,7 +284,33 @@ dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 
 La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
-qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
+qui ont plusieurs liens physiques.
+`obsidian_get_frontmatter` reprend la forme de réponse Desktop pour une clé
+dans une note Markdown. Le chemin demandé est d'abord préparé par le même code
+que la requête Local REST : les espaces et les barres obliques qui l'entourent
+sont retirés, et les segments `.` et `..` sont résolus. Local REST cherche
+ensuite ce chemin tel quel dans l'index de Desktop : la lecture directe ne
+répond donc que pour l'écriture indexée, avec la même casse, en NFC, NBSP et
+NNBSP ramenés à l'espace, et des séparateurs `/`. Les autres écritures et les
+fichiers absents sont introuvables, comme dans Desktop. Un fichier existant
+que Desktop indexe mais que le lecteur direct ne sert pas (une autre
+extension, un chemin exclu, un nom avec `:`, un fichier derrière un lien qui
+sort du coffre) renvoie `frontmatter_requires_obsidian`, de même qu'un dossier.
+C'est aussi le cas d'un bloc YAML de plus de 8 Kio, ou qui dépasse les limites
+de structure vérifiées par l'analyseur lexical YAML avant toute analyse :
+128 clés, 512 éléments de collection, 16 collections en ligne imbriquées,
+16 alias, 32 ancres et étiquettes, 1 024 jetons. Ces limites bornent le coût
+de l'analyse, faite deux fois et qui croît comme le carré du nombre de clés
+d'un dictionnaire. Les dates YAML simples restent des chaînes et les
+valeurs nulles explicites ou implicites restent nulles. Si le frontmatter ou
+la clé manque, la lecture réussit et la réponse omet le champ `value`.
+La clé passée en entrée doit être non vide et Local REST réserve `position`.
+Le YAML invalide ou non pris en charge, le frontmatter non fermé et les cas où
+le texte et le cache Desktop interprètent le YAML différemment renvoient
+`frontmatter_requires_obsidian`. Desktop peut signaler un retard de son cache
+avec `metadataCacheStale`. La lecture sur disque ne peut pas observer ce cache.
+
+Avec la lecture directe, `obsidian_read_note`
 renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
 la même recherche insensible à la casse que pour les notes. La correspondance
 avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés
@@ -303,38 +382,71 @@ Les modes live et hybrid ignorent ce réglage.
 Activer `OBSIDIAN_HEADLESS_OPERON_READS=true` dans un mode `headless-*` avec
 le cache partagé activé et `OBSIDIAN_CACHE_SOURCE=filesystem`. Les profils
 `tasks`, `full` et `operational` peuvent lire le statut, la configuration, les
-tâches, la validation, les filtres enregistrés pris en charge et les relations
-stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
+tâches, la validation et les relations stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
 et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
+Les listes, requêtes, lectures unitaires et relations renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
+construction du cache ou lorsqu’il change pendant la lecture. Une note que le
+cache n’a pas pu lire renvoie `operon_filesystem_note_unreadable`
+(`retryable: true`, avec `affectedNoteCount`), seulement pour les lectures dont
+la portée peut l’inclure ; réessayer avec `forceRefresh: true`, puis lancer
+`operon_validate` (`unreadable_note`) si le refus persiste. Si la liste des
+chemins en échec est inconnue ou tronquée, toutes les lectures sont refusées
+ainsi. Les lacunes permanentes dans le périmètre demandé (frontmatter invalide
+ou syntaxe de tâche hors décodeur) renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`, avec
+`affectedNoteCount`) ; utiliser `operon_validate` ou `operon_status` pour
+repérer et corriger les notes concernées, ou restreindre la portée de la
+requête pour les exclure. Un `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` personnalisé
+(tout motif en plus de ceux par défaut) ne peut pas être comparé à une portée :
+tant qu’il est défini, toutes les lectures de tâches Operon renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` peut suivre des liens dans tout le coffre : une de
+ces lacunes n’importe où dans le coffre le fait refuser, et `affectedNoteCount`
+compte alors tout le coffre. Les listes et requêtes de tâches départagent les
+ex æquo par `operonId`, comme Desktop. Les lectures de tâches renvoient la
+récurrence normalisée dans `recurrence`. Comme sur Desktop, `fields` ne contient
+ni chaîne vide ni liste vide, et une date vide vaut `null`. Les clés internes
+stockées (compteurs du graphe, clés brutes de récurrence, champs runtime de
+durée/estimation/suivi, rappels internes et fuseau horaire) n’apparaissent ni
+dans `fields` ni dans les `properties` des tâches-fichiers ; le filtrage et la
+recherche s’appliquent après cette projection. Un filtre `fieldEquals`,
+`fieldIncludes` ou `propertyEquals` sur
+l’une de ces clés renvoie `operon_filesystem_filter_unsupported` au lieu d’un
+résultat vide. Un champ personnalisé qui porte l’un de ces noms reste lisible et
+filtrable. Comme le Bridge, les `properties` des tâches-fichiers omettent la clé
+canonique et le nom visible de chaque correspondance de champ. Les lectures
+réservées à Desktop renvoient `operon_filesystem_desktop_required`
+(`retryable: false`).
 
-L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
-et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
-d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
-complet du coffre. Si la requête précise un chemin, cette condition exige le
-Bridge Desktop. Les ex æquo
-sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
-différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
-réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous
-stockés utilisent l’heure locale.
-Les filtres relatifs exigent un `OPERON_TIMEZONE` explicite. La réponse indique le
-fuseau de repli pour les autres lectures. Un rendez-vous mal formé reste
-visible tel qu’il est stocké. Les filtres qui en dépendent sont refusés,
-ainsi que les requêtes qui dépendent des dates de tâches-fichiers issues
-de la copie synchronisée.
+Les filtres enregistrés exigent toujours le Bridge Desktop. Operon coupe
+lui-même les pages d’un filtre enregistré, et l’ordre qu’il donne aux tâches
+ex æquo sur toutes les clés de tri n’est pas connu : une page lue sur le disque
+pourrait contenir d’autres tâches que la page Desktop. Sans Obsidian,
+`operon_query_saved_filter` renvoie donc `operon_filesystem_desktop_required`
+(`retryable: false`) avant toute lecture du cache, quel que soit le contenu du
+filtre : condition ou tri inconnu, identifiant de filtre inconnu ou autre
+version d’Operon reçoivent le même refus. Seuls les arguments mal formés gardent
+leur `VALIDATION_ERROR`. Pour lire en local, utiliser `operon_query_tasks` :
+comme le Bridge, il trie tout l’inventaire et départage les ex æquo par
+`operonId` avant de couper la page. Les captures natives de filtres restent
+dans `scripts/native-oracle/fixtures` pour un travail ultérieur.
+Les rendez-vous stockés utilisent l’heure locale. La réponse indique le fuseau
+utilisé (`timeZone`, `timeZoneSource`). Un rendez-vous mal formé reste visible
+tel qu’il est stocké. Les requêtes qui en dépendent sont refusées, ainsi que
+celles qui dépendent des dates de tâches-fichiers issues de la copie
+synchronisée.
 La recherche texte peut être refusée si son périmètre contient une tâche-fichier
 dont une date vient du système de fichiers. Les filtres de chemin ou de source
-limitent ce périmètre. Les listes et les filtres enregistrés passent par le
-Bridge Desktop en cas d’identifiant dupliqué. Un lien Markdown ambigu dont la
+limitent ce périmètre. Les listes passent par le Bridge Desktop en cas
+d’identifiant dupliqué. Un lien Markdown ambigu dont la
 destination est entre chevrons entraîne un refus s’il peut affecter les tâches demandées
 (`operon_filesystem_task_link_unsupported`). Les critères d’identifiant, de chemin ou
-de source peuvent exclure les tâches concernées. Pour un filtre enregistré,
-utiliser un périmètre de chemin qui les exclut. Les lectures du cache
+de source peuvent exclure les tâches concernées. Les lectures du cache
 annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
-changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
-y compris pour un filtre enregistré.
+changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan.
 Le classement natif, les relations inférées, les minuteurs et les écritures
 Operon exigent le Bridge live. L’activation est ignorée en live et hybride.
 
@@ -819,9 +931,9 @@ du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
 (`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
 du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
 que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
-aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list,
-query et filtres enregistrés pris en charge, il rafraîchit son cache avant
-chaque rejeu. Bases utilise la sélection stricte sur disque. La recherche
+aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list
+et query prises en charge, il rafraîchit son cache avant chaque rejeu. Sans
+Desktop, les filtres enregistrés sont refusés et comptés comme refus. Bases utilise la sélection stricte sur disque. La recherche
 lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
 `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
 `SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers

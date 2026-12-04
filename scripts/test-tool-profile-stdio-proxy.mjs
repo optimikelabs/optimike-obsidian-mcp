@@ -132,20 +132,16 @@ try {
       arguments: { rootId: "missing", relativePath: "x.txt" },
     });
     assert.equal(hidden.isError, true);
-    const hiddenText = hidden.content.map((item) => item.text ?? "").join("\n");
-    assert.match(hiddenText, /tool_not_exposed/);
-    assert.match(hiddenText, /standard/);
+    const { error } = JSON.parse(hidden.content[0].text);
+    assert.equal(error.details.reasonCode, "tool_not_exposed");
+    assert.doesNotMatch(hidden.content[0].text, /standard/);
 
     const hiddenOperon = await standard.callTool({
       name: "operon_status",
       arguments: {},
     });
     assert.equal(hiddenOperon.isError, true);
-    const hiddenOperonText = hiddenOperon.content
-      .map((item) => item.text ?? "")
-      .join("\n");
-    assert.match(hiddenOperonText, /tool_not_exposed/);
-    assert.match(hiddenOperonText, /standard/);
+    assert.equal(JSON.parse(hiddenOperon.content[0].text).error.details.reasonCode, "tool_not_exposed");
   } finally {
     await standard.close().catch(() => undefined);
   }

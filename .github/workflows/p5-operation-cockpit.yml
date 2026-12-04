@@ -2,6 +2,7 @@ name: P5 Operation Cockpit
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/p5-operation-cockpit.yml"
       - "src/services/operationCockpit.ts"
@@ -29,6 +30,7 @@ concurrency:
 
 jobs:
   p5-contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

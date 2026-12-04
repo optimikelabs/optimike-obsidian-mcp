@@ -150,6 +150,38 @@ async function createTempVault() {
     ].join("\n"),
     "utf8",
   );
+  // Bases whose Desktop schema the YAML fallback used to misreport: property
+  // labels (`name`), value types, formula keys, `sort` order and unnamed views.
+  await mkdir(path.join(vaultRoot, "Bases"), { recursive: true });
+  await writeFile(
+    path.join(vaultRoot, "Bases", "Typed.base"),
+    [
+      "properties:",
+      "  status:",
+      "    name: Status",
+      "    type: text",
+      "  file.mtime:",
+      "    label: Modified",
+      "formulas:",
+      "  age_days: '(now() - file.ctime).days'",
+      "filters:",
+      "  or:",
+      "    - 'status == \"open\"'",
+      "    - file.hasTag(\"headless\")",
+      "views:",
+      "  - type: cards",
+      "    sort:",
+      "      - formula.age_days",
+      "    description: Cards without a name",
+      "  - limit: 5",
+      "    filters:",
+      "      not:",
+      "        - 'formula.age_days > 30'",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(path.join(vaultRoot, "Bases", "Empty.base"), "", "utf8");
   await writeFile(
     path.join(vaultRoot, "Canvases", "Flow.canvas"),
     JSON.stringify(
@@ -724,15 +756,36 @@ async function main() {
       assertTextIncludes(bases, "local-fallback", "bases list");
       assertTextIncludes(bases, "Smoke.base", "bases list");
 
-      const schema = await withTimeout(
-        client.callTool({
-          name: "bases_get_schema",
-          arguments: { base_id: "Smoke.base" },
-        }),
-        "bases schema",
-      );
-      assertTextIncludes(schema, "local-fallback", "bases schema");
-      assertTextIncludes(schema, "file.name", "bases schema");
+      // The schema comes from Obsidian's Bases Bridge. Without Obsidian, any
+      // disk-derived answer would differ, so every Base, present or not, is
+      // refused the same way and nothing from the file reaches the client.
+      for (const baseId of [
+        "Smoke.base",
+        "Bases/Typed.base",
+        "Bases/Empty.base",
+        "Bases/Missing.base",
+      ]) {
+        const schema = await withTimeout(
+          client.callTool({ name: "bases_get_schema", arguments: { base_id: baseId } }),
+          `bases schema ${baseId}`,
+        );
+        const text = schema.content?.map((item) => item.text ?? "").join("\n") ?? "";
+        const refusal = jsonOf(schema, `bases schema ${baseId}`);
+        if (
+          schema.isError !== true ||
+          refusal.error?.code !== "SERVICE_UNAVAILABLE" ||
+          refusal.error?.details?.reasonCode !== "base_schema_requires_obsidian" ||
+          refusal.error?.details?.retryable !== false ||
+          !/open Obsidian/iu.test(refusal.error?.message ?? "")
+        ) {
+          throw new Error(`bases schema ${baseId} was not refused: ${text}`);
+        }
+        for (const leaked of [vaultRoot, "local-fallback", "Priority", "age_days", "Status", "Bases/"]) {
+          if (text.includes(leaked)) {
+            throw new Error(`bases schema ${baseId} refusal leaked ${JSON.stringify(leaked)}: ${text}`);
+          }
+        }
+      }
 
       const query = await withTimeout(
         client.callTool({

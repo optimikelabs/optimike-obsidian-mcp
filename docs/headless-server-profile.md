@@ -14,8 +14,14 @@ the configured vault in `headless-readonly`, `headless-guarded` and
 by the live Bases Bridge. Only Markdown files, including uppercase `.MD`, can be
 rows. The Bases interface can also display attachments.
 Give the exact vault-relative `.base` path and optionally an exact view name.
-An omitted name selects the first view. List and schema reads keep their
-existing behavior.
+An omitted name selects the first view. `bases_list` keeps its existing
+listing.
+
+`bases_get_schema` is served only by the Bases Bridge. In every headless mode
+it returns `base_schema_requires_obsidian` (`SERVICE_UNAVAILABLE`,
+`retryable: false`) for any Base, without reading the file: a schema rebuilt
+from the `.base` YAML would differ from the Desktop answer. Open Obsidian
+Desktop with the live runtime to read a schema.
 
 The shared cache never serves Base rows. A reply carries the selector's exact
 page, total and values, or a refusal. A query the selector cannot prove returns
@@ -193,25 +199,90 @@ vault-relative paths and extracted link text.
 ## Optional direct note reads
 
 Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
-`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
-from the local filesystem. They work before the shared cache is ready. This
-setting leaves search, Tasks and Bases on their existing backends.
+`obsidian_read_note`, `obsidian_get_frontmatter` and `obsidian_list_notes` read
+from the local filesystem before the shared cache is ready.
 
 Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
 case-sensitive path first, then accept a unique case-insensitive match. Multiple
 matches return a conflict asking for the exact path. The shared cache silently
-uses the first matching entry in its index. Directory lists include empty
-folders and omit symbolic links, hidden entries and exclusions.
-`omittedAmbiguousEntries` counts entries omitted for normalization collisions
-across the directories visited, before response filters and pagination.
+uses the first matching entry in its index. Local REST lists paths from
+`Vault.getFiles()`, including attachments of any extension and files without
+an extension. Folder entries come from descendant file paths, so a folder
+without a file at any depth is omitted, even at depth zero. Direct listings
+apply the same rule. Dot-prefixed entries, including `.obsidian`, are hidden on
+both routes.
 
-Direct reads, listings and runtime status report `headlessRead.source` as
+A direct listing is served only for a folder path written exactly as Desktop's
+file index keys it: no empty, `.` or `..` segment, no space or dot at the start
+or end of a segment, no control character, `:` or `\`, and the exact case and
+Unicode form of the folder (NFC, NBSP as a space). One trailing slash is
+accepted, and the root is `""` or `"/"`. Any other spelling, such as
+`" Space"`, `"Space "`, `"/Space"`, `"Scope/."` or `"../vault"`, returns
+`listing_requires_obsidian`: the live route lists descendants from the raw
+request, so only a canonical path lists the same folders on both routes. A
+canonical path absent from the disk returns `NOT_FOUND`, the error for Local
+REST's HTTP 404; the live MCP route turns that 404 into an empty listing.
+
+The direct listing refuses the whole listing with `listing_requires_obsidian`,
+whatever the filters, when the requested scope, down to the requested depth,
+holds an entry it cannot show as Desktop does:
+
+- a symbolic link or junction;
+- a name containing `:`, `\` or a control character (U+0000 to U+001F,
+  U+007F to U+009F);
+- a path covered by a pattern added in `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`;
+- two names that differ only by letter case (compared lower-cased, so `ẞ`
+  and `ß` too), NFC/NFD form or NBSP, in one listed folder or along the
+  requested path: Desktop may index only one of them;
+- a folder, in the scope or just below it, in which the reader finds no file
+  at any depth but finds such entries: Desktop may or may not list it.
+
+Names matched by the built-in MCP exclusions (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` and the other default patterns)
+are listed, as Local REST lists them. A listing reads names only. The patterns
+the user adds keep the refusal, since they can express a privacy expectation.
+Dot-prefixed entries stay hidden on both routes.
+
+To decide whether Desktop lists a folder below the requested depth, the reader
+looks for a file under it. This check has a budget of 65,536 directory entries
+per request. Every directory read counts, including the reads that resolve a
+folder from the vault root. A folder is read whole before its entries count, so
+the last read can pass the budget by the size of that folder; the listing then
+returns `listing_requires_obsidian`. Folders within the requested depth are
+listed rather than probed and do not count.
+
+Obsidian's **Excluded files** and **Show all file types** settings affect its UI
+and search features. Local REST does not apply those settings to its listing.
+
+`obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
 behind Sync. The optional Sync receipt described below supplies the last observed
 pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
 UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
+`obsidian_get_frontmatter` returns the Desktop key-read shape from Markdown.
+The requested path is first prepared by the same code as the Local REST
+request: surrounding whitespace and slashes are removed, and `.` and `..`
+segments are resolved. Local REST then looks the path up exactly in Desktop's
+file index, so the direct read answers only for the indexed spelling: same
+case, NFC, NBSP and narrow NBSP as spaces, `/` separators. Other spellings and
+absent files are not found, as on Desktop. An existing file Desktop indexes
+but the direct reader does not serve (another extension, an excluded path, a
+name with `:`, a file behind a link out of the vault) returns
+`frontmatter_requires_obsidian`, as do folders. So does a YAML block over
+8 KiB, or one past the structural limits checked by the YAML lexer before any
+parsing: 128 map keys, 512 collection entries, 16 nested flow collections,
+16 aliases, 32 anchors and tags, 1,024 tokens. These limits bound the cost of
+the parse, which runs twice and grows quadratically with the keys of a map.
+Plain YAML dates stay strings, and explicit or implicit null values stay null.
+An absent frontmatter or key yields a success response with no `value` field.
+The key input must be nonempty and `position` is reserved by Local REST.
+Malformed or unsupported YAML, unclosed frontmatter, and syntax for which the
+text and Desktop cache interpretations differ return `frontmatter_requires_obsidian`.
+Desktop can report `metadataCacheStale` when its cache lags the file. A disk-only
+read has no observation of that cache.
+
 With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
 The match with Desktop covers the text. Other non-Markdown files are reported
@@ -277,30 +348,62 @@ and path normalization collisions. Live and hybrid ignore this setting.
 Set `OBSIDIAN_HEADLESS_OPERON_READS=true` in a `headless-*` mode with the
 shared cache enabled and `OBSIDIAN_CACHE_SOURCE=filesystem`. The `tasks`,
 `full` and `operational` profiles can read Operon status, configuration,
-tasks, validation, supported saved filters and stored or derived relationships.
+tasks, validation and stored or derived relationships.
 Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
+Task lists, queries, single-task reads and relationships return
+`operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
+building or changes during the read. A note the cache failed to read returns
+`operon_filesystem_note_unreadable` (`retryable: true`, with `affectedNoteCount`)
+only for reads whose scope can include it; retry with `forceRefresh: true`, and
+run `operon_validate` (`unreadable_note`) if it persists. When the list of failed
+paths is unknown or truncated, every read is refused this way. Permanent
+inventory gaps in scope (invalid frontmatter or unsupported task syntax) return
+`operon_filesystem_inventory_incomplete` (`retryable: false`, with
+`affectedNoteCount`); run `operon_validate` or `operon_status` to inspect and
+fix the affected notes, or narrow the request scope to exclude them. A custom
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` (any pattern beyond the defaults) cannot be
+compared with a request scope: while one is set, every Operon task read returns
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` can follow links across the whole vault, so any of
+these gaps anywhere in the vault refuses it, and `affectedNoteCount` then counts
+the whole vault. Task lists and queries break ties by `operonId` as Desktop does.
+Task reads expose normalized recurrence in `recurrence`. As on Desktop, `fields`
+holds no empty string or empty list, and blank dates are `null`. Internal stored
+keys (graph counters, raw recurrence keys, runtime duration/estimate/tracker
+fields, internal reminders and timezone) appear neither in `fields` nor in
+file-task `properties`; filtering and search run after this projection. A
+`fieldEquals`, `fieldIncludes` or `propertyEquals` filter on one of these keys
+returns `operon_filesystem_filter_unsupported` instead of an empty result. A custom field mapped to one of these names stays
+readable and filterable. File-task `properties` omit, as the Bridge does, the
+canonical key and the visible name of every field mapping. Desktop-only reads
+return `operon_filesystem_desktop_required` (`retryable: false`).
 
-Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
-runtime-only expressions. Project-tree conditions can match tasks and their
-descendants across a complete vault inventory. A project-tree condition with
-an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
-can differ from Desktop's order within a tied group. The API returns flat task
-pages. Group and subgroup settings apply in the Operon UI. Stored appointments
-use local wall time. Relative saved filters require an explicit `OPERON_TIMEZONE`.
-The response identifies the fallback zone used for other reads. A malformed
-appointment stays visible as stored and filters depending on it are refused.
+Saved filters always require the Desktop Bridge. Native Operon cuts
+saved-filter pages itself, and its order among tasks that tie on every sort key
+is not known, so a page read from disk could hold other tasks than the Desktop
+page. Without Obsidian, `operon_query_saved_filter` returns
+`operon_filesystem_desktop_required` (`retryable: false`) before any cache
+read, whatever the filter contains: unknown conditions or sorts, an unknown
+filter ID and other Operon versions get the same refusal. Only malformed
+arguments keep their `VALIDATION_ERROR`. Use `operon_query_tasks` for local
+reads: like the Bridge, it sorts the whole inventory and breaks ties by
+`operonId` before cutting the page. The native filter captures stay in
+`scripts/native-oracle/fixtures` for later work.
+Stored appointments use local wall time. The response reports the time zone
+used (`timeZone`, `timeZoneSource`). A malformed appointment stays visible as stored and queries depending on
+it are refused.
 Queries that depend on task-file dates derived from the synchronized copy are
-refused. Duplicate task IDs require the Desktop Bridge for task listings and
-saved filters. Text search can be refused if its scope includes a file task
-with a filesystem-derived date. Path and source filters narrow that scope.
+refused. Duplicate task IDs require the Desktop Bridge for task listings.
+Text search can be refused if its scope includes a file task with a
+filesystem-derived date. Path and source filters narrow that scope.
 An ambiguous inline link with an angle-bracket destination is refused when it can affect the requested tasks
 (`operon_filesystem_task_link_unsupported`). Task IDs, paths and source filters can
-exclude affected tasks. A saved filter can use a path scope that excludes them.
+exclude affected tasks.
 Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
-disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
+disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan.
 Native ranking, inferred relationships, active timers and Operon writes
 require the live Bridge. The opt-in is ignored by live and hybrid runtimes.
 
@@ -752,8 +855,9 @@ Notes use direct reads and the worker projects typed frontmatter from
 Markdown. `obsidian_list_notes` samples are inconclusive (`scope`).
 Live inventories can include files and directories that the Markdown-only
 replay omits. A Markdown extension filter alone cannot establish equal
-directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list, query and saved-filter requests
-refresh their private cache before each replay. Bases uses strict filesystem
+directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list and query requests
+refresh their private cache before each replay. Without Desktop, saved filters
+are refused and recorded as refusals. Bases uses strict filesystem
 selection. Search defaults to lexical with fresh reads. For an offline hybrid
 run, also set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`,
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the absolute

@@ -80,10 +80,11 @@ for (const job of jobs) {
     env: { ...process.env, MCP_PROTOCOL_MODE: "legacy", ...job.env },
   });
   let timeout = false;
+  // test-headless-lexical-search takes 166 to 179 s on the Windows runner.
   const timer = setTimeout(() => {
     timeout = true;
     child.kill("SIGKILL");
-  }, 180_000);
+  }, 300_000);
   const code = await new Promise((resolve) => {
     child.once("error", () => resolve("spawn-error"));
     child.once("exit", (code, signal) => resolve(code ?? signal));

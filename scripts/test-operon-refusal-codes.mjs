@@ -153,6 +153,73 @@ for (const [name, text] of withDryRun) {
   assert.match(text, /idempotency_key_reused/u, name);
 }
 
+// Desktop-only reads have an actionable refusal when provided in a headless profile.
+{
+  const { config } = await import("../dist/config/index.js");
+  const mode = config.obsidianRuntimeMode;
+  config.obsidianRuntimeMode = "headless-readonly";
+  try {
+    const handlers = new Map();
+    await registerOperonTools({
+      registerTool: (name, _definition, handler) => handlers.set(name, handler),
+    });
+    for (const [name, args] of [
+      ["operon_find_tasks", { limit: 1 }],
+      ["operon_resolve_task", { selector: { kind: "operon-id", operonId: "task001" } }],
+      ["operon_query_saved_filter", { filterSetId: "fs_test" }],
+      ["operon_get_diagnostics", {}],
+      ["operon_get_timer_state", {}],
+      ["operon_build_context", { purpose: "creation", projection: "creation-context" }],
+      ["operon_list_pending_recoveries", {}],
+    ]) {
+      const result = await handlers.get(name)(args);
+      const { error } = JSON.parse(result.content[0].text);
+      assert.equal(result.isError, true, name);
+      assert.equal(error.code, "SERVICE_UNAVAILABLE", name);
+      assert.equal(error.details.reasonCode, "operon_filesystem_desktop_required", name);
+      assert.equal(error.details.retryable, false, name);
+      assert.match(error.message, /requires the live Obsidian Desktop Bridge/u, name);
+      assert.doesNotMatch(error.message, /retry/u, name);
+    }
+  } finally {
+    config.obsidianRuntimeMode = mode;
+  }
+}
+
+// With local Operon reads on, saved filters are still refused: native Operon
+// cuts their pages itself, so a disk page could differ from Desktop.
+{
+  const { config } = await import("../dist/config/index.js");
+  const saved = {
+    mode: config.obsidianRuntimeMode, reads: config.operonHeadlessReads, source: config.obsidianCacheSource,
+  };
+  Object.assign(config, { obsidianRuntimeMode: "headless-readonly", operonHeadlessReads: true, obsidianCacheSource: "filesystem" });
+  try {
+    const handlers = new Map();
+    await registerOperonTools({
+      registerTool: (name, _definition, handler) => handlers.set(name, handler),
+    });
+    for (const args of [
+      { filterSetId: "fs_test" }, { filterSetId: "fs_test", forceRefresh: true },
+      { filterSetId: "fs_test", scopePath: "Notes", limit: 5, cursor: "filesystem:000000000000000000000000:5" },
+    ]) {
+      const result = await handlers.get("operon_query_saved_filter")(args);
+      const payload = JSON.parse(result.content[0].text);
+      assert.equal(result.isError, true, JSON.stringify(args));
+      assert.equal(payload.source, "filesystem");
+      assert.equal(payload.error.code, "SERVICE_UNAVAILABLE");
+      assert.equal(payload.error.details.reasonCode, "operon_filesystem_desktop_required");
+      assert.equal(payload.error.details.retryable, false);
+      assert.match(payload.error.message, /requires the live Obsidian Desktop Bridge/u);
+      assert.doesNotMatch(payload.error.message, /retry/iu);
+    }
+    const malformed = await handlers.get("operon_query_saved_filter")({ filterSetId: "fs_test", limit: 0 });
+    assert.equal(JSON.parse(malformed.content[0].text).error.code, "VALIDATION_ERROR");
+  } finally {
+    Object.assign(config, { obsidianRuntimeMode: saved.mode, operonHeadlessReads: saved.reads, obsidianCacheSource: saved.source });
+  }
+}
+
 console.log("PASS Operon refusal codes reach the client with an action message (#152)");
 
 const pendingPin = publicPayload(
@@ -167,5 +234,63 @@ assert.equal(
   pendingPin.error.details.reasonCode,
   "capability_pending_approval",
 );
+
+// Transient vs permanent incomplete-inventory refusals: safe count, no path leak.
+{
+  const transient = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "internal transient text", {
+      reasonCode: "operon_filesystem_cache_partial",
+      retryable: true,
+    }),
+    "operon_list_tasks",
+  );
+  assert.equal(transient.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(transient.error.details.reasonCode, "operon_filesystem_cache_partial");
+  assert.equal(transient.error.details.retryable, true);
+  assert.match(transient.error.message, /Retry when it is ready/u);
+
+  const permanent = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "secret/Broken.md raw text", {
+      reasonCode: "operon_filesystem_inventory_incomplete",
+      retryable: false,
+      affectedNoteCount: 2,
+      path: "secret/Broken.md",
+    }),
+    "operon_list_tasks",
+  );
+  assert.equal(permanent.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(permanent.error.details.reasonCode, "operon_filesystem_inventory_incomplete");
+  assert.equal(permanent.error.details.retryable, false);
+  assert.equal(permanent.error.details.affectedNoteCount, 2);
+  assert.match(permanent.error.message, /operon_validate/u);
+  assert.doesNotMatch(permanent.error.message, /retry/iu);
+  assert.doesNotMatch(JSON.stringify(permanent), /Broken\.md|secret/u);
+
+  const unreadable = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "secret/Locked.md raw text", {
+      reasonCode: "operon_filesystem_note_unreadable",
+      retryable: true,
+      affectedNoteCount: 1,
+      path: "secret/Locked.md",
+    }),
+    "operon_query_tasks",
+  );
+  assert.equal(unreadable.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(unreadable.error.details.reasonCode, "operon_filesystem_note_unreadable");
+  assert.equal(unreadable.error.details.retryable, true);
+  assert.equal(unreadable.error.details.affectedNoteCount, 1);
+  assert.match(unreadable.error.message, /forceRefresh/u);
+  assert.doesNotMatch(JSON.stringify(unreadable), /Locked\.md|secret/u);
+
+  const invalidCount = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "x", {
+      reasonCode: "operon_filesystem_inventory_incomplete",
+      retryable: false,
+      affectedNoteCount: -1,
+    }),
+    "operon_list_tasks",
+  );
+  assert.equal(invalidCount.error.details.affectedNoteCount, undefined);
+}
 assert.match(pendingPin.error.message, /Operon settings/u);
 assert.doesNotMatch(JSON.stringify(pendingPin), /private native text/u);

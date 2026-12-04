@@ -209,6 +209,7 @@ const EnvSchema = z
     // default; a client may choose another one per request (stdio proxy
     // header), never below the administrative minimum.
     MCP_VAULT_INSTRUCTIONS: z.enum(["off", "advise", "enforce"]).default("advise"),
+    MCP_VAULT_INSTRUCTIONS_SOURCE: z.enum(["rest", "verified-local"]).default("rest"),
     MCP_VAULT_INSTRUCTIONS_MIN: z.enum(["off", "advise", "enforce"]).default("off"),
     MCP_VAULT_INSTRUCTIONS_FILES: z
       .string()
@@ -647,6 +648,7 @@ export const config = {
   obsidianStartupRetryDelayMs: env.OBSIDIAN_STARTUP_RETRY_DELAY_MS,
   obsidianStartupBlocking: env.OBSIDIAN_STARTUP_BLOCKING,
   externalRootsFile: env.MCP_EXTERNAL_ROOTS_FILE,
+  vaultInstructionsSource: env.MCP_VAULT_INSTRUCTIONS_SOURCE,
   vaultInstructionsMode: env.MCP_VAULT_INSTRUCTIONS,
   vaultInstructionsMinimumMode: env.MCP_VAULT_INSTRUCTIONS_MIN,
   vaultInstructionsFiles: parseVaultInstructionFileNames(
