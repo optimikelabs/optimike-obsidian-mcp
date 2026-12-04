@@ -23,7 +23,7 @@ function managedFields(fields = DEFAULT_MANAGED) {
   return new Set(fields.map(key => key.normalize("NFC")));
 }
 
-function propertyLines(yaml, managed) {
+function propertyLines(yaml, managed, keepManaged) {
   let values;
   try {
     values = load(yaml, { schema: CORE_SCHEMA });
@@ -100,7 +100,7 @@ function propertyLines(yaml, managed) {
   }
 
   const lines = [];
-  for (const [key, value] of mapping(values).filter(([key]) => !managed.has(key))) {
+  for (const [key, value] of mapping(values).filter(([key]) => keepManaged || !managed.has(key))) {
     for (const line of leaves(value, [key], 0)) {
       spendCharacters(line.length);
       lines.push(line);
@@ -149,7 +149,27 @@ function managedLine(line, managed) {
   return managed.has(key) && SAFE_SCALAR.test(match[2]);
 }
 
-function opaqueHeader(rawHeader, managed) {
+function managedProperty(line) {
+  // The line is a proven top-level scalar: read it alone, as the full parse would.
+  try {
+    const entries = Object.entries(load(line, { schema: CORE_SCHEMA }) ?? {});
+    if (entries.length !== 1) return null;
+    const [[key, value]] = entries;
+    if (value !== null && typeof value === "object") return null;
+    const scalar = typeof value === "string" ? value.normalize("NFC") : value;
+    const literal = typeof scalar === "number" && !Number.isFinite(scalar) ? String(scalar) : JSON.stringify(scalar);
+    return MARK + JSON.stringify([key.normalize("NFC")]) + ": " + literal + "\n";
+  } catch {
+    return null;
+  }
+}
+
+function isManagedProperty(line, managed) {
+  const row = propertyRow(line);
+  return Boolean(row && row.path.length === 1 && managed.has(String(row.path[0]).normalize("NFC")));
+}
+
+function opaqueHeader(rawHeader, managed, keepManaged) {
   const lines = rawHeader.split("\n");
   const nextIndented = new Array(lines.length);
   let indented = false;
@@ -158,6 +178,7 @@ function opaqueHeader(rawHeader, managed) {
     if (lines[i].trim()) indented = /^[ \t]/.test(lines[i]);
   }
   const kept = [];
+  const rows = [];
   let open = false;
   let blockIndent = -1;
   for (const [i, line] of lines.entries()) {
@@ -171,13 +192,21 @@ function opaqueHeader(rawHeader, managed) {
       continue;
     }
     blockIndent = -1;
-    if (!nextIndented[i] && managedLine(line, managed)) continue;
+    if (!nextIndented[i] && managedLine(line, managed)) {
+      // Managed dates leave the digest. The loss judge reads them one by one,
+      // so only their normal update is excused (owner decision 8a of 04/12).
+      const row = keepManaged ? managedProperty(line) : "";
+      if (row !== null) {
+        if (row) rows.push(row);
+        continue;
+      }
+    }
     kept.push(line);
     const state = yamlLineState(line);
     if (state === "open") open = true;
     else if (state === "block") blockIndent = indent;
   }
-  return OPAQUE + sha256(kept.join("\n")) + "\n";
+  return OPAQUE + sha256(kept.join("\n")) + "\n" + rows.sort().join("");
 }
 
 // The Markdown body is projected from markdown-it tokens. Each projected line
@@ -236,6 +265,7 @@ for (const rule of [...markdown.block.ruler.__rules__]) {
   }, { alt: rule.alt });
 }
 
+const COMMENT = MARK + "comment ";
 const CONTAINER = "\u0001";
 const ATOM = "\u0002";
 const ATOM_END = "\u0003";
@@ -267,14 +297,27 @@ function inlineLines(content, context) {
     }
   };
   const atom = text => add(link ? text : ATOM + text + ATOM_END);
+  // A line inside an Obsidian comment is no longer read: it never matches the
+  // saved line it hides, even when its characters are unchanged.
+  const comment = text => {
+    const parts = clean(text).split("\n");
+    parts.forEach((part, i) => {
+      if (link) link.text += (i ? " " : "") + part;
+      else if (i === 0 && lines.at(-1)) add(part);
+      else {
+        if (i === 0) lines.pop();
+        lines.push(COMMENT + part);
+      }
+    });
+  };
   let source = content;
   if (context.comment) {
     const close = content.indexOf("%%");
     if (close === -1) {
-      literal(content);
+      comment(content);
       return lines;
     }
-    literal(content.slice(0, close + 2));
+    comment(content.slice(0, close + 2));
     context.comment = false;
     source = content.slice(close + 2);
   }
@@ -304,9 +347,9 @@ function inlineLines(content, context) {
       }
       case "image": atom("![" + prose(token.content) + "](" + destination(token.attrGet("src"), token.attrGet("title")) + ")"); break;
       case "wikilink": atom(clean(token.content)); break;
-      case "obsidian_comment": literal("%%" + token.content + "%%"); break;
+      case "obsidian_comment": comment("%%" + token.content + "%%"); break;
       case "obsidian_comment_open":
-        literal("%%" + token.content);
+        comment("%%" + token.content);
         context.comment = true;
         break;
       default: add(prose(token.content ?? ""));
@@ -422,7 +465,7 @@ function markdownLines(body) {
   return lines;
 }
 
-function contentBytes(bytes, managed) {
+function contentBytes(bytes, managed, keepManaged = false) {
   if (!bytes.length || !isUtf8(bytes)) return bytes;
   let body = bytes.toString("utf8").replace(/\r\n?/g, "\n");
   let properties = "";
@@ -434,11 +477,11 @@ function contentBytes(bytes, managed) {
       const rawHeader = remainder.slice(0, end.index);
       try {
         if (Buffer.byteLength(rawHeader) > HEADER_LIMIT) throw new ComparisonLimit();
-        properties = propertyLines(rawHeader, managed);
+        properties = propertyLines(rawHeader, managed, keepManaged);
       } catch (error) {
         // A resource limit leaves YAML unknown. Invalid YAML still has
         // literal content that can be compared line by line.
-        properties = error instanceof ComparisonLimit ? opaqueHeader(rawHeader, managed) :
+        properties = error instanceof ComparisonLimit ? opaqueHeader(rawHeader, managed, keepManaged) :
           rawHeader.split("\n").map(line => MARK + "YAML " + JSON.stringify(line) + "\n").join("");
       }
       body = remainder.slice(end.index + end[0].length);
@@ -515,6 +558,29 @@ function propertyRow(text) {
   }
 }
 
+// A managed date field may only move forward to another valid date of the
+// same kind (owner decision 8a of 04/12). Removal, a type change, free text,
+// an impossible date or a step back stay a lost value.
+const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
+function dateInstant(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? { kind: "number", at: value } : null;
+  if (typeof value !== "string") return null;
+  const match = DATE_VALUE.exec(value.trim());
+  if (!match) return null;
+  const [year, month, day, hour = 0, minute = 0, second = 0] = match.slice(1, 7).map(part => Number(part ?? 0));
+  const at = Date.UTC(year, month - 1, day, hour, minute, second);
+  const date = new Date(at);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day ||
+    hour > 23 || minute > 59 || second > 59) return null;
+  return { kind: "date", at };
+}
+
+function laterManagedDate(saved, current) {
+  const before = dateInstant(saved), after = dateInstant(current);
+  return Boolean(before && after && before.kind === after.kind && after.at >= before.at);
+}
+
 function propertyIndex(text) {
   const properties = new Map();
   for (const line of text.split("\n")) {
@@ -556,7 +622,7 @@ function extraCollectionMatches(saved, current, spend) {
   return counts;
 }
 
-function partialOccurrences(bytes) {
+function partialOccurrences(bytes, managed = new Set()) {
   if (!isUtf8(bytes)) return () => 0;
   let text;
   let properties;
@@ -697,6 +763,7 @@ function partialOccurrences(bytes) {
       }
     }
     const claims = [];
+    const lineOf = new Map();
     function add(words) {
       const first = candidates(words).next().value;
       if (first) {
@@ -773,6 +840,7 @@ function partialOccurrences(bytes) {
         for (const [line, count] of lines) released.set(line, (released.get(line) ?? 0) + count);
         const ok = [...lines].every(([line, count]) => {
           const own = proseTokens(line, spend);
+          lineOf.set(own, line);
           for (let i = 0; i < count; i++) if (!add(own)) return false;
           return true;
         });
@@ -791,9 +859,30 @@ function partialOccurrences(bytes) {
       const needed = count - (exactProse.get(line) ?? 0);
       if (needed <= 0) continue;
       const words = proseTokens(line, spend);
+      lineOf.set(words, line);
       let matched = 0;
       while (matched < needed && addReleasing(words)) matched++;
       counts.set(line, matched);
+    }
+    // A reflow only moves saved words. A line that also holds words no saved
+    // line claims has words added inside it: the saved lines read there have
+    // their value replaced, even if all their characters are still present.
+    const enriched = new Set();
+    for (const claim of claims) for (const position of claim.positions) {
+      const row = tokenRows[position];
+      if (enriched.has(row)) continue;
+      for (let i = 0; i < row.words.length; i++) {
+        spend();
+        if (!occupied[row.offset + i]) {
+          enriched.add(row);
+          break;
+        }
+      }
+    }
+    for (const claim of claims) {
+      if (!claim.positions.some(position => enriched.has(tokenRows[position]))) continue;
+      const line = lineOf.get(claim.words);
+      counts.set(line, (counts.get(line) ?? 0) - 1);
     }
     return counts;
   }
@@ -816,6 +905,9 @@ function partialOccurrences(bytes) {
           if (!saved.matches.has(id)) saved.matches.set(id, extraCollectionMatches(
             saved.properties.get(id) ?? [], properties.get(id) ?? [], spendCollection));
           return saved.matches.get(id).get(JSON.stringify(value)) ?? 0;
+        }
+        if (path.length === 1 && managed.has(String(path[0]).normalize("NFC"))) {
+          return Number((properties.get(id) ?? []).some(row => laterManagedDate(value, row.value)));
         }
         if (Array.isArray(value) && !value.length) return Number(properties.has(JSON.stringify([...path, null])));
         if (value && typeof value === "object" && Object.keys(value).length === 0) {
@@ -860,7 +952,7 @@ function incompleteBody(bytes) {
 }
 
 const LABELS = [
-  [MARK + "code ", ""], [MARK + "html ", ""], [MARK + "row ", ""],
+  [MARK + "code ", ""], [MARK + "html ", ""], [MARK + "row ", ""], [COMMENT, ""],
   [MARK + "info ", "```"], [MARK + "hr", "---"],
   ...[1, 2, 3, 4, 5, 6].map(level => [MARK + "h" + level + " ", "#".repeat(level) + " "]),
 ];
@@ -883,6 +975,7 @@ function contentLabel(line) {
 }
 
 module.exports = {
-  BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isPropertyLine, managedFields,
+  BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isManagedProperty, isPropertyLine,
+  managedFields,
   partialOccurrences, yamlProjection,
 };
