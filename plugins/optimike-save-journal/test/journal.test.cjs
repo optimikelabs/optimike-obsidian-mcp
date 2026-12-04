@@ -2705,6 +2705,49 @@ test("R3: words of another saved line cannot fill a saved line, and a copy read 
   assert.deepEqual(reflowed, []);
 });
 
+test("R3: a saved line lent through a release is discounted once, and the line it lent never", t => {
+  // The borrower read in an enriched line and the lent copy read in an enriched line are one
+  // unfaithful match, not two: a negative count would hide the later loss of the last copy.
+  const { kept, findings: [first, second] } = r3Case(t, null, "foo\nfoo bar\nfoo bar\n",
+    ["foo bar\n\nfoo\nbar baz\n\nfoo qux\n", "foo\nbar baz\n"]);
+  assert.deepEqual(first.map(f => [f.seq, f.details.missing]), [[kept.seq, ["foo bar"]]]);
+  assert.deepEqual(second.map(f => [f.seq, f.details.missing]), [[kept.seq, ["foo bar"]]]);
+});
+
+test("R3: merging two paragraphs after a rename stays silent", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  save(journal, "Alpha.\n\nBeta.\n", { event: "create", path: "Old.md" });
+  save(journal, "Alpha.\n\nBeta.\n", { event: "rename", path: "New.md", fromPath: "Old.md" });
+  put(journal, "Alpha.\nBeta.\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("R3: an inline comment added before a list item or after a line hides nothing", t => {
+  for (const [saved, write] of [["- Important item.\n", "- %%note%% Important item.\n"],
+    ["> Important quote.\n", "> %%note%% Important quote.\n"],
+    ["Important line.\n", "Important line. %%note%%\n"],
+    ["- Important item.\n", "- Important item. %%note%%\n"]]) {
+    const { findings: [findings] } = r3Case(t, null, saved, [write]);
+    assert.deepEqual(findings, [], write);
+  }
+  // The comment still hides what it covers.
+  const { findings: [hidden] } = r3Case(t, null, "Keep this decision.\n", ["Keep %%this%% decision.\n"]);
+  assert.equal(hidden.length, 1);
+});
+
+test("R3: two comment marks on one line of a hidden code block leave it hidden", t => {
+  const { kept, findings: [findings] } = r3Case(t, null, "# Plan\n\n```\nimportant();\n```\n",
+    ["# Plan\n\n%%\n```\n// %% %%\nimportant();\n```\n%%\n"]);
+  assert.deepEqual(findings.map(f => f.seq), [kept.seq]);
+});
+
+test("R3: a benign write around many repeated lines stays verifiable", t => {
+  const block = Array.from({ length: 2000 }, (_, i) => "Repeated item " + i + ".").join("\n") + "\n";
+  const { findings: [findings] } = r3Case(t, block + block, block + block + "Saved line.\n",
+    ["Top addition.\n" + block + block + "Saved line.\nBottom addition.\n"]);
+  assert.deepEqual(findings, []);
+});
 test("R3: a benign write at both ends of a long note stays verifiable, as does a later lost order", t => {
   const lines = Array.from({ length: 6000 }, (_, i) => i % 50 === 0 ? "## Section " + i
     : i % 7 === 0 ? "- [ ] todo" : i % 3 === 0 ? "\n```js\n}\n```\n" : "Line " + i + " text.");
