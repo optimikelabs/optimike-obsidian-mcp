@@ -26,7 +26,7 @@ function markdown(i) {
 }
 
 export async function prepareVault(vault, { local, pluginDir }, base, { watchedExample = false, notes = count } = {}) {
-  const { openJournal, DB_NAME } = require(join(resolve(base), "store.cjs"));
+  const { openJournal, DB_NAME, DEVICE_NAME } = require(join(resolve(base), "store.cjs"));
   const { vaultIdFor } = require(join(resolve(base), "paths.cjs"));
   if (profileStartup) {
     await copyFile(new URL("./startup-profile.cjs", import.meta.url), join(pluginDir, "startup-profile.cjs"));
@@ -51,7 +51,7 @@ export async function prepareVault(vault, { local, pluginDir }, base, { watchedE
   const directory = journal.directory;
   journal.close();
   const db = new DatabaseSync(join(directory, DB_NAME));
-  const device = new DatabaseSync(join(root, "device.sqlite"));
+  const device = new DatabaseSync(join(root, DEVICE_NAME));
   try {
     const { id, actorId } = device.prepare("SELECT id, actorId FROM device").get();
     const vaultId = vaultIdFor(vault);
@@ -79,7 +79,7 @@ export async function prepareVault(vault, { local, pluginDir }, base, { watchedE
       head.run("Example.md", digest);
       add.run(notes + 1, id, vaultId, "Example.md", new Date(now - day).toISOString(),
         now - day, digest, bytes.length, actorId);
-      db.exec("DELETE FROM retention_policy");
+      db.prepare("INSERT INTO retention_active (path, seq) VALUES (?, ?)").run("Example.md", notes + 1);
     }
     db.exec("COMMIT");
     device.prepare("UPDATE device SET seq = ?").run(notes + Number(watchedExample));

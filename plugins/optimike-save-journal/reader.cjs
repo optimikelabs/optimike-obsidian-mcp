@@ -1,11 +1,14 @@
 const { DatabaseSync } = require("node:sqlite");
-const { join } = require("node:path");
+const { join, basename } = require("node:path");
 const { DB_NAME } = require("./store.cjs");
 const { verifiedBytes } = require("./disappearance.cjs");
 const { notePath, noteKey } = require("./paths.cjs");
 
-function openReader(directory) {
-  const db = new DatabaseSync(join(directory, DB_NAME), { readOnly: true });
+// Reads the journal of the current format, or with { file } another journal file of the same
+// folder, such as one an earlier build left there. Read-only: the file is never changed.
+function openReader(directory, { file = DB_NAME } = {}) {
+  if (basename(file) !== file || !/\.sqlite$/.test(file)) throw new Error("Expected a journal file name in the journal folder");
+  const db = new DatabaseSync(join(directory, file), { readOnly: true });
   db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
 
   // Older databases can be read without migrating them.
@@ -98,11 +101,14 @@ if (require.main === module) {
   async function write(data) {
     if (!process.stdout.write(data)) await once(process.stdout, "drain");
   }
-  async function run([command, directory, ...args]) {
-    if (!directory || !["list", "get", "export", "disappearances"].includes(command)) {
-      throw new Error("Usage: node reader.cjs list|get|export|disappearances <journal-dir> [path/since/until, sha256 or deviceId]");
+  async function run(argv) {
+    const at = argv.indexOf("--file");
+    const file = at < 0 ? undefined : argv[at + 1];
+    const [command, directory, ...args] = at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
+    if (!directory || !["list", "get", "export", "disappearances"].includes(command) || (at >= 0 && !file)) {
+      throw new Error("Usage: node reader.cjs list|get|export|disappearances <journal-dir> [path/since/until, sha256 or deviceId] [--file <journal file>]");
     }
-    const reader = openReader(directory);
+    const reader = openReader(directory, file === undefined ? {} : { file });
     try {
       if (command === "get") {
         const bytes = reader.restore(args[0]);

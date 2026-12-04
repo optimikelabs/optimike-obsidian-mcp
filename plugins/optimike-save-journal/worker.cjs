@@ -176,10 +176,11 @@ function start() {
     if (closing) return;
     let status;
     try {
-      const { saturated, refusals, upgradeBlocked, storageFull } = journal.capacityStatus();
-      status = { saturated, refusals, upgradeBlocked, storageFull, unreadable: false };
+      const { saturated, refusals, unrecorded, refused, overLimit, storageFull } = journal.capacityStatus();
+      status = { saturated, refusals, unrecorded, refused, overLimit, storageFull, unreadable: false };
     } catch (failure) {
-      status = { saturated: true, refusals: 0, upgradeBlocked: false, storageFull: false, unreadable: true, reason: failure.message };
+      status = { saturated: true, refusals: 0, unrecorded: 0, refused: false, overLimit: false, storageFull: false,
+        unreadable: true, reason: failure.message };
     }
     const key = JSON.stringify(status);
     if (key === lastCapacity) return;
@@ -540,18 +541,19 @@ async function verifyMove(journal, vault, inventory, source, candidate) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const { sha256 } = require("./paths.cjs");
   try {
+    // The destination's verified bytes give the size to search: never a stored length alone.
+    const bytes = await readReconciliationSnapshot(vault, candidate.destination);
+    if (!bytes || sha256(bytes) !== candidate.sha256) return null;
     // Recent writes are already indexed by digest. Only pre-existing,
     // unjournaled files in this size bucket need an exact-byte check.
     let checked = 0;
-    for (const name of (await inventory).get(candidate.size) ?? []) {
+    for (const name of (await inventory).get(bytes.byteLength) ?? []) {
       if (name === source || name === candidate.destination || journal.reconciliationHead(name)) continue;
-      if (++checked > 32 || checked * candidate.size > 64 * 1024 * 1024) return null;
+      if (++checked > 32 || checked * bytes.byteLength > 64 * 1024 * 1024) return null;
       const copy = await readReconciliationSnapshot(vault, name);
       if (copy && sha256(copy) === candidate.sha256) return null;
     }
-    const bytes = await readReconciliationSnapshot(vault, candidate.destination);
-    if (!bytes || sha256(bytes) !== candidate.sha256 ||
-        await readReconciliationSnapshot(vault, source, "metadata") !== null) return null;
+    if (await readReconciliationSnapshot(vault, source, "metadata") !== null) return null;
     return bytes;
   } catch {
     // When the move cannot be verified, keep the deletion available for detection.
@@ -658,7 +660,7 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
         const snapshot = read ? read.value
           : await readReconciliationSnapshot(vault, name, "snapshot", { root });
         const bytes = snapshot?.bytes ?? null;
-        const expected = journal.reconciliationHead(name);
+        const expected = journal.reconciliationHead(name, bytes === null);
         const digest = bytes && sha256(bytes);
         const changed = (expected?.sha256 ?? null) !== digest;
         // The disk can now hold an editor write queued for durable capture.

@@ -16,8 +16,9 @@ const path = require("node:path");
 const os = require("node:os");
 const { test } = require("node:test");
 const { DatabaseSync } = require("node:sqlite");
-const { openJournal, DB_NAME } = require("../store.cjs");
+const { openJournal, DB_NAME, DEVICE_NAME } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
+const { sha256 } = require("../paths.cjs");
 
 const DAY = 86_400_000;
 const start = Date.UTC(2026, 11, 1);
@@ -53,6 +54,44 @@ function write(journal, name, bytes, traits = {}) {
     bytes: bytes == null ? null : Buffer.from(bytes), ...traits,
   });
 }
+
+// There is no in-place upgrade (owner decision of 04/12). An earlier journal is a file under an
+// earlier name (journal.sqlite for every earlier build of this branch): it is never opened for
+// writing, a lasting notice names it, and reader.cjs reads it with --file. Tests that upgraded an
+// earlier state in place now make that state in such a file, from a copy of the current journal.
+function earlierJournal(directory, statements, name = "journal.sqlite") {
+  const file = path.join(directory, name);
+  fs.copyFileSync(path.join(directory, DB_NAME), file);
+  const db = new DatabaseSync(file);
+  try {
+    const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
+    for (const statement of statements.split(";").map(part => part.trim()).filter(Boolean)) {
+      const dropped = /DROP COLUMN (\w+)$/.exec(statement)?.[1];
+      if (!dropped || columns.includes(dropped)) db.exec(statement);
+    }
+    db.exec("PRAGMA user_version = 0");
+  } finally { db.close(); }
+  return { file, name, digest: sha256(fs.readFileSync(file)) };
+}
+
+// The earlier file is byte for byte as it was, a notice (open or handled) names it, and its saved
+// versions restore byte for byte through the reader.
+function assertEarlierKept(journal, earlier, versions) {
+  assert.equal(sha256(fs.readFileSync(earlier.file)), earlier.digest, earlier.name + " is unchanged");
+  const notices = [...journal.openDisappearances(), ...journal.closedDisappearances()]
+    .filter(finding => finding.reasonCode === "earlier-journal").map(finding => finding.path);
+  assert.deepEqual(notices, [earlier.name]);
+  const reader = openReader(path.dirname(earlier.file), { file: earlier.name });
+  try {
+    for (const [entry, text] of versions) assert.deepEqual(reader.restore(entry.sha256), Buffer.from(text));
+  } finally { reader.close(); }
+}
+
+// The retention states earlier builds left, made in an earlier file. Slot 4 pinned every external
+// version a write replaced unjudged; slot 5 also pinned, by origin (detached < 0), a note a rename
+// overwrote, and never marked it replaced. Neither recorded per-version proofs.
+const POLICY = slots => "CREATE TABLE retention_policy (slot INTEGER PRIMARY KEY); INSERT INTO retention_policy VALUES " +
+  slots.map(slot => "(" + slot + ")").join(", ");
 
 test("the last version of a note stays whatever its origin, and older ones age from their replacement", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
@@ -125,17 +164,17 @@ test("a new note at the path of an unconfirmed deletion does not release the pre
   } finally { reader.close(); journal.close(); }
 }));
 
-test("upgrading a journal detaches the pins of deletions recorded before deletion identity", t => {
+test("a journal without deletion identity is kept as is, and the current journal keeps the deleted note's save", t => {
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();
   const saved = write(journal, "Reused.md", "Saved before the upgrade\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
   write(journal, "Reused.md", null, { event: "delete", observedMs: clock.wall });
   const directory = journal.directory;
   journal.close();
-  // The earlier format: pins attached to their path, no deletion identity.
-  const db = new DatabaseSync(path.join(directory, DB_NAME));
-  db.exec("DELETE FROM retention_policy WHERE slot <> 1; ALTER TABLE retention_active DROP COLUMN detached");
-  db.close();
+  // The earlier format: pins attached to their path, no deletion identity. Earlier version of this
+  // test, which upgraded that state in place:
+  //   db.exec("DELETE FROM retention_policy WHERE slot <> 1; ALTER TABLE retention_active DROP COLUMN detached");
+  const earlier = earlierJournal(directory, POLICY([1]) + "; ALTER TABLE retention_active DROP COLUMN detached");
   journal = open();
   const reader = openReader(directory);
   try {
@@ -147,6 +186,7 @@ test("upgrading a journal detaches the pins of deletions recorded before deletio
       journal.prune();
     }
     assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Saved before the upgrade\n"));
+    assertEarlierKept(journal, earlier, [[saved, "Saved before the upgrade\n"]]);
   } finally { reader.close(); journal.close(); }
 });
 
@@ -209,8 +249,9 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
     assert.ok(kept(reader, v3));
     assert.deepEqual(reader.restore(other.sha256), big(2));
     // Other components read the saturation, for example to refuse agent writes that need the journal.
-    assert.deepEqual(journal.capacityStatus(), { saturated: true, refusals: 1, upgradeBlocked: false,
-      usedBytes: journal.capacityStatus().usedBytes, maxBytes: 512 * 1024 });
+    const status = journal.capacityStatus();
+    assert.deepEqual(status, { saturated: true, refusals: 1, unrecorded: 0, refused: true, overLimit: status.overLimit,
+      storageFull: false, usedBytes: status.usedBytes, maxBytes: 512 * 1024 });
     journal.close();
     journal = open();
     assert.equal(journal.capacityStatus().saturated, true, "a recorded refusal outlives a restart");
@@ -227,9 +268,10 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
   } finally { reader.close(); journal.close(); }
 }));
 
-// A journal in the earlier format (pins only for editor saves, no deletion identity),
-// compacted so that it fills its limit exactly, as an earlier release leaves it once full.
-function fullEarlierJournal(t, notePath, count) {
+// A journal compacted so that it fills its limit exactly, as a full journal is left.
+// Earlier version: the same journal in the earlier format (no deletion identity), for the
+// one-time upgrade margin, which no longer exists.
+function fullJournal(t, notePath, count) {
   const { config, clock } = clockedJournal(t);
   const settings = { retentionDays: 30, maxBytes: 8 * 1024 * 1024 };
   let journal = openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed, settings });
@@ -241,82 +283,108 @@ function fullEarlierJournal(t, notePath, count) {
   journal.close();
   const file = path.join(directory, DB_NAME);
   const db = new DatabaseSync(file);
-  db.exec(`DELETE FROM retention_policy WHERE slot <> 1; DELETE FROM retention_active;
-    ALTER TABLE retention_active DROP COLUMN detached; VACUUM`);
+  db.exec("VACUUM");
   const pageSize = db.prepare("PRAGMA page_size").get().page_size;
   const maxBytes = db.prepare("PRAGMA page_count").get().page_count * pageSize;
   db.close();
   assert.ok(maxBytes >= 128 * 1024);
   const reopen = bytes => openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed,
     settings: { retentionDays: 30, maxBytes: bytes } });
-  // The documented one-time upgrade margin: a quarter of the limit, at least 16 pages.
-  const bound = maxBytes + Math.max(16, Math.ceil(maxBytes / pageSize / 4)) * pageSize;
-  return { file, directory, maxBytes, bound, saved, clock, reopen };
+  return { file, directory, maxBytes, pageSize, saved, clock, reopen };
 }
 
 const capacityAlerts = findings => findings.filter(finding => finding.reasonCode === "journal-capacity");
 
-test("a journal full in the earlier format finishes its upgrade and pins every note", t => {
-  const { file, directory, maxBytes, bound, saved, reopen } = fullEarlierJournal(t, i => "Note " + i + ".md", 300);
-  const journal = reopen(maxBytes);
-  const reader = openReader(directory);
+test("a full journal in an earlier format stays byte for byte and readable beside a new journal", t => {
+  // Earlier version, before the owner decision of 04/12: the full journal finished a one-time
+  // upgrade within a margin (retention_policy slot 3 present, every note pinned, the file within
+  // a quarter of its limit above it).
+  const { file, saved } = fullJournal(t, i => "Note " + i + ".md", 300);
+  const { clock, open } = clockedJournal(t, { retentionDays: 30, maxBytes: 128 * 1024 });
+  let journal = open();
+  const directory = journal.directory;
+  journal.close();
+  const earlier = path.join(directory, "journal.sqlite");
+  fs.copyFileSync(file, earlier);
+  const db = new DatabaseSync(earlier);
   try {
-    assert.deepEqual(capacityAlerts(journal.openDisappearances()), []);
-    const db = new DatabaseSync(file, { readOnly: true });
-    assert.ok(db.prepare("SELECT 1 FROM retention_policy WHERE slot = 3").get(), "the upgrade completed");
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM retention_active WHERE detached = 0").get().n, saved.length);
-    db.close();
+    db.exec(POLICY([1]) + "; DELETE FROM retention_active; ALTER TABLE retention_active DROP COLUMN detached; PRAGMA user_version = 0");
+  } finally { db.close(); }
+  const digest = sha256(fs.readFileSync(earlier));
+  journal = open();
+  try {
+    assert.deepEqual(journal.openDisappearances().map(finding => finding.reasonCode), ["earlier-journal"]);
+    assert.equal(journal.capacityStatus().saturated, false, "the new journal has room");
+    assert.ok(write(journal, "New.md", "New\n", { event: "create", origin: "editor-save", observedMs: clock.wall }).seq);
+  } finally { journal.close(); }
+  assert.equal(sha256(fs.readFileSync(earlier)), digest, "the full earlier journal is unchanged");
+  const reader = openReader(directory, { file: "journal.sqlite" });
+  try {
     for (const [i, entry] of saved.entries()) assert.deepEqual(reader.restore(entry.sha256), Buffer.from("Note " + i + "\n"));
-    assert.ok(fs.statSync(file).size <= bound, fs.statSync(file).size + " bytes exceed the upgrade margin");
-  } finally { reader.close(); journal.close(); }
+  } finally { reader.close(); }
 });
 
-test("a full journal that cannot finish its upgrade opens to read, alerts, and changes nothing", t => {
-  // Paths of over a thousand characters: their pins need more than the margin.
+test("a full journal opens to read, alerts, refuses captures and keeps every version, before and after a restart", t => {
+  // A limit below the journal's size (a lowered maxBytes). No schema change runs when a journal
+  // opens, so nothing can fail there. Earlier version: a full journal of an earlier format that
+  // could not finish its upgrade opened with upgradeBlocked and an alert "could not finish its upgrade".
   const folder = "A deeply nested folder name/".repeat(40);
-  const { file, directory, maxBytes, bound, saved, clock, reopen } = fullEarlierJournal(t, i => folder + "Note " + i + ".md", 60);
-  let journal = reopen(maxBytes);
+  const { directory, maxBytes, pageSize, saved, clock, reopen } = fullJournal(t, i => folder + "Note " + i + ".md", 60);
+  const lowered = maxBytes - 16 * pageSize;
+  assert.ok(lowered >= 128 * 1024);
+  let journal = reopen(lowered);
   const reader = openReader(directory);
+  const restoresAll = () => {
+    for (const [i, entry] of saved.entries()) assert.deepEqual(reader.restore(entry.sha256), Buffer.from("Note " + i + "\n"));
+  };
   try {
-    const [alert, ...others] = capacityAlerts(journal.openDisappearances());
-    assert.deepEqual(others, []);
-    assert.equal(journal.capacityStatus().upgradeBlocked, true);
-    assert.equal(journal.capacityStatus().saturated, true);
-    assert.match(alert.reason, /could not finish its upgrade.*Increase maxBytes/);
-    assert.equal(alert.sha256, null);
-    assert.equal(capacityAlerts(journal.checkDisappearances()).length, 1, "announced at startup");
-    journal.markNotified([alert]);
-    assert.equal(capacityAlerts(journal.checkDisappearances()).length, 0);
+    assert.equal(journal.capacityStatus().saturated, true, "a journal over its limit is saturated from the start");
+    assert.equal(journal.capacityStatus().overLimit, true);
+    restoresAll();
     assert.throws(() => write(journal, "New.md", "New\n", { event: "create", origin: "editor-save", observedMs: clock.wall }),
       { code: "JOURNAL_CAPACITY" });
+    const [alert, ...others] = capacityAlerts(journal.openDisappearances());
+    assert.deepEqual(others, []);
+    assert.equal(alert.path, "New.md");
+    assert.equal(alert.sha256, null);
+    assert.match(alert.reason, /Increase maxBytes/);
+    assert.equal(capacityAlerts(journal.checkDisappearances()).length, 1, "announced");
     clock.wall += 93 * DAY;
     clock.elapsed += 93 * DAY;
     assert.equal(journal.prune().purged, 0);
-    for (const [i, entry] of saved.entries()) assert.deepEqual(reader.restore(entry.sha256), Buffer.from("Note " + i + "\n"));
-    assert.ok(fs.statSync(file).size <= bound, fs.statSync(file).size + " bytes exceed the upgrade margin");
     journal.close();
-    // With a larger limit, the next start finishes the upgrade.
-    journal = reopen(2 * maxBytes);
-    assert.deepEqual(capacityAlerts(journal.openDisappearances()), []);
+    journal = reopen(lowered);
+    assert.equal(journal.capacityStatus().saturated, true, "still saturated after a restart");
+    assert.equal(capacityAlerts(journal.openDisappearances()).length, 1, "the alert outlives the restart");
+    restoresAll();
+    journal.close();
+    // With a larger limit and the alert handled, captures resume and the journal is no longer saturated.
+    journal = reopen(4 * maxBytes);
+    for (const { seq, triggerSeq } of capacityAlerts(journal.openDisappearances())) journal.resolveDisappearance(seq, triggerSeq, "ignored");
     write(journal, "New.md", "New\n", { event: "create", origin: "editor-save", observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, false);
+    restoresAll();
   } finally { reader.close(); journal.close(); }
 });
 
-test("a schema change refused by a full disk still opens the journal to read, with an alert", t => {
-  const { directory, maxBytes, saved, reopen } = fullEarlierJournal(t, i => "Note " + i + ".md", 300);
-  const exec = DatabaseSync.prototype.exec;
-  DatabaseSync.prototype.exec = function (sql) {
-    if (/ALTER TABLE retention_active ADD COLUMN detached/.test(sql)) {
-      throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-    }
-    return exec.call(this, sql);
+test("a full disk at startup still opens the journal to read, saturated, and records the refusal", t => {
+  // No schema change runs when a journal opens; its only write is the clock sample. Earlier
+  // version: an ALTER TABLE refused by a full disk left an upgrade-blocked journal open to read.
+  const { directory, maxBytes, saved, reopen } = fullJournal(t, i => "Note " + i + ".md", 300);
+  const prepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function (sql) {
+    const statement = prepare.call(this, sql);
+    if (!/^INSERT INTO retention_clock/.test(sql)) return statement;
+    return { run: () => { throw Object.assign(new Error("database or disk is full"), { errcode: 13 }); } };
   };
   let journal;
-  try { journal = reopen(maxBytes); } finally { DatabaseSync.prototype.exec = exec; }
+  try { journal = reopen(maxBytes); } finally { DatabaseSync.prototype.prepare = prepare; }
   const reader = openReader(directory);
   try {
-    assert.equal(capacityAlerts(journal.openDisappearances()).length, 1);
+    assert.equal(journal.capacityStatus().saturated, true);
+    assert.equal(journal.capacityStatus().storageFull, true);
     assert.throws(() => write(journal, "New.md", "New\n", { event: "create", observedMs: Date.now() }), { code: "JOURNAL_CAPACITY" });
+    assert.equal(capacityAlerts(journal.openDisappearances()).length, 1, "the refusal is an open alert");
     assert.equal(journal.prune().purged, 0);
     assert.deepEqual(reader.restore(saved[0].sha256), Buffer.from("Note 0\n"));
   } finally { reader.close(); journal.close(); }
@@ -551,7 +619,7 @@ test("a full journal while recording a verdict counts as saturated until a later
 });
 
 test("a full journal refuses the capture, keeps every version and keeps the refusal visible", t => {
-  const { clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
+  const { config, clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
   let journal = open();
   const reader = openReader(journal.directory);
   // Two of these fit under the limit, a third does not.
@@ -585,7 +653,11 @@ test("a full journal refuses the capture, keeps every version and keeps the refu
     journal.markNotified([refused]);
     journal.resolveDisappearance(refused.seq, refused.triggerSeq, "ignored");
     assert.deepEqual(refusals(), []);
-    assert.equal(journal.capacityStatus().saturated, false, "handled, and no capture refused since");
+    // A full journal stays identifiable as full, after a restart too (owner decision of 04/12):
+    // handling the alert frees nothing. Earlier expectation, true only because the restart above
+    // had cleared an in-memory flag:
+    //   assert.equal(journal.capacityStatus().saturated, false, "handled, and no capture refused since");
+    assert.equal(journal.capacityStatus().saturated, true, "handled, but no capture has fitted since the refusal");
     const history = journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
     assert.deepEqual(history.map(finding => [finding.path, finding.resolution]), [["Third.md", "ignored"]]);
     advance(400 * DAY);
@@ -598,6 +670,14 @@ test("a full journal refuses the capture, keeps every version and keeps the refu
     assert.equal(refusals().length, 1);
     assert.equal(journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity").length, 1);
     assert.equal(journal.capacityStatus().saturated, true);
+    for (const version of [v1, v2, v3]) assert.ok(kept(reader, version));
+    // A larger limit, the refusal handled and a capture that fits end the saturation.
+    journal.close();
+    journal = openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed,
+      settings: { retentionDays: 30, maxBytes: 2 * 1024 * 1024 } });
+    for (const { seq, triggerSeq } of refusals()) journal.resolveDisappearance(seq, triggerSeq, "ignored");
+    write(journal, "Third.md", big(5), { event: "create", origin: "editor-save", observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, false);
     for (const version of [v1, v2, v3]) assert.ok(kept(reader, version));
   } finally { reader.close(); journal.close(); }
 });
@@ -723,8 +803,10 @@ test("only Confirm deletion starts the 30 days, from the alert or from the list"
 
     for (const { seq } of journal.unconfirmedDeletions()) journal.confirmDeletion(seq);
     assert.deepEqual(journal.unconfirmedDeletions(), []);
-    // The deletion was intended: its alert is no longer a loss to keep, and closes as confirmed.
-    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["deletion-confirmed"]);
+    // The alert a person already ignored keeps that resolution: confirming the deletion later
+    // never rewrites it (owner decision of 04/12). Earlier expectation, which overwrote it:
+    //   assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["deletion-confirmed"]);
+    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["ignored"]);
     journal.close();
     journal = open();
     advance(30 * DAY - 1);
@@ -750,8 +832,10 @@ test("confirming a deletion closes its open alert, which then expires with the v
     assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["deletion-confirmed"]);
     advance(30 * DAY);
     journal.prune();
-    assert.deepEqual(journal.closedDisappearances(), []);
-    expectsRelease(() => assert.equal(kept(reader, saved), false));
+    // A closed alert stays visible as history while no expiry rule is qualified (owner decision of 04/12).
+    // Earlier expectation, now waiting for that rule: assert.deepEqual(journal.closedDisappearances(), []);
+    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["deletion-confirmed"]);
+    expectsRelease(() => assert.deepEqual(journal.closedDisappearances(), []));
   } finally { reader.close(); journal.close(); }
 }));
 
@@ -863,74 +947,63 @@ test("an external version a local plugin overwrote without a check stays, one a 
   } finally { reader.close(); journal.close(); }
 }));
 
-// Earlier journal states: before #370 (only slot 1, no recorded facts), a revision with pins
-// but no per-version proofs (slot 6 absent), a lost slot 3 that rebuilds every pin from
-// history, and lost proofs that a rebuild recomputes from stored facts.
+// Earlier journal states. Before the owner decision of 04/12 these were upgraded in place: before
+// #370 (only slot 1, no recorded facts), a revision with pins but no per-version proofs (slot 6
+// absent), a lost slot 3 that rebuilt every pin from history, and lost proofs that a rebuild
+// recomputed from stored facts. They are now earlier files, kept as they are.
 const NO_FACTS = "ALTER TABLE entries DROP COLUMN editorBaseSha256; ALTER TABLE entries DROP COLUMN knowingProof;";
 const NO_PROOFS = "ALTER TABLE entries DROP COLUMN replacedBySeq; ALTER TABLE entries DROP COLUMN retentionProof;";
-const EARLIER_JOURNALS = [
-  "DELETE FROM retention_policy WHERE slot <> 1; DELETE FROM retention_active; " + NO_FACTS + NO_PROOFS,
-  "DELETE FROM retention_policy WHERE slot = 6; " + NO_PROOFS,
-  "DELETE FROM retention_policy WHERE slot = 3; DELETE FROM retention_active",
-  "DELETE FROM retention_policy WHERE slot IN (3, 6); DELETE FROM retention_active; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL",
-];
 
-function reopenAs(journal, open, earlier) {
-  const directory = journal.directory;
+// A restart: the same journal closed and opened again.
+function reopen(journal, open) {
   journal.close();
-  const db = new DatabaseSync(path.join(directory, DB_NAME));
-  const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
-  for (const statement of earlier.split(";").map(part => part.trim()).filter(Boolean)) {
-    const dropped = /DROP COLUMN (\w+)$/.exec(statement)?.[1];
-    if (!dropped || columns.includes(dropped)) db.exec(statement);
-  }
-  db.close();
   return open();
 }
 
-test("upgrading a journal pins the external versions earlier writes replaced unverified", awaitingRelease(t => {
+test("the current journal pins the external versions earlier writes replaced unverified, and an earlier journal stays as is", awaitingRelease(t => {
+  // Earlier version: the same history, upgraded in place from each earlier state (slot 1 without
+  // facts or proofs, slot 6 absent, slot 3 absent, slots 3 and 6 absent), gave the same pins. There
+  // is no in-place upgrade any more (owner decision of 04/12): the history is checked in the current
+  // journal across a restart, and the earliest state is kept, byte for byte, in an earlier file.
   const releases = releaseCollector();
-  for (const earlier of EARLIER_JOURNALS) {
-    const { clock, open, advance } = clockedJournal(t);
-    let journal = open();
-    const synced = write(journal, "Upgraded.md", "Base.\nLine from Sync.\n", { event: "create", observedMs: clock.wall });
-    write(journal, "Upgraded.md", "Base.\n", { observedMs: clock.wall });
-    write(journal, "Upgraded.md", "Base.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
-    const displayed = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
-    write(journal, "Shown.md", "Shown version, edited.\n",
-      { origin: "editor-save", editorBaseSha256: displayed.sha256, observedMs: clock.wall });
-    // A stale editor (it displayed an earlier save, not the version from Sync) replaced it.
-    const shown = write(journal, "Stale.md", "Base.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
-    const phone = write(journal, "Stale.md", "Base.\nImportant phone text.\n", { observedMs: clock.wall });
-    write(journal, "Stale.md", "Base.\nPC edit.\n", { origin: "editor-save", editorBaseSha256: shown.sha256, observedMs: clock.wall });
-    write(journal, "Stale.md", "Base.\nPC edit.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
-    // An editor save from a journal before unattestedEditor existed carries no proof either.
-    const older = write(journal, "Older.md", "Important version from Sync.\n", { event: "create", observedMs: clock.wall });
-    write(journal, "Older.md", "Plugin-driven editor text.\n", { origin: "editor-save", unattestedEditor: true, observedMs: clock.wall });
-    write(journal, "Older.md", "Plugin-driven editor text.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
-    // A local plugin rewrote the same bytes, then an unobserved write replaced them.
-    const rewritten = write(journal, "Rewritten.md", "Important text from Sync.\n", { event: "create", observedMs: clock.wall });
-    write(journal, "Rewritten.md", "Important text from Sync.\n", { origin: "local", observedMs: clock.wall });
-    write(journal, "Rewritten.md", "Wiped.\n", { observedMs: clock.wall });
-    write(journal, "Rewritten.md", "Wiped.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
-    assert.deepEqual(journal.checkDisappearances(), []);
-    // Before the unattestedEditor column, every editor save read as attested (DEFAULT 0).
-    journal = reopenAs(journal, open, earlier + "; UPDATE entries SET unattestedEditor = 0 WHERE path = 'Older.md'");
-    const reader = openReader(journal.directory);
-    try {
-      advance(31 * DAY);
-      journal.prune();
-      assert.ok(kept(reader, synced), earlier);
-      assert.ok(kept(reader, phone), "a stale editor proves nothing: " + earlier);
-      assert.ok(kept(reader, older), "a defaulted unattestedEditor proves nothing: " + earlier);
-      assert.ok(reader.restore(rewritten.sha256), "a local rewrite keeps the external bytes: " + earlier);
-      // A journal from before the recorded proofs cannot show the editor displayed it: it stays.
-      const stays = earlier.includes("DROP COLUMN editorBaseSha256");
-      const check = () => assert.equal(kept(reader, displayed), stays, earlier);
-      if (stays) check();
-      else releases.expect(check);
-    } finally { reader.close(); journal.close(); }
-  }
+  const { clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const synced = write(journal, "Upgraded.md", "Base.\nLine from Sync.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Upgraded.md", "Base.\n", { observedMs: clock.wall });
+  write(journal, "Upgraded.md", "Base.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+  const displayed = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Shown.md", "Shown version, edited.\n",
+    { origin: "editor-save", editorBaseSha256: displayed.sha256, observedMs: clock.wall });
+  // A stale editor (it displayed an earlier save, not the version from Sync) replaced it.
+  const shown = write(journal, "Stale.md", "Base.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+  const phone = write(journal, "Stale.md", "Base.\nImportant phone text.\n", { observedMs: clock.wall });
+  write(journal, "Stale.md", "Base.\nPC edit.\n", { origin: "editor-save", editorBaseSha256: shown.sha256, observedMs: clock.wall });
+  write(journal, "Stale.md", "Base.\nPC edit.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+  // An unattested editor save carries no proof either.
+  const older = write(journal, "Older.md", "Important version from Sync.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Older.md", "Plugin-driven editor text.\n", { origin: "editor-save", unattestedEditor: true, observedMs: clock.wall });
+  write(journal, "Older.md", "Plugin-driven editor text.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+  // A local plugin rewrote the same bytes, then an unobserved write replaced them.
+  const rewritten = write(journal, "Rewritten.md", "Important text from Sync.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Rewritten.md", "Important text from Sync.\n", { origin: "local", observedMs: clock.wall });
+  write(journal, "Rewritten.md", "Wiped.\n", { observedMs: clock.wall });
+  write(journal, "Rewritten.md", "Wiped.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  journal.close();
+  const earlier = earlierJournal(journal.directory, POLICY([1]) + "; DELETE FROM retention_active; " + NO_FACTS + NO_PROOFS);
+  journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    advance(31 * DAY);
+    journal.prune();
+    assert.ok(kept(reader, synced));
+    assert.ok(kept(reader, phone), "a stale editor proves nothing");
+    assert.ok(kept(reader, older), "an unattested editor proves nothing");
+    assert.ok(reader.restore(rewritten.sha256), "a local rewrite keeps the external bytes");
+    releases.expect(() => assert.equal(kept(reader, displayed), false));
+    assertEarlierKept(journal, earlier, [[synced, "Base.\nLine from Sync.\n"], [phone, "Base.\nImportant phone text.\n"],
+      [older, "Important version from Sync.\n"], [rewritten, "Important text from Sync.\n"], [displayed, "Shown version.\n"]]);
+  } finally { reader.close(); journal.close(); }
   releases.settle();
 }));
 
@@ -1060,35 +1133,34 @@ test("an attested editor save stays when the write that replaced it carries no p
   } finally { reader.close(); journal.close(); }
 });
 
-test("a version moved by an editor rename stays after a rebuild or a replay when its replacement lost it", t => {
-  for (const state of ["DELETE FROM retention_policy WHERE slot IN (3, 4, 5); DELETE FROM retention_active",
-    "DELETE FROM retention_policy WHERE slot = 6; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL"]) {
-    const { clock, open, advance } = clockedJournal(t);
-    let journal = open();
-    const changed = write(journal, "A.md", "Original A from phone.\n", { event: "create", observedMs: clock.wall });
-    const moved = write(journal, "B.md", "Changed B during rename.\n", { origin: "editor-save", event: "rename", fromPath: "A.md", observedMs: clock.wall });
-    write(journal, "B.md", "Edited B.\n", { origin: "editor-save", editorBaseSha256: moved.sha256, observedMs: clock.wall });
-    const same = write(journal, "C.md", "Phone content moved by Mike.\n", { event: "create", observedMs: clock.wall });
-    write(journal, "D.md", "Phone content moved by Mike.\n", { origin: "editor-save", event: "rename", fromPath: "C.md", observedMs: clock.wall });
-    const wiped = write(journal, "D.md", "Wiped at D.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
-    write(journal, "D.md", "Wiped at D.\nMore.\n", { origin: "editor-save", editorBaseSha256: wiped.sha256, observedMs: clock.wall });
+test("a version moved by an editor rename stays across a restart when its replacement lost it", t => {
+  // Earlier version: the same check after a rebuild of the pins (slots 3 to 5 absent) and after a
+  // replay of the proofs (slot 6 absent). Neither runs any more (owner decision of 04/12).
+  const { clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const changed = write(journal, "A.md", "Original A from phone.\n", { event: "create", observedMs: clock.wall });
+  const moved = write(journal, "B.md", "Changed B during rename.\n", { origin: "editor-save", event: "rename", fromPath: "A.md", observedMs: clock.wall });
+  write(journal, "B.md", "Edited B.\n", { origin: "editor-save", editorBaseSha256: moved.sha256, observedMs: clock.wall });
+  const same = write(journal, "C.md", "Phone content moved by Mike.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "D.md", "Phone content moved by Mike.\n", { origin: "editor-save", event: "rename", fromPath: "C.md", observedMs: clock.wall });
+  const wiped = write(journal, "D.md", "Wiped at D.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
+  write(journal, "D.md", "Wiped at D.\nMore.\n", { origin: "editor-save", editorBaseSha256: wiped.sha256, observedMs: clock.wall });
+  journal.checkDisappearances();
+  journal = reopen(journal, open);
+  const reader = openReader(journal.directory);
+  try {
+    advance(31 * DAY);
     journal.checkDisappearances();
-    journal = reopenAs(journal, open, state);
-    const reader = openReader(journal.directory);
-    try {
-      advance(31 * DAY);
-      journal.checkDisappearances();
-      journal.prune();
-      assert.ok(kept(reader, changed), state);
-      assert.ok(reader.restore(same.sha256), state);
-    } finally { reader.close(); journal.close(); }
-  }
+    journal.prune();
+    assert.ok(kept(reader, changed));
+    assert.ok(reader.restore(same.sha256));
+  } finally { reader.close(); journal.close(); }
 });
 
 // I3-v4: slots 4 and 5 held a note overwritten by a rename with a pin decided by origin
 // (detached < 0) and never marked it replaced. The upgrade removes those pins; the replay must
 // then name the write that replaced the version, as a rebuild does, and give it its pins.
-test("upgrading a slot 5 journal names the replacing write of a version only an origin pin held", t => {
+test("a slot 5 journal is kept as is, and the current journal names the replacing write of an overwritten note", t => {
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();
   const overwritten = write(journal, "Target.md", "Original Target from phone.\n", { event: "create", observedMs: clock.wall });
@@ -1105,17 +1177,17 @@ test("upgrading a slot 5 journal names the replacing write of a version only an 
   };
   const live = facts(journal.directory);
   assert.equal(live[0].find(row => row.seq === overwritten.seq).replacedBySeq, edited.seq, "live: the edit replaced it");
-  // The state a slot 5 journal left: an origin pin, no replacement date, no proof columns.
-  journal = reopenAs(journal, open, "DELETE FROM retention_policy WHERE slot = 6; " +
+  assert.ok(live[1].every(pin => pin.detached >= 0), "no origin pin");
+  journal.close();
+  // The state a slot 5 journal left (an origin pin, no replacement date, no proof columns) is now an
+  // earlier file kept as is. Earlier version: the upgrade named the edit in that same file, and a
+  // rebuild from history recorded the same facts.
+  const earlier = earlierJournal(journal.directory, POLICY([1, 3, 4, 5]) + "; " +
     `UPDATE entries SET replacedMs = NULL, replacedRetentionMs = NULL WHERE seq = ${overwritten.seq}; ` +
     `DELETE FROM retention_active WHERE seq = ${overwritten.seq}; ` +
     `INSERT INTO retention_active (path, seq, detached) VALUES ('Target.md', ${overwritten.seq}, ${-moved.seq}); ` + NO_PROOFS);
-  const upgraded = facts(journal.directory);
-  assert.deepEqual(upgraded[0].find(row => row.seq === overwritten.seq),
-    { seq: overwritten.seq, replacedBySeq: edited.seq, retentionProof: null, replaced: 1 }, "the upgrade names the edit");
-  assert.ok(upgraded[1].every(pin => pin.detached >= 0), "no origin pin remains");
-  journal = reopenAs(journal, open, REBUILD);
-  assert.deepEqual(facts(journal.directory), upgraded, "a rebuild from history records the same facts");
+  journal = open();
+  assert.deepEqual(facts(journal.directory), live, "a restart records the same facts");
   // A later edit does not take it over, and it stays without a proof.
   write(journal, "Target.md", "Other note edited again.\n", { origin: "editor-save", editorBaseSha256: edited.sha256, observedMs: clock.wall });
   journal.checkDisappearances();
@@ -1126,10 +1198,13 @@ test("upgrading a slot 5 journal names the replacing write of a version only an 
     journal.checkDisappearances();
     journal.prune();
     assert.ok(kept(reader, overwritten));
+    assertEarlierKept(journal, earlier, [[overwritten, "Original Target from phone.\n"], [edited, "Other note edited.\n"]]);
   } finally { reader.close(); journal.close(); }
 });
 
-test("replaying the proofs twice changes nothing, and keeps the deletions a person confirmed", awaitingRelease(t => {
+test("restarting twice changes nothing, and keeps the deletions a person confirmed", awaitingRelease(t => {
+  // Earlier version: replaying the proofs (slot 6 absent) twice, then recomputing them from stored
+  // facts, gave the same state. There is no replay any more (owner decision of 04/12).
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();
   const confirmed = write(journal, "Gone.md", "Deleted, then confirmed.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
@@ -1151,12 +1226,10 @@ test("replaying the proofs twice changes nothing, and keeps the deletions a pers
   };
   const before = state(journal.directory);
   for (let run = 0; run < 2; run++) {
-    journal = reopenAs(journal, open, "DELETE FROM retention_policy WHERE slot = 6");
+    journal = reopen(journal, open);
+    journal.checkDisappearances();
     assert.deepEqual(state(journal.directory), before, "run " + run);
   }
-  journal = reopenAs(journal, open, "DELETE FROM retention_policy WHERE slot = 6; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL");
-  journal.checkDisappearances();
-  assert.deepEqual(state(journal.directory), before, "recomputed from stored facts");
   const reader = openReader(journal.directory);
   try {
     advance(31 * DAY);
@@ -1168,36 +1241,34 @@ test("replaying the proofs twice changes nothing, and keeps the deletions a pers
   } finally { reader.close(); journal.close(); }
 }));
 
-test("a full disk during the schema upgrade of an earlier journal opens it to read", t => {
-  for (const [statements, failing] of [
-    ["DELETE FROM retention_policy WHERE slot <> 1; ALTER TABLE retention_active DROP COLUMN detached; " +
-      "ALTER TABLE entries DROP COLUMN editorBaseSha256; ALTER TABLE entries DROP COLUMN knowingProof; " +
-      "ALTER TABLE entries DROP COLUMN replacedBySeq; ALTER TABLE entries DROP COLUMN retentionProof", /ADD COLUMN editorBaseSha256/],
-    ["DROP TABLE IF EXISTS note_names", /CREATE TABLE note_names/],
+test("journals left by retention slots 4 and 5 stay byte for byte and readable beside the current journal", t => {
+  // Earlier version: a full disk during the schema upgrade of such a journal left it open to read
+  // with upgradeBlocked. No earlier journal is upgraded any more (owner decision of 04/12).
+  for (const [slot, statements] of [
+    [4, POLICY([1, 3, 4]) + "; " + NO_PROOFS],
+    [5, POLICY([1, 3, 4, 5]) + "; " + NO_PROOFS],
   ]) {
     const { clock, open, advance } = clockedJournal(t);
     let journal = open();
     const saved = write(journal, "Earlier.md", "Earlier note.\n", { event: "create", observedMs: clock.wall });
-    const directory = journal.directory;
+    const overwritten = write(journal, "Target.md", "Original Target from phone.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Other.md", "Other note.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const moved = write(journal, "Target.md", "Other note.\n", { origin: "local", event: "rename", fromPath: "Other.md", observedMs: clock.wall });
     journal.close();
-    const db = new DatabaseSync(path.join(directory, DB_NAME));
-    db.exec(statements);
-    db.close();
-    const exec = DatabaseSync.prototype.exec;
-    DatabaseSync.prototype.exec = function (sql) {
-      if (failing.test(sql)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-      return exec.call(this, sql);
-    };
-    try { journal = open(); } finally { DatabaseSync.prototype.exec = exec; }
-    const reader = openReader(directory);
+    const pins = slot === 5 ? `; DELETE FROM retention_active WHERE seq = ${overwritten.seq}; ` +
+      `INSERT INTO retention_active (path, seq, detached) VALUES ('Target.md', ${overwritten.seq}, ${-moved.seq})` : "";
+    const earlier = earlierJournal(journal.directory, statements + pins);
+    journal = open();
+    const reader = openReader(journal.directory);
     try {
-      assert.equal(journal.capacityStatus().upgradeBlocked, true, failing.source);
-      assert.equal(capacityAlerts(journal.checkDisappearances()).length, 1);
-      assert.ok(journal.reconciliationHead("Earlier.md") !== undefined);
-      assert.throws(() => write(journal, "New.md", "New\n", { event: "create", observedMs: clock.wall }), { code: "JOURNAL_CAPACITY" });
+      assert.deepEqual(journal.openDisappearances().map(finding => finding.reasonCode), ["earlier-journal"], "slot " + slot);
+      assert.equal(journal.capacityStatus().saturated, false, "slot " + slot);
+      write(journal, "New.md", "New\n", { event: "create", observedMs: clock.wall });
       advance(400 * DAY);
       assert.equal(journal.prune().purged, 0);
       assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Earlier note.\n"));
+      assertEarlierKept(journal, earlier, [[saved, "Earlier note.\n"], [overwritten, "Original Target from phone.\n"],
+        [moved, "Other note.\n"]]);
     } finally { reader.close(); journal.close(); }
   }
 });
@@ -1206,8 +1277,9 @@ test("a full disk during the schema upgrade of an earlier journal opens it to re
 // proof attached to it ('editor-base', 'person-restore', 'preserved', 'deletion-confirmed'),
 // never while an alert cites it or its replacing write, never while its note is unverified,
 // and the last version of a note never. The same facts give the same verdict live, after a
-// rebuild of the pins (slot 3), after a replay of the proofs (slot 6), after an interrupted
-// upgrade, and (without the facts an earlier journal never recorded) after an upgrade.
+// restart of a copy. Earlier version: also after a rebuild of the pins (slot 3), a replay of
+// the proofs (slot 6), an interrupted upgrade, and an upgrade of an earlier journal; none of these
+// runs any more (owner decision of 04/12).
 function snapshot(directory) {
   const db = new DatabaseSync(path.join(directory, DB_NAME), { readOnly: true });
   try {
@@ -1223,59 +1295,18 @@ function copyJournal(t, config, directory) {
   const target = path.join(copy.root, path.basename(directory));
   fs.mkdirSync(target, { recursive: true });
   fs.copyFileSync(path.join(directory, DB_NAME), path.join(target, DB_NAME));
-  fs.copyFileSync(path.join(config.root, "device.sqlite"), path.join(copy.root, "device.sqlite"));
+  fs.copyFileSync(path.join(config.root, DEVICE_NAME), path.join(copy.root, DEVICE_NAME));
   return { ...copy, vault: config.vault };
 }
 
-function editDatabase(directory, statements) {
-  const db = new DatabaseSync(path.join(directory, DB_NAME));
-  try {
-    const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
-    for (const statement of statements.split(";").map(part => part.trim()).filter(Boolean)) {
-      const dropped = /DROP COLUMN (\w+)$/.exec(statement)?.[1];
-      if (!dropped || columns.includes(dropped)) db.exec(statement);
-    }
-  } finally { db.close(); }
-}
-
-const REBUILD = "DELETE FROM retention_policy WHERE slot IN (3, 6); DELETE FROM retention_active; " +
-  "UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL";
-const REPLAY = "DELETE FROM retention_policy WHERE slot = 6; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL";
-const EARLIER = "DELETE FROM retention_policy WHERE slot <> 1; DELETE FROM retention_active; " + NO_FACTS + NO_PROOFS;
-
-// A copy of a journal put in another state, taken before anything runs on the original.
-function prepareCopy(t, config, directory, statements) {
+// A copy of a journal, taken before anything runs on the original, opened as it is.
+function prepareCopy(t, config, directory) {
   const copy = copyJournal(t, config, directory);
-  const copied = path.join(copy.root, path.basename(directory));
-  editDatabase(copied, statements);
-  return { copy, copied };
+  return { copy, copied: path.join(copy.root, path.basename(directory)) };
 }
 
-// Opens a prepared copy, optionally failing its upgrade once first.
-function openCopy({ copy, copied }, clock, { interrupt } = {}) {
-  const open = () => openJournal({ ...copy, now: () => clock.wall, monotonicNow: () => clock.elapsed });
-  if (interrupt) {
-    const exec = DatabaseSync.prototype.exec;
-    let failed = false;
-    DatabaseSync.prototype.exec = function (sql) {
-      if (!failed && interrupt.test(sql)) {
-        failed = true;
-        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-      }
-      return exec.call(this, sql);
-    };
-    let blocked;
-    try { blocked = open(); } finally { DatabaseSync.prototype.exec = exec; }
-    assert.ok(failed, "the upgrade was interrupted");
-    try {
-      assert.equal(blocked.capacityStatus().upgradeBlocked, true);
-      const before = snapshot(copied).seqs;
-      blocked.checkDisappearances();
-      assert.equal(blocked.prune().purged, 0, "an interrupted upgrade purges nothing");
-      assert.deepEqual(snapshot(copied).seqs, before);
-    } finally { blocked.close(); }
-  }
-  return { journal: open(), directory: copied };
+function openCopy({ copy, copied }, clock) {
+  return { journal: openJournal({ ...copy, now: () => clock.wall, monotonicNow: () => clock.elapsed }), directory: copied };
 }
 
 const V_ORIGINS = ["external", "local", "editor", "unattested"];
@@ -1286,7 +1317,7 @@ const W_KINDS = ["external", "observed", "local", "intentional", "restore",
 const CONTENTS = ["kept", "lost"];
 const ALERTS = ["none", "open", "ignored", "unverified"];
 
-test("property: the stored proof alone lets a replaced version age, identically live, rebuilt and upgraded", awaitingRelease(t => {
+test("property: the stored proof alone lets a replaced version age, identically live and after a restart", awaitingRelease(t => {
   const { config, clock, open, advance } = clockedJournal(t);
   let journal = open();
   const scenarios = [];
@@ -1388,16 +1419,13 @@ test("property: the stored proof alone lets a replaced version age, identically 
       return seqs;
     } finally { reader.close(); journal.close(); clock.wall -= 431 * DAY; clock.elapsed -= 431 * DAY; }
   }
-  const copies = [REBUILD, REPLAY, REBUILD, REPLAY, EARLIER].map(state => prepareCopy(t, config, directory, state));
+  // Earlier version: rebuilt, replayed, interrupted and interrupted-replay copies kept exactly what
+  // live kept, and an upgraded earlier journal (facts = false) was checked against the predicate.
+  const copy = prepareCopy(t, config, directory);
   const live = run("live", { journal: openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed }),
     directory }, true);
-  const rebuilt = run("rebuilt", openCopy(copies[0], clock), true);
-  const replayed = run("replayed", openCopy(copies[1], clock), true);
-  const interrupted = run("interrupted", openCopy(copies[2], clock, { interrupt: /^DELETE FROM retention_active$/ }), true);
-  const interruptedReplay = run("interrupted replay", openCopy(copies[3], clock, { interrupt: /CREATE TEMP TABLE replay_pins/ }), true);
-  run("earlier journal", openCopy(copies[4], clock), false);
-  for (const [label, seqs] of [["rebuilt", rebuilt], ["replayed", replayed], ["interrupted", interrupted],
-    ["interrupted replay", interruptedReplay]]) assert.deepEqual(seqs, live, label + " keeps exactly what live keeps");
+  const reopened = run("reopened", openCopy(copy, clock), true);
+  assert.deepEqual(reopened, live, "a restarted copy keeps exactly what live keeps");
   assert.equal(scenarios.length, V_ORIGINS.length * RENAMES.length * W_KINDS.length * CONTENTS.length * ALERTS.length);
   for (const verdict of [true, false]) assert.ok(scenarios.some(s => expected(s, false, true) === verdict));
   releases.settle();
@@ -1413,7 +1441,7 @@ function seeded(seed) {
   };
 }
 
-test("property: random histories keep the same versions live and rebuilt, and every unproved one", awaitingRelease(t => {
+test("property: random histories keep the same versions live and after a restart, and every unproved one", awaitingRelease(t => {
   // Renames that carry pins, renames onto occupied notes, case-only renames, unconfirmed
   // deletions, recreated paths, stale and bogus editor bases, restores and unknown preimages.
   const random = seeded(Number(process.env.RETENTION_PROPERTY_SEED ?? 6));
@@ -1503,8 +1531,9 @@ test("property: random histories keep the same versions live and rebuilt, and ev
     const last = new Set([...heads.values()].map(head => head.sha256));
     const results = [];
     const total = snapshot(directory).seqs.length;
-    const copies = { rebuilt: prepareCopy(t, config, directory, REBUILD), replayed: prepareCopy(t, config, directory, REPLAY) };
-    for (const label of ["live", "rebuilt", "replayed"]) {
+    // Earlier version: also a rebuilt and a replayed copy, which no longer exist (owner decision of 04/12).
+    const copies = { reopened: prepareCopy(t, config, directory) };
+    for (const label of ["live", "reopened"]) {
       const opened = label === "live"
         ? { journal: openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed }), directory }
         : openCopy(copies[label], clock);
@@ -1528,3 +1557,167 @@ test("property: random histories keep the same versions live and rebuilt, and ev
   assert.ok(required > cases, "the generated histories replace unproved versions");
   expectsRelease(() => assert.ok(purged > 0, "the generated histories also let proved versions age"));
 }));
+
+// Regression tests for the second external review of 04/12 (NEON-1b, NEON-2, NEON-6c, B3). Each
+// failed on the head before this fix; the review's own scripts reproduce the defects.
+function overwriteBlob(directory, digest, bytes) {
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  try { db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(bytes, digest); } finally { db.close(); }
+  rebaseline();
+}
+
+function fillUntilRefused(journal, clock, chunk) {
+  for (let n = 0; ; n++) {
+    try {
+      write(journal, "Fill-" + n + ".md", "Note " + n + "\n" + chunk, { origin: "editor-save", event: "create", observedMs: clock.wall });
+    } catch (error) {
+      if (error.code !== "JOURNAL_CAPACITY") throw error;
+      return n;
+    }
+  }
+}
+
+test("NEON-2: a refusal an exhausted reserve cannot hold keeps the journal saturated, with an open alert, after a restart", t => {
+  const { clock, open } = clockedJournal(t, { retentionDays: 30, maxBytes: 128 * 1024 });
+  let journal = open();
+  const chunk = "A".repeat(4000) + "\n";
+  fillUntilRefused(journal, clock, chunk);
+  // Refusals a person handles stay as history in the reserve until it is full.
+  let unrecorded;
+  for (let i = 0; i < 400 && !unrecorded; i++) {
+    const name = "folder-" + String(i).padStart(4, "0") + "/" + "x".repeat(180) + ".md";
+    let refusal;
+    try {
+      write(journal, name, "Refused " + i + "\n" + chunk, { origin: "editor-save", event: "create", observedMs: clock.wall });
+    } catch (error) {
+      refusal = error;
+    }
+    assert.equal(refusal?.code, "JOURNAL_CAPACITY");
+    if (!refusal.persisted) unrecorded = name;
+    const handled = capacityAlerts(journal.openDisappearances()).filter(alert => alert.unrecorded === undefined);
+    try {
+      journal.resolveDisappearances(handled.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored");
+    } catch (failure) {
+      if (failure.code !== "JOURNAL_CAPACITY") throw failure;
+    }
+  }
+  assert.ok(unrecorded, "the reserve filled with handled refusals");
+  journal.close();
+  journal = open();
+  try {
+    const status = journal.capacityStatus();
+    assert.equal(status.saturated, true, "a full journal stays saturated after a restart");
+    assert.ok(status.unrecorded >= 1);
+    const counted = capacityAlerts(journal.openDisappearances()).find(alert => alert.unrecorded !== undefined);
+    assert.equal(counted.path, unrecorded, "the refusal the reserve could not hold is an open alert");
+    assert.equal(counted.sha256, null);
+    assert.ok(capacityAlerts(journal.checkDisappearances()).some(alert => alert.path === unrecorded), "announced at startup");
+    journal.markNotified([counted]);
+    assert.ok(!capacityAlerts(journal.checkDisappearances()).some(alert => alert.path === unrecorded), "announced once");
+    // Handling it closes it as history. The journal stays saturated: it is still full.
+    journal.resolveDisappearance(counted.seq, counted.triggerSeq, "ignored");
+    assert.ok(!capacityAlerts(journal.openDisappearances()).some(alert => alert.unrecorded !== undefined));
+    assert.ok(capacityAlerts(journal.closedDisappearances()).some(alert => alert.path === unrecorded && alert.resolution === "ignored"));
+    assert.equal(journal.capacityStatus().saturated, true);
+    journal.close();
+    journal = open();
+    assert.equal(journal.capacityStatus().saturated, true, "and after another restart");
+  } finally { journal.close(); }
+});
+
+test("NEON-2 (no recorded refusal): a verdict the limit stopped keeps the journal saturated after a restart", t => {
+  const { clock, open } = clockedJournal(t, { retentionDays: 30 });
+  let journal = open();
+  write(journal, "Note.md", "Line A.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Note.md", "Line A.\nLine B.\n", { observedMs: clock.wall });
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql === "BEGIN IMMEDIATE" && /preservationVerdicts/.test(new Error().stack)) {
+      throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+    }
+    return exec.call(this, sql);
+  };
+  try { journal.checkDisappearances(() => {}); } finally { DatabaseSync.prototype.exec = exec; }
+  assert.deepEqual(capacityAlerts(journal.openDisappearances()), [], "no refusal was ever recorded");
+  assert.equal(journal.capacityStatus().saturated, true);
+  journal.close();
+  journal = open();
+  try {
+    assert.equal(journal.capacityStatus().storageFull, true, "the restart keeps it");
+    assert.equal(journal.capacityStatus().saturated, true);
+    // A later write that fits ends it.
+    journal.checkDisappearances();
+    assert.equal(journal.capacityStatus().saturated, false);
+  } finally { journal.close(); }
+});
+
+test("B3: an integrity failure the full journal cannot record in its table is counted, alerts and survives a restart", t => {
+  const { clock, open } = clockedJournal(t);
+  let journal = open();
+  const saved = write(journal, "Kept.md", "Kept bytes.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+  const directory = journal.directory;
+  journal.close();
+  overwriteBlob(directory, saved.sha256, Buffer.from("Kept bytez.\n"));
+  // The alert table and the reserve both refuse the row, as a full journal does.
+  const prepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function (sql) {
+    const statement = prepare.call(this, sql);
+    if (!/^INSERT OR IGNORE INTO disappearances/.test(sql)) return statement;
+    return { run: () => { throw Object.assign(new Error("database or disk is full"), { errcode: 13 }); } };
+  };
+  try { journal = open(); } finally { DatabaseSync.prototype.prepare = prepare; }
+  try {
+    assert.equal(journal.reconciliationHead("Kept.md", true).size, undefined, "no size from bytes that fail their check");
+    const [alert, ...others] = journal.openDisappearances().filter(finding => finding.reasonCode === "blob-integrity");
+    assert.deepEqual(others, []);
+    assert.equal(alert.sha256, saved.sha256);
+    assert.equal(alert.unrecorded, 1);
+    assert.equal(journal.capacityStatus().saturated, true);
+  } finally { journal.close(); }
+  journal = open();
+  try {
+    const [alert] = journal.openDisappearances().filter(finding => finding.reasonCode === "blob-integrity");
+    assert.equal(alert?.sha256, saved.sha256, "the counted alert survives a restart");
+    assert.equal(journal.capacityStatus().saturated, true);
+  } finally { journal.close(); }
+});
+
+test("NEON-1b: confirming a deletion keeps the resolution a person already gave its alert", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  try {
+    write(journal, "Note.md", "Important note.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const deletion = write(journal, "Note.md", null, { event: "delete", observedMs: clock.wall });
+    const [alert] = journal.checkDisappearances();
+    journal.resolveDisappearance(alert.seq, alert.triggerSeq, "restored");
+    const [before] = journal.closedDisappearances();
+    advance(5 * DAY);
+    assert.equal(journal.unconfirmedDeletions().length, 1);
+    journal.confirmDeletion(deletion.seq);
+    const [after, ...others] = journal.closedDisappearances();
+    assert.deepEqual(others, []);
+    assert.equal(after.resolution, "restored");
+    assert.equal(after.resolvedAt, before.resolvedAt);
+    advance(31 * DAY);
+    journal.prune();
+    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["restored"], "still in the history");
+  } finally { journal.close(); }
+});
+
+test("NEON-6c: a later note at the path of an unconfirmed deletion never marks the deletion replaced", t => {
+  const { clock, open } = clockedJournal(t);
+  const journal = open();
+  try {
+    write(journal, "Note.md", "Important line.\n", { event: "create", observedMs: clock.wall });
+    const deletion = write(journal, "Note.md", null, { event: "delete", observedMs: clock.wall });
+    write(journal, "Note.md", "Important line.\nExtra.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    journal.checkDisappearances();
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    let row;
+    try {
+      row = { ...db.prepare("SELECT replacedBySeq, retentionProof, replacedMs FROM entries WHERE seq = ?").get(deletion.seq) };
+    } finally { db.close(); }
+    assert.deepEqual(journal.unconfirmedDeletions().map(d => d.seq), [deletion.seq], "the deletion stays unconfirmed");
+    assert.deepEqual(row, { replacedBySeq: null, retentionProof: null, replacedMs: null });
+  } finally { journal.close(); }
+});
