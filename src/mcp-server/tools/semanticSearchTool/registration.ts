@@ -11,7 +11,6 @@ import { z } from "zod/v3";
 import path from "path";
 import { HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import type { VaultFileObservation } from "../../../services/headlessVaultFilesystem.js";
-import { normalizeVaultPathIdentity } from "../../../services/vaultPathIdentity.js";
 import { logger } from "../../../utils/internal/logger.js";
 import { requestContextService } from "../../../utils/internal/requestContext.js";
 import { type SmartVec } from "../../../services/smartEnv.js";
@@ -52,6 +51,9 @@ import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultC
 import { READ_ONLY_OPEN_WORLD_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { bestRanked, headingPath, matchesFilters } from "./ranking.js";
+import { searchProducedGeneration } from "./producedSearchClient.js";
+import { semanticEncoderProfileSchema } from "../../../services/semanticEncoderProfile.js";
 
 const In = z.object({
   query: z.string().min(2, "query too short"),
@@ -76,6 +78,7 @@ const SECTION_SNIPPET_MAX_CHARS = 1200;
 
 const changeMethod = z.enum([
   "read_hash",
+  "sha256",
   "read_hash_match_mtime_newer",
   "mtime_gt_vector_at_plus_1s",
   "missing",
@@ -84,6 +87,18 @@ const changeMethod = z.enum([
 const Out = z.object({
   indexFreshness: z.union([
     z.object({ freshness: z.literal("not_queried") }),
+    z.object({
+      freshness: z.literal("generation"),
+      status: z.enum(["ready", "partial"]),
+      generationId: z.string(),
+      publishedAt: z.string(),
+      encoderProfile: semanticEncoderProfileSchema,
+      coverage: z.object({ indexedNotes: z.number(), indexedSections: z.number(), candidateNotes: z.number() }),
+      replicaObservedAt: z.string(),
+      pendingChanges: z.number().optional(),
+      checkedAt: z.string(),
+      ageSeconds: z.number(),
+    }),
     z.object({
       freshness: z.literal("approximate"),
       model: z.string().nullable(),
@@ -141,13 +156,14 @@ const Out = z.object({
       note_vector_at: z.string().nullable().optional(),
       note_changed_since_vector: z.boolean().nullable().optional(),
       note_change_method: changeMethod.optional(),
+      vector_provenance: z.enum(["sha256", "sc-hash32"]).optional(),
       snippet_freshness: z.literal("current_text_changed_since_vector").optional(),
     }),
   ),
 });
 
-type InType = z.infer<typeof In>;
-type OutType = z.infer<typeof Out>;
+export type InType = z.infer<typeof In>;
+export type OutType = z.infer<typeof Out>;
 
 const vectorNormCache = new WeakMap<number[], number>();
 
@@ -229,27 +245,6 @@ function cosineWithCachedNorm(
   return dot / (queryNorm * itemNorm);
 }
 
-function insertRankedTopK<T>(
-  ranked: Array<{ item: T; score: number }>,
-  candidate: { item: T; score: number },
-  limit: number,
-): void {
-  if (ranked.length >= limit && candidate.score <= ranked[ranked.length - 1]!.score)
-    return;
-  const insertAt = ranked.findIndex((entry) => candidate.score > entry.score);
-  if (insertAt === -1) {
-    if (ranked.length < limit) {
-      ranked.push(candidate);
-    }
-    return;
-  }
-
-  ranked.splice(insertAt, 0, candidate);
-  if (ranked.length > limit) {
-    ranked.pop();
-  }
-}
-
 function pickDominantDimension(items: SmartVec[]): number {
   const counts = new Map<number, number>();
   for (const item of items) {
@@ -271,18 +266,6 @@ function pickDominantModel(items: SmartVec[]): string | undefined {
 
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   return ranked[0]?.[0];
-}
-
-/**
- * Smart Connections block sub-keys chain headings with `#` (`##A#B`) and mark
- * content blocks under a heading `#{n}`. Best effort: a heading whose text
- * contains `#` is split; `block_key` stays the exact identifier.
- */
-function headingPath(blockKey: string): string[] {
-  return blockKey
-    .split("#")
-    .map((segment) => segment.trim())
-    .filter((segment) => segment && !/^\{\d+\}$/u.test(segment));
 }
 
 // Bounds the search for sections that moved, per request: lines hashed while
@@ -322,41 +305,6 @@ function locateSection(
     }
   }
   return undefined;
-}
-
-/** A folder matches whole path segments: "A" covers "A/x.md", not "AB/x.md". */
-function inFolder(notePath: string, folder: string): boolean {
-  const prefix = normalizeVaultPathIdentity(
-    folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""),
-  );
-  return !prefix || normalizeVaultPathIdentity(notePath).startsWith(prefix + "/");
-}
-
-function matchesFilters(
-  input: InType,
-  notePath: string,
-  tags: readonly string[] | undefined,
-): boolean {
-  const folderOk =
-    !input.folders || input.folders.some((folder) => inFolder(notePath, folder));
-  const tagsOk =
-    !input.tags || (tags ?? []).some((tag) => input.tags?.includes(tag));
-  return folderOk && tagsOk;
-}
-
-// Above this many ranks, sorting every score is cheaper than inserting.
-const INSERTION_RANK_LIMIT = 256;
-
-/** The best `limit` entries, ties kept in input order. */
-function bestRanked<T>(
-  scored: Array<{ item: T; score: number }>,
-  limit: number,
-): Array<{ item: T; score: number }> {
-  if (limit > INSERTION_RANK_LIMIT || limit >= scored.length)
-    return [...scored].sort((left, right) => right.score - left.score).slice(0, limit);
-  const ranked: Array<{ item: T; score: number }> = [];
-  for (const candidate of scored) insertRankedTopK(ranked, candidate, limit);
-  return ranked;
 }
 
 let identityReader: { vault: string; reader: HeadlessVaultReader } | undefined;
@@ -462,6 +410,16 @@ async function performSearch(input: InType): Promise<OutType> {
     OPENAI_EMBEDDING_DIMENSIONS,
     OBSIDIAN_VAULT,
   } = getEnv();
+
+  if (process.env.SMART_ENV_GENERATION_POINTER !== undefined) {
+    if (!ENABLE_QUERY_EMBEDDING) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Semantic query embedding is disabled.", {
+        reasonCode: "semantic_query_embedding_disabled",
+      });
+    }
+    if (input.query.trim()) return searchProducedGeneration(input);
+    return { indexFreshness: { freshness: "not_queried" }, results: [] };
+  }
 
   if (!SMART_ENV_DIR) {
     throw new Error("SMART_ENV_DIR is not set");
@@ -859,6 +817,10 @@ export async function prewarmSemanticSearch(): Promise<SemanticSearchPrewarmResu
     };
   };
 
+  if (process.env.SMART_ENV_GENERATION_POINTER !== undefined) {
+    return skipped("Standalone generations are acquired on request");
+  }
+
   if (!SMART_ENV_DIR) {
     return skipped("SMART_ENV_DIR is not set");
   }
@@ -958,7 +920,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Semantic search powered by Smart Connections embeddings (query embedder auto-matches the vault model). Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports the index age for authorized notes and checks returned notes against their vectors. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Semantic search using Smart Connections embeddings or a configured standalone generation. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports the index age for authorized notes and checks returned notes against their vectors. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 

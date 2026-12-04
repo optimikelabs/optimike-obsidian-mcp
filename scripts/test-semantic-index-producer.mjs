@@ -1,3 +1,4 @@
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -61,7 +62,8 @@ async function fixture(t, env = {}) {
       assert.equal(body.model, model);
       if (req.url === "/bitnet/embed" && body.purpose !== "document") {
         queryRequests.push(body);
-        assert.deepEqual(Object.keys(body), ["model", "input"]);
+        assert.deepEqual(Object.keys(body), ["model", "input", "purpose"]);
+        assert.equal(body.purpose, "query");
         if (serviceBusy) {
           res.statusCode = Number.isInteger(serviceBusy) ? serviceBusy : 503;
           return res.end(JSON.stringify({ error: "busy" }));
@@ -70,7 +72,7 @@ async function fixture(t, env = {}) {
           vector: [0, 1],
           tokens: 9,
           truncated: false,
-          prefix_applied: false,
+          prefix_applied: true,
           device: health.query_device,
           input_sha256: hash(body.input),
         });
@@ -374,13 +376,13 @@ test("external query encoding requires a matching profile and validates every en
   const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
   const query = "Synthetic query";
   assert.deepEqual(await embed(query), [0, 1]);
-  assert.deepEqual(f.queryRequests, [{ model, input: fixtureQueryPrefix + query }]);
-  f.transformQueryRow(({ input_sha256, ...row }) => row);
+  assert.deepEqual(f.queryRequests, [{ model, input: query, purpose: "query" }]);
+  f.transformQueryRow(({ input_sha256, prefix_applied, device, ...row }) => row);
   assert.deepEqual(await embed(query), [0, 1]);
 
   for (const [changes, reasonCode] of [
-    [{ input_sha256: hash(fixtureQueryPrefix + fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
-    [{ prefix_applied: true }, "query_encoder_prefix_mismatch"],
+    [{ input_sha256: hash(fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
+    [{ prefix_applied: false }, "query_encoder_prefix_mismatch"],
     [{ truncated: true }, "query_encoder_truncated"],
     [{ tokens: 129 }, "query_encoder_truncated"],
     [{ tokens: "9" }, "query_encoder_response_invalid"],
@@ -1556,8 +1558,9 @@ test("bootstrap stops when the bridge serves the sample from its cache", async t
   await assert.rejects(f.current(), { code: "ENOENT" });
 });
 
-async function acquisitionFixture(t, { notes = 1, sections = true } = {}) {
+async function acquisitionFixture(t, { notes = 1, sections = true, flashAttention } = {}) {
   const f = await fixture(t);
+  if (flashAttention !== undefined) f.health.flash_attention = flashAttention;
   isolateReaderEnv(t, f.vault);
   for (let i = 0; i < notes; i++) await f.put(`N${i}.md`, note("Synthetic source #fixture."));
   const { generation: id } = await f.run(...(sections ? [] : ["--min-block-chars", "1000"]));
@@ -1800,4 +1803,97 @@ test("B is immediately usable while A is still reading its first manifest", { ti
   } finally { paused.port.postMessage("release"); }
   assert.equal((await a.finish()).id, f.id);
   assert.equal((await reader.acquire()).loads, 1);
+});
+
+test("canonical headless search serves a pinned produced generation and fails closed", async t => {
+  const f = await acquisitionFixture(t, { notes: 2, flashAttention: "off" });
+  const { Client } = await import("@modelcontextprotocol/client");
+  const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
+  const client = new Client({ name: "standalone-semantic-fixture", version: "1" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["dist/index.js"],
+    env: {
+      ...process.env,
+      SMART_ENV_DIR: "",
+      SMART_ENV_QUERY_ENDPOINT: f.endpoint,
+      SMART_ENV_QUERY_REVISION: "fixture-revision",
+      OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+      OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+      OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "N1.md",
+      OBSIDIAN_API_KEY: "",
+      OBSIDIAN_BASE_URL: "http://127.0.0.1:9",
+      OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(f.root, "cache.sqlite"),
+      MCP_TOOL_PROFILE: "full",
+      MCP_TRANSPORT_TYPE: "stdio",
+      SEMANTIC_SEARCH_PREWARM: "false",
+    },
+  });
+  await client.connect(transport);
+  try {
+    async function search(granularity = "both", top_k = 20) {
+      const reply = await client.callTool({
+        name: "smart_semantic_search",
+        arguments: { query: "Synthetic search", granularity, top_k },
+      });
+      return { error: !!reply.isError, payload: JSON.parse(reply.content[0].text) };
+    }
+    async function refuses(reasonCode) {
+      const { error, payload } = await search();
+      assert.equal(error, true);
+      assert.equal(payload.error.details.reasonCode, reasonCode);
+      assert.equal(JSON.stringify(payload).includes("N1.md"), false);
+      assert.equal(JSON.stringify(payload).includes("CURRENT"), false);
+    }
+    const first = await search();
+    assert.equal(first.error, false, JSON.stringify(first.payload));
+    assert.equal(first.payload.indexFreshness.generationId, f.id);
+    assert.equal(first.payload.indexFreshness.publishedAt, f.manifest.builtAt);
+    assert.equal(first.payload.indexFreshness.replicaObservedAt, f.manifest.builtAt);
+    assert.equal(first.payload.indexFreshness.encoderProfile.revision, "fixture-revision");
+    assert.equal(first.payload.indexFreshness.encoderProfile.query.runtime.flashAttention, "off");
+    assert.deepEqual(first.payload.indexFreshness.coverage, f.manifest.coverage);
+    assert.equal(first.payload.indexFreshness.status, "ready");
+    assert.equal(Object.hasOwn(first.payload, "excluded_results"), false);
+    assert.equal(first.payload.filtered_count, 1);
+    assert.equal(first.payload.vector_count, 1);
+    assert.deepEqual(new Set(first.payload.results.map(item => item.kind)), new Set(["note", "section"]));
+    assert.ok(first.payload.results.every(item => item.path === "N0.md"));
+    assert.equal(first.payload.results.find(item => item.kind === "section").lines_verified, true);
+    assert.equal((await search("both", 1.5)).payload.results.length, 1);
+
+    const observedAt = Date.now();
+    await writeFile(path.join(f.index, "SERVICE.json"), JSON.stringify({
+      version: 1, generation: f.id, observedAt, validUntil: observedAt + 60_000, pendingChanges: 1,
+    }));
+    await f.put("N0.md", note("Updated after publication."));
+    const interim = (await search()).payload;
+    assert.equal(interim.indexFreshness.pendingChanges, 1);
+    assert.equal(interim.indexFreshness.replicaObservedAt, new Date(observedAt).toISOString());
+    assert.deepEqual(interim.results, []);
+    const second = await f.run();
+    const rotated = (await search()).payload;
+    assert.equal(rotated.indexFreshness.generationId, second.generation);
+    assert.equal(rotated.indexFreshness.pendingChanges, undefined);
+    assert.ok(rotated.results.some(item => item.snippet?.includes("Updated after publication")));
+
+    const manifestFile = path.join(f.generation(second.generation), "generation.json");
+    const latest = JSON.parse(await readFile(manifestFile, "utf8"));
+    await writeFile(path.join(f.index, "SERVICE.json"), JSON.stringify({
+      version: 1, generation: second.generation, observedAt: 1, validUntil: 2, pendingChanges: 0,
+    }));
+    await refuses("semantic_observation_expired");
+    await unlink(path.join(f.index, "SERVICE.json"));
+    await writeFile(manifestFile, JSON.stringify({ ...latest, builtAt: "2000-01-01T00:00:00.000Z" }));
+    await refuses("semantic_generation_too_old");
+    await writeFile(manifestFile, JSON.stringify({ ...latest, coverage: { ...latest.coverage, candidateNotes: 5 } }));
+    await refuses("semantic_coverage_insufficient");
+    await writeFile(manifestFile, JSON.stringify(latest));
+    f.health.runtime_sha256 = "e".repeat(64);
+    await refuses("query_encoder_profile_mismatch");
+    await unlink(f.pointer);
+    await refuses("semantic_publication_unavailable");
+  } finally {
+    await client.close();
+  }
 });

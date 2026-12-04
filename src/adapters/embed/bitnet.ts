@@ -2,7 +2,7 @@ import {
   queryEncoderError, SemanticQueryEncoderError, type ExternalSemanticQueryEncoder,
 } from "../../services/externalSemanticQueryEncoder.js";
 import {
-  bitNetQueryPrefix, projectBitNetEncoderProfile, readBitNetHealthProfile,
+  projectBitNetEncoderProfile, readBitNetHealthProfile,
 } from "../../services/semanticEncoderProfile.js";
 
 /** Both the health probe and the encoding request use the same configured origin. */
@@ -51,7 +51,7 @@ export function createBitNetQueryEncoder(
       return projectBitNetEncoderProfile(healthProfile);
     },
     async encodeQuery(input) {
-      const reply = await request("/bitnet/embed", { model, input: bitNetQueryPrefix + input });
+      const reply = await request("/bitnet/embed", { model, input, purpose: "query" });
       if (reply?.model !== model || !Array.isArray(reply.results) || reply.results.length !== 1)
         throw new SemanticQueryEncoderError("query_encoder_response_invalid");
       return reply.results[0];

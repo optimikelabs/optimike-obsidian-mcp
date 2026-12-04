@@ -225,7 +225,8 @@ binary SHA-256. CPU roles use `runtime_sha256` and the model weight digest.
 CUDA roles use `gpu_worker_sha256` and `gpu_model_sha256`. Each role includes
 `blasSha256`, the `openblas_dll_sha256` digest for CPU when reported and
 `null` otherwise. Both roles record `flashAttention` and `blasAttention`
-because these flags can change the computation path. An unreported flag is
+because these settings can change the computation path. Flash attention also
+accepts the native bridge modes `auto`, `on` and `off`. An unreported setting is
 `null`. The producer still seals `threads`, `computeBatch` and `clearKvData`.
 The query compatibility check excludes these health settings. The client
 does not send them to the encoder or use them to select inputs or validate
@@ -245,14 +246,15 @@ constants for the tokenizer, pooling, normalization and prefix. It reads
 compares the common model fields and the query role. Document encodings
 already exist in the generation.
 
-The adapter prepends the query prefix exactly once and sends `{ model, input }`
-to `POST /bitnet/embed`. Its single result must have `prefix_applied: false`
-and `truncated: false`, with a positive token count no greater than the query
-context and a finite vector with unit L2 norm within `1e-5`. The result's
-device must agree with the query role. As in the producer's native CPU path,
-a missing device means CPU. When present, `input_sha256` must match the SHA-256
-of the exact prefixed UTF-8 input. Health and encoding are separate calls to
-the trusted bridge.
+The adapter sends `{ model, input, purpose: "query" }` to
+`POST /bitnet/embed` with the raw query. The trusted native bridge applies
+the sealed query prefix once. Its single result must have `truncated: false`,
+a positive token count within the query context and a finite vector with unit
+L2 norm within `1e-5`. The result's device must agree with the query role.
+As in the producer's native CPU path, a missing device means CPU. Native
+worker rows may omit audit metadata. When present, `prefix_applied` must be
+`true` and `input_sha256` must match the raw UTF-8 query. Health and encoding
+are separate calls to the trusted bridge.
 
 The query profile digest is SHA-256 of UTF-8 `JSON.stringify` in schema order,
 without spaces or a final newline. The top-level order is `version`,
@@ -292,16 +294,15 @@ unchanged service inventory can keep its existing generation until it ages out.
 Run an explicit build to refresh its publication time.
 Without the pointer setting, the resolver returns no generation and reads no
 files. The reader opens the captured generation, checks the manifest, registry
-and vector checksums, and returns validated vectors to its caller. The MCP
-server continues using its existing search configuration and does not call
-this reader.
+and vector checksums, and returns validated vectors to its caller. The canonical MCP tool uses this reader when the pointer is configured.
+See [standalone search configuration](headless-server-profile.md#freshness-of-smart_semantic_search).
 
 The internal worker acquisition API, `withSnapshot`, keeps the selected
 generation pinned through its callback and returns `{ result, checkedAt,
 ageSeconds }`. The timestamp is UTC ISO 8601 and the age is computed at the
 response, after the callback completes. By default the age is informational.
 Callers that require freshness pass `{ requireFresh: true }` to apply the
-configured age limit at response time. A future build time and insufficient
+configured age limit at selection and response time. A future build time and insufficient
 coverage still cause refusal. The existing resolver applies the age limit
 when it observes the generation.
 

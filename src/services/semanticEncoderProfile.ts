@@ -5,6 +5,9 @@ const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 const nonempty = z.string().min(1);
 const context = z.number().int().positive().safe();
 const device = z.enum(["cpu", "cuda"]);
+// Native BitNet publishes the configured mode as a string. Preserve it in
+// the sealed profile, including "auto", which is distinct from an absent flag.
+const flashAttention = z.union([z.boolean(), z.enum(["auto", "on", "off"])]);
 export const bitNetQueryPrefix = "Instruct: Given a search query, retrieve relevant documents that answer the query\nQuery: ";
 
 const bitNetHealth = z.object({
@@ -64,7 +67,7 @@ const encodingRuntime = z.object({
   device,
   binarySha256: sha256Schema,
   blasSha256: sha256Schema.nullable(),
-  flashAttention: z.boolean().nullable(),
+  flashAttention: flashAttention.nullable(),
   blasAttention: z.boolean().nullable(),
 }).strict();
 const encodingRole = z.object({
@@ -116,7 +119,7 @@ const producerProfileSchema = z.object({
     gpuWorkerSha256: z.unknown(),
     cpuRuntimeSha256: z.unknown(),
     cpuBlasSha256: z.unknown(),
-    flashAttention: z.boolean().nullish(),
+    flashAttention: flashAttention.nullish(),
     blasAttention: z.boolean().nullish(),
   }),
 });

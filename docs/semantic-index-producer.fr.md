@@ -236,7 +236,7 @@ backend et le SHA-256 du binaire. Les rôles CPU utilisent `runtime_sha256`
 et le condensat des poids du modèle. Les rôles CUDA utilisent
 `gpu_worker_sha256` et `gpu_model_sha256`. Chaque rôle contient `blasSha256`,
 le condensat `openblas_dll_sha256` pour le CPU lorsqu’il est fourni et
-`null` dans les autres cas. Les deux rôles incluent `flashAttention` et
+`null` dans les autres cas. Les deux rôles incluent `flashAttention` (y compris les modes natifs `auto`, `on` et `off`) et
 `blasAttention` car ces options peuvent changer le chemin de calcul.
 Une option absente vaut `null`. Le producteur scelle toujours `threads`,
 `computeBatch` et `clearKvData`. La comparaison à la requête exclut ces
@@ -260,15 +260,16 @@ normalisation et le préfixe. Il lit `model`, `model_sha256`, `dims`,
 du modèle et le rôle requête. Les vecteurs de documents sont déjà enregistrés
 dans la génération.
 
-L’adaptateur ajoute le préfixe de requête une seule fois et envoie
-`{ model, input }` à `POST /bitnet/embed`. Le résultat unique doit contenir
-`prefix_applied: false` et `truncated: false`, un nombre de tokens positif
-et inférieur ou égal au contexte de requête, et un vecteur fini de norme L2
+L’adaptateur envoie la requête brute dans `{ model, input, purpose: "query" }`
+à `POST /bitnet/embed`. Le pont natif de confiance applique une fois le
+préfixe scellé. Le résultat unique doit contenir `truncated: false`, un nombre
+de tokens positif dans la limite du contexte et un vecteur fini de norme L2
 unitaire à `1e-5` près. Le périphérique du résultat doit correspondre au
 rôle requête. Comme dans la voie native CPU du producteur, un périphérique
-omis signifie CPU. Si `input_sha256` est présent, il doit correspondre au
-SHA-256 du texte UTF-8 préfixé exact. La vérification de santé et l’encodage
-sont deux appels distincts au bridge de confiance.
+omis signifie CPU. La réponse native peut omettre les champs d’audit.
+Quand ils sont présents, `prefix_applied` doit valoir `true` et
+`input_sha256` doit correspondre au SHA-256 de la requête UTF-8 brute.
+La vérification de santé et l’encodage sont deux appels au pont de confiance.
 
 Le condensat du profil de requête est le SHA-256 de `JSON.stringify` en UTF-8,
 dans l’ordre du schéma, sans espaces ni retour à la ligne final. Les clés
@@ -311,15 +312,15 @@ de publication.
 Sans le réglage du pointeur, le lecteur renvoie une génération absente sans
 lire de fichier. Il ouvre la génération identifiée, vérifie le manifeste, le
 registre et les sommes de contrôle, puis renvoie les vecteurs validés.
-Le serveur MCP conserve sa configuration de recherche et n’appelle pas ce
-lecteur.
+L’outil canonique MCP utilise ce lecteur lorsque le pointeur est configuré.
+Voir la [configuration de la recherche autonome](headless-server-profile.fr.md#fraîcheur-de-smart_semantic_search).
 
 L’API interne `withSnapshot` garde la génération épinglée dans le worker
 jusqu’à la fin du callback et renvoie `{ result, checkedAt, ageSeconds }`.
 L’horodatage est en UTC au format ISO 8601 et l’âge est calculé au moment de
 la réponse, après le callback. Par défaut, l’âge est informatif. L’appelant
 peut passer `{ requireFresh: true }` pour appliquer la limite configurée à
-la réponse. Une date future ou une couverture insuffisante provoque toujours
+la sélection et à la réponse. Une date future ou une couverture insuffisante provoque toujours
 un refus. Le résolveur existant applique la limite à l’observation de la
 génération.
 

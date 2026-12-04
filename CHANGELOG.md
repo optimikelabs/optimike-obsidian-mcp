@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The canonical `smart_semantic_search` tool can use a pinned standalone generation with a verified BitNet query encoder. Responses report publication and replica evidence and withhold results whose Markdown bytes have changed since indexing.
 - Laboratory mode to create new notes while Obsidian is closed: a sealed `note-create` plan is published by a single link from a private file, the server never removes, renames or rewrites a vault path, and an interrupted creation is settled by status without being run again. The server refuses to start without an explicit protection (`unprotected-lab`, or `linux-mount` on Linux) and a staging directory on the vault's volume. See the [headless server profile](docs/headless-server-profile.md#creating-new-notes-without-obsidian-laboratory).
 - With `OBSIDIAN_HEADLESS_DIRECT_READS=true`, `headless-readonly` publishes the read-only `obsidian_get_frontmatter`. It reads one key from the Markdown with the response Desktop gives. It looks up the path Local REST would look up, and refuses with `frontmatter_requires_obsidian` when the result could differ from Desktop's metadata cache: invalid, oversized or costly YAML, duplicate keys, a closing fence the two parsers read differently, or a path Desktop indexes but the direct reader does not serve. (PR #361)
 

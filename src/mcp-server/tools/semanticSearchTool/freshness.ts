@@ -55,7 +55,7 @@ async function readCompleteText(
 }
 
 
-class IndexedFiles {
+export class IndexedFiles {
   constructor(private readonly identities: HeadlessVaultReader) {}
 
   isPolicyAllowed(notePath: string): boolean {

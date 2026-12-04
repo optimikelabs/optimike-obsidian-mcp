@@ -1,3 +1,4 @@
+import { probeProducedGeneration } from "../mcp-server/tools/semanticSearchTool/producedSearchClient.js";
 import { isAxiosError } from "axios";
 import { config } from "../config/index.js";
 import { getQueryEmbedder } from "../adapters/embed/index.js";
@@ -1602,12 +1603,13 @@ export async function collectCapabilityManifest(options: {
   const operonProbe =
     options.probes?.operon ??
     (() => operonService.probeStatus(CAPABILITY_PROBE_TIMEOUT_MS));
+  const producedGeneration = process.env.SMART_ENV_GENERATION_POINTER !== undefined;
   const semanticIndexProbe =
     semanticEnabled &&
     config.enableQueryEmbedding &&
     modeToolNames.includes("smart_semantic_search")
       ? (options.probes?.semanticIndex ??
-        (async () => {
+        (producedGeneration ? probeProducedGeneration : async () => {
           const readiness = await getSemanticCacheService().probeReadiness();
           const provider = await queryProviderHealth(
             readiness.dominantModel,
@@ -1636,7 +1638,7 @@ export async function collectCapabilityManifest(options: {
     try {
       return options.probes?.semanticIndex
         ? options.probes.semanticLoading?.()
-        : getSemanticCacheService().loadInProgress();
+        : producedGeneration ? undefined : getSemanticCacheService().loadInProgress();
     } catch {
       return undefined;
     }
