@@ -224,6 +224,17 @@ function cosineSimilarity(left: readonly number[], right: readonly number[]): nu
 const CANARY_MAX_TTL_MS = 60_000;
 const canaryCache = new Map<string, { verdict: CanaryVerdict; expiresAt: number }>();
 
+// Every field the encoder reports can change the witness route or its
+// admissibility (devices, max_tokens, weights): all of them key the verdict.
+function encoderIdentity(health: EncoderHealthReport | null): string {
+  if (!health) return "";
+  return JSON.stringify(
+    Object.entries(health)
+      .filter(([, value]) => value !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+  );
+}
+
 export function readCachedCanary(key: string, now = Date.now()): CanaryVerdict | undefined {
   const entry = canaryCache.get(key);
   if (!entry) return undefined;
@@ -342,11 +353,7 @@ export async function verifyCanaryCompatibility(options: {
     selection.provider,
     selection.model,
     ollamaBaseUrl ?? "",
-    health?.model ?? "",
-    health?.dims ?? "",
-    health?.modelSha256 ?? "",
-    health?.gpuModelSha256 ?? "",
-    health?.runtimeSha256 ?? "",
+    encoderIdentity(health),
   ].join("|");
   if (ttlMs > 0) {
     const cached = readCachedCanary(cacheKey);
