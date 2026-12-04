@@ -116,8 +116,9 @@ try {
   await writeFile(path.join(vault, "AllowedOther/Example.md"), original);
   await writeFile(path.join(vault, "Allowed/Invalid.md"), "---\na: [\n---\n\nOriginal body.\n");
   await writeFile(path.join(vault, "Allowed/Null.md"), "---\nnull\n---\n\nOriginal body.\n");
-  await writeFile(path.join(vault, "Allowed/café.md"), original);
-  await writeFile(path.join(vault, "Allowed/cafe\u0301.md"), original);
+  // Space and NBSP are distinct physical names even on normalization-insensitive APFS.
+  await writeFile(path.join(vault, "Allowed/café note.md"), original);
+  await writeFile(path.join(vault, "Allowed/café\u00a0note.md"), original);
   await writeFile(path.join(vault, "Allowed/Shared.md"), original);
   await link(path.join(vault, "Allowed/Shared.md"), path.join(vault, "SharedAlias.md"));
   const vaultBinding = await syncVaultBinding(vault);
@@ -228,10 +229,10 @@ try {
       ["note_replace", replace("scope", "AllowedOther/Example.md"), "headless_markdown_plan_forbidden"],
       ["note_create", create("scope-create", "AllowedOther/N.md"), "headless_markdown_plan_forbidden"],
       ["text_patch", patch("hardlink", "Allowed/Shared.md"), "headless_markdown_plan_non_ordinary_path"],
-      ["text_patch", patch("collision", "Allowed/café.md"), "path_normalization_collision"],
+      ["text_patch", patch("collision", "Allowed/café note.md"), "path_normalization_collision"],
       ["text_patch", patch("unicode-spelling", accentNote.normalize("NFD")), "headless_note_path_spelling"],
       ["note_create", create("missing-parent", "Allowed/Missing/New.md"), "NOT_FOUND"],
-      ["note_create", create("create-collision", "Allowed/CAFÉ.md"), "note_name_case_collision"],
+      ["note_create", create("create-collision", "Allowed/CAFÉ NOTE.md"), "note_name_case_collision"],
       ["text_patch", patch("yaml", "Allowed/Invalid.md"), "invalid_frontmatter"],
       ["text_patch", patch("yaml-null", "Allowed/Null.md"), "invalid_frontmatter"],
       ["frontmatter_patch", fm("protected", note, "created_at"), "headless_markdown_plan_protected_key"],
@@ -286,9 +287,21 @@ try {
   config.headlessMarkdownPlanAllowedPaths = ["Elsewhere", "Allowed"];
   assert.equal(await planner.matchesSeal(text), false, "path policy changed");
   config.headlessMarkdownPlanAllowedPaths = ["Allowed"];
+  // A newer receipt from the same vault and client, `ok` and fresh, keeps the
+  // plan valid when its last pull started no earlier than the sealed one.
   for (const [label, shift] of [["newer", 1_000], ["older", -1_000]]) {
     await put({ ...evidence, heartbeatAt: iso(heartbeat + shift) });
-    assert.equal(await planner.matchesSeal(text), false, label + " fresh receipt with the same bindings invalidates the plan");
+    assert.equal(await planner.matchesSeal(text), true, label + " heartbeat with the same pull keeps the plan valid");
+    await put(evidence);
+    assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
+  }
+  {
+    const pull = evidence.lastSuccessfulPull;
+    const moved = shift => ({ startedAt: iso(Date.parse(pull.startedAt) + shift), completedAt: iso(Date.parse(pull.completedAt) + shift) });
+    await put({ ...evidence, lastSuccessfulPull: moved(-1_000) });
+    assert.equal(await planner.matchesSeal(text), false, "an older pull invalidates the plan");
+    await put({ ...evidence, state: "running" });
+    assert.equal(await planner.matchesSeal(text), false, "a running Sync invalidates the plan");
     await put(evidence);
     assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
   }

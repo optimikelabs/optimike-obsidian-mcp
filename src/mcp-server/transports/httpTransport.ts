@@ -48,6 +48,7 @@ import {
   RequestContext,
   requestContextService,
 } from "../../utils/index.js";
+import { installShadowTransport, modernShadowObserver } from "./shadowTransport.js";
 import { withToolProfileContext } from "../toolProfileContext.js";
 import { TOOL_PROFILE_IDS, type ToolProfileId } from "../toolProfiles.js";
 import {
@@ -686,6 +687,7 @@ export async function startHttpTransport(
   _vaultCacheService?: VaultCacheService,
 ): Promise<ServerType> {
   const protocolMode = mcpProtocolMode();
+  const observeModernShadow = modernShadowObserver();
   const modern =
     protocolMode === "dual"
       ? createMcpHandler(
@@ -904,12 +906,10 @@ export async function startHttpTransport(
           },
         );
       }
-      return withActiveHttpRequestState(c.req.raw, () =>
-        modern.fetch(c.req.raw, {
-          authInfo: state.authInfo,
-          parsedBody: body,
-        }),
-      );
+      return withActiveHttpRequestState(c.req.raw, () => {
+        const dispatch = () => modern.fetch(c.req.raw, { authInfo: state.authInfo, parsedBody: body });
+        return observeModernShadow ? observeModernShadow(body, c.req.raw.signal, dispatch) : dispatch();
+      });
     }
     const sessionId = c.req.header("mcp-session-id");
     const session = sessionForRequest(c, sessionId);
@@ -999,6 +999,7 @@ export async function startHttpTransport(
         const server = await withActiveHttpRequestState(c.req.raw, () =>
           withToolProfileContext(toolProfile, () => createServerInstanceFn()),
         );
+        installShadowTransport(newTransport);
         await server.connect(newTransport);
         transport = newTransport;
       } catch (error) {

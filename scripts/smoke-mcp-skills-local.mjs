@@ -16,6 +16,8 @@ import { StdioClientTransport as LegacyStdio } from '@modelcontextprotocol/sdk/c
 import { ExternalRootsService } from '../dist/services/externalRootsService.js';
 import { SkillRegistry, readSkillsPublicationConfig } from '../dist/services/skills/skillRegistry.js';
 import { ListSkillsClientResultSchema, GetSkillClientResultSchema } from '../dist/mcp-server/resources/skillsSchemas.js';
+import { TOOL_ALLOWLIST_ACTIVE_META } from '../dist/mcp-server/toolProfileRuntime.js';
+import { TOOL_PROFILE_IDS } from '../dist/mcp-server/toolProfiles.js';
 import { requireObservedDesktop } from './skills-local-proof.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
@@ -91,19 +93,14 @@ export async function qualifyLocalSkills(env = process.env) {
   const transportMode = env.MCP_SMOKE_TRANSPORT ?? 'stdio';
   assert.ok(['stdio', 'proxy', 'http'].includes(transportMode));
   const profile = env.MCP_TOOL_PROFILE ?? 'full';
-  assert.ok(['standard', 'authoring', 'tasks', 'full'].includes(profile));
+  assert.ok(TOOL_PROFILE_IDS.includes(profile));
   const requireLive = env.MCP_SMOKE_REQUIRE_LIVE !== 'false';
   const rootsPath = env.MCP_EXTERNAL_ROOTS_FILE; const configPath = env.MCP_SKILLS_CONFIG_FILE;
   assert.ok(rootsPath && configPath && path.isAbsolute(rootsPath) && path.isAbsolute(configPath));
   const configBefore = [sha256(await readFile(rootsPath)), sha256(await readFile(configPath))];
   const sources = await ExternalRootsService.fromConfigFile(rootsPath);
-  const registry = new SkillRegistry(sources, await readSkillsPublicationConfig(configPath), profile);
-  const audit = await registry.audit();
-  const eligible = audit.filter(item => item.state === 'eligible');
-  assert.ok(eligible.length > 0, 'at least one eligible publication required');
+  const publications = await readSkillsPublicationConfig(configPath);
   const expectedUris = (env.MCP_SMOKE_EXPECT_SKILLS ?? '').split(/[\s,]+/u).filter(Boolean);
-  for (const uri of expectedUris) assert.ok(eligible.some(item => item.uri === uri), 'required publication refused');
-  const localEntries = await Promise.all(eligible.map(async item => (await registry.get(item.uri)).skill));
   const before = await snapshotVaultDocuments(env.MCP_SMOKE_VAULT ?? '');
   const clients = [];
   try {
@@ -132,9 +129,21 @@ export async function qualifyLocalSkills(env = process.env) {
     assert.ok(modern.getServerCapabilities()?.resources);
     assert.equal(legacy.getServerCapabilities()?.extensions?.[extension], undefined);
     const catalog = result => result.tools.map(tool => [tool.name, tool.annotations?.readOnlyHint === true]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
-    const modernTools = catalog(await modern.listTools());
-    assert.deepEqual(modernTools, catalog(await legacy.listTools()));
+    const modernCatalogue = await modern.listTools();
+    const legacyCatalogue = await legacy.listTools();
+    const modernTools = catalog(modernCatalogue);
+    assert.deepEqual(modernTools, catalog(legacyCatalogue));
     assert.ok(!modernTools.some(([name]) => /^skills[\/_]/u.test(name)));
+    const restricted = modernCatalogue._meta?.[TOOL_ALLOWLIST_ACTIVE_META] === true;
+    assert.equal(restricted, legacyCatalogue._meta?.[TOOL_ALLOWLIST_ACTIVE_META] === true, 'allowlist differs by protocol');
+    const exposed = restricted ? new Set(modernTools.map(([name]) => name)) : undefined;
+    const registry = new SkillRegistry(sources, publications, profile, () => exposed);
+    const audit = await registry.audit();
+    const eligible = audit.filter(item => item.state === 'eligible');
+    const masked = audit.filter(item => item.reason === 'tool_surface_mismatch');
+    assert.ok(eligible.length || masked.length, 'at least one eligible or intentionally masked publication required');
+    for (const uri of expectedUris) assert.ok(eligible.some(item => item.uri === uri), 'required publication refused');
+    const localEntries = await Promise.all(eligible.map(async item => (await registry.get(item.uri)).skill));
     const statusResult = await modern.callTool({ name: 'obsidian_runtime_status', arguments: {} });
     assert.notEqual(statusResult.isError, true);
     const status = JSON.parse(statusResult.content.filter(block => block.type === 'text').map(block => block.text).join('\n'));
@@ -153,6 +162,18 @@ export async function qualifyLocalSkills(env = process.env) {
     const locallyListed = []; cursor = undefined;
     do { const page = await registry.list(cursor); locallyListed.push(...page.skills); cursor = page.nextCursor; } while (cursor);
     assert.deepEqual(listed, locallyListed, 'wire listing differs from independent local source');
+    const publishedResources = new Set(localEntries.flatMap(
+      ({ resources }) => resources.map(({ uri }) => uri),
+    ));
+    for (const { uri } of masked) {
+      await assert.rejects(() => modern.request(
+        { method: 'skills/get', params: { uri } }, GetSkillClientResultSchema, requestOptions,
+      ), /unavailable/u);
+      // A shared document is verified below against its eligible manifest.
+      if (!publishedResources.has(uri)) {
+        await assert.rejects(() => modern.readResource({ uri }, requestOptions), /unavailable/u);
+      }
+    }
     let resources = 0; let bytes = 0;
     for (const approved of localEntries) {
       const result = await modern.request({ method: 'skills/get', params: { uri: approved.uri } }, GetSkillClientResultSchema, requestOptions);

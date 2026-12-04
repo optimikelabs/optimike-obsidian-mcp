@@ -131,6 +131,74 @@ A session is bound to both verified identity and tool profile. A `sessionId` cre
 
 The profile context is request-scoped only while that session's `McpServer` instance is created; several profiles can coexist on one shared backend without process-global profile mutation.
 
+## Restricting exposure to qualified tools
+
+Set `MCP_TOOL_ALLOWLIST` to a comma-separated list of exact tool names. For
+example, to expose only note reads and runtime status on a headless server:
+
+```bash
+MCP_TOOL_ALLOWLIST=obsidian_read_note,obsidian_runtime_status node dist/index.js
+```
+
+Spaces around names are ignored, and unknown names are silently dropped. An
+unset or empty value keeps the existing profile behavior. A tool must be
+registered, selected by the current profile, and named in the list. With
+`full`, every registered tool is a candidate. Excluded tools are hidden from
+`tools/list` and direct `tools/call` requests for them are refused.
+
+On the headless server, a call using a stale catalogue can return these
+refusals through direct MCP and the stdio proxy:
+
+| `reasonCode` | What the client should do |
+| --- | --- |
+| `tool_not_exposed` | Refresh `tools/list` and choose an available tool. |
+| `tool_requires_obsidian` | Open Obsidian Desktop, connect to the live runtime and refresh `tools/list`. |
+| `tool_unknown` | Refresh `tools/list` and check the tool name. |
+
+These tool-level refusals have `retryable: false`. On the legacy protocol
+the fields are in `error.details`, with code `SERVICE_UNAVAILABLE` for known
+tools and `NOT_FOUND` for unknown tools. On the modern protocol, in live
+and headless sessions alike, they are in `error.data` of a JSON-RPC
+`-32602` error rather than in a tool result marked `isError`. A live session also returns
+`tool_not_exposed` for tools hidden by the profile or allowlist.
+
+In read-only headless mode, enabling the headless link index with a
+filesystem cache also makes `obsidian_note_links` available, subject to the
+selected tool surface. For Operon, a tool that is already available can
+return the separate operation-level refusal
+`operon_filesystem_desktop_required` (#353). That code identifies an operation
+that needs Desktop even though the tool was callable.
+
+In headless modes, `obsidian_runtime_status` reports
+`local_rest_not_used_headless` for Local REST in the capability manifest. The
+runtime does not probe Local REST or ask the client to configure it.
+
+Set the variable in the server process to restrict direct stdio and all HTTP
+profile routes. When connecting to an already-running backend, the stdio proxy
+uses the profile selection from the full registered inventory, then applies its
+own allowlist to the tools the backend exposes. Local proxy tools outside the
+resulting catalogue return `tool_not_exposed`. A backend started by the proxy
+inherits the setting.
+
+The proxy refreshes the effective catalogue before dispatching a call, so a
+late registration can change which tools are callable without a client
+refresh. With a nonempty allowlist, tool and schema descriptions, connection
+instructions, the tool-routing resource, runtime capability recommendations
+and vault-instruction refusals refer only to tools in the effective
+catalogue. With enforced vault instructions and the required reader hidden,
+writes that require those instructions cannot be planned on this surface.
+
+With an active allowlist, a modern Skills publication is withheld when a
+name in its optional `requiredTools` array is absent from the effective
+catalogue. The check applies to listing and metadata lookup. A resource
+shared with an eligible Skill remains readable under that Skill's manifest,
+including for publications addressable only by URI (`listed: false`). Declare
+the tools the Skill needs to run in the publication config.
+Historical mentions and optional alternatives in the Skill text do not
+count as requirements. An unset or empty allowlist retains the usual
+profile-based publication policy. Choose names whose behavior you have
+qualified for your runtime.
+
 ## Server-owned, client-assisted
 
 The server profile is the portable contract. A client can reduce or defer that surface further, but never becomes Optimike's source of truth.

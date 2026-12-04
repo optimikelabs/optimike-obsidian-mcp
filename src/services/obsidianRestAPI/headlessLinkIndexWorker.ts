@@ -65,7 +65,7 @@ function schemaVersion(db: DatabaseSync) {
   return db.prepare("SELECT value FROM headless_link_meta WHERE key='version'").get()?.value;
 }
 
-function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Connection,
+export function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Connection,
   progress: (message: LinkIndexProgress) => void): LinkIndexWorkResult {
   const began = performance.now();
   const db = connection.db ??= openDatabase(setup.databasePath);

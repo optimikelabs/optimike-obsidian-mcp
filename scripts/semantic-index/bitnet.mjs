@@ -1,7 +1,7 @@
+import { readBitNetHealthProfile } from "../../dist/services/semanticEncoderProfile.js";
 import { sha256 } from "./vault.mjs";
 
 export const isSha256 = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
-const queryPrefix = "Instruct: Given a search query, retrieve relevant documents that answer the query\nQuery: ";
 
 export function validateVector(vector, dimensions) {
   if (!Array.isArray(vector) || vector.length !== dimensions || !vector.every(Number.isFinite) ||
@@ -53,45 +53,11 @@ export function bitnetClient(endpoint, modelId, revision, modelSha256, signal, a
   }
   return {
     async profile() {
-      const health = await request("/health");
-      const { dims, max_tokens, document_device, query_device } = health ?? {};
-      if (health?.model !== modelId || health.model_sha256 !== modelSha256 ||
-          !Number.isSafeInteger(dims) || dims < 1 || dims > 65536 ||
-          !Number.isSafeInteger(max_tokens) || max_tokens < 1 ||
-          !Number.isSafeInteger(health.query_context) || health.query_context < 1 ||
-          ![document_device, query_device].every(device => ["cuda", "cpu"].includes(device)) ||
-          ([document_device, query_device].includes("cuda") &&
-            ![health.gpu_worker_sha256, health.gpu_model_sha256].every(isSha256)) ||
-          ([document_device, query_device].includes("cpu") && !isSha256(health.runtime_sha256)) ||
-          ![health.runtime, health.backend].every(value => typeof value === "string" && value.length > 0)) {
+      const profile = readBitNetHealthProfile(await request("/health"), modelId, revision);
+      if (!profile || profile.identity.modelSha256 !== modelSha256) {
         throw Error("BitNet health does not match the expected model or encoding identity");
       }
-      return {
-        model: { provider_key: "ollama", model_key: modelId, dimensions: dims, max_tokens },
-        identity: {
-          revision,
-          modelSha256,
-          tokenizer: "GGUF Gemma 3 vocabulary, llama_tokenize with special tokens, BOS and EOS",
-          documentPrefix: "",
-          queryPrefix,
-          pooling: "last causal token (EOS)",
-          normalization: "L2",
-          runtime: health.runtime,
-          backend: health.backend,
-          queryDevice: query_device,
-          queryContext: health.query_context,
-          documentDevice: document_device,
-          gpuWorkerSha256: health.gpu_worker_sha256 ?? null,
-          gpuModelSha256: health.gpu_model_sha256 ?? null,
-          cpuRuntimeSha256: health.runtime_sha256 ?? null,
-          cpuBlasSha256: health.openblas_dll_sha256 ?? null,
-          threads: health.threads ?? null,
-          computeBatch: health.compute_batch ?? null,
-          flashAttention: health.flash_attention ?? null,
-          blasAttention: health.blas_attention ?? null,
-          clearKvData: health.clear_kv_data ?? null,
-        },
-      };
+      return profile;
     },
     async encode(parts, profile, { fresh = false } = {}) {
       const items = parts.map(part => ({

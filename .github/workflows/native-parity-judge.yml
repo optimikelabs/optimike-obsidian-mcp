@@ -2,16 +2,52 @@ name: Native parity judge contracts
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'scripts/native-oracle/**'
+      - 'scripts/compare-operon-read-oracle.mjs'
+      - 'scripts/test-operon-headless.mjs'
+      - 'scripts/operon-headless-parity.mjs'
+      - 'scripts/test-headless-direct-read.mjs'
+      - 'scripts/test-headless-note-links.mjs'
+      - 'src/mcp-server/tools/obsidianReadNoteTool/**'
+      - 'src/mcp-server/tools/obsidianListNotesTool/**'
+      - 'src/mcp-server/tools/obsidianNoteLinksTool/**'
+      - 'src/services/obsidianRestAPI/readFrontmatter.ts'
+      - 'src/services/markdownTags.ts'
+      - 'src/services/upstreamSyncEvidence.ts'
+      - 'src/services/syncVaultBinding.ts'
+      - 'src/services/obsidianRestAPI/vaultCache/**'
+      - 'src/services/obsidianRestAPI/headlessLink*.ts'
+      - 'src/services/obsidianRestAPI/headlessBacklinkProof.ts'
+      - 'src/services/obsidianRestAPI/headlessNoteLinks.ts'
+      - 'src/services/operon/contract.ts'
+      - 'src/services/operon/filesystemService.ts'
+      - 'src/services/operon/refusalCodes.ts'
+      - 'src/services/operon/filesystemFilters.ts'
+      - 'src/services/operon/filesystemFormat.ts'
+      - 'src/services/operon/filesystemScheduleValues.ts'
+      - 'src/services/headlessVaultReader.ts'
+      - 'src/services/headlessVaultFilesystem.ts'
+      - 'src/services/vaultExclusions.ts'
+      - 'src/services/vaultPathIdentity.ts'
+      - 'scripts/test-support/isolated-state.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
       - '.github/workflows/native-parity-judge.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   offline:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -21,4 +57,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: node --test scripts/native-oracle/host-judge/*.test.mjs
+      - uses: ./.github/actions/npm-ci
+      - run: npm run build
+      - name: Compare compiled Operon reads with captured task and filter results
+        run: |
+          node scripts/test-operon-headless.mjs format
+          node scripts/test-operon-headless.mjs ties
+      - name: Exercise note reads and link queries through headless MCP
+        run: |
+          node scripts/test-headless-direct-read.mjs
+          node scripts/test-headless-note-links.mjs --mcp-only

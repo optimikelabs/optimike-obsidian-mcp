@@ -66,8 +66,10 @@ export type CapabilityState =
 export type CapabilityReasonCode =
   | "ready"
   | "profile_hidden"
+  | "tool_allowlist_hidden"
   | "runtime_mode_unavailable"
   | "runtime_not_initialized"
+  | "local_rest_not_used_headless"
   | "local_rest_not_configured"
   | "local_rest_unreachable"
   | "probe_slow"
@@ -105,6 +107,7 @@ export type CapabilityReasonCode =
 export type CapabilityNextAction =
   | "none"
   | "switch_tool_profile"
+  | "review_tool_allowlist"
   | "use_live_runtime"
   | "restart_mcp_runtime"
   | "configure_local_rest"
@@ -480,6 +483,9 @@ function entry(
 function localRestCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.registrationMode.startsWith("headless-")) {
+    return entry(input, "local-rest", false, false, "local_rest_not_used_headless", "none");
+  }
   if (input.localRest.state === "timed_out") {
     return entry(input, "local-rest", false, false,
       "probe_slow", "retry_capability_probe");
@@ -505,9 +511,7 @@ function localRestCapability(
       "verify_local_rest_credentials",
     );
   }
-  const configured =
-    input.registrationMode !== "hybrid-degraded" &&
-    !input.registrationMode.startsWith("headless-");
+  const configured = input.registrationMode !== "hybrid-degraded";
   return entry(
     input,
     "local-rest",
@@ -521,9 +525,13 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  const directReadTools = ["obsidian_read_note", "obsidian_list_notes"];
+  if (input.directVaultReadAvailable && input.visibleToolNames.includes("obsidian_get_frontmatter")) {
+    directReadTools.push("obsidian_get_frontmatter");
+  }
   if (input.directVaultSearchAvailable) {
     const preferredTools = [
-      ...(input.directVaultReadAvailable || input.cacheReady ? ["obsidian_read_note", "obsidian_list_notes"] : []),
+      ...(input.directVaultReadAvailable || input.cacheReady ? directReadTools : []),
       "obsidian_global_search",
     ];
     return { ...entry(input, "vault-read", true, true, "ready", "none"), preferredTools };
@@ -534,7 +542,7 @@ function vaultReadCapability(
       ...entry(input, "vault-read", available, available,
         available ? "ready" : "vault_backend_unavailable",
         available ? "none" : "check_vault_filesystem"),
-      preferredTools: ["obsidian_read_note", "obsidian_list_notes"],
+      preferredTools: directReadTools,
     };
   }
   const restReady =
@@ -1333,14 +1341,6 @@ export function projectCapabilityManifest(
     operonRead,
     operon.write,
   ].map((capability) => projectSlowObservation(capability, input));
-  const summary = {
-    ready: capabilities.filter((item) => item.state === "ready").length,
-    degraded: capabilities.filter((item) => item.state === "degraded").length,
-    blocked: capabilities.filter((item) => item.state === "blocked").length,
-    unavailable: capabilities.filter((item) => item.state === "unavailable")
-      .length,
-    hidden: capabilities.filter((item) => item.state === "hidden").length,
-  };
   const admissionPressured =
     input.admission.queued > 0 ||
     input.admission.rejectedQueueFull > 0 ||
@@ -1352,7 +1352,7 @@ export function projectCapabilityManifest(
     profile: input.profile,
     registrationMode: input.registrationMode,
     probeTimeoutMs: CAPABILITY_PROBE_TIMEOUT_MS,
-    summary,
+    summary: summarizeCapabilities(capabilities),
     admission: {
       transport: input.transport,
       state:
@@ -1367,6 +1367,46 @@ export function projectCapabilityManifest(
     ...(mcpProtocolMode() === "dual"
       ? { applyConfirmation: applyConfirmationManifest() }
       : {}),
+  };
+}
+
+function summarizeCapabilities(capabilities: readonly CapabilityManifestEntry[]): CapabilityManifest["summary"] {
+  const summary = { ready: 0, degraded: 0, blocked: 0, unavailable: 0, hidden: 0 };
+  for (const { state } of capabilities) summary[state]++;
+  return summary;
+}
+
+export function restrictCapabilityManifest(
+  manifest: CapabilityManifest,
+  exposed: ReadonlySet<string>,
+): CapabilityManifest {
+  const capabilities = manifest.capabilities.map((capability): CapabilityManifestEntry => {
+    const preferredTools = capability.preferredTools.filter((name) => exposed.has(name));
+    const hidden = capability.discoverable && !visible(exposed, capability.id);
+    return {
+      ...capability,
+      preferredTools,
+      ...(capability.operations && {
+        operations: capability.operations.filter(({ tool }) => exposed.has(tool)),
+      }),
+      ...(hidden && {
+        discoverable: false,
+        state: "hidden",
+        reasonCode: "tool_allowlist_hidden",
+        nextAction: "review_tool_allowlist",
+      }),
+    };
+  });
+  return {
+    ...manifest,
+    capabilities,
+    summary: summarizeCapabilities(capabilities),
+    ...(manifest.applyConfirmation && {
+      applyConfirmation: {
+        ...manifest.applyConfirmation,
+        tools: manifest.applyConfirmation.tools.filter((name) => exposed.has(name)),
+      },
+    }),
   };
 }
 
@@ -1491,6 +1531,8 @@ async function queryProviderHealth(
 
 export async function collectCapabilityManifest(options: {
   headlessMarkdownPlanFamilies?: readonly string[];
+  headlessMarkdownPublicationFamilies?: readonly string[];
+  publicationSession?: boolean;
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
@@ -1509,6 +1551,7 @@ export async function collectCapabilityManifest(options: {
   const staticRequirements: ToolStaticRequirement[] = [];
   if (options.vaultCacheAvailable) staticRequirements.push("vault-cache");
   if (config.assetImportEnabled) staticRequirements.push("asset-policy");
+  if (options.directVaultReadAvailable !== undefined) staticRequirements.push("direct-vault-read");
   const profileToolNames = compileToolProfileNames({
     profile: options.profile,
     registrationMode: "live",
@@ -1520,21 +1563,24 @@ export async function collectCapabilityManifest(options: {
     operonFilesystemReads: options.filesystemOperonRead !== undefined,
     availableStaticRequirements: staticRequirements,
     planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
+    publishingFamilies: options.headlessMarkdownPublicationFamilies,
+    publicationSession: options.publicationSession,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,
     "semanticCache",
     "enabled",
   );
-  const localRestProbe =
-    options.probes?.localRest ??
-    (options.obsidianService
-      ? () =>
-          options.obsidianService!.probeStatus(
-            context,
-            CAPABILITY_PROBE_TIMEOUT_MS,
-          )
-      : undefined);
+  const localRestProbe = options.registrationMode.startsWith("headless-")
+    ? undefined
+    : options.probes?.localRest ??
+      (options.obsidianService
+        ? () =>
+            options.obsidianService!.probeStatus(
+              context,
+              CAPABILITY_PROBE_TIMEOUT_MS,
+            )
+        : undefined);
   const atomicWriteProbe =
     options.probes?.atomicWrite ??
     (options.obsidianService
@@ -1655,7 +1701,8 @@ export async function collectCapabilityManifest(options: {
   const visibleToolNames = modeToolNames.filter(
     (name) => !unavailableGovernedNames.has(name) ||
       (options.headlessMarkdownPlanFamilies?.some(family => family === getToolSurfaceEntry(name)?.family) &&
-        /_(?:plan|status)$/u.test(name)),
+        (/_(?:plan|status)$/u.test(name) || (/_apply$/u.test(name) &&
+          options.headlessMarkdownPublicationFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true))),
   );
   const admission = httpAdmissionController.getSnapshot();
   return projectCapabilityManifest({

@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import type { SyncWriteVerdict } from "../upstreamSyncReceipt.js";
+import type { SealedSyncReceipt, SyncWriteVerdict } from "../upstreamSyncReceipt.js";
+import type { CreateProtection } from "./headlessCreateProtection.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
@@ -39,16 +40,51 @@ export function defaultFilesystemAuthorityStateDirectory() {
     || path.join(os.homedir(), ".local", "state"), "optimike-mcp", "headless");
 }
 
-export function filesystemLockDirectory(root: string, binding: string, sharedStateDirectory: string) {
-  return filesystemJournalPath(root, path.join(sharedStateDirectory, "locks", binding));
+/**
+ * The vault lock belongs to the operating system account, not to a profile:
+ * it ignores LOCALAPPDATA, XDG_STATE_HOME and the state directory argument, so
+ * two instances with different state directories still share one lock per
+ * vault. With NODE_ENV=test only, test suites may move it with
+ * OPTIMIKE_TEST_HEADLESS_LOCK_ROOT. An account without a passwd entry (a
+ * container started with an unmapped UID) falls back to the home directory.
+ */
+export function filesystemLockRoot() {
+  const test = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT : undefined;
+  if (test && path.isAbsolute(test)) return test;
+  let home: string;
+  try { home = os.userInfo().homedir; } catch { home = os.homedir(); }
+  return process.platform === "win32" ? path.join(home, "AppData", "Local", "optimike-mcp", "headless")
+    : path.join(home, ".local", "state", "optimike-mcp", "headless");
 }
 
-export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string };
+export function filesystemLockDirectory(root: string, binding: string) {
+  return filesystemJournalPath(root, path.join(filesystemLockRoot(), "locks", binding));
+}
+
+/** Creation without Obsidian: allowed directories, protection and the private
+ * staging directory, which must be outside the vault on the same volume. */
+export type NoteCreationContext = { prefixes: string[]; protection?: CreateProtection; staging: string };
+export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string; creation?: NoteCreationContext };
 type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
+/** One sealed note creation, rechecked under the lock before any effect. */
+export type NoteCreationCommand = {
+  relativePath: string;
+  bytes: Uint8Array;
+  /** Identity of the parent directory recorded by the seal. */
+  expectedParent: string;
+  datePolicyDigest: string;
+  sync: { file?: string; maximumAge: number; sealed: SealedSyncReceipt };
+};
+/** `settled` carries the final verdict; `pending` asks for status again. */
+export type NoteCreationResult = {
+  operationId: string; state: "settled" | "pending" | "absent"; verdict?: string; reason?: string;
+};
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string }
   | { kind: "replace"; operationId: string } & Replacement
-  | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement };
+  | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
+  | { kind: "create-note"; operationId: string } & NoteCreationCommand
+  | { kind: "reconcile-note-create"; operationId: string; fence: boolean };
 export type FilesystemWriteResult = { operationId: string; phase: "committed" | "abandoned" | "conflict" | "idle"; reason?: string };
 type SyncAdmissionCommand = { kind: "sync-admission"; file?: string; maximumAge: number };
 export type FilesystemWriteDeadlines = { waitMs?: number; holdMs?: number; forceAfterMs?: number };
@@ -62,7 +98,7 @@ export type FilesystemWriteWorkerRequest = {
 export type FilesystemWriteWorkerMessage =
   | { kind: "locked" }
   | { kind: "prepared" }
-  | { kind: "ok"; value: FilesystemWriteResult | SyncWriteVerdict }
+  | { kind: "ok"; value: FilesystemWriteResult | SyncWriteVerdict | NoteCreationResult }
   | { kind: "failure"; code: BaseErrorCode; message: string; details?: Record<string, unknown> };
 
 const MAX_HOLD_MS = 60_000;
@@ -83,6 +119,13 @@ class VaultWriteLock {
     const result = await this.dispatch(command, options);
     if ("phase" in result) return result;
     throw new McpError(BaseErrorCode.INTERNAL_ERROR, "Unexpected filesystem write worker result.");
+  }
+
+  async createNote(command: Extract<FilesystemWriteCommand, { kind: "create-note" | "reconcile-note-create" }>,
+    options?: FilesystemWriteDeadlines): Promise<NoteCreationResult> {
+    const result = await this.dispatch(command, options);
+    if ("state" in result) return result;
+    throw new McpError(BaseErrorCode.INTERNAL_ERROR, "Unexpected note creation worker result.");
   }
 
   async checkSyncAdmission(file: string | undefined, maximumAge: number, options?: FilesystemWriteDeadlines): Promise<SyncWriteVerdict> {
@@ -109,7 +152,7 @@ class VaultWriteLock {
 /** Internal supervisor, separated from process creation so IPC ordering can be tested. */
 export function superviseFilesystemWrite(
   child: ChildProcess, request: FilesystemWriteWorkerRequest, forceAfterMs?: number,
-): Promise<FilesystemWriteResult | SyncWriteVerdict> {
+): Promise<FilesystemWriteResult | SyncWriteVerdict | NoteCreationResult> {
   return new Promise((resolve, reject) => {
     let result: Extract<FilesystemWriteWorkerMessage, { kind: "ok" | "failure" }> | undefined;
     let cooperativeTimer: ReturnType<typeof setTimeout>;
@@ -149,7 +192,7 @@ export function superviseFilesystemWrite(
         try {
           if (prepared) {
             const { command } = request;
-            if (command.kind !== "sync-admission") {
+            if (command.kind !== "sync-admission" && command.kind !== "create-note" && command.kind !== "reconcile-note-create") {
               const row = new HeadlessOperationJournal(request.context).transaction(tx => tx.read(command.operationId));
               if (row?.phase === "committed" || row?.phase === "abandoned" || row?.phase === "conflict") {
                 resolve({ operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) });
@@ -168,7 +211,8 @@ export function superviseFilesystemWrite(
 
 /** Construction reads identity only. All profiles must use the same local
  * authority directory for a physical vault, even with separate profile state. */
-export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDirectory = defaultFilesystemAuthorityStateDirectory()) {
+export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDirectory = defaultFilesystemAuthorityStateDirectory(),
+  creation?: NoteCreationContext) {
   const root = realpathSync.native(vaultRoot);
   if (process.platform === "linux" && /microsoft|wsl/iu.test(os.release()) && /^\/mnt\/[a-z](?:\/|$)/iu.test(root)) {
     throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Filesystem write authority cannot coordinate Windows-mounted vaults from WSL.");
@@ -185,9 +229,9 @@ export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDir
     })) {
     throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "The headless recovery directory must be outside known synchronization roots.");
   }
-  const lockDirectory = filesystemLockDirectory(root, binding, sharedStateDirectory);
-  const lock = new VaultWriteLock({ context: { root, binding, journal }, lockDirectory });
-  return { root, binding, journal, lock };
+  const lockDirectory = filesystemLockDirectory(root, binding);
+  const lock = new VaultWriteLock({ context: { root, binding, journal, ...(creation ? { creation } : {}) }, lockDirectory });
+  return { root, binding, journal, lock, ...(creation ? { creation } : {}) };
 }
 
 export type FilesystemWriteAuthority = ReturnType<typeof createFilesystemWriteAuthority>;

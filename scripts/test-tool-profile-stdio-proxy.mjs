@@ -1,3 +1,4 @@
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { assertHeadlessProfileNames } from "./test-support/assert-headless-profile-names.mjs";
 import { spawn } from "node:child_process";
@@ -63,10 +64,13 @@ async function waitForHealth(port, child) {
   throw new Error("backend did not become healthy");
 }
 
-async function openProxy(vault, port, profile) {
+async function openProxy(vault, port, profile, allowlist = "") {
   const args = ["dist/stdio-proxy.js"];
   if (profile) args.push("--tool-profile", profile);
-  const env = sharedEnv(vault, port, { MCP_TRANSPORT_TYPE: "stdio" });
+  const env = sharedEnv(vault, port, {
+    MCP_TRANSPORT_TYPE: "stdio",
+    MCP_TOOL_ALLOWLIST: allowlist,
+  });
   if (profile) {
     // Deliberately conflicting env proves CLI precedence inside each proxy.
     env.MCP_TOOL_PROFILE = profile === "standard" ? "full" : "standard";
@@ -94,6 +98,7 @@ const backend = spawn(process.execPath, ["dist/index.js"], {
   env: sharedEnv(vault, port, {
     MCP_TRANSPORT_TYPE: "http",
     MCP_TOOL_PROFILE: "full",
+    MCP_TOOL_ALLOWLIST: "",
   }),
   stdio: "ignore",
 });
@@ -127,20 +132,16 @@ try {
       arguments: { rootId: "missing", relativePath: "x.txt" },
     });
     assert.equal(hidden.isError, true);
-    const hiddenText = hidden.content.map((item) => item.text ?? "").join("\n");
-    assert.match(hiddenText, /tool_not_exposed/);
-    assert.match(hiddenText, /standard/);
+    const { error } = JSON.parse(hidden.content[0].text);
+    assert.equal(error.details.reasonCode, "tool_not_exposed");
+    assert.doesNotMatch(hidden.content[0].text, /standard/);
 
     const hiddenOperon = await standard.callTool({
       name: "operon_status",
       arguments: {},
     });
     assert.equal(hiddenOperon.isError, true);
-    const hiddenOperonText = hiddenOperon.content
-      .map((item) => item.text ?? "")
-      .join("\n");
-    assert.match(hiddenOperonText, /tool_not_exposed/);
-    assert.match(hiddenOperonText, /standard/);
+    assert.equal(JSON.parse(hiddenOperon.content[0].text).error.details.reasonCode, "tool_not_exposed");
   } finally {
     await standard.close().catch(() => undefined);
   }
@@ -188,8 +189,21 @@ try {
   try {const names=(await operational.listTools()).tools.map(x=>x.name);assertHeadlessProfileNames(names,"operational");assert.ok(names.includes("external_read"));const status=await operational.callTool({name:"obsidian_runtime_status",arguments:{}});assert.equal(JSON.parse(status.content[0].text).capabilityManifest.profile,"full");}
   finally{await operational.close().catch(()=>undefined);}
 
+  const limited = await openProxy(vault, port, "full", "obsidian_runtime_status");
+  try {
+    const { tools } = await limited.listTools();
+    assert.deepEqual(tools.map(({ name }) => name), ["obsidian_runtime_status"]);
+    for (const name of ["obsidian_list_notes", "external_move_apply", "external_move_rollback"]) {
+      const result = await limited.callTool({ name, arguments: {} });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /tool_not_exposed/u, name);
+    }
+  } finally {
+    await limited.close().catch(() => undefined);
+  }
+
   console.log(
-    "PASS: stdio proxy defaults to standard, tasks exposes structured Operon status in non-live mode, explicit profiles remain per-client, and the shared backend remains full",
+    "PASS: stdio proxy defaults to standard, tasks exposes structured Operon status in non-live mode, and profiles and allowlists restrict each client of a full backend",
   );
 } finally {
   if (backend.exitCode === null) backend.kill("SIGTERM");

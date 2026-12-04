@@ -176,7 +176,7 @@ export class VaultCacheService {
   private readonly contentHotCache = new Map<string, CacheEntry>();
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
   private readonly obsidianService: ObsidianRestApiService | undefined;
-  private readonly db: DatabaseSync;
+  protected readonly db: DatabaseSync;
   private linkIndexer?: HeadlessLinkIndexer;
   private readonly vaultExclusionMatcher = createVaultExclusionMatcher(
     config.obsidianVaultExcludePatterns,
@@ -197,6 +197,7 @@ export class VaultCacheService {
   private lastRefreshDurationMs: number | null = null;
   private lastRefreshError: string | null = null;
   private lastRefreshFileCount = 0;
+  private lastRefreshFailedPaths: string[] = [];
   private refreshIntervalId: NodeJS.Timeout | null = null;
   private cacheWriteTail: Promise<void> = Promise.resolve();
   private queuedCacheWrites = 0;
@@ -212,7 +213,7 @@ export class VaultCacheService {
   private eventSupervisor: CacheEventSupervisor | null = null;
   private eventStop: Promise<void> = Promise.resolve();
 
-  constructor(obsidianService?: ObsidianRestApiService) {
+  constructor(obsidianService?: ObsidianRestApiService, private readonly isolatedLinkIndex = false) {
     this.obsidianService = obsidianService;
     this.db = this.initializeDatabase();
     this.ensureMetadata();
@@ -331,6 +332,10 @@ export class VaultCacheService {
 
   public getCachedFileCount(): number {
     return this.metadataCache.size;
+  }
+
+  public getLastRefreshFailedPaths(): readonly string[] {
+    return this.lastRefreshFailedPaths;
   }
 
   public getFilesystemVaultRoot(): string | undefined {
@@ -902,7 +907,7 @@ export class VaultCacheService {
       isInitialBuild ||= foreignPaths !== undefined;
       if (foreignPaths !== undefined) this.isCacheReady = false;
       const startTime = Date.now();
-      const vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
+      const vaultIdentity = this.linkIndexer || this.isolatedLinkIndex ? await this.proveLinkIndexVaultIdentity() : undefined;
       const refreshSource = await this.pickRefreshSource();
       if (vaultIdentity && refreshSource !== "filesystem") throw new Error("link_index_vault_unavailable");
       // A local Operon snapshot needs filesystem bytes even when old REST
@@ -1038,9 +1043,17 @@ export class VaultCacheService {
       ).length;
 
       const duration = (Date.now() - startTime) / 1000;
-      this.lastRefreshFailedFiles = outcomes.filter(
-        (outcome) => outcome === "failed",
-      ).length;
+      const failedPaths: string[] = [];
+      let failedCount = 0;
+      for (let i = 0; i < outcomes.length; i++) {
+        if (outcomes[i] === "failed") {
+          failedCount++;
+          const failedPath = remoteFiles[i]?.replace(/^\//u, "");
+          if (failedPath && failedPaths.length < 200) failedPaths.push(failedPath);
+        }
+      }
+      this.lastRefreshFailedFiles = failedCount;
+      this.lastRefreshFailedPaths = failedPaths.sort((a, b) => a.localeCompare(b));
       this.lastRefreshError = this.lastRefreshFailedFiles
         ? "cache_refresh_incomplete"
         : this.uncertaintyGeneration !== uncertaintyAtStart
@@ -1097,6 +1110,7 @@ export class VaultCacheService {
       );
     } catch (error) {
       this.lastRefreshError = "cache_refresh_failed";
+      this.lastRefreshFailedPaths = [];
       this.isCacheReady = false;
       this.writeRefreshState("incomplete");
       logger.error(
@@ -1113,9 +1127,9 @@ export class VaultCacheService {
 
   private initializeDatabase(): DatabaseSync {
     const dbPath = config.obsidianSharedCacheDbPath;
-    const dirPath = path.dirname(dbPath);
-    if (!existsSync(dirPath)) {
-      mkdirSync(dirPath, { recursive: true });
+    if (dbPath !== ":memory:") {
+      const dirPath = path.dirname(dbPath);
+      if (!existsSync(dirPath)) mkdirSync(dirPath, { recursive: true });
     }
     const db = new DatabaseSync(dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");

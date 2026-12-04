@@ -1,6 +1,7 @@
 import {
   TOOL_GROUP_IDS,
   compileToolSurface,
+  allowedInPublicationSession,
   getToolSurfaceEntry,
   governedLifecycleRoles,
   type ToolGroupId,
@@ -131,13 +132,18 @@ export interface CompileToolProfileInput {
   availableStaticRequirements?: readonly ToolStaticRequirement[];
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
+  publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
 }
+
+type HeadlessFamilies = { planningOnly: readonly string[]; publishing: readonly string[] };
 
 function suppressPreferredFallbacks(
   entries: readonly ToolSurfaceEntry[],
-  planningOnlyFamilies: readonly string[],
+  headless: HeadlessFamilies,
 ): readonly ToolSurfaceEntry[] {
-  const availableFamilies = new Set(entries.filter(entry => !planningOnlyFamilies.includes(entry.family)).map(entry => entry.family));
+  const availableFamilies = new Set(entries.filter(entry => !headless.planningOnly.includes(entry.family)
+    || headless.publishing.includes(entry.family)).map(entry => entry.family));
   return entries.filter(
     (entry) =>
       !entry.preferredAlternativeFamily ||
@@ -158,19 +164,20 @@ function lifecycleRolesByFamily(
   return lifecycleByFamily;
 }
 
-function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, planningOnlyFamilies: readonly string[]): boolean {
-  const required = planningOnlyFamilies.includes(family) ? ["plan", "status"] : governedLifecycleRoles(family);
+function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, headless: HeadlessFamilies): boolean {
+  const required = !headless.planningOnly.includes(family) ? governedLifecycleRoles(family)
+    : headless.publishing.includes(family) ? ["plan", "apply", "status"] : ["plan", "status"];
   return roles.size === required.length && required.every((role) => roles.has(role));
 }
 
 function hideIncompleteGovernedFamilies(
   entries: readonly ToolSurfaceEntry[],
-  planningOnlyFamilies: readonly string[],
+  headless: HeadlessFamilies,
 ): readonly ToolSurfaceEntry[] {
   const lifecycleByFamily = lifecycleRolesByFamily(entries);
   const completeFamilies = new Set(
     [...lifecycleByFamily]
-      .filter(([family, roles]) => lifecycleIsComplete(family, roles, planningOnlyFamilies))
+      .filter(([family, roles]) => lifecycleIsComplete(family, roles, headless))
       .map(([family]) => family),
   );
 
@@ -181,10 +188,10 @@ function hideIncompleteGovernedFamilies(
 
 function assertGovernedFamiliesAtomic(
   entries: readonly ToolSurfaceEntry[],
-  planningOnlyFamilies: readonly string[],
+  headless: HeadlessFamilies,
 ): void {
   for (const [family, roles] of lifecycleRolesByFamily(entries)) {
-    if (!lifecycleIsComplete(family, roles, planningOnlyFamilies)) {
+    if (!lifecycleIsComplete(family, roles, headless)) {
       throw new Error(
         `Tool profile exposes an incomplete governed lifecycle for ${family}: ${[...roles].sort().join(", ")}.`,
       );
@@ -217,6 +224,7 @@ interface FinalizeProfileEntriesOptions {
   tolerateIncompleteRegistration?: boolean;
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
+  publishingFamilies?: readonly string[];
 }
 
 function finalizeProfileEntries(
@@ -225,7 +233,8 @@ function finalizeProfileEntries(
   operonLive: boolean,
   options: FinalizeProfileEntriesOptions = {},
 ): readonly ToolSurfaceEntry[] {
-  const planningOnlyFamilies = options.planningOnlyFamilies ?? [];
+  const planningOnly = options.planningOnlyFamilies ?? [];
+  const headless = { planningOnly, publishing: (options.publishingFamilies ?? []).filter(family => planningOnly.includes(family)) };
   let selected =
     definition.id === "full" || definition.id === "operational"
       ? entries
@@ -237,16 +246,16 @@ function finalizeProfileEntries(
   // reconciliation. Static profile compilation remains strict and will still
   // fail on an actually incomplete catalogue.
   if (options.tolerateIncompleteRegistration) {
-    selected = hideIncompleteGovernedFamilies(selected, planningOnlyFamilies);
+    selected = hideIncompleteGovernedFamilies(selected, headless);
   }
 
   if (definition.preferCanonicalAlternatives) {
-    selected = suppressPreferredFallbacks(selected, planningOnlyFamilies);
+    selected = suppressPreferredFallbacks(selected, headless);
   }
   if (definition.id === "operational") {
     selected = selected.filter((entry) => entry.name !== "bases_upsert_config");
   }
-  assertGovernedFamiliesAtomic(selected, planningOnlyFamilies);
+  assertGovernedFamiliesAtomic(selected, headless);
   return [...selected].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
@@ -258,6 +267,8 @@ export function compileToolProfile({
   availableStaticRequirements,
   operonFilesystemReads,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
+  publicationSession,
 }: CompileToolProfileInput): readonly ToolSurfaceEntry[] {
   const definition = TOOL_PROFILES[profile];
   const entries = compileToolSurface({
@@ -265,14 +276,18 @@ export function compileToolProfile({
     groups: definition.groups,
     availableStaticRequirements,
     planningOnlyFamilies,
+    publishingFamilies,
+    publicationSession,
   });
+  const headless = registrationMode === "headless-filesystem";
   return finalizeProfileEntries(
     definition,
     entries,
     operonLiveForRegistrationMode(registrationMode),
     {
       operonFilesystemReads,
-      planningOnlyFamilies: registrationMode === "headless-filesystem" ? planningOnlyFamilies : [],
+      planningOnlyFamilies: headless ? planningOnlyFamilies : [],
+      publishingFamilies: headless ? publishingFamilies : [],
     },
   );
 }
@@ -288,6 +303,8 @@ export interface SelectAvailableToolProfileInput {
   availableNames: readonly string[];
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
+  publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
 }
 
 /**
@@ -310,8 +327,11 @@ export function selectAvailableToolProfileNames({
   availableNames,
   operonFilesystemReads,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
+  publicationSession = publishingFamilies.length > 0,
 }: SelectAvailableToolProfileInput): readonly string[] {
-  const uniqueNames = [...new Set(availableNames)];
+  const uniqueNames = [...new Set(availableNames)].filter(name =>
+    !publicationSession || allowedInPublicationSession(getToolSurfaceEntry(name), publishingFamilies));
   if (profile === "full") {
     return uniqueNames.sort((left, right) => left.localeCompare(right));
   }
@@ -328,5 +348,6 @@ export function selectAvailableToolProfileNames({
     tolerateIncompleteRegistration: true,
     operonFilesystemReads,
     planningOnlyFamilies,
+    publishingFamilies,
   }).map((entry) => entry.name);
 }

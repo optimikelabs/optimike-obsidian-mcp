@@ -189,10 +189,9 @@ The final server can expose different capabilities depending on which Obsidian p
 
 - Local Bases fallback
 
-  - available in headless modes for `bases_list`, `bases_get_schema`, and `bases_query`
-  - returns `source: "local-fallback"`
-  - supports direct equality, arrays, `contains`, `in`, comparisons, simple sorting, pagination, and schema inspection
-  - does not evaluate formulas, plugin filters, calculated properties, or exact UI view semantics
+  - available in headless modes for `bases_list`, which returns `source: "local-fallback"`
+  - `bases_get_schema` has no local fallback: without Obsidian it returns `base_schema_requires_obsidian` (`retryable: false`), because a schema parsed from `.base` YAML differs from the Bases Bridge answer
+  - `bases_query` reads the Base and its Markdown rows from disk instead and returns `source: "filesystem-selection"`; the shared cache never serves Base rows. A page that the [disk selector](docs/headless-server-profile.md#filesystem-bases-selection) cannot prove, including evaluated formulas, returns `base_query_requires_obsidian`.
 
 - Smart Connections
   - required for semantic search
