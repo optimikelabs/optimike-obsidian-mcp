@@ -159,7 +159,9 @@ test("a matched move carries the deleted note's versions to its destination, not
     const [pending] = journal.pendingDeletions();
     assert.equal(pending.seq, deletion.seq);
     assert.equal(journal.reconcilePendingRelocation(pending, "Destination.md", Buffer.from(text)), true);
-    const edited = write(journal, "Destination.md", "Edited after the move\n", { origin: "editor-save", observedMs: clock.wall });
+    // The editor displayed the moved bytes: its recorded base proves it saw them.
+    const edited = write(journal, "Destination.md", "Edited after the move\n",
+      { origin: "editor-save", editorBaseSha256: saved.sha256, observedMs: clock.wall });
     journal.checkDisappearances();
     for (const { seq, triggerSeq } of journal.openDisappearances()) journal.resolveDisappearance(seq, triggerSeq, "ignored");
     for (let month = 0; month < 3; month++) {
@@ -605,8 +607,9 @@ test("confirming a deletion closes its open alert, which then expires with the v
   } finally { reader.close(); journal.close(); }
 });
 
-test("an external version replaced by another external write stays until a complete verdict covers it", t => {
-  // Owner decision 6 of 04/12: an unverified version does not become purgeable by ageing alone.
+test("an external version replaced by another external write stays unless its replacement keeps every line", t => {
+  // Owner decision 6 of 04/12: an unverified version does not become purgeable by ageing alone. The
+  // judge's verdict on the exact pair (replaced version, replacement) is the proof that may let it age.
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -619,17 +622,16 @@ test("an external version replaced by another external write stays until a compl
     assert.deepEqual(journal.checkDisappearances(), []);
     advance(31 * DAY);
     journal.prune();
-    assert.ok(kept(reader, lost), "never judged, so never purgeable by ageing");
-    assert.ok(kept(reader, grown), "neither ageing nor a later version releases it");
-    // A later observed write is judged, but only for what it removed itself: the earlier
-    // replacements stay unjudged, so their versions stay.
+    assert.ok(kept(reader, lost), "its replacement lost a line, and nothing else proves it");
+    assert.equal(kept(reader, grown), false, "its replacement keeps every line of it");
+    // A later observed write is judged for what it removed itself: the earlier replacement
+    // stays unproved, so its version stays.
     write(journal, "Lost.md", "Base.\nAgain.\n", { observedMs: clock.wall, skipIfSame: true });
     write(journal, "Grown.md", "Base.\nNext.\nOther.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
     assert.deepEqual(journal.checkDisappearances(), []);
     advance(400 * DAY);
     journal.prune();
     assert.ok(kept(reader, lost));
-    assert.ok(kept(reader, grown));
     assert.deepEqual(reader.restore(lost.sha256), Buffer.from("Base.\nLine from Sync.\n"));
   } finally { reader.close(); journal.close(); }
 });
@@ -713,15 +715,16 @@ test("an external version a local plugin overwrote without a check stays, one a 
   } finally { reader.close(); journal.close(); }
 });
 
-// Earlier journal states: before #370 (no slot 4 or 5, no proof columns), a revision with
-// slot 3 but no unverified pins, the narrower slot 4 of a revision without slot 5, and a
-// lost slot 3 that rebuilds every pin from history.
-const NO_PROOF = "ALTER TABLE entries DROP COLUMN editorBaseSha256; ALTER TABLE entries DROP COLUMN knowingProof;";
+// Earlier journal states: before #370 (only slot 1, no recorded facts), a revision with pins
+// but no per-version proofs (slot 6 absent), a lost slot 3 that rebuilds every pin from
+// history, and lost proofs that a rebuild recomputes from stored facts.
+const NO_FACTS = "ALTER TABLE entries DROP COLUMN editorBaseSha256; ALTER TABLE entries DROP COLUMN knowingProof;";
+const NO_PROOFS = "ALTER TABLE entries DROP COLUMN replacedBySeq; ALTER TABLE entries DROP COLUMN retentionProof;";
 const EARLIER_JOURNALS = [
-  "DELETE FROM retention_policy WHERE slot IN (3, 4, 5); DELETE FROM retention_active; " + NO_PROOF,
-  "DELETE FROM retention_policy WHERE slot IN (4, 5); DELETE FROM retention_active WHERE detached < 0; " + NO_PROOF,
-  "DELETE FROM retention_policy WHERE slot = 5; DELETE FROM retention_active WHERE detached < 0",
+  "DELETE FROM retention_policy WHERE slot <> 1; DELETE FROM retention_active; " + NO_FACTS + NO_PROOFS,
+  "DELETE FROM retention_policy WHERE slot = 6; " + NO_PROOFS,
   "DELETE FROM retention_policy WHERE slot = 3; DELETE FROM retention_active",
+  "DELETE FROM retention_policy WHERE slot IN (3, 6); DELETE FROM retention_active; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL",
 ];
 
 function reopenAs(journal, open, earlier) {
@@ -773,7 +776,7 @@ test("upgrading a journal pins the external versions earlier writes replaced unv
       assert.ok(kept(reader, older), "a defaulted unattestedEditor proves nothing: " + earlier);
       assert.ok(reader.restore(rewritten.sha256), "a local rewrite keeps the external bytes: " + earlier);
       // A journal from before the recorded proofs cannot show the editor displayed it: it stays.
-      assert.equal(kept(reader, displayed), earlier.includes("DROP COLUMN"), earlier);
+      assert.equal(kept(reader, displayed), earlier.includes("DROP COLUMN editorBaseSha256"), earlier);
     } finally { reader.close(); journal.close(); }
   }
 });
@@ -859,11 +862,344 @@ test("a rename onto an occupied note, or an external rename that changed bytes, 
   } finally { reader.close(); journal.close(); }
 });
 
-// Closed by default (owner decision 6): random histories cover every combination of write
-// traits (present, absent, defaulted) and every earlier journal state. A version whose content
-// no attested editor save holds must not be purgeable at day 31 when the write that replaced
-// it carried no proof: an attested editor whose displayed base is that version, a person's
-// restore, or an observed external write whose check judges that version itself.
+// Fourth review: an origin, an attestation or a missing history is never a proof.
+test("an attested editor save stays when the write that replaced it carries no proof for it", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const save = (name, text, traits = {}) => write(journal, name, text, { origin: "editor-save", observedMs: clock.wall, ...traits });
+    // An unknown preimage, even from a stale or unattested editor, with its alert open.
+    const timedOut = save("Timeout.md", "Mike's precious attested save.\n", { event: "create" });
+    save("Timeout.md", "Overwritten during preimage timeout.\n", { preimageUnknown: true, unattestedEditor: true });
+    const staleBase = save("Stale.md", "Base.\n", { event: "create" });
+    const staleSaved = save("Stale.md", "Base.\nImportant work.\n", { editorBaseSha256: staleBase.sha256 });
+    save("Stale.md", "Base.\nStale overwrite.\n", { editorBaseSha256: staleBase.sha256, preimageUnknown: true });
+    // No displayed base, a link update or an extraction, a rename onto the note.
+    const unproved = save("NoBase.md", "Mike's attested save.\n", { event: "create" });
+    const next = save("NoBase.md", "Overwritten without a displayed base.\n");
+    save("NoBase.md", "Overwritten without a displayed base.\nMore.\n", { editorBaseSha256: next.sha256 });
+    const linked = save("Linked.md", "Mike's note with [[Target]].\n", { event: "create" });
+    const updated = write(journal, "Linked.md", "Corrupted note.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
+    save("Linked.md", "Corrupted note.\nMore.\n", { editorBaseSha256: updated.sha256 });
+    const target = save("Target.md", "Important target note.\n", { event: "create" });
+    save("Other.md", "Other note.\n", { event: "create" });
+    const renamed = write(journal, "Target.md", "Other note.\n", { origin: "local", event: "rename", fromPath: "Other.md", observedMs: clock.wall });
+    save("Target.md", "Other note, edited.\n", { editorBaseSha256: renamed.sha256 });
+    // An external version an editor rewrote with the same bytes, then a link update replaced.
+    const phone = write(journal, "Phone.md", "Important phone text.\n", { event: "create", observedMs: clock.wall });
+    save("Phone.md", "Important phone text.\n", { editorBaseSha256: phone.sha256 });
+    const wiped = write(journal, "Phone.md", "Wiped.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
+    save("Phone.md", "Wiped.\nMore.\n", { editorBaseSha256: wiped.sha256 });
+    journal.checkDisappearances();
+    assert.ok(journal.openDisappearances().some(alert => alert.reasonCode === "preimage-unknown"));
+    for (const days of [31, 400]) {
+      advance((days === 31 ? 31 : 369) * DAY);
+      journal.checkDisappearances();
+      journal.prune();
+      for (const [label, version] of [["unknown preimage", timedOut], ["stale editor, unknown preimage", staleSaved],
+        ["no displayed base", unproved], ["link update", linked], ["rename onto the note", target]]) {
+        assert.ok(kept(reader, version), label + " at " + days + " days");
+        assert.ok(reader.restore(version.sha256), label + " bytes at " + days + " days");
+      }
+      assert.deepEqual(reader.restore(phone.sha256), Buffer.from("Important phone text.\n"));
+    }
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a version moved by an editor rename stays after a rebuild or a replay when its replacement lost it", t => {
+  for (const state of ["DELETE FROM retention_policy WHERE slot IN (3, 4, 5); DELETE FROM retention_active",
+    "DELETE FROM retention_policy WHERE slot = 6; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL"]) {
+    const { clock, open, advance } = clockedJournal(t);
+    let journal = open();
+    const changed = write(journal, "A.md", "Original A from phone.\n", { event: "create", observedMs: clock.wall });
+    const moved = write(journal, "B.md", "Changed B during rename.\n", { origin: "editor-save", event: "rename", fromPath: "A.md", observedMs: clock.wall });
+    write(journal, "B.md", "Edited B.\n", { origin: "editor-save", editorBaseSha256: moved.sha256, observedMs: clock.wall });
+    const same = write(journal, "C.md", "Phone content moved by Mike.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "D.md", "Phone content moved by Mike.\n", { origin: "editor-save", event: "rename", fromPath: "C.md", observedMs: clock.wall });
+    const wiped = write(journal, "D.md", "Wiped at D.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
+    write(journal, "D.md", "Wiped at D.\nMore.\n", { origin: "editor-save", editorBaseSha256: wiped.sha256, observedMs: clock.wall });
+    journal.checkDisappearances();
+    journal = reopenAs(journal, open, state);
+    const reader = openReader(journal.directory);
+    try {
+      advance(31 * DAY);
+      journal.checkDisappearances();
+      journal.prune();
+      assert.ok(kept(reader, changed), state);
+      assert.ok(reader.restore(same.sha256), state);
+    } finally { reader.close(); journal.close(); }
+  }
+});
+
+test("replaying the proofs twice changes nothing, and keeps the deletions a person confirmed", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const confirmed = write(journal, "Gone.md", "Deleted, then confirmed.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+  const deletion = write(journal, "Gone.md", null, { event: "delete", observedMs: clock.wall });
+  const pending = write(journal, "Kept.md", "Deleted, not confirmed.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+  write(journal, "Kept.md", null, { event: "delete", observedMs: clock.wall });
+  const shown = write(journal, "Shown.md", "Shown.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Shown.md", "Shown, edited.\n", { origin: "editor-save", editorBaseSha256: shown.sha256, observedMs: clock.wall });
+  const lost = write(journal, "Lost.md", "Lost line.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Lost.md", "Other line.\n", { observedMs: clock.wall });
+  journal.checkDisappearances();
+  journal.confirmDeletion(deletion.seq);
+  const state = directory => {
+    const db = new DatabaseSync(path.join(directory, DB_NAME), { readOnly: true });
+    try {
+      return [db.prepare("SELECT path, seq, detached FROM retention_active ORDER BY path, seq").all().map(row => ({ ...row })),
+        db.prepare("SELECT seq, replacedBySeq, retentionProof FROM entries ORDER BY seq").all().map(row => ({ ...row }))];
+    } finally { db.close(); }
+  };
+  const before = state(journal.directory);
+  for (let run = 0; run < 2; run++) {
+    journal = reopenAs(journal, open, "DELETE FROM retention_policy WHERE slot = 6");
+    assert.deepEqual(state(journal.directory), before, "run " + run);
+  }
+  journal = reopenAs(journal, open, "DELETE FROM retention_policy WHERE slot = 6; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL");
+  journal.checkDisappearances();
+  assert.deepEqual(state(journal.directory), before, "recomputed from stored facts");
+  const reader = openReader(journal.directory);
+  try {
+    advance(31 * DAY);
+    journal.prune();
+    assert.equal(kept(reader, confirmed), false, "a confirmed deletion ages");
+    assert.ok(kept(reader, pending), "an unconfirmed one stays");
+    assert.equal(kept(reader, shown), false);
+    assert.ok(kept(reader, lost));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a full disk during the schema upgrade of an earlier journal opens it to read", t => {
+  for (const [statements, failing] of [
+    ["DELETE FROM retention_policy WHERE slot <> 1; ALTER TABLE retention_active DROP COLUMN detached; " +
+      "ALTER TABLE entries DROP COLUMN editorBaseSha256; ALTER TABLE entries DROP COLUMN knowingProof; " +
+      "ALTER TABLE entries DROP COLUMN replacedBySeq; ALTER TABLE entries DROP COLUMN retentionProof", /ADD COLUMN editorBaseSha256/],
+    ["DROP TABLE IF EXISTS note_names", /CREATE TABLE note_names/],
+  ]) {
+    const { clock, open, advance } = clockedJournal(t);
+    let journal = open();
+    const saved = write(journal, "Earlier.md", "Earlier note.\n", { event: "create", observedMs: clock.wall });
+    const directory = journal.directory;
+    journal.close();
+    const db = new DatabaseSync(path.join(directory, DB_NAME));
+    db.exec(statements);
+    db.close();
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (failing.test(sql)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      return exec.call(this, sql);
+    };
+    try { journal = open(); } finally { DatabaseSync.prototype.exec = exec; }
+    const reader = openReader(directory);
+    try {
+      assert.equal(journal.capacityStatus().upgradeBlocked, true, failing.source);
+      assert.equal(capacityAlerts(journal.checkDisappearances()).length, 1);
+      assert.ok(journal.reconciliationHead("Earlier.md") !== undefined);
+      assert.throws(() => write(journal, "New.md", "New\n", { event: "create", observedMs: clock.wall }), { code: "JOURNAL_CAPACITY" });
+      advance(400 * DAY);
+      assert.equal(journal.prune().purged, 0);
+      assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Earlier note.\n"));
+    } finally { reader.close(); journal.close(); }
+  }
+});
+
+// One retention predicate, evaluated from stored facts: a replaced version may age only on a
+// proof attached to it ('editor-base', 'person-restore', 'preserved', 'deletion-confirmed'),
+// never while an alert cites it or its replacing write, never while its note is unverified,
+// and the last version of a note never. The same facts give the same verdict live, after a
+// rebuild of the pins (slot 3), after a replay of the proofs (slot 6), after an interrupted
+// upgrade, and (without the facts an earlier journal never recorded) after an upgrade.
+function snapshot(directory) {
+  const db = new DatabaseSync(path.join(directory, DB_NAME), { readOnly: true });
+  try {
+    return {
+      seqs: db.prepare("SELECT seq FROM entries ORDER BY seq").all().map(row => row.seq),
+      blobs: new Set(db.prepare("SELECT sha256 FROM blobs").all().map(row => row.sha256)),
+    };
+  } finally { db.close(); }
+}
+
+function copyJournal(t, config, directory) {
+  const copy = fixture(t);
+  const target = path.join(copy.root, path.basename(directory));
+  fs.mkdirSync(target, { recursive: true });
+  fs.copyFileSync(path.join(directory, DB_NAME), path.join(target, DB_NAME));
+  fs.copyFileSync(path.join(config.root, "device.sqlite"), path.join(copy.root, "device.sqlite"));
+  return { ...copy, vault: config.vault };
+}
+
+function editDatabase(directory, statements) {
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  try {
+    const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
+    for (const statement of statements.split(";").map(part => part.trim()).filter(Boolean)) {
+      const dropped = /DROP COLUMN (\w+)$/.exec(statement)?.[1];
+      if (!dropped || columns.includes(dropped)) db.exec(statement);
+    }
+  } finally { db.close(); }
+}
+
+const REBUILD = "DELETE FROM retention_policy WHERE slot IN (3, 6); DELETE FROM retention_active; " +
+  "UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL";
+const REPLAY = "DELETE FROM retention_policy WHERE slot = 6; UPDATE entries SET replacedBySeq = NULL, retentionProof = NULL";
+const EARLIER = "DELETE FROM retention_policy WHERE slot <> 1; DELETE FROM retention_active; " + NO_FACTS + NO_PROOFS;
+
+// A copy of a journal put in another state, taken before anything runs on the original.
+function prepareCopy(t, config, directory, statements) {
+  const copy = copyJournal(t, config, directory);
+  const copied = path.join(copy.root, path.basename(directory));
+  editDatabase(copied, statements);
+  return { copy, copied };
+}
+
+// Opens a prepared copy, optionally failing its upgrade once first.
+function openCopy({ copy, copied }, clock, { interrupt } = {}) {
+  const open = () => openJournal({ ...copy, now: () => clock.wall, monotonicNow: () => clock.elapsed });
+  if (interrupt) {
+    const exec = DatabaseSync.prototype.exec;
+    let failed = false;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (!failed && interrupt.test(sql)) {
+        failed = true;
+        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      }
+      return exec.call(this, sql);
+    };
+    let blocked;
+    try { blocked = open(); } finally { DatabaseSync.prototype.exec = exec; }
+    assert.ok(failed, "the upgrade was interrupted");
+    try {
+      assert.equal(blocked.capacityStatus().upgradeBlocked, true);
+      const before = snapshot(copied).seqs;
+      blocked.checkDisappearances();
+      assert.equal(blocked.prune().purged, 0, "an interrupted upgrade purges nothing");
+      assert.deepEqual(snapshot(copied).seqs, before);
+    } finally { blocked.close(); }
+  }
+  return { journal: open(), directory: copied };
+}
+
+const V_ORIGINS = ["external", "local", "editor", "unattested"];
+const RENAMES = ["none", "moved", "onto"];
+const W_KINDS = ["external", "observed", "local", "intentional", "restore",
+  "editor-base", "editor-none", "editor-other", "unattested-base"];
+// Identical bytes are a kept content; the random histories below write them again.
+const CONTENTS = ["kept", "lost"];
+const ALERTS = ["none", "open", "ignored", "unverified"];
+
+test("property: the stored proof alone lets a replaced version age, identically live, rebuilt and upgraded", t => {
+  const { config, clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const scenarios = [];
+  let n = 0;
+  for (const vOrigin of V_ORIGINS) for (const rename of RENAMES) for (const kind of W_KINDS) {
+    for (const content of CONTENTS) for (const alert of ALERTS) {
+      const id = ++n;
+      const note = "C" + id + ".md";
+      const text = "Scenario " + id + " version.\n";
+      const traits = {
+        external: {}, local: { origin: "local" }, editor: { origin: "editor-save" },
+        unattested: { origin: "editor-save", unattestedEditor: true },
+      }[vOrigin];
+      let version;
+      let head;
+      if (rename === "moved") {
+        version = write(journal, "A" + id + ".md", text, { event: "create", ...traits, observedMs: clock.wall });
+        head = write(journal, note, text, { origin: "editor-save", event: "rename", fromPath: "A" + id + ".md",
+          editorBaseSha256: version.sha256, observedMs: clock.wall });
+      } else {
+        version = write(journal, note, text, { event: "create", ...traits, observedMs: clock.wall });
+        head = version;
+        if (rename === "onto") {
+          const other = write(journal, "S" + id + ".md", "Other " + id + ".\n", { event: "create", observedMs: clock.wall });
+          head = write(journal, note, "Other " + id + ".\n", { origin: "local", event: "rename",
+            fromPath: "S" + id + ".md", observedMs: clock.wall });
+          assert.equal(head.sha256, other.sha256);
+        }
+      }
+      const bytes = content === "identical" ? text : content === "kept" ? text + "Added " + id + ".\n" : "Replaced " + id + ".\n";
+      const unknown = alert === "open" || alert === "ignored" ? { preimageUnknown: true } : {};
+      const writeTraits = {
+        external: {}, observed: { skipIfSame: true }, local: { origin: "local" },
+        intentional: { origin: "local", intentionalLocal: true },
+        restore: { origin: "local", intentionalLocal: true, personAction: "restore" },
+        "editor-base": { origin: "editor-save", editorBaseSha256: version.sha256 },
+        "editor-none": { origin: "editor-save" },
+        "editor-other": { origin: "editor-save", editorBaseSha256: rename === "onto" ? head.sha256 : "f".repeat(64) },
+        "unattested-base": { origin: "editor-save", unattestedEditor: true, editorBaseSha256: version.sha256 },
+      }[kind];
+      const replacement = write(journal, note, bytes, { ...writeTraits, ...unknown, observedMs: clock.wall });
+      if (!replacement) continue;
+      scenarios.push({ id, note, vOrigin, rename, kind, content, alert, version, head, replacement,
+        label: [vOrigin, rename, kind, content, alert].join(" ") });
+    }
+  }
+  journal.checkDisappearances();
+  for (const s of scenarios) {
+    if (s.alert !== "ignored") continue;
+    for (const alert of journal.openDisappearances()) {
+      if (alert.triggerSeq === s.replacement.seq) journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+    }
+  }
+  const unverified = scenarios.filter(s => s.alert === "unverified").map(s => s.note);
+  const directory = journal.directory;
+  journal.close();
+
+  // The predicate as the owner states it, from the scenario alone, plus the alerts the judge raised.
+  function expected(s, referenced, facts) {
+    const proof = (facts && s.kind === "editor-base") ||
+      (facts && s.kind === "restore" && s.alert !== "open" && s.alert !== "ignored" && s.rename !== "onto") ||
+      s.content !== "lost";
+    return proof && !referenced && s.alert !== "unverified";
+  }
+  function run(label, { journal, directory: dir }, facts) {
+    const reader = openReader(dir);
+    try {
+      advance(31 * DAY);
+      journal.checkDisappearances();
+      const alerts = [...journal.openDisappearances(), ...journal.closedDisappearances()];
+      journal.prune(unverified);
+      const { seqs } = snapshot(dir);
+      const present = new Set(seqs);
+      for (const s of scenarios) {
+        const referenced = alerts.some(a => a.seq === s.version.seq ||
+          [s.version.seq, s.replacement.seq].includes(a.triggerSeq));
+        assert.equal(!present.has(s.version.seq), expected(s, referenced, facts), label + ": " + s.label);
+        assert.ok(present.has(s.replacement.seq), label + ": the last version stays: " + s.label);
+        assert.ok(reader.restore(s.replacement.sha256), label + ": last bytes stay: " + s.label);
+      }
+      // Nothing without a proof ages later either.
+      advance(400 * DAY);
+      journal.prune(unverified);
+      const later = new Set(snapshot(dir).seqs);
+      for (const s of scenarios) {
+        if (present.has(s.version.seq)) {
+          const referenced = alerts.some(a => a.seq === s.version.seq ||
+            [s.version.seq, s.replacement.seq].includes(a.triggerSeq));
+          if (!expected(s, referenced, facts) && s.alert !== "unverified") {
+            assert.ok(later.has(s.version.seq), label + ": kept at 431 days: " + s.label);
+          }
+        }
+      }
+      return seqs;
+    } finally { reader.close(); journal.close(); clock.wall -= 431 * DAY; clock.elapsed -= 431 * DAY; }
+  }
+  const copies = [REBUILD, REPLAY, REBUILD, REPLAY, EARLIER].map(state => prepareCopy(t, config, directory, state));
+  const live = run("live", { journal: openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed }),
+    directory }, true);
+  const rebuilt = run("rebuilt", openCopy(copies[0], clock), true);
+  const replayed = run("replayed", openCopy(copies[1], clock), true);
+  const interrupted = run("interrupted", openCopy(copies[2], clock, { interrupt: /^DELETE FROM retention_active$/ }), true);
+  const interruptedReplay = run("interrupted replay", openCopy(copies[3], clock, { interrupt: /CREATE TEMP TABLE replay_pins/ }), true);
+  run("earlier journal", openCopy(copies[4], clock), false);
+  for (const [label, seqs] of [["rebuilt", rebuilt], ["replayed", replayed], ["interrupted", interrupted],
+    ["interrupted replay", interruptedReplay]]) assert.deepEqual(seqs, live, label + " keeps exactly what live keeps");
+  assert.equal(scenarios.length, V_ORIGINS.length * RENAMES.length * W_KINDS.length * CONTENTS.length * ALERTS.length);
+  for (const verdict of [true, false]) assert.ok(scenarios.some(s => expected(s, false, true) === verdict));
+});
+
 function seeded(seed) {
   let state = seed >>> 0;
   return () => {
@@ -874,110 +1210,118 @@ function seeded(seed) {
   };
 }
 
-test("property: no unproved replaced version is purgeable at day 31, live or after an upgrade", t => {
+test("property: random histories keep the same versions live and rebuilt, and every unproved one", t => {
+  // Renames that carry pins, renames onto occupied notes, case-only renames, unconfirmed
+  // deletions, recreated paths, stale and bogus editor bases, restores and unknown preimages.
   const random = seeded(Number(process.env.RETENTION_PROPERTY_SEED ?? 6));
-  const cases = Number(process.env.RETENTION_PROPERTY_CASES ?? 100);
+  const cases = Number(process.env.RETENTION_PROPERTY_CASES ?? 40);
   const pick = list => list[Math.floor(random() * list.length)];
-  const states = ["live", ...EARLIER_JOURNALS];
   let required = 0;
+  let purged = 0;
   for (let n = 0; n < cases; n++) {
-    const { clock, open, advance } = clockedJournal(t);
+    const { config, clock, open, advance } = clockedJournal(t);
     let journal = open();
     const heads = new Map();
     const written = [];
-    const mustKeep = new Map();
+    // Bytes some write proved it saw: an attested editor base, the head a known restore replaced,
+    // or bytes written again (a replacement that keeps them).
+    const proofs = new Set();
     const trace = [];
     let current = "N.md";
     let fresh = 0;
     const text = () => "Case " + n + " line " + (++fresh) + ".\n";
-    const replaced = (before, after, proven) => {
-      if (before && before.sha256 !== after.sha256 && !before.attested && !proven) mustKeep.set(before.sha256, trace.join(" | "));
-    };
-    const state = states[n % states.length];
-    try {
-      const steps = 3 + Math.floor(random() * 6);
-      for (let step = 0; step < steps; step++) {
-        const head = heads.get(current);
-        const kind = pick(["external", "external", "local", "editor", "editor", "renameOnto", "move"]);
-        const preimageUnknown = Boolean(head) && random() < 0.15;
-        const unknown = preimageUnknown ? { preimageUnknown } : {};
-        if (kind === "external") {
-          const skipIfSame = random() < 0.5;
-          const event = head && random() < 0.8 ? "modify" : "create";
-          const bytes = text();
-          const entry = write(journal, current, bytes, { event, ...(skipIfSame ? { skipIfSame } : {}), ...unknown, observedMs: clock.wall });
-          trace.push("external " + event + " " + current + (skipIfSame ? " observed" : "") + (preimageUnknown ? " unknown" : ""));
-          const after = { sha256: entry.sha256, bytes, attested: false, judgeable: true };
-          replaced(head, after, skipIfSame && !preimageUnknown && head?.judgeable);
-          heads.set(current, after);
-          written.push(after);
-        } else if (kind === "local" && head) {
-          const same = random() < 0.35;
-          const intentionalLocal = random() < 0.5;
-          const restore = intentionalLocal && random() < 0.5;
-          const bytes = same ? head.bytes : text();
-          const entry = write(journal, current, bytes, { origin: "local", ...unknown, observedMs: clock.wall,
-            ...(intentionalLocal ? { intentionalLocal } : {}), ...(restore ? { personAction: "restore" } : {}) });
-          trace.push("local " + current + (same ? " same" : "") + (intentionalLocal ? " intentional" : "") +
-            (restore ? " restore" : "") + (preimageUnknown ? " unknown" : ""));
-          const after = { sha256: entry.sha256, bytes, attested: false, judgeable: false };
-          replaced(head, after, restore && !preimageUnknown);
-          heads.set(current, after);
-          written.push(after);
-        } else if (kind === "editor") {
-          const unattestedEditor = random() < 0.25;
-          const event = head && random() < 0.8 ? "modify" : "create";
-          const base = pick(["none", "head", "older", "bogus"]);
-          const editorBaseSha256 = base === "head" ? head?.sha256 : base === "older" ? pick(written)?.sha256
-            : base === "bogus" ? "f".repeat(64) : undefined;
-          const bytes = text();
-          const entry = write(journal, current, bytes, { origin: "editor-save", event, ...unknown, observedMs: clock.wall,
-            ...(unattestedEditor ? { unattestedEditor } : {}), ...(editorBaseSha256 ? { editorBaseSha256 } : {}) });
-          trace.push("editor " + event + " " + current + " base=" + base + (unattestedEditor ? " unattested" : "") +
-            (preimageUnknown ? " unknown" : ""));
-          const after = { sha256: entry.sha256, bytes, attested: !unattestedEditor, judgeable: false };
-          replaced(head, after, !unattestedEditor && !preimageUnknown && Boolean(head) && editorBaseSha256 === head.sha256);
-          heads.set(current, after);
-          written.push(after);
-        } else if (kind === "renameOnto" || kind === "move") {
-          const origin = pick(["external", "local"]);
-          const source = kind === "move" ? current : "S" + (++fresh) + ".md";
-          if (kind === "renameOnto") {
-            const bytes = text();
-            const entry = write(journal, source, bytes, { event: "create", observedMs: clock.wall });
-            const created = { sha256: entry.sha256, bytes, attested: false, judgeable: true };
-            heads.set(source, created);
-            written.push(created);
-          }
-          const from = heads.get(source);
-          if (!from) continue;
-          const target = kind === "move" ? "P" + (++fresh) + ".md" : current;
-          const changed = random() < 0.4;
-          const bytes = changed ? text() : from.bytes;
-          const entry = write(journal, target, bytes, { origin, event: "rename", fromPath: source, observedMs: clock.wall });
-          trace.push(origin + " " + kind + " " + source + " -> " + target + (changed ? " changed" : ""));
-          const after = { sha256: entry.sha256, bytes, attested: false, judgeable: false };
-          replaced(heads.get(target), after, false);
-          replaced(from, after, false);
-          heads.delete(source);
-          heads.set(target, after);
-          written.push(after);
-          current = target;
+    const steps = 4 + Math.floor(random() * 8);
+    for (let step = 0; step < steps; step++) {
+      const head = heads.get(current);
+      const kind = pick(["external", "external", "local", "editor", "editor", "renameOnto", "move", "case", "delete"]);
+      const preimageUnknown = Boolean(head) && random() < 0.15;
+      const unknown = preimageUnknown ? { preimageUnknown } : {};
+      let entry;
+      let bytes;
+      if (kind === "external") {
+        bytes = random() < 0.2 && written.length ? pick(written).bytes : text();
+        const skipIfSame = random() < 0.5;
+        entry = write(journal, current, bytes, { event: head && random() < 0.8 ? "modify" : "create",
+          ...(skipIfSame ? { skipIfSame } : {}), ...unknown, observedMs: clock.wall });
+        trace.push("external " + current + (skipIfSame ? " observed" : "") + (preimageUnknown ? " unknown" : ""));
+      } else if (kind === "local" && head) {
+        const intentionalLocal = random() < 0.5;
+        const restore = intentionalLocal && random() < 0.5;
+        bytes = random() < 0.35 ? head.bytes : text();
+        entry = write(journal, current, bytes, { origin: "local", ...unknown, observedMs: clock.wall,
+          ...(intentionalLocal ? { intentionalLocal } : {}), ...(restore ? { personAction: "restore" } : {}) });
+        if (restore && !preimageUnknown) proofs.add(head.sha256);
+        trace.push("local " + current + (intentionalLocal ? " intentional" : "") + (restore ? " restore" : "") +
+          (preimageUnknown ? " unknown" : ""));
+      } else if (kind === "editor") {
+        const unattestedEditor = random() < 0.25;
+        const base = pick(["none", "head", "older", "bogus"]);
+        const editorBaseSha256 = base === "head" ? head?.sha256 : base === "older" ? pick(written)?.sha256
+          : base === "bogus" ? "f".repeat(64) : undefined;
+        bytes = text();
+        entry = write(journal, current, bytes, { origin: "editor-save", event: head && random() < 0.8 ? "modify" : "create",
+          ...unknown, observedMs: clock.wall, ...(unattestedEditor ? { unattestedEditor } : {}),
+          ...(editorBaseSha256 ? { editorBaseSha256 } : {}) });
+        if (!unattestedEditor && editorBaseSha256) proofs.add(editorBaseSha256);
+        trace.push("editor " + current + " base=" + base + (unattestedEditor ? " unattested" : "") + (preimageUnknown ? " unknown" : ""));
+      } else if (kind === "delete" && head) {
+        entry = write(journal, current, null, { event: "delete", origin: pick(["external", "editor-save"]), observedMs: clock.wall });
+        heads.delete(current);
+        trace.push("delete " + current);
+        entry = null;
+      } else if (kind === "renameOnto" || kind === "move" || kind === "case") {
+        const origin = pick(["external", "local", "editor-save"]);
+        const source = kind === "renameOnto" ? "S" + (++fresh) + ".md" : current;
+        if (kind === "renameOnto") {
+          const created = text();
+          const made = write(journal, source, created, { event: "create", observedMs: clock.wall });
+          heads.set(source, { sha256: made.sha256, bytes: created });
+          written.push({ sha256: made.sha256, bytes: created });
         }
-        journal.checkDisappearances();
+        const from = heads.get(source);
+        if (!from) continue;
+        const target = kind === "move" ? "P" + (++fresh) + ".md" : kind === "case" ? current.toLowerCase() === current
+          ? current.toUpperCase().replace(".MD", ".md") : current.toLowerCase() : current;
+        bytes = random() < 0.4 ? text() : from.bytes;
+        entry = write(journal, target, bytes, { origin, event: "rename", fromPath: source, observedMs: clock.wall });
+        heads.delete(source);
+        trace.push(origin + " " + kind + " " + source + " -> " + target);
+        current = target;
       }
-      if (state !== "live") journal = reopenAs(journal, open, state);
-      const reader = openReader(journal.directory);
+      if (entry) {
+        if (written.some(item => item.sha256 === entry.sha256)) proofs.add(entry.sha256);
+        heads.set(current, { sha256: entry.sha256, bytes });
+        written.push({ sha256: entry.sha256, bytes });
+      }
+      journal.checkDisappearances();
+    }
+    const directory = journal.directory;
+    journal.close();
+    const last = new Set([...heads.values()].map(head => head.sha256));
+    const results = [];
+    const total = snapshot(directory).seqs.length;
+    const copies = { rebuilt: prepareCopy(t, config, directory, REBUILD), replayed: prepareCopy(t, config, directory, REPLAY) };
+    for (const label of ["live", "rebuilt", "replayed"]) {
+      const opened = label === "live"
+        ? { journal: openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed }), directory }
+        : openCopy(copies[label], clock);
       try {
         advance(31 * DAY);
-        journal.checkDisappearances();
-        journal.prune();
-        for (const [sha256, history] of mustKeep) {
+        opened.journal.checkDisappearances();
+        opened.journal.prune();
+        const { seqs, blobs } = snapshot(opened.directory);
+        for (const { sha256 } of written) {
+          if (proofs.has(sha256) && !last.has(sha256)) continue;
           required++;
-          assert.notEqual(reader.restore(sha256), null, "case " + n + " (" + state + "): " + history);
+          assert.ok(blobs.has(sha256), "case " + n + " (" + label + "): " + sha256.slice(0, 8) + " in " + trace.join(" | "));
         }
-      } finally { reader.close(); }
-    } finally { journal.close(); }
+        results.push([label, seqs]);
+      } finally { opened.journal.close(); clock.wall -= 31 * DAY; clock.elapsed -= 31 * DAY; }
+    }
+    const [[, live], ...others] = results;
+    for (const [label, seqs] of others) assert.deepEqual(seqs, live, "case " + n + " " + label + ": " + trace.join(" | "));
+    purged += total - live.length;
   }
   assert.ok(required > cases, "the generated histories replace unproved versions");
+  assert.ok(purged > 0, "the generated histories also let proved versions age");
 });

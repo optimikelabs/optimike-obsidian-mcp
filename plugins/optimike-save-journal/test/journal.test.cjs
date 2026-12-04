@@ -122,9 +122,11 @@ test("only replaced versions expire, the last one stays; expiry never reuses a s
     assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, c.seq, repeat.seq]);
     assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     now = start + 3 * DAY;
+    // The judge compares each replaced version with its replacement before it may age.
+    journal.checkDisappearances();
     journal.prune();
-    // No check judged the write that replaced "First": an unverified version does not expire
-    // by ageing (owner decision 6 of 04/12). The identical repeat replaced no content.
+    // "Second" lost the line "First" held, with no other proof: "First" stays. The identical
+    // repeat keeps every line of "Second", which ages.
     assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, repeat.seq], "the last version stays");
     assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     assert.deepEqual(reader.restore(c.sha256), Buffer.from("Second"));
@@ -249,9 +251,9 @@ test("a 45-day clock jump cannot expire replaced editor saves", t => {
   let journal = open();
   const first = append(journal, "A1\n", { origin: "editor-save", observedMs: wall });
   advance(DAY);
-  const second = append(journal, "A2\n", { origin: "editor-save", observedMs: wall });
+  const second = append(journal, "A2\n", { origin: "editor-save", editorBaseSha256: first.sha256, observedMs: wall });
   advance(DAY);
-  const latest = append(journal, "A3\n", { origin: "editor-save", observedMs: wall });
+  const latest = append(journal, "A3\n", { origin: "editor-save", editorBaseSha256: second.sha256, observedMs: wall });
   const reader = openReader(journal.directory);
   try {
     journal.close();
@@ -405,7 +407,7 @@ test("a corrected future clock warns once and sparse use and sleep do not block 
   const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
   let journal = open();
   const old = append(journal, "Earlier\n", { origin: "editor-save" });
-  append(journal, "Current\n", { origin: "editor-save" });
+  append(journal, "Current\n", { origin: "editor-save", editorBaseSha256: old.sha256 });
   const reader = openReader(journal.directory);
   try {
     wall += 8 * 60 * 60_000;

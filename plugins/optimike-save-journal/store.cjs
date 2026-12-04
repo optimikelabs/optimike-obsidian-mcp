@@ -190,10 +190,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!columns.includes("unattestedEditor")) {
         db.exec("ALTER TABLE entries ADD COLUMN unattestedEditor INTEGER NOT NULL DEFAULT 0");
       }
-      // Proof, recorded at write time, that the write saw the version it replaced. Absent
-      // (NULL, as in every earlier journal) means unproved.
+      // What a write recorded about the version it replaced: the displayed base of an attested
+      // editor, and a File Recovery restore a person chose (knowingProof 'person-restore').
+      // Absent (NULL, as in every earlier journal) proves nothing.
       if (!columns.includes("editorBaseSha256")) db.exec("ALTER TABLE entries ADD COLUMN editorBaseSha256 TEXT");
       if (!columns.includes("knowingProof")) db.exec("ALTER TABLE entries ADD COLUMN knowingProof TEXT");
+      // The write that replaced this version, and the stored proof that lets it age (see below).
+      if (!columns.includes("replacedBySeq")) db.exec("ALTER TABLE entries ADD COLUMN replacedBySeq INTEGER");
+      if (!columns.includes("retentionProof")) db.exec("ALTER TABLE entries ADD COLUMN retentionProof TEXT");
       if (!db.prepare("PRAGMA table_info(disappearance_checks)").all().some(column => column.name === "orderOnly")) {
         db.exec("ALTER TABLE disappearance_checks ADD COLUMN orderOnly INTEGER NOT NULL DEFAULT 0");
       }
@@ -268,8 +272,17 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         }
       }
     }); } catch (error) { blockUpgrade(error); }
-    const findName = foldNames && db.prepare("SELECT path FROM note_names WHERE key = ?");
-    const rememberName = foldNames && db.prepare("INSERT OR IGNORE INTO note_names VALUES (?, ?)");
+    // Prepared on first use: a blocked upgrade may lack a column or table added since. Such a
+    // journal opens to read and never tracks, records or prunes anything.
+    const later = sql => {
+      let statement;
+      const prepared = () => (statement ??= db.prepare(sql));
+      return { run: (...args) => prepared().run(...args), all: (...args) => prepared().all(...args),
+        get: (...args) => prepared().get(...args), iterate: (...args) => prepared().iterate(...args) };
+    };
+    const namesKept = foldNames && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_names'").get();
+    const findName = namesKept && later("SELECT path FROM note_names WHERE key = ?");
+    const rememberName = namesKept && later("INSERT OR IGNORE INTO note_names VALUES (?, ?)");
     function journalPath(input, register = false) {
       const original = notePath(input);
       if (!findName) return original;
@@ -280,77 +293,79 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       return original;
     }
     const clock = retentionClock(db, now, monotonicNow);
-    // Retention rules (layer A), independent of how losses are judged:
-    // - The last version of a note is pinned in retention_active, whatever wrote it.
-    // - Only a newer version at the same path, or a confirmed deletion, replaces it.
-    //   A replaced version expires 30 verified days later unless an alert or check cites it.
+    // Retention rules, kept apart from how losses are judged (alerts):
+    // - The last version of a note is pinned in retention_active (detached = 0), whatever wrote it.
     // - Note identity is the path until a deletion. No capture attests that a person made a
     //   deletion, even one made in Obsidian, so every deletion is unconfirmed: its pins become
     //   detached from the path (detached = that deletion's seq). A later note at the same path
     //   starts a new identity and cannot release them. Only confirmDeletion releases them. A
     //   recognized move carries the pins to the new path; a move matched to a deletion carries
     //   the pins that deletion detached. An alert resolution never releases anything.
-    // - Closed by default (owner decision 6 of 04/12): every version a write replaces keeps its
-    //   own pin (detached = minus the replacing seq), which neither ageing, a later version nor
-    //   a later check releases, unless its content is an attested editor save (the local-history
-    //   check judges those) or the write carries a positive proof for it:
-    //     * a check queued for that exact replacement that judges the version itself;
-    //     * an attested editor whose displayed base, stored in editorBaseSha256, is that exact
-    //       version (knowingProof 'editor-base'). A displayed version with the same content
-    //       (decision 8a) keeps the judge silent but proves nothing about these bytes;
-    //     * a restore a person chose in File Recovery (knowingProof 'person-restore').
-    //   Anything missing, unknown or defaulted (no editor base, an unattested editor, a create,
-    //   a rename onto the path, a local plugin write, an unknown preimage, an earlier journal)
-    //   proves nothing, so the version stays, with no time limit.
-    // Prepared on first use: a blocked upgrade may lack the detached column, and never tracks saves.
-    const later = sql => {
-      let statement;
-      const prepared = () => (statement ??= db.prepare(sql));
-      return { run: (...args) => prepared().run(...args), all: (...args) => prepared().all(...args) };
-    };
-    const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
-    const movePins = later("UPDATE retention_active SET path = ? WHERE path = ? AND detached = 0");
-    const markReplaced = later(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2
-      WHERE replacedMs IS NULL AND seq < ?4 AND (seq IN (SELECT seq FROM retention_active WHERE path = ?3 AND detached = 0)
-        OR (path = ?3 AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = entries.seq)))`);
-    const markDeletion = db.prepare("UPDATE entries SET replacedMs = ?, replacedRetentionMs = ? WHERE seq = ?");
-    const unpin = later("DELETE FROM retention_active WHERE path = ? AND detached = 0");
-    // A rename onto an occupied path leaves the target's pins attached: turn them into its own.
-    const keepUnverified = later(`INSERT INTO retention_active(path, seq, detached) VALUES (?, ?, ?)
-      ON CONFLICT(path, seq) DO UPDATE SET detached = excluded.detached WHERE detached = 0`);
-    const replacedPins = later(`SELECT e.seq, e.sha256, e.origin, e.localWrite, e.unattestedEditor, e.event, e.contentSource
-      FROM retention_active a JOIN entries e ON e.seq = a.seq WHERE a.path = ? AND a.detached = 0`);
-    // The rows externalHistory judges when a check covers an overwritten preimage.
-    const judgeable = row => row.origin === "external" && !row.localWrite && row.event !== "rename" &&
-      row.contentSource !== "observed-before-first-write";
-    const detachSave = later("UPDATE retention_active SET detached = ? WHERE path = ? AND detached = 0");
-    const reattachSave = later("UPDATE retention_active SET path = ?, detached = 0 WHERE path = ? AND detached = ?");
-    const priorAtPath = db.prepare("SELECT seq, event FROM entries WHERE path = ? AND seq < ? ORDER BY seq DESC LIMIT 1");
-    function replaceSave(name, at, ageMs, seq) {
-      markReplaced.run(at, ageMs, name, seq);
-      unpin.run(name);
+    // - A newer version at the same path replaces the versions pinned there: each records the
+    //   write that replaced it (replacedBySeq), once. A replaced version may age toward the
+    //   ordinary 30 verified days only with a stored proof attached to it (retentionProof):
+    //     'editor-base'        the replacing save stored an attested editor base (editorBaseSha256)
+    //                          equal to this version's sha256;
+    //     'person-restore'     the replacing write is a File Recovery restore a person chose, over
+    //                          exactly this version (its previousSha256);
+    //     'preserved'          the judge compared this whole version with the version that
+    //                          replaced it and found every line kept (preservationSteps);
+    //     'deletion-confirmed' a person confirmed the deletion that detached it.
+    //   Nothing else is a proof: not the origin of either write (editor, plugin, link update,
+    //   rename, Sync), an attestation alone, an identical content elsewhere, a check that found no
+    //   alert, an ignored alert or an unconfirmed deletion. Without a proof, or with 'none' (judged,
+    //   not preserved), the version stays with no time limit.
+    // - Whatever its proof, a version stays while an alert cites it or its replacing write, while a
+    //   check of its replacing write is pending, or while its note is unverified (prune_blocked).
+    // The single place that decides is `expire`. Live writes and every rebuild record the same
+    // facts with the same statements (trackSave), and the judge's verdict depends only on bytes.
+    const PROVED = "('editor-base', 'person-restore', 'preserved', 'deletion-confirmed')";
+    function retentionStatements(table, replayOnly = false) {
+      return {
+        pin: later(`INSERT INTO ${table}(path, seq) VALUES (?, ?)`),
+        movePins: later(`UPDATE ${table} SET path = ? WHERE path = ? AND detached = 0`),
+        // A replay over a live journal names the replacing write of versions it already replaced.
+        markReplaced: later(`UPDATE entries SET replacedMs = COALESCE(replacedMs, ?1),
+            replacedRetentionMs = COALESCE(replacedRetentionMs, ?2), replacedBySeq = ?4,
+            retentionProof = CASE WHEN sha256 = ?5 THEN 'editor-base' WHEN sha256 = ?6 THEN 'person-restore' END
+          WHERE replacedBySeq IS NULL AND seq < ?4 ${replayOnly ? "AND replacedMs IS NOT NULL" : ""}
+            AND (seq IN (SELECT seq FROM ${table} WHERE path = ?3 AND detached = 0)
+              OR (path = ?3 AND NOT EXISTS (SELECT 1 FROM ${table} a WHERE a.seq = entries.seq)))`),
+        markDeletion: later(`UPDATE entries SET replacedMs = COALESCE(replacedMs, ?1),
+            replacedRetentionMs = COALESCE(replacedRetentionMs, ?2), replacedBySeq = ?4
+          WHERE seq = ?3 AND replacedBySeq IS NULL ${replayOnly ? "AND replacedMs IS NOT NULL" : ""}`),
+        unpin: later(`DELETE FROM ${table} WHERE path = ? AND detached = 0`),
+        detachSave: later(`UPDATE ${table} SET detached = ? WHERE path = ? AND detached = 0`),
+        reattachSave: later(`UPDATE ${table} SET path = ?, detached = 0 WHERE path = ? AND detached = ?`),
+      };
     }
-    function trackSave(entry, ageMs) {
+    const live = retentionStatements("retention_active");
+    const priorAtPath = later("SELECT seq, event FROM entries WHERE path = ? AND seq < ? ORDER BY seq DESC LIMIT 1");
+    function trackSave(entry, ageMs, s = live) {
       const { seq, path: name, fromPath, origin, event, sha256, capturedMs, contentSource } = entry;
       if (fromPath) {
         if (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation") {
-          movePins.run(name, fromPath);
+          s.movePins.run(name, fromPath);
           const deletion = contentSource === "matched-relocation" && priorAtPath.get(fromPath, seq);
           if (deletion?.event === "delete") {
-            reattachSave.run(name, fromPath, deletion.seq);
-            markDeletion.run(capturedMs, ageMs, deletion.seq);
+            s.reattachSave.run(name, fromPath, deletion.seq);
+            s.markDeletion.run(capturedMs, ageMs, deletion.seq, seq);
           }
         } else {
-          detachSave.run(seq, fromPath);
+          s.detachSave.run(seq, fromPath);
         }
-        if (sha256) pin.run(name, seq);
+        if (sha256) s.pin.run(name, seq);
       } else if (event === "delete") {
-        detachSave.run(seq, name);
+        s.detachSave.run(seq, name);
       } else if (sha256) {
-        replaceSave(name, capturedMs, ageMs, seq);
-        pin.run(name, seq);
+        s.markReplaced.run(capturedMs, ageMs, name, seq, entry.editorBaseSha256 ?? null,
+          entry.knowingProof === "person-restore" ? entry.previousSha256 ?? null : null);
+        s.unpin.run(name);
+        s.pin.run(name, seq);
       }
     }
+    const history = () => db.prepare(`SELECT seq, path, fromPath, origin, event, sha256, capturedMs, contentSource,
+      localWrite, previousSha256, editorBaseSha256, knowingProof FROM entries ORDER BY seq`).all();
     if (!upgradeBlocked) try { transaction(db, () => {
       const initialize = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes;
       if (initialize) db.exec("UPDATE retention_clock SET uncertain = NULL");
@@ -358,35 +373,32 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       // took an Obsidian deletion as confirmed). Earlier journals rebuild them from history,
       // so a deletion recorded before the upgrade detaches its note's pins.
       const identity = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (3)").run().changes;
+      // Slot 6: proofs attached to each replaced version. They replace the pins of slots 4 and 5
+      // (detached < 0), which decided by origin. History records the replacing write of every
+      // version, so a replay names it; the proofs then follow from stored facts and bytes. A
+      // version an earlier journal replaced that the replay cannot name keeps no proof and stays.
+      const proofs = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (6)").run().changes;
       const { ageMs } = clock.observe();
+      if (proofs) db.exec("DELETE FROM retention_active WHERE detached < 0");
       if (identity) {
         db.exec("DELETE FROM retention_active");
-        for (const entry of db.prepare(`SELECT seq, path, fromPath, origin, event, sha256, capturedMs, contentSource,
-          localWrite, previousSha256 FROM entries ORDER BY seq`).all()) trackSave(entry, ageMs);
-      }
-      // Slots 4 and 5: replaced versions stay pinned unless a proof recorded at write time
-      // covers them (owner decision 6, closed by default). History does not record which
-      // finished checks judged a replacement, so an earlier journal pins every version a later
-      // write, a create or a rename onto its path replaced, unless that version is an attested
-      // editor save or the write recorded a proof for it (knowingProof, absent from every
-      // earlier journal). Alerts and checks keep protecting the versions they cite. A rebuild
-      // of the pins from history (slot 3) loses these pins too, so it pins them again. Slot 4
-      // was the first, narrower pass: it excused attested editors and local plugin versions.
-      const unverified = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (4)").run().changes;
-      const closedByDefault = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (5)").run().changes;
-      if (unverified || closedByDefault || identity) {
-        db.exec(`INSERT INTO retention_active(path, seq, detached)
-          SELECT r.path, r.seq, -e.seq FROM entries e JOIN entries r ON r.seq =
-            (SELECT MAX(p.seq) FROM entries p WHERE p.path = e.path AND p.seq < e.seq)
-          WHERE (e.event IN ('modify', 'create') OR e.fromPath IS NOT NULL) AND e.sha256 IS NOT NULL
-            AND e.contentSource IS NOT 'matched-relocation'
-            AND NOT (r.origin = 'editor-save' AND r.unattestedEditor = 0)
-            AND r.event <> 'delete' AND r.sha256 IS NOT NULL AND r.sha256 <> e.sha256
-            AND NOT EXISTS (SELECT 1 FROM entries m WHERE m.fromPath = e.path AND m.seq > r.seq AND m.seq < e.seq)
-            AND NOT (e.knowingProof IS NOT NULL AND r.sha256 IS CASE e.knowingProof
-              WHEN 'editor-base' THEN e.editorBaseSha256
-              WHEN 'person-restore' THEN e.previousSha256 END)
-          ON CONFLICT(path, seq) DO UPDATE SET detached = excluded.detached WHERE detached = 0`);
+        for (const entry of history()) trackSave(entry, ageMs);
+      } else if (proofs) {
+        // Replay into a scratch table: the live pins also hold the deletions a person confirmed.
+        db.exec(`CREATE TEMP TABLE replay_pins (path TEXT NOT NULL, seq INTEGER NOT NULL,
+          detached INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (path, seq))`);
+        const replay = retentionStatements("temp.replay_pins", true);
+        for (const entry of history()) trackSave(entry, ageMs, replay);
+        // A deletion whose pins the replay keeps and the journal released was confirmed by a person.
+        db.exec(`UPDATE entries SET retentionProof = 'deletion-confirmed', replacedBySeq = CASE
+            WHEN event = 'delete' AND EXISTS (SELECT 1 FROM temp.replay_pins r WHERE r.detached = entries.seq) THEN seq
+            ELSE (SELECT r.detached FROM temp.replay_pins r WHERE r.seq = entries.seq AND r.detached > 0) END
+          WHERE replacedMs IS NOT NULL AND replacedBySeq IS NULL AND (
+            (event = 'delete' AND EXISTS (SELECT 1 FROM temp.replay_pins r WHERE r.detached = entries.seq)
+              AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.detached = entries.seq))
+            OR EXISTS (SELECT 1 FROM temp.replay_pins r WHERE r.seq = entries.seq AND r.detached > 0
+              AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.detached = r.detached)))`);
+        db.exec("DROP TABLE temp.replay_pins");
       }
       // Existing replacement dates were wall timestamps. Give them a fresh
       // verified window because their elapsed age cannot be reconstructed.
@@ -406,11 +418,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
     const repairBlob = db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?");
-    const addEntry = db.prepare(`INSERT INTO entries
+    const addEntry = later(`INSERT INTO entries
       (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256,
         origin, event, actorId, captureId, contentSource, localWrite, unattestedEditor, editorBaseSha256, knowingProof)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const recordProof = db.prepare("UPDATE entries SET knowingProof = ? WHERE seq = ?");
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
@@ -501,12 +512,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const outstanding = db.prepare(`SELECT e.path, e.fromPath FROM disappearance_checks c JOIN entries e ON e.seq = c.seq`);
     const adjacent = db.prepare(`SELECT path, fromPath FROM entries WHERE event = 'rename'
       AND (path = ? OR fromPath = ?)`);
-    // Only replaced versions expire, on the verified clock. Unreplaced ones are the last of their note.
+    // The one retention predicate (rules above). Only replaced versions with a stored proof expire,
+    // on the verified clock, and never one an alert, a pending check or an unverified note needs.
     const expire = later(`DELETE FROM entries AS e WHERE
       replacedMs IS NOT NULL AND replacedRetentionMs <= ?
+      AND retentionProof IN ${PROVED}
       AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = e.seq)
       AND NOT EXISTS (SELECT 1 FROM prune_blocked b WHERE b.path IN (e.path, e.fromPath))
-      AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)
+      AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq IN (e.seq, e.replacedBySeq))
+      AND NOT EXISTS (SELECT 1 FROM disappearance_checks c WHERE c.seq = e.replacedBySeq)
       AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.path = e.path AND a.detached = 0
         AND e.seq = (SELECT MAX(last.seq) FROM entries last WHERE last.path = e.path))`);
     const collect = db.prepare(`DELETE FROM blobs WHERE
@@ -592,6 +606,49 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (step.value) findings.push(step.value);
         yield;
       }
+    }
+    // Retention, not loss interpretation: does the version that replaced this one keep every line
+    // of it? The judge reads the replaced version whole, as the latest save of its note, against
+    // its replacement. The verdict raises no alert; it depends only on the two versions' bytes.
+    const PAIR = "\0replaced";
+    function preservationSteps(saved, replacement) {
+      return disappearanceSteps([{ seq: 0, path: PAIR, event: "modify", origin: "editor-save", localWrite: 0,
+        deviceId: "", actorId: "", sha256: saved, previousSha256: null }],
+      new Map([[PAIR, replacement]]), restore, { beforeHeads: new Map([[PAIR, saved]]), managed });
+    }
+    const unjudged = later(`SELECT e.seq, e.path, e.sha256, e.replacedBySeq, r.sha256 AS replacement FROM entries e
+      LEFT JOIN entries r ON r.seq = e.replacedBySeq
+      WHERE e.replacedBySeq IS NOT NULL AND e.retentionProof IS NULL ORDER BY e.seq`);
+    const settleProof = later(`UPDATE entries SET retentionProof = ?
+      WHERE seq = ? AND replacedBySeq = ? AND retentionProof IS NULL`);
+    function* preservationVerdicts(reportError) {
+      // Verdicts depend only on immutable bytes: they are stored in batches, never across a yield.
+      let batch = [];
+      const store = () => {
+        const settled = batch;
+        batch = [];
+        try {
+          transaction(db, () => { for (const [proof, pair] of settled) settleProof.run(proof, pair.seq, pair.replacedBySeq); });
+          return true;
+        } catch (error) {
+          reportError({ path: settled[0][1].path, message: error.message });
+          return false;
+        }
+      };
+      for (const pair of unjudged.all()) {
+        yield;
+        let proof = "none";
+        try {
+          const findings = [];
+          if (pair.sha256 && pair.replacement) {
+            yield* judge(preservationSteps(pair.sha256, pair.replacement), findings);
+            if (!findings.length) proof = "preserved";
+          }
+        } catch { /* an unfinished comparison proves nothing */ }
+        batch.push([proof, pair]);
+        if (batch.length >= 256 && !store()) return;
+      }
+      if (batch.length) store();
     }
     function* checkSteps(reportError = () => {}) {
       for (const trigger of checks.all()) {
@@ -693,6 +750,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           reportError({ path: trigger.path, message: error.message });
         }
       }
+      // A blocked upgrade records nothing, not even a proof.
+      if (!upgradeBlocked) yield* preservationVerdicts(reportError);
       return [...unannounced.all().map(row => withDeletion(JSON.parse(row.report))),
         ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
         ...upgradeAlerts().filter(alert => !alert.notifiedAt)];
@@ -770,7 +829,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       return transaction(db, () => {
         const { ageMs } = clock.observe();
         const at = now();
-        db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2
+        db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2,
+            replacedBySeq = ?3, retentionProof = 'deletion-confirmed'
           WHERE seq IN (SELECT seq FROM retention_active WHERE detached = ?3) OR (seq = ?3 AND event = 'delete')`)
           .run(at, ageMs, deletionSeq);
         const { changes } = db.prepare("DELETE FROM retention_active WHERE detached = ?").run(deletionSeq);
@@ -1051,12 +1111,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const unattested = origin === "editor-save" && Boolean(input.unattestedEditor);
           const editorBase = origin === "editor-save" && !unattested && typeof input.editorBaseSha256 === "string"
             ? input.editorBaseSha256 : null;
-          // The versions this write replaces at its path, read before trackSave releases them.
-          const replacing = hash && !matchedRelocation && (event === "modify" || event === "create" || fromPath !== null)
-            ? replacedPins.all(name) : [];
+          // A restore a person chose in File Recovery. It covers only the exact version it replaced
+          // (previousSha256, unknown when the preimage is), as the retention rules read it.
+          const knowingProof = localWrite && input.intentionalLocal && input.personAction === "restore"
+            ? "person-restore" : null;
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId,
-            contentSource, Number(localWrite), Number(unattested), editorBase, null);
+            contentSource, Number(localWrite), Number(unattested), editorBase, knowingProof);
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
@@ -1065,7 +1126,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             }));
           }
           trackSave({ seq, path: name, fromPath, origin, event, sha256: hash, capturedMs: observedMs,
-            contentSource, localWrite, previousSha256 }, ageMs);
+            contentSource, localWrite, previousSha256, editorBaseSha256: editorBase, knowingProof }, ageMs);
           if (event !== "delete" && hash) markRecovered.run(savedAt, seq, name, hash);
           if (event === "delete") clearHead.run(name);
           else {
@@ -1108,24 +1169,6 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const watchSave = (scan || orderOnly || contentOnly) && [name, fromPath].some(target =>
             target && localHistory.get(seq, target, target));
           const queued = !matchedRelocation && (overwritesPreimage || watchSave);
-          // Closed by default: a replaced version ages only on a proof recorded now. The proof
-          // covers the head this write replaced at its own path (never a rename's source, never
-          // an unknown preimage), and only these positive cases make one.
-          let knowingProof = null;
-          if (!unknownPreimage && fromPath === null && previousSha256) {
-            if (editorBase && editorBase === previousSha256) knowingProof = "editor-base";
-            else if (localWrite && input.intentionalLocal && input.personAction === "restore") knowingProof = "person-restore";
-          }
-          if (knowingProof) recordProof.run(knowingProof, seq);
-          for (const row of replacing) {
-            if (!row.sha256 || row.sha256 === hash || row.event === "delete") continue;
-            // The local-history check judges an attested editor save; it never judges anything else.
-            if (row.origin === "editor-save" && !row.unattestedEditor) continue;
-            if (knowingProof && row.sha256 === previousSha256) continue;
-            // The check queued for this exact replacement judges this version itself.
-            if (overwritesPreimage && preimage.seq === row.seq && judgeable(row)) continue;
-            keepUnverified.run(name, row.seq, -seq);
-          }
           if (queued) {
             queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)), Number(Boolean(contentOnly && watchSave)));
             if (overwritesPreimage) queuePreimage.run(seq, preimage.seq);
