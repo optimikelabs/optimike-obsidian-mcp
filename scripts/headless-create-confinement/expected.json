@@ -81,13 +81,5 @@
     "W2": {
       "samples": 40
     }
-  },
-  "knownFlaws": {
-    "C14": "known flaw of this branch alone, fixed by #372: the qualification fails until it is fixed",
-    "C15": "known flaw of this branch alone, fixed by #372: the qualification fails until it is fixed",
-    "C18": "known flaw of this branch alone, fixed by #372: the qualification fails until it is fixed",
-    "C19": "known flaw of this branch alone, fixed by #372: the qualification fails until it is fixed",
-    "R4": "known flaw of this branch alone, fixed by #372: the qualification fails until it is fixed",
-    "M1": "known flaw of this branch alone, fixed by #372: the qualification fails until it is fixed"
   }
 }
