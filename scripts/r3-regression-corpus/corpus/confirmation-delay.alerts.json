@@ -375,5 +375,67 @@
         "individual": 1
       }
     }
+  },
+  {
+    "id": "ambiguite-resolue-avant-confirmation",
+    "class": "confirmation-delay",
+    "title": "Une ligne serveur disparaît dans un envoi successif sans frappe attestée (ambiguïté) puis revient avant le délai de confirmation : aucun bruit.",
+    "sources": [
+      "review contre-285/VERDICT.md §Par scénario (Suppression 3 s, variante résolue)",
+      "Contre-vérification v3.2 (point 2, correction 9)"
+    ],
+    "decisions": [
+      "2026-12-04/loss-trace",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-04-0505/choice-E-editor-typing",
+      "2026-12-03/real-loss-immediate"
+    ],
+    "views": [
+      "alerts"
+    ],
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 3000,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 4000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "node-k"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
   }
 ]

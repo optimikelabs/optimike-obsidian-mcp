@@ -191,11 +191,11 @@
         "at": 1000,
         "device": "A",
         "write": "v2",
-        "by": "extension:locale"
+        "by": "extension:frontmatter-date-manager"
       }
     ],
     "expect": {
-      "statement": "0 alerte uniquement si `m` fait partie des champs propres configurés pour l'exception nommée du plugin de dates (ici déclaré dans managedKeys) ; pour toute autre extension ou tout autre champ, perte signalée (choix C et portée du geste)."
+      "statement": "0 alerte (exception nommée, champ propre) : extension:frontmatter-date-manager met ici uniquement à jour son champ géré m déclaré dans managedKeys (choix C et portée du geste)."
     }
   },
   {

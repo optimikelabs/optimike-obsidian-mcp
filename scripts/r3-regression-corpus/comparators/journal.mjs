@@ -137,9 +137,21 @@ export function runJournal(mod, witness, workRoot) {
     const bytes = reader.restore(sha(text(id)));
     return bytes ? Buffer.from(bytes).equals(Buffer.from(text(id), "utf8")) : false;
   };
+  const mapAlert = a => ({
+    seq: a.seq,
+    triggerSeq: a.triggerSeq,
+    kind: a.kind ?? "disappearance",
+    reason: a.reasonCode,
+    missing: a.details?.missing,
+    revived: a.details?.revived,
+    orderAmbiguous: a.details?.orderAmbiguous ?? null,
+    reordered: a.details?.reordered ?? null,
+    recoveredAt: a.recoveredAt ?? null,
+    ...(a.resolution !== undefined ? { resolution: a.resolution } : {}),
+  });
   const result = {
-    open: open_.map(a => ({ seq: a.seq, triggerSeq: a.triggerSeq, kind: a.kind ?? "disappearance", reason: a.reasonCode, missing: a.details?.missing, revived: a.details?.revived, order: a.details?.order })),
-    closed: closed.map(a => ({ seq: a.seq, triggerSeq: a.triggerSeq, resolution: a.resolution })),
+    open: open_.map(mapAlert),
+    closed: closed.map(mapAlert),
     saves: Object.fromEntries(saves),
     restore,
     log,
@@ -148,22 +160,26 @@ export function runJournal(mod, witness, workRoot) {
   return { result, finish };
 }
 
+const hasEntries = v => (Array.isArray(v) ? v.length > 0 : Boolean(v));
+
 /** Judge one witness from the journal's view. Returns { status, details }. */
 export function judgeJournal(witness, result) {
   const e = witness.expect;
-  if (!("alert" in e) && !e.recoverable && !("closed" in e)) return { status: "non couvert", problems: [], notes: ["rien dans expect que ce comparateur sache juger"], untested: [] };
+  if (!("alert" in e) && !e.recoverable && !("closed" in e) && !e.order && !("recovered" in e) && !e.alertKind && !e.alertReason) {
+    return { status: "non couvert", problems: [], notes: ["rien dans expect que ce comparateur sache juger"], untested: [] };
+  }
   const problems = [];
   const notes = [];
   const alerts = result.open;
+  const raised = alerts.concat(result.closed);
   const lostSeqs = (e.lost ?? []).flatMap(id => result.saves[id] ?? []);
   if (e.alert === true) {
     if (!alerts.length && !(e.closed === true && result.closed.length)) problems.push("aucune alerte (perte muette)");
-    else if (lostSeqs.length && !alerts.concat(result.closed).some(a => lostSeqs.includes(a.seq))) {
+    else if (lostSeqs.length && !raised.some(a => lostSeqs.includes(a.seq))) {
       problems.push(`alerte(s) ${JSON.stringify(alerts.map(a => a.seq))} sans la sauvegarde perdue ${JSON.stringify(lostSeqs)}`);
     }
     // A line the witness names must be cited by an alert, as in the reconciler: an alert about something else (another
     // line, an ambiguous order) does not prove that this loss is reported. Only "verification impossible" is exempt.
-    const raised = alerts.concat(result.closed);
     for (const line of e.lines ?? []) {
       const cited = raised.some(a => (a.missing ?? []).some(m => m.startsWith(line.slice(0, 150))));
       if (!cited && raised.length && !alerts.some(a => a.kind === "verification-impossible")) problems.push(`ligne perdue non citée : ${JSON.stringify(line)}`);
@@ -172,13 +188,35 @@ export function judgeJournal(witness, result) {
   } else if (e.alert === false) {
     if (alerts.length) problems.push(`fausse alerte : ${JSON.stringify(alerts.map(a => ({ seq: a.seq, missing: a.missing, reason: a.reason })))}`);
   }
+  if (e.order === "ambiguite") {
+    if (!raised.some(a => hasEntries(a.orderAmbiguous))) {
+      if (raised.some(a => hasEntries(a.reordered))) problems.push("ordre signalé comme perte (reordered) au lieu d'ambiguïté (orderAmbiguous)");
+      else if (raised.length || e.alert !== true) problems.push("ambiguïté d'ordre attendue (details.orderAmbiguous) non signalée");
+    }
+  } else if (e.order === "perte") {
+    if (!raised.some(a => hasEntries(a.reordered))) {
+      if (raised.some(a => hasEntries(a.orderAmbiguous))) problems.push("ordre signalé comme ambiguïté (orderAmbiguous) au lieu de perte (reordered)");
+      else if (raised.length || e.alert !== true) problems.push("perte d'ordre attendue (details.reordered) non signalée");
+    }
+  }
+  if (e.alertKind && !raised.some(a => a.kind === e.alertKind)) {
+    problems.push(`aucune alerte de type ${JSON.stringify(e.alertKind)} (observé : ${JSON.stringify(raised.map(a => a.kind))})`);
+  }
+  if (e.alertReason && !raised.some(a => a.reason === e.alertReason)) {
+    problems.push(`aucune alerte avec la cause ${JSON.stringify(e.alertReason)} (observé : ${JSON.stringify(raised.map(a => a.reason))})`);
+  }
+  if (e.recovered === true && !raised.some(a => Boolean(a.recoveredAt))) {
+    problems.push("état « récupérée » attendu (recoveredAt absent)");
+  } else if (e.recovered === false && raised.some(a => Boolean(a.recoveredAt))) {
+    problems.push("alerte marquée « récupérée » (recoveredAt) alors qu'elle ne devait pas l'être");
+  }
   if (e.closed === false && result.closed.length) problems.push("alerte fermée seule alors que l'identité n'est pas établie");
   if (e.closed === true && !result.closed.length) notes.push("alerte non fermée (la décision autorise la fermeture sans l'exiger)");
   for (const id of e.recoverable ?? []) if (!result.restore(id)) problems.push(`version ${id} non récupérable octet pour octet`);
   // Distinct alerts over the whole run, open or closed (one per lost save and trigger): a second loss after a handled
   // first one must raise its own alert.
   if (e.alertsTotal !== undefined) {
-    const distinct = new Set(alerts.concat(result.closed).map(a => `${a.seq}:${a.triggerSeq}`)).size;
+    const distinct = new Set(raised.map(a => `${a.seq}:${a.triggerSeq}`)).size;
     if (distinct !== e.alertsTotal) problems.push(`${distinct} alerte(s) distincte(s) au lieu de ${e.alertsTotal}`);
   }
   const untested = [];

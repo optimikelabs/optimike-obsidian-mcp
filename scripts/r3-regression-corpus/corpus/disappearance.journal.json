@@ -1341,14 +1341,15 @@
     "decisions": [
       "2026-12-02/saves-protected",
       "2026-12-03/every-disappearance",
-      "2026-12-03/alert-versions-recoverable"
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q5-rename-and-disk-races",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "B récupérable et une alerte qui désigne B (pas A).",
-    "pendingDecision": "L'écrasement immédiat d'une version externe que le journal n'a jamais vue doit-il être signalé ?",
-    "pendingTheme": "unseen-version",
     "documentary": "B must reach the disk and be replaced before the journal reads it (no capture, no pre-read); the comparator journals every write it replays, so B is always seen",
     "versions": {
       "v0": "A\n",
@@ -1376,11 +1377,12 @@
       }
     ],
     "expect": {
-      "alert": true,
-      "recoverable": [
-        "v1"
-      ],
-      "statement": "B récupérable et une alerte qui désigne B (pas A)."
+      "statement": "Impossibilité d'observation reconnue (Q5) : course disque de 22 à 41 ms d'un écrivain direct hors Obsidian/MCP ; remède retenu : interdire les écrivains directs."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Course disque de 22 à 41 ms entre une écriture directe sur le disque (hors Obsidian et MCP) et sa réécriture immédiate par une commande avant toute lecture : aucune copie de sauvegarde en espace utilisateur ne peut observer B.",
+      "retryCondition": "Interception synchrone au niveau noyau/VFS avant écrasement disque ; en l'état, la parade retenue (Q5) est d'interdire les écrivains directs sur le disque hors Obsidian et MCP."
     }
   },
   {

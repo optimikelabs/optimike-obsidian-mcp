@@ -252,7 +252,9 @@
       "2026-12-04/value-replacement",
       "2026-12-04-0505/q2-markdown-reading",
       "2026-12-04-0505/choice-C-untouched-line-by-extension",
-      "2026-12-04-0505/gesture-scope"
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/choice-E-editor-typing",
+      "2026-12-03/real-loss-immediate"
     ],
     "views": [
       "reconciler",
@@ -293,7 +295,8 @@
       "alert": true,
       "lines": [
         "- [ ] tache serveur"
-      ]
+      ],
+      "timing": "after-confirmation"
     }
   }
 ]

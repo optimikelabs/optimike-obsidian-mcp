@@ -75,7 +75,7 @@ Each file in [`corpus/`](corpus) is a JSON array of witnesses:
 | `reviewerVerdict` | The reviewer's verdict, quoted (French for the journal witnesses, whose `title` is the reviewer's summary). |
 | `views` | Comparators the witness targets: `journal`, `reconciler`, `alerts`, `purge`. |
 | `note`, `journalDevice`, `managedKeys` | Note path (default `Note.md`), device whose journal is judged (default `A`), date fields an extension manages in this witness (the alerts comparator writes them as Frontmatter Date Manager settings, at most four). |
-| `alerts`, `reconciler`, `purge` | Comparator settings: `horizonMs`, `alertStableMs`, `deltaMs`, `checkAfterMs`, `unpublishedGraceMs`; for `purge`: `maxBytes`, `retentionDays`, `faultyJudge` (`"throw"` \| `"silent"`), `padToBytes`. |
+| `alerts`, `reconciler`, `purge` | Comparator settings: `horizonMs`, `alertStableMs`, `deltaMs`, `checkAfterMs`, `unpublishedGraceMs`; for `purge`: `maxBytes`, `retentionDays`, `faultyJudge` (`"throw"` \| `"silent"` \| `"blind"`), `padToBytes`. |
 | `versions` | Version id → exact text. |
 | `events` | Ordered by `at` (ms from the start). See below. |
 | `expect` | Expected verdict. See below. |
@@ -94,6 +94,7 @@ Events:
   disk changes only on `serverWrite.after` and on writes of the `server` device: a version it receives in between must
   be its own event.
 - `{ "at", "purge": true }`, `{ "at", "restart": true }`, `{ "at", "resolve": "ignored" | "restored" }`,
+  `{ "at", "confirmDeletion": true }`, `{ "at", "clockJump" }` (wall-clock jump in `purge` without advancing monotonic elapsed time),
   `{ "at", "historyOutage": true | false }`, `{ "at", "clockJumpMs" }`.
 
 Expectations:
@@ -101,10 +102,14 @@ Expectations:
 | Field | Meaning |
 | --- | --- |
 | `alert` | `true`: the loss must be reported; `false`: nothing may be reported. Any other value is refused. |
+| `order` | `journal`: `"ambiguite"` (checked on `details.orderAmbiguous`) or `"perte"` (checked on `details.reordered`). |
+| `alertKind`, `alertReason` | `journal` / `purge`: required alert kind (`"disappearance"` \| `"verification-impossible"`) and reason code (`"journal-capacity"`). |
+| `capacityRefusal` | `purge`: `true` requires at least one `JOURNAL_CAPACITY` refusal observed during replay. |
+| `recovered` | `journal` / `purge`: `true` requires the alert to record `recoveredAt` (content recovered, distinct from human acknowledgement). |
 | `lost`, `lines` | Versions whose contribution is lost; lines the alert must cite (`journal` and `reconciler` fail an alert that does not cite them; `[]` when the loss removes no line). |
-| `recoverable` | Versions that must stay recoverable byte for byte after all events (never an empty list). |
+| `recoverable` | Versions that must stay recoverable byte for byte after all events (never an empty list; in `purge`, requires both the version's own entry kept and its bytes restorable). |
 | `purgeable` | `purge`: versions whose entry must have expired after a verified replacement or confirmed deletion past 30 days (never empty, disjoint from `recoverable`). |
-| `humanSaveIntact` | `purge`: `true` requires that human-saved disk files stay intact byte for byte (e.g. during storage saturation). |
+| `humanSaveIntact` | Expresses that human-saved disk files must stay intact during storage saturation; reported `untested` by the store-only `purge` comparator. |
 | `timing` | `on-detection` (a real loss) or `after-confirmation` (a delay or an ambiguous case). |
 | `grouping` | `{ "incidents", "individual" }` for Sync delays: incident notes and individual alert notes; each alert must stay reachable alone. |
 | `alertsTotal` | `alerts`: number of individual alerts that may cite the lost lines (one identifier per loss). `journal`: number of distinct alerts, open or closed, over the whole run (a second loss after a handled first one needs its own). |
@@ -151,12 +156,13 @@ A calibration witness is a grounded loss or refusal introduced on purpose: every
 
 | Theme | What is not settled |
 | --- | --- |
-| `reappearance-identity` | When identical bytes at another path (unrelated copy, external copy, two identical notes, empty template) establish identity enough to close an alert. |
-| `documented-limit` | Residual Sync reconciler noise/window tradeoffs awaiting real-vault noise measurements (including an identical copy typed 8 s after a server line, split copies, 12 s offline window, moved anchor, `previous > 0`). |
-| `unseen-version` | Versions the journal or Sync never saw (direct write overwritten before read, first save on an unjournaled note, headless Sync conflict copy reuse, save vanished with no Sync trace). |
+| `reappearance-identity` | When identical bytes at another path (unrelated copy, external copy, two identical notes, empty template) establish identity enough to close an alert, and whether Sync bringing back identical content 60 days after an unconfirmed Obsidian deletion should raise a grouped ambiguity. |
+| `documented-limit` | Residual Sync reconciler noise/window tradeoffs awaiting real-vault noise measurements (including an identical copy typed 8 s after a server line, 12 s offline window, moved anchor, `previous > 0`). |
+| `unseen-version` | Versions the journal or Sync never saw (first save on an unjournaled note, headless Sync conflict copy reuse). |
 | `alert-shape` | A Sync delay longer than 6 hours (one vs two incident notes) and where 8-day/30-day surveillance windows start. |
-| `order-ambiguous` | Whether a copy of the old order appearing in an unrelated section (`# Archive`) while the saved block remains intact in `# Work` counts as an order ambiguity. |
-| `retention-purge` | Whether a history purge on Obsidian Sync's own server side falls under the local evidence-retention rule. |
+| `significant-form` | Whether a whole line added directly above a saved paragraph without a blank line (merging into one Markdown paragraph) counts as a harmless addition or a structural change. |
+| `extension-scope` | Whether the managed date-field exemption (`managedKeys`) applies by field regardless of author (other extension or Sync) or must be restricted. |
+| `retention-purge` | Whether to extend ordinary retention beyond 30 days once storage cost is measured (blind judge risk), whether external-over-external replacements never judged locally should stay protected past 30 days, and whether a history purge on Obsidian Sync's own server side falls under the local evidence-retention rule. |
 
 ## Classes and the decisions behind them
 
@@ -175,10 +181,10 @@ A calibration witness is a grounded loss or refusal introduced on purpose: every
 
 ## Counts
 
-317 witnesses: 81 `line-order`, 65 `disappearance`, 34 `extension-exclusion`, 28 `retention`, 26 `extension-removal`,
-22 `reappearance`, 21 `identical-insertions`, 16 `sync-overwrite`, 7 `confirmation-delay`, 7 `path-purge`,
-7 `sync-delay`, 3 `alert-identity`. 215 run with a grounded verdict (13 of them calibration losses/refusals), 10 run
-with a verdict pending a decision of the owner, 92 are documentary (10 of them also pending, and 5 classified as
+329 witnesses: 82 `line-order`, 65 `disappearance`, 34 `extension-exclusion`, 34 `retention`, 27 `extension-removal`,
+25 `reappearance`, 21 `identical-insertions`, 16 `sync-overwrite`, 8 `confirmation-delay`, 7 `path-purge`,
+7 `sync-delay`, 3 `alert-identity`. 223 run with a grounded verdict (13 of them calibration losses/refusals), 13 run
+with a verdict pending a decision of the owner, 93 are documentary (8 of them also pending, and 7 classified as
 `observationLimit`). The generators that turned the review extractions into these files are not part of the repository;
 the JSON files are the source of truth.
 

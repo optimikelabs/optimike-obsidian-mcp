@@ -408,7 +408,8 @@
       "2026-12-04/intent-not-inferred",
       "2026-12-04-0505/q1-intent-proofs",
       "2026-12-04-0505/choice-A-phone-noise",
-      "2026-12-04-0505/choice-E-editor-typing"
+      "2026-12-04-0505/choice-E-editor-typing",
+      "2026-12-03/real-loss-immediate"
     ],
     "views": [
       "reconciler",
@@ -449,7 +450,8 @@
       "alert": true,
       "lines": [
         "Ligne serveur."
-      ]
+      ],
+      "timing": "after-confirmation"
     }
   },
   {

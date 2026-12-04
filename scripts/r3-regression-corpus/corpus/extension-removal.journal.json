@@ -370,7 +370,8 @@
       "2026-12-03/extensions",
       "2026-12-03/alert-versions-recoverable",
       "2026-12-04/meaningful-form",
-      "2026-12-04-0505/q2-markdown-reading"
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
@@ -513,7 +514,8 @@
       "2026-12-03/extensions",
       "2026-12-03/alert-versions-recoverable",
       "2026-12-04/meaningful-form",
-      "2026-12-04-0505/q2-markdown-reading"
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
     ],
     "views": [
       "journal"
@@ -1023,6 +1025,58 @@
         "device": "A",
         "write": "v1",
         "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "lines": [
+        "statut:"
+      ]
+    }
+  },
+  {
+    "id": "autre-extension-touche-champ-date-gere",
+    "class": "extension-removal",
+    "title": "Une autre extension (distincte du plugin de dates) modifie un champ de date déclaré dans managedKeys.",
+    "sources": [
+      "Contre-vérification v3.2 (point 3, correction 12)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "pendingDecision": "Le journal ne sait pas quelle extension écrit, et le plugin de dates d'un autre appareil arrive par Sync comme écriture externe : garde-t-on l'exception des champs de date gérés (managedKeys) par champ quel que soit l'auteur, ou faut-il la restreindre ?",
+    "pendingTheme": "extension-scope",
+    "managedKeys": [
+      "modification",
+      "création"
+    ],
+    "versions": {
+      "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-01\nstatut: actif\n---\nCorps de note.\n",
+      "v1": "---\ncréation: 2026-12-01\nmodification: 2025-01-01\nstatut: actif\n---\nCorps de note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:autre-outil"
       }
     ],
     "expect": {

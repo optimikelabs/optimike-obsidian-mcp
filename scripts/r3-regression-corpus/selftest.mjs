@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertsApplies, judgeAlerts, runAlerts } from "./comparators/alerts.mjs";
+import { judgePurge } from "./comparators/purge.mjs";
 import { judgeReconciler } from "./comparators/reconciler.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -336,6 +337,239 @@ check("reconciler: no expect.alert and no finding is not covered", judgeReconcil
 check("reconciler: no expect.alert with findings is not covered",
   judgeReconciler(delayOnly, { findings: [{ kind: "server_content_missing", severity: "alert", missing: ["x"] }] }).status === "non couvert");
 check("reconciler: expect.alert false and no finding passes (control)", judgeReconciler(quietWitness, { findings: [] }).status === "réussite");
+
+// --- v3.3 schema & comparators: each new guard fails on 616d90d4 and passes here ----------------------------------
+// 1. Schema refuses unknown values, unknown keys and empty expectations.
+W.emptyExpect = { ...W.quiet, id: "st-empty-expect", expect: {} };
+W.unknownExpectKey = { ...W.quiet, id: "st-unknown-expect-key", expect: { alert: false, foo: 1 } };
+W.badOrder = { ...W.fail, id: "st-bad-order", expect: { alert: true, order: "inconnu" } };
+W.orderWithNoAlert = { ...W.quiet, id: "st-order-no-alert", expect: { alert: false, order: "ambiguite" } };
+W.badAlertKind = { ...W.fail, id: "st-bad-alert-kind", expect: { alert: true, alertKind: "autre" } };
+W.badAlertReason = { ...W.fail, id: "st-bad-alert-reason", expect: { alert: true, alertReason: "autre" } };
+W.badTiming = { ...W.fail, id: "st-bad-timing", expect: { alert: true, timing: "plus-tard" } };
+W.badCapRefusal = { ...W.fail, id: "st-bad-cap-refusal", expect: { alert: true, capacityRefusal: "oui" } };
+W.badRecovered = { ...W.fail, id: "st-bad-recovered", expect: { alert: true, recovered: "oui" } };
+W.humanOnlyExpect = { ...W.quiet, id: "st-human-only", expect: { humanSaveIntact: true } };
+W.badClockJump = { ...W.quiet, id: "st-bad-clockjump", events: [...quietEvents, { at: 2000, clockJump: 0 }] };
+W.badConfirmDel = { ...W.quiet, id: "st-bad-confirm", events: [...quietEvents, { at: 2000, confirmDeletion: false }] };
+W.unknownEventKey = { ...W.quiet, id: "st-unknown-ev", events: [...quietEvents, { at: 2000, unknownAction: true }] };
+check("schema v3.3: empty expect {} is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "emptyExpect"]), "tagged")));
+check("schema v3.3: unknown expect key is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "unknownExpectKey"]), "tagged")));
+check("schema v3.3: unknown expect.order value is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badOrder"]), "tagged")));
+check("schema v3.3: expect.order combined with expect.alert false is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "orderWithNoAlert"]), "tagged")));
+check("schema v3.3: unknown expect.alertKind is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badAlertKind"]), "tagged")));
+check("schema v3.3: unknown expect.alertReason is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badAlertReason"]), "tagged")));
+check("schema v3.3: unknown expect.timing is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badTiming"]), "tagged")));
+check("schema v3.3: non-boolean expect.capacityRefusal is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badCapRefusal"]), "tagged")));
+check("schema v3.3: non-boolean expect.recovered is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badRecovered"]), "tagged")));
+check("schema v3.3: expect with only humanSaveIntact is refused as empty expectation (exit 2)", invalid(launchCopy(corpusCopy([...all, "humanOnlyExpect"]), "tagged")));
+check("schema v3.3: invalid clockJump (0) is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badClockJump"]), "tagged")));
+check("schema v3.3: invalid confirmDeletion (false) is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "badConfirmDel"]), "tagged")));
+check("schema v3.3: unknown event key is refused (exit 2)", invalid(launchCopy(corpusCopy([...all, "unknownEventKey"]), "tagged")));
+
+// 2. Journal expect.order reads details.orderAmbiguous and details.reordered, never details.order; expect.recovered reads recoveredAt.
+const journalSource = readFileSync(path.join(here, "comparators", "journal.mjs"), "utf8");
+check("journal v3.3: comparator no longer reads defunct a.details?.order", !/details\?\.order\b/.test(journalSource));
+STORE.orderTagged = `${KEEP}
+exports.openJournal = () => { const alerts = []; let seq = 0;
+  return { directory: "", append(e) { keep(e); seq++;
+    const s = e.bytes ? String(e.bytes) : "";
+    if (e.origin === "editor-save" && s.includes("LOSS")) alerts.push({ seq, triggerSeq: seq, details: { missing: ["LOSS line"] } });
+    if (e.origin === "editor-save" && s.includes("AMBIG")) alerts.push({ seq, triggerSeq: seq, details: { orderAmbiguous: ["B", "A"] } });
+    if (e.origin === "editor-save" && s.includes("REORD")) alerts.push({ seq, triggerSeq: seq, details: { reordered: ["B", "A"] } });
+    if (e.origin === "editor-save" && s.includes("LEGACY")) alerts.push({ seq, triggerSeq: seq, details: { order: "ambiguite" } });
+    if (e.origin === "editor-save" && s.includes("RECOV")) alerts.push({ seq, triggerSeq: seq, recoveredAt: "2026-12-01T00:00:03.000Z", details: { missing: ["RECOV"] } });
+    return { seq }; },
+    checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {}, prune() {} }; };`;
+W.ordAmbigOk = { ...base, id: "st-ord-ambig-ok", title: "ambig ok", versions: { v0: "AMBIG\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, order: "ambiguite" } };
+W.ordAmbigWrong = { ...base, id: "st-ord-ambig-wrong", title: "reordered when ambig expected", versions: { v0: "REORD\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, order: "ambiguite" } };
+W.ordPerteOk = { ...base, id: "st-ord-perte-ok", title: "perte ok", versions: { v0: "REORD\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, order: "perte" } };
+W.ordPerteWrong = { ...base, id: "st-ord-perte-wrong", title: "ambig when perte expected", versions: { v0: "AMBIG\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, order: "perte" } };
+W.ordLegacy = { ...base, id: "st-ord-legacy", title: "defunct details.order ignored", versions: { v0: "LEGACY\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, order: "ambiguite" } };
+W.recovOk = { ...base, id: "st-recov-ok", title: "recoveredAt present", versions: { v0: "RECOV\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, recovered: true } };
+W.recovMissing = { ...base, id: "st-recov-miss", title: "recoveredAt absent", versions: { v0: "LOSS\n", v1: "x\n" }, events: quietEvents, expect: { alert: true, recovered: true } };
+check("journal v3.3: expect.order ambiguite passes on details.orderAmbiguous (control)", conforme(launchCopy(corpusCopy(["cal", "ordAmbigOk"]), "orderTagged")));
+check("journal v3.3: expect.order perte passes on details.reordered (control)", conforme(launchCopy(corpusCopy(["cal", "ordPerteOk"]), "orderTagged")));
+check("journal v3.3: expect.order ambiguite rejects details.reordered", notConforme(launchCopy(corpusCopy(["cal", "ordAmbigWrong"]), "orderTagged")));
+check("journal v3.3: expect.order perte rejects details.orderAmbiguous", notConforme(launchCopy(corpusCopy(["cal", "ordPerteWrong"]), "orderTagged")));
+check("journal v3.3: defunct details.order does not satisfy expect.order", notConforme(launchCopy(corpusCopy(["cal", "ordLegacy"]), "orderTagged")));
+check("journal v3.3: expect.recovered true passes when recoveredAt is present (control)", conforme(launchCopy(corpusCopy(["cal", "recovOk"]), "orderTagged")));
+check("journal v3.3: expect.recovered true rejects alert without recoveredAt", notConforme(launchCopy(corpusCopy(["cal", "recovMissing"]), "orderTagged")));
+
+// 3. Purge v3.3: recoverable requires entryKept + restore; faultyJudge call counter; clockJump; confirmDeletion; capacityRefusal/alertReason; humanSaveIntact untested.
+function fakeCustomPurgeCheckout(name, storeSource, dispSource = `exports.disappearanceSteps = function* () { return { complete: true }; };`) {
+  const dir = path.join(scratch, "checkout-purge-" + name, "plugins", "optimike-save-journal");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "disappearance.cjs"), dispSource);
+  writeFileSync(path.join(dir, "store.cjs"), storeSource);
+  writeFileSync(path.join(dir, "reader.cjs"), PURGE_READER);
+  return path.join(scratch, "checkout-purge-" + name);
+}
+function launchCustomPurge(names, checkout, calibrations = ["st-p-cal"]) {
+  const dir = corpusCopy(names, calibrations);
+  const json = path.join(dir, "out.json");
+  const out = spawnSync(process.execPath, [path.join(dir, "run.mjs"), "--purge", checkout, "--work", scratch, "--json", json], { encoding: "utf8" });
+  let data = null;
+  try { data = JSON.parse(readFileSync(json, "utf8")); } catch {}
+  return { status: out.status, text: out.stdout + out.stderr, data };
+}
+
+// 3a. recoverable requires entryKept AND restore (drops entry while keeping blob in reader.restore).
+const purgeDropEntryStore = `const crypto = require("crypto");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+exports.openJournal = () => {
+  const entries = []; const blobs = new Map(); const alerts = []; let seq = 0;
+  const dir = "mem-" + Math.random().toString(36).slice(2);
+  (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
+  return {
+    directory: dir,
+    append(e) {
+      seq++; const hash = e.bytes ? sha(e.bytes) : null;
+      if (hash) blobs.set(hash, Buffer.from(e.bytes));
+      entries.push({ seq, path: e.path, sha256: hash, dropEntryOnly: e.bytes && String(e.bytes).includes("DROP_ENTRY") });
+      if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "disappearance", details: { missing: ["LOSS line"] } });
+      return { seq, sha256: hash };
+    },
+    prune() { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].dropEntryOnly) entries.splice(i, 1); },
+    checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {},
+  };
+};`;
+W.pDropEntry = { ...purgeBase, id: "st-p-drop-entry", title: "entry purged but blob kept", versions: { v0: "DROP_ENTRY\n", v1: "fresh\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 2000, purge: true }],
+  expect: { alert: false, recoverable: ["v0"] } };
+const dropEntryRun = launchCustomPurge(["pCal", "pDropEntry"], fakeCustomPurgeCheckout("dropEntry", purgeDropEntryStore));
+check("purge v3.3: recoverable fails when entry is purged even if bytes survive as blob",
+  notConforme(dropEntryRun) && /entrée propre est purgée/.test(dropEntryRun.text), `exit ${dropEntryRun.status}\n${dropEntryRun.text}`);
+
+// 3b. faultyJudge call counter: store bypassing disappearance.cjs fails (0 calls); store calling it passes.
+const purgeBypassJudgeStore = `const crypto = require("crypto");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+exports.openJournal = () => {
+  const entries = []; const blobs = new Map(); const alerts = []; let seq = 0;
+  const dir = "mem-" + Math.random().toString(36).slice(2);
+  (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
+  return {
+    directory: dir,
+    append(e) {
+      seq++; const hash = e.bytes ? sha(e.bytes) : null;
+      if (hash) blobs.set(hash, Buffer.from(e.bytes));
+      entries.push({ seq, path: e.path, sha256: hash });
+      if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "verification-impossible" });
+      return { seq, sha256: hash };
+    },
+    prune() {}, checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {},
+  };
+};`;
+const purgeCallsJudgeStore = `const crypto = require("crypto");
+const { disappearanceSteps } = require("./disappearance.cjs");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+exports.openJournal = () => {
+  const entries = []; const blobs = new Map(); const alerts = []; let seq = 0; let checked = false;
+  const dir = "mem-" + Math.random().toString(36).slice(2);
+  (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
+  return {
+    directory: dir,
+    append(e) {
+      seq++; const hash = e.bytes ? sha(e.bytes) : null;
+      if (hash) blobs.set(hash, Buffer.from(e.bytes));
+      entries.push({ seq, path: e.path, sha256: hash });
+      if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "disappearance" });
+      return { seq, sha256: hash };
+    },
+    prune() {},
+    checkDisappearances() {
+      if (checked || entries.length < 2) return [];
+      checked = true;
+      try {
+        const g = disappearanceSteps();
+        const step = g.next();
+        if (!step.done || step.value?.complete !== true) alerts.push({ seq: 1, triggerSeq: 2, kind: "verification-impossible" });
+      } catch {
+        alerts.push({ seq: 1, triggerSeq: 2, kind: "verification-impossible" });
+      }
+      return [];
+    },
+    openDisappearances: () => alerts, closedDisappearances: () => [], close() {},
+  };
+};`;
+W.pFaulty = { ...purgeBase, id: "st-p-faulty", title: "faulty judge checked", purge: { faultyJudge: "throw" },
+  versions: { v0: "LOSS\n", v1: "new\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "external" }, { at: 2000, purge: true }],
+  expect: { alert: true, alertKind: "verification-impossible", recoverable: ["v0"] } };
+const bypassRun = launchCustomPurge(["pCal", "pFaulty"], fakeCustomPurgeCheckout("bypassJudge", purgeBypassJudgeStore));
+check("purge v3.3: faultyJudge fails when substitute judge was called 0 times",
+  notConforme(bypassRun) && /jamais été appelé/.test(bypassRun.text), `exit ${bypassRun.status}\n${bypassRun.text}`);
+const callsRun = launchCustomPurge(["pCal", "pFaulty"], fakeCustomPurgeCheckout("callsJudge", purgeCallsJudgeStore));
+check("purge v3.3: faultyJudge passes when substitute judge is called and raises verification-impossible (control)",
+  conforme(callsRun), `exit ${callsRun.status}\n${callsRun.text}`);
+
+// 3c. clockJump advances now() without advancing monotonicNow(); confirmDeletion calls unconfirmedDeletions + confirmDeletion.
+const purgeEventsStore = `const crypto = require("crypto");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+exports.openJournal = ({ now, monotonicNow }) => {
+  const entries = []; const blobs = new Map(); const alerts = []; const unconfirmed = []; const confirmed = new Set(); let seq = 0; let t0 = now();
+  const dir = "mem-" + Math.random().toString(36).slice(2);
+  (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
+  return {
+    directory: dir,
+    append(e) {
+      seq++; const hash = e.bytes ? sha(e.bytes) : null;
+      if (hash) blobs.set(hash, Buffer.from(e.bytes));
+      if (e.event === "delete") unconfirmed.push({ seq, path: e.path });
+      else entries.push({ seq, path: e.path, sha256: hash, createdWall: now(), createdMono: monotonicNow() });
+      if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "disappearance" });
+      if (e.bytes && String(e.bytes).includes("CAP_FAIL")) {
+        alerts.push({ seq: 0, triggerSeq: -1, kind: "verification-impossible", reasonCode: "journal-capacity" });
+        throw Object.assign(new Error("full"), { code: "JOURNAL_CAPACITY" });
+      }
+      return { seq, sha256: hash };
+    },
+    unconfirmedDeletions: () => unconfirmed.filter(d => !confirmed.has(d.seq)),
+    confirmDeletion(s) { confirmed.add(s); },
+    prune() {
+      // Purge confirmed deletion entries; also purge CLOCK_CHECK only if wall jumped AND mono also jumped (should NOT happen on clockJump).
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const ent = entries[i];
+        const delConfirmed = unconfirmed.some(d => d.path === ent.path && confirmed.has(d.seq));
+        const wallJumpedNoMono = (now() - ent.createdWall) > 30 * 86400000 && (monotonicNow() - ent.createdMono) < 86400000;
+        const text = blobs.get(ent.sha256)?.toString("utf8") ?? "";
+        if (delConfirmed) { blobs.delete(ent.sha256); entries.splice(i, 1); }
+        else if (text.includes("CLOCK_EXPECT_JUMP") && !wallJumpedNoMono) { blobs.delete(ent.sha256); entries.splice(i, 1); }
+      }
+    },
+    checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {},
+  };
+};`;
+const eventsCheckout = fakeCustomPurgeCheckout("events", purgeEventsStore);
+W.pClock = { ...purgeBase, id: "st-p-clock", title: "clockJump moves wall without mono",
+  versions: { v0: "CLOCK_EXPECT_JUMP\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, clockJump: 3456000000 }, { at: 2000, purge: true }],
+  expect: { alert: false, recoverable: ["v0"] } };
+W.pConfirm = { ...purgeBase, id: "st-p-confirm", title: "confirmDeletion reaches store",
+  versions: { v0: "TO_DELETE\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: null, by: "A" }, { at: 2000, confirmDeletion: true }, { at: 3000, purge: true }],
+  expect: { alert: false, purgeable: ["v0"] } };
+W.pCapOk = { ...purgeBase, id: "st-p-cap-ok", title: "capacity refusal verified",
+  versions: { v0: "ok\n", v1: "CAP_FAIL\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A", expectCapacityRefusal: true }],
+  expect: { alert: true, capacityRefusal: true, alertKind: "verification-impossible", alertReason: "journal-capacity", recoverable: ["v0"], humanSaveIntact: true } };
+W.pCapMiss = { ...purgeBase, id: "st-p-cap-miss", title: "missing capacity refusal fails",
+  versions: { v0: "LOSS\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }],
+  expect: { alert: true, capacityRefusal: true, alertReason: "journal-capacity" } };
+check("purge v3.3: clockJump advances wall clock without monotonic elapsed time (control)", conforme(launchCustomPurge(["pCal", "pClock"], eventsCheckout)));
+check("purge v3.3: confirmDeletion invokes unconfirmedDeletions + confirmDeletion on store (control)", conforme(launchCustomPurge(["pCal", "pConfirm"], eventsCheckout)));
+check("purge v3.3: saturation checks capacityRefusal + alertReason journal-capacity (control)", conforme(launchCustomPurge(["pCal", "pCapOk"], eventsCheckout)));
+check("purge v3.3: generic alert without JOURNAL_CAPACITY refusal fails capacityRefusal + alertReason",
+  notConforme(launchCustomPurge(["pCal", "pCapMiss"], eventsCheckout)));
+
+// 3d. humanSaveIntact alone is non couvert in judgePurge and reported in untested when combined.
+const fakePurgeRes = { open: [], closed: [], saves: {}, capacityRefusals: [], faultyJudgeCalls: 0, restore: () => true, entryKept: () => true };
+check("purge v3.3: judgePurge returns non couvert when expect only has humanSaveIntact",
+  judgePurge({ expect: { humanSaveIntact: true } }, fakePurgeRes).status === "non couvert");
+const combinedVerdict = judgePurge({ expect: { alert: false, humanSaveIntact: true } }, fakePurgeRes);
+check("purge v3.3: judgePurge reports humanSaveIntact as untested instead of tautologically checking it",
+  combinedVerdict.status === "réussite" && combinedVerdict.untested.some(u => /sauvegarde humaine/.test(u)));
 
 rmSync(scratch, { recursive: true, force: true });
 console.log(failed ? `\n${failed} self-test(s) failed.` : "\nAll self-tests passed.");

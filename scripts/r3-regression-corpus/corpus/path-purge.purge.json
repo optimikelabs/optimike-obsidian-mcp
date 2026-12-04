@@ -60,7 +60,9 @@
       "2026-12-03/thirty-days",
       "2026-12-04/last-version-protected",
       "2026-12-04-0505/absence-of-alert-not-verification",
-      "2026-12-04-0505/choice-G-deletion-elsewhere"
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04-0505/choice-D-governed-writes",
+      "2026-12-04/retention-minimum"
     ],
     "views": [
       "purge"
@@ -70,7 +72,7 @@
     "versions": {},
     "events": [],
     "expect": {
-      "statement": "Non conforme au 04/12 (Q6 et choix G) : une note disparue sans confirmation explicite de suppression et sans vérification côté réconciliation Sync doit garder sa dernière version sans limite ; la purge du .bak et de la ligne après 30 j est un échec."
+      "statement": "La dernière version (l'image après l'écriture gouvernée validée) reste récupérable sans limite tant que la suppression n'est pas confirmée (choix G) ; le .bak (image avant d'une écriture validée au registre, choix D) est une version ordinaire soumise à la règle des 30 jours minimum une fois la réconciliation vérifiée (retention-minimum, no-purge-of-evidence)."
     }
   },
   {
@@ -261,7 +263,8 @@
       "alert": true,
       "recoverable": [
         "v1"
-      ]
+      ],
+      "alertKind": "verification-impossible"
     }
   },
   {
@@ -329,7 +332,9 @@
     "expect": {
       "recoverable": [
         "v1"
-      ]
+      ],
+      "alert": true,
+      "alertKind": "verification-impossible"
     }
   },
   {
@@ -466,7 +471,7 @@
   {
     "id": "purge-remplacement-verifie-sans-perte-31j",
     "class": "retention",
-    "title": "Une version remplacée volontairement et jugée complètement sans perte devient purgeable après 30 jours vérifiés.",
+    "title": "Magasin saturé après 30 jours vérifiés : une version remplacée volontairement et jugée complètement sans perte (v0) est libérée pour accepter la nouvelle sauvegarde.",
     "sources": [
       "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge, Q1)"
     ],
@@ -481,32 +486,43 @@
     "versions": {
       "v0": "Version initiale.\n",
       "v1": "Version initiale.\nComplément 1.\n",
-      "v2": "Version initiale.\nComplément 1.\nComplément 2.\n"
+      "v2": "Version initiale.\nComplément 1.\nComplément 2.\n",
+      "v3": "Nouvelle sauvegarde acceptée après purge de v0.\n"
     },
     "events": [
       {
         "at": 0,
-        "device": "A",
-        "write": "v0",
-        "by": "A"
+        "purge": true
       },
       {
         "at": 1000,
         "device": "A",
-        "write": "v1",
+        "write": "v0",
         "by": "A",
-        "editorBase": "v0"
+        "path": "Note.md"
       },
       {
         "at": 2000,
         "device": "A",
-        "write": "v2",
+        "write": "v1",
         "by": "A",
-        "editorBase": "v1"
+        "editorBase": "v0",
+        "path": "Note.md"
       },
       {
-        "at": 2678402000,
-        "purge": true
+        "at": 3000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "editorBase": "v1",
+        "path": "Note.md"
+      },
+      {
+        "at": 2678403000,
+        "device": "A",
+        "write": "v3",
+        "by": "A",
+        "path": "Note2.md"
       }
     ],
     "expect": {
@@ -515,8 +531,18 @@
         "v0"
       ],
       "recoverable": [
-        "v2"
+        "v2",
+        "v3"
       ]
+    },
+    "purge": {
+      "maxBytes": 524288,
+      "padToBytes": {
+        "v0": 180000,
+        "v1": 20000,
+        "v2": 180000,
+        "v3": 180000
+      }
     }
   },
   {
@@ -645,7 +671,8 @@
     "decisions": [
       "2026-12-04/retention-minimum",
       "2026-12-04-0505/q1-intent-proofs",
-      "2026-12-04-0505/choice-H-deletion-in-obsidian"
+      "2026-12-04-0505/choice-H-deletion-in-obsidian",
+      "2026-12-04-0505/choice-G-deletion-elsewhere"
     ],
     "views": [
       "purge"
@@ -672,11 +699,9 @@
       }
     ],
     "expect": {
-      "alert": false,
-      "purgeable": [
-        "v0"
-      ]
-    }
+      "statement": "Si une preuve de geste atteste que la personne a déclenché la suppression dans Obsidian (Q1, choix H), la suppression vaut confirmation et la fenêtre de 30 jours minimum démarre ; sans cette preuve, le choix G s'applique et la dernière version reste protégée sans limite jusqu'à confirmation explicite."
+    },
+    "documentary": "aucune capture n'atteste qu'une suppression dans Obsidian vient de la personne plutôt que d'une extension (fileManager.trashFile ne distingue pas les deux)"
   },
   {
     "id": "cal-purge-saturation-refusal",
@@ -746,7 +771,10 @@
         "v1",
         "v2"
       ],
-      "humanSaveIntact": true
+      "humanSaveIntact": true,
+      "capacityRefusal": true,
+      "alertKind": "verification-impossible",
+      "alertReason": "journal-capacity"
     }
   },
   {
@@ -781,6 +809,453 @@
     "expect": {
       "alert": true,
       "statement": "Stockage saturé : alerte persistante, versions existantes protégées, écritures agentiques suspendues tant que les garanties de conservation ne peuvent plus être assurées, sauvegardes humaines natives non perturbées."
+    }
+  },
+  {
+    "id": "purge-juge-aveugle-perte-non-detectee-31j",
+    "class": "retention",
+    "title": "Un juge « aveugle » rend un verdict complet sans voir la perte : la règle actuelle libère la version au 31e jour.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge)",
+      "Contre-vérification v3.2 (point 4, correction 15)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/test-ageing-faulty-detector",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "pendingDecision": "Un détecteur qui rend un verdict complet sans voir une perte laisse purger la version au 31e jour : une fois le coût réel de stockage mesuré, faut-il conserver les versions ordinaires plus longtemps ?",
+    "pendingTheme": "retention-purge",
+    "purge": {
+      "faultyJudge": "blind"
+    },
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nPhrase perdue non détectée.\n",
+      "v2": "Base.\n",
+      "v3": "Base.\nSuite.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 2678403000,
+        "purge": true
+      },
+      {
+        "at": 5184003000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-horloge-avancee-sans-temps-ecoule",
+    "class": "retention",
+    "title": "L'horloge murale avance de 40 jours sans temps réel écoulé : l'horloge de rétention vérifiée empêche la purge de v0.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q6)",
+      "Contre-vérification v3.2 (point 5, correction 19)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/q6-conservation-guardrails",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Version initiale.\n",
+      "v1": "Version initiale.\nComplément 1.\n",
+      "v2": "Version initiale.\nComplément 1.\nComplément 2.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "editorBase": "v1"
+      },
+      {
+        "at": 3000,
+        "clockJump": 3456000000
+      },
+      {
+        "at": 4000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-remplacement-externe-jamais-juge-31j",
+    "class": "retention",
+    "title": "Une version venue de l'extérieur puis remplacée par une autre écriture externe, sans historique local, n'est jamais jugée et devient purgeable à 30 jours.",
+    "sources": [
+      "Contre-vérification v3.2 (point 5, correction 21)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "pendingDecision": "Une version venue de l'extérieur (Sync) remplacée par une autre écriture externe, jamais jugée localement, devient purgeable après 30 jours : faut-il la conserver sans limite ou garder la limite connue actuelle ?",
+    "pendingTheme": "retention-purge",
+    "versions": {
+      "v0": "Base.\nLigne venue de Sync.\n",
+      "v1": "Base.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 2678401000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-suppression-obsidian-sans-preuve-garde-31j-60j-12m",
+    "class": "retention",
+    "title": "Suppression dans Obsidian sans preuve de geste : l'origine seule ne vaut pas confirmation, v0 reste protégée à 31 j, 60 j et 12 mois.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q1, choix G, choix H)",
+      "Contre-vérification v3.2 (point 7, correction 26)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-H-deletion-in-obsidian",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04/last-version-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note supprimée dans Obsidian sans preuve de geste.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678401000,
+        "purge": true
+      },
+      {
+        "at": 5184001000,
+        "purge": true
+      },
+      {
+        "at": 31536001000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-confirmer-suppression-fenetre-depuis-confirmation",
+    "class": "retention",
+    "title": "Suppression confirmée à J10 puis purge à J35 (25 jours après confirmation) : la fenêtre de 30 jours part de la confirmation, v0 reste protégée.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (choix G)",
+      "Contre-vérification v3.2 (point 7, correction 26)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note supprimée puis confirmée à J10.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 864000000,
+        "confirmDeletion": true
+      },
+      {
+        "at": 3024000000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-confirmer-suppression-purgeable-31j-apres",
+    "class": "retention",
+    "title": "Suppression confirmée à J10 puis magasin saturé à J41 (31 jours après confirmation) : v0 est libérée pour accepter de nouvelles sauvegardes.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (choix G, Q6)",
+      "Contre-vérification v3.2 (point 7, correction 26)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04/retention-minimum",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "purge": {
+      "maxBytes": 524288,
+      "padToBytes": {
+        "v0": 220000,
+        "v1": 200000,
+        "v2": 180000
+      }
+    },
+    "versions": {
+      "v0": "Note supprimée puis confirmée à J10.\n",
+      "v1": "Nouvelle note 1 après expiration.\n",
+      "v2": "Nouvelle note 2 après expiration.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "purge": true
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 864002000,
+        "confirmDeletion": true
+      },
+      {
+        "at": 3542402000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "path": "New1.md"
+      },
+      {
+        "at": 3542403000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "path": "New2.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "purgeable": [
+        "v0"
+      ],
+      "recoverable": [
+        "v1",
+        "v2"
+      ]
+    }
+  },
+  {
+    "id": "purge-reapparition-sync-60j-autre-contenu",
+    "class": "reappearance",
+    "title": "Suppression dans Obsidian non confirmée, purge à 31 j, puis Sync crée un autre contenu au même chemin à 60 j : nouvelle identité, aucune alerte de perte, v0 et v1 récupérables.",
+    "sources": [
+      "Contre-vérification v3.2 (point 8, correction 27)"
+    ],
+    "decisions": [
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04/reappearance-right-note",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Ancienne note.\nContenu.\n",
+      "v1": "Nouvelle note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678400000,
+        "purge": true
+      },
+      {
+        "at": 5184000000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-reapparition-sync-60j-meme-contenu",
+    "class": "reappearance",
+    "title": "Suppression dans Obsidian non confirmée, purge à 31 j, puis Sync ramène le même contenu au même chemin à 60 j.",
+    "sources": [
+      "Contre-vérification v3.2 (point 8, correction 28)"
+    ],
+    "decisions": [
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04/reappearance-right-note",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "pendingDecision": "Après une suppression dans Obsidian non confirmée et une purge à 31 j, Sync ramène le même contenu au même chemin à 60 j : faut-il signaler une ambiguïté regroupée (« note supprimée revenue ») ou rester silencieux ? (Jamais une perte avérée.)",
+    "pendingTheme": "reappearance-identity",
+    "versions": {
+      "v0": "Ancienne note.\nContenu.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678400000,
+        "purge": true
+      },
+      {
+        "at": 5184000000,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
     }
   }
 ]

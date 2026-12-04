@@ -28,22 +28,25 @@ export function purgeApplies(witness) {
 
 function loadStore(mod, faultyJudge) {
   const req = createRequire(mod.storePath);
-  if (!faultyJudge) return req("./store.cjs");
+  if (!faultyJudge) return { storeMod: req("./store.cjs"), getFaultyCalls: () => 0 };
   const storeFile = req.resolve("./store.cjs");
   const dispFile = req.resolve("./disappearance.cjs");
   const realDisp = req("./disappearance.cjs");
   const prevDisp = req.cache[dispFile];
   const prevStore = req.cache[storeFile];
+  let calls = 0;
   const faultySteps = faultyJudge === "throw"
-    ? function* () { throw new Error("faulty judge crash (corpus test)"); }
-    : function* () { return; };
+    ? function* () { calls++; throw new Error("faulty judge crash (corpus test)"); }
+    : faultyJudge === "blind"
+      ? function* () { calls++; return { complete: true }; }
+      : function* () { calls++; return; };
   try {
     req.cache[dispFile] = {
       id: dispFile, filename: dispFile, loaded: true,
       exports: { ...realDisp, disappearanceSteps: faultySteps },
     };
     delete req.cache[storeFile];
-    return req("./store.cjs");
+    return { storeMod: req("./store.cjs"), getFaultyCalls: () => calls };
   } finally {
     if (prevDisp) req.cache[dispFile] = prevDisp; else delete req.cache[dispFile];
     if (prevStore) req.cache[storeFile] = prevStore; else delete req.cache[storeFile];
@@ -77,23 +80,24 @@ export async function runPurge(mod, witness, workRoot) {
   }
   const device = witness.journalDevice ?? "A";
   const req = createRequire(mod.readerPath);
-  const storeMod = loadStore(mod, witness.purge?.faultyJudge ?? null);
+  const { storeMod, getFaultyCalls } = loadStore(mod, witness.purge?.faultyJudge ?? null);
   const readerMod = req("./reader.cjs");
   const root = mkdtempSync(path.join(workRoot, "purge-"));
   const vault = path.join(root, "vault");
   const local = path.join(root, "local");
   mkdirSync(vault);
   let clock = T0;
+  let clockOffset = 0;
   let elapsed = 0;
+  const wallNow = () => clock + clockOffset;
   const settings = {
     retentionDays: witness.purge?.retentionDays ?? 30,
     maxBytes: witness.purge?.maxBytes ?? 64 * 1024 * 1024,
     ...(witness.managedKeys ? { managedDateFields: witness.managedKeys } : {}),
   };
-  const open = () => storeMod.openJournal({ root: local, vault, syncRoots: [], settings, now: () => clock, monotonicNow: () => elapsed });
+  const open = () => storeMod.openJournal({ root: local, vault, syncRoots: [], settings, now: wallNow, monotonicNow: () => elapsed });
   let journal = open();
   const disk = new Map();
-  const humanDiskExpected = new Map();
   const saves = new Map();
   const capacityRefusals = [];
   const log = [];
@@ -115,12 +119,12 @@ export async function runPurge(mod, witness, workRoot) {
     const bytes = readDisk(candidate.destination);
     if (!bytes || createHash("sha256").update(bytes).digest("hex") !== (candidate.sha256 ?? deletion.sha256)) return;
     journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path, bytes,
-      observedMs: clock, matchedRelocation: true, matchedDeletion: deletion, lateArrival: candidate.lateArrival });
+      observedMs: wallNow(), matchedRelocation: true, matchedDeletion: deletion, lateArrival: candidate.lateArrival });
   }
   function settle(entry) {
     const late = entry && journal.lateRelocation?.(entry);
     if (late) move(late.deletion, late);
-    for (const deletion of journal.pendingDeletions?.(clock) ?? []) {
+    for (const deletion of journal.pendingDeletions?.(wallNow()) ?? []) {
       move(deletion, journal.pendingRelocation(deletion));
       journal.releaseDeletion(deletion.seq);
     }
@@ -133,13 +137,14 @@ export async function runPurge(mod, witness, workRoot) {
       const advance = T0 + event.at - clock;
       if (advance > 0) { clock += advance; elapsed += advance; settle(null); check(); }
       if (event.device !== undefined && event.device !== device) continue;
+      if (event.clockJump) { clockOffset += event.clockJump; log.push(`${event.at} clock-jump ${event.clockJump}`); }
       if (event.skipCheck) checksPaused = true;
       if (event.resumeCheck) checksPaused = false;
       if ("write" in event) {
         const name = event.path ?? witness.note ?? "Note.md";
         const value = event.write === null ? null : text(event.write);
         const previous = disk.get(name) ?? null;
-        const input = { path: name, observedMs: clock, ...originFor(event, device) };
+        const input = { path: name, observedMs: wallNow(), ...originFor(event, device) };
         if (event.from) {
           input.event = "rename"; input.fromPath = event.from;
           putDisk(event.from, null);
@@ -150,8 +155,6 @@ export async function runPurge(mod, witness, workRoot) {
           else input.editorBaseSha256 = sha(event.editorBase ? text(event.editorBase) : previous);
         }
         putDisk(name, value);
-        if (event.by === device && value !== null) humanDiskExpected.set(name, value);
-        else humanDiskExpected.delete(name);
         input.bytes = value === null ? null : Buffer.from(value, "utf8");
         let entry = null;
         try {
@@ -187,6 +190,9 @@ export async function runPurge(mod, witness, workRoot) {
       } else if (event.resolve) {
         for (const f of journal.openDisappearances()) journal.resolveDisappearance(f.seq, f.triggerSeq, event.resolve);
         log.push(`${event.at} resolve ${event.resolve}`);
+      } else if (event.confirmDeletion) {
+        for (const d of journal.unconfirmedDeletions?.() ?? []) journal.confirmDeletion(d.seq);
+        log.push(`${event.at} confirm-deletion`);
       } else if (event.unreadable) {
         journal.rememberUnreadable?.(event.unreadable);
         log.push(`${event.at} unreadable ${event.unreadable}`);
@@ -206,18 +212,23 @@ export async function runPurge(mod, witness, workRoot) {
       return bytes ? Buffer.from(bytes).equals(Buffer.from(text(id), "utf8")) : false;
     };
     const entryKept = id => (saves.get(id) ?? []).some(seq => keptSeqs.has(seq));
-    const humanDiskOk = [...humanDiskExpected.entries()].every(([name, expected]) => {
-      const actual = readDisk(name);
-      return actual !== null && actual.equals(Buffer.from(expected, "utf8"));
+    const mapAlert = a => ({
+      seq: a.seq,
+      triggerSeq: a.triggerSeq,
+      kind: a.kind ?? "disappearance",
+      reason: a.reasonCode,
+      missing: a.details?.missing,
+      recoveredAt: a.recoveredAt ?? null,
+      ...(a.resolution !== undefined ? { resolution: a.resolution } : {}),
     });
     const result = {
-      open: open_.map(a => ({ seq: a.seq, triggerSeq: a.triggerSeq, kind: a.kind ?? "disappearance", reason: a.reasonCode, missing: a.details?.missing })),
-      closed: closed.map(a => ({ seq: a.seq, triggerSeq: a.triggerSeq, resolution: a.resolution })),
+      open: open_.map(mapAlert),
+      closed: closed.map(mapAlert),
       saves: Object.fromEntries(saves),
       capacityRefusals,
+      faultyJudgeCalls: getFaultyCalls(),
       restore,
       entryKept,
-      humanDiskOk,
       log,
     };
     const finish = () => { reader.close(); journal.close(); rmSync(root, { recursive: true, force: true }); };
@@ -232,19 +243,23 @@ export async function runPurge(mod, witness, workRoot) {
 export function judgePurge(witness, result) {
   if (result?.unsupported) return { status: "non couvert", problems: [], notes: [result.unsupported], untested: [] };
   const e = witness.expect;
-  if (!("alert" in e) && !e.recoverable && !e.purgeable && !("closed" in e) && !("humanSaveIntact" in e)) {
+  if (!("alert" in e) && !e.recoverable && !e.purgeable && !("closed" in e)
+    && !("capacityRefusal" in e) && !("recovered" in e) && !e.alertKind && !e.alertReason) {
     return { status: "non couvert", problems: [], notes: ["rien dans expect que ce comparateur sache juger"], untested: [] };
   }
   const problems = [];
   const notes = [];
   const alerts = result.open;
+  const raised = alerts.concat(result.closed);
   const lostSeqs = (e.lost ?? []).flatMap(id => result.saves[id] ?? []);
+  if (witness.purge?.faultyJudge && !(result.faultyJudgeCalls >= 1)) {
+    problems.push(`le juge de substitution (${witness.purge.faultyJudge}) n'a jamais été appelé (0 appel)`);
+  }
   if (e.alert === true) {
     if (!alerts.length && !(e.closed === true && result.closed.length)) problems.push("aucune alerte (perte ou refus muet)");
-    else if (lostSeqs.length && !alerts.concat(result.closed).some(a => lostSeqs.includes(a.seq))) {
+    else if (lostSeqs.length && !raised.some(a => lostSeqs.includes(a.seq))) {
       problems.push(`alerte(s) ${JSON.stringify(alerts.map(a => a.seq))} sans la sauvegarde attendue ${JSON.stringify(lostSeqs)}`);
     }
-    const raised = alerts.concat(result.closed);
     for (const line of e.lines ?? []) {
       const cited = raised.some(a => (a.missing ?? []).some(m => m.startsWith(line.slice(0, 150))));
       if (!cited && raised.length && !alerts.some(a => a.kind === "verification-impossible")) problems.push(`ligne perdue non citée : ${JSON.stringify(line)}`);
@@ -252,20 +267,39 @@ export function judgePurge(witness, result) {
   } else if (e.alert === false) {
     if (alerts.length) problems.push(`fausse alerte : ${JSON.stringify(alerts.map(a => ({ seq: a.seq, reason: a.reason })))}`);
   }
+  if (e.alertKind && !raised.some(a => a.kind === e.alertKind)) {
+    problems.push(`aucune alerte de type ${JSON.stringify(e.alertKind)} (observé : ${JSON.stringify(raised.map(a => a.kind))})`);
+  }
+  if (e.alertReason && !raised.some(a => a.reason === e.alertReason)) {
+    problems.push(`aucune alerte avec la cause ${JSON.stringify(e.alertReason)} (observé : ${JSON.stringify(raised.map(a => a.reason))})`);
+  }
+  if (e.capacityRefusal === true && !(result.capacityRefusals?.length >= 1)) {
+    problems.push("aucun refus JOURNAL_CAPACITY observé");
+  } else if (e.capacityRefusal === false && result.capacityRefusals?.length) {
+    problems.push(`refus JOURNAL_CAPACITY inattendu (${result.capacityRefusals.length})`);
+  }
+  if (e.recovered === true && !raised.some(a => Boolean(a.recoveredAt))) {
+    problems.push("état « récupérée » attendu (recoveredAt absent)");
+  } else if (e.recovered === false && raised.some(a => Boolean(a.recoveredAt))) {
+    problems.push("alerte marquée « récupérée » (recoveredAt) alors qu'elle ne devait pas l'être");
+  }
   if (e.closed === false && result.closed.length) problems.push("alerte fermée seule");
   if (e.closed === true && !result.closed.length) notes.push("alerte non fermée (permis)");
   for (const id of e.recoverable ?? []) {
     if (!result.restore(id)) problems.push(`version ${id} non récupérable octet pour octet`);
+    else if (!result.entryKept(id)) problems.push(`version ${id} : son entrée propre est purgée (octets seulement survivants via une autre version)`);
   }
   for (const id of e.purgeable ?? []) {
-    if (result.entryKept(id)) problems.push(`version ${id} non purgée alors que son remplacement vérifié a dépassé 30 jours`);
+    if (result.entryKept(id)) problems.push(`version ${id} non purgée alors que sa rétention vérifiée a expiré`);
   }
   if (e.alertsTotal !== undefined) {
-    const distinct = new Set(alerts.concat(result.closed).map(a => `${a.seq}:${a.triggerSeq}`)).size;
+    const distinct = new Set(raised.map(a => `${a.seq}:${a.triggerSeq}`)).size;
     if (distinct !== e.alertsTotal) problems.push(`${distinct} alerte(s) distincte(s) au lieu de ${e.alertsTotal}`);
   }
-  if (e.humanSaveIntact === true && !result.humanDiskOk) {
-    problems.push("la sauvegarde humaine sur le disque a été perturbée");
-  }
-  return { status: problems.length ? "échec" : "réussite", problems, notes, untested: [] };
+  const untested = [];
+  if ("humanSaveIntact" in e) untested.push("intégrité de la sauvegarde humaine sur disque (non testable par le magasin seul)");
+  if (e.order) untested.push("catégorie d'ordre");
+  if (e.timing) untested.push("délai d'alerte");
+  if (e.grouping) untested.push("regroupement");
+  return { status: problems.length ? "échec" : "réussite", problems, notes, untested };
 }

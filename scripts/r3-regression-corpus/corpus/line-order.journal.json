@@ -307,7 +307,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -409,7 +410,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -775,7 +777,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "perte"
     }
   },
   {
@@ -826,7 +829,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "perte"
     }
   },
   {
@@ -843,7 +847,8 @@
       "2026-12-03/alert-versions-recoverable",
       "2026-12-04/value-replacement",
       "2026-12-04-0505/q3-order-rules",
-      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping"
     ],
     "views": [
       "journal"
@@ -884,7 +889,9 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
     }
   },
   {
@@ -937,7 +944,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -954,7 +962,8 @@
       "2026-12-03/alert-versions-recoverable",
       "2026-12-04/value-replacement",
       "2026-12-04-0505/q3-order-rules",
-      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping"
     ],
     "views": [
       "journal"
@@ -995,7 +1004,9 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
     }
   },
   {
@@ -1207,7 +1218,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1258,7 +1270,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1311,7 +1324,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1362,7 +1376,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1513,7 +1528,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1567,7 +1583,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1619,7 +1636,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1671,7 +1689,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1722,7 +1741,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -1733,14 +1753,14 @@
       "PR #334 tableau « Saved span by section » (ligne « Old-order copy in a later section »)"
     ],
     "decisions": [
-      "2026-12-02/line-order"
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
     ],
     "reviewerVerdict": "Silence.",
-    "pendingDecision": "Quand le bloc sauvegardé B/A reste sous # Work et qu'une copie de l'ancien ordre A/B apparaît sous # Archive plus bas, faut-il alerter ?",
-    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\nA\nB\n# Archive\n",
       "v1": "# Work\nB\nA\n# Archive\n",
@@ -1767,7 +1787,14 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "recoverable": [
+        "v1"
+      ]
     }
   },
   {
@@ -2010,7 +2037,8 @@
       "recoverable": [
         "v1"
       ],
-      "alertsTotal": 1
+      "alertsTotal": 1,
+      "order": "ambiguite"
     }
   },
   {
@@ -2025,7 +2053,9 @@
     "decisions": [
       "2026-12-02/line-order",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04-0505/q3-order-rules"
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-04/incident-grouping"
     ],
     "views": [
       "journal"
@@ -2070,7 +2100,9 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
     }
   },
   {
@@ -2083,7 +2115,9 @@
     "decisions": [
       "2026-12-02/line-order",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04-0505/q3-order-rules"
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-04/incident-grouping"
     ],
     "views": [
       "journal"
@@ -2128,7 +2162,9 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
     }
   },
   {
@@ -2179,7 +2215,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2230,7 +2267,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2281,7 +2319,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2332,7 +2371,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2383,7 +2423,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2434,7 +2475,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2447,7 +2489,9 @@
     "decisions": [
       "2026-12-02/line-order",
       "2026-12-03/alert-versions-recoverable",
-      "2026-12-04-0505/q3-order-rules"
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/added-lines-meaning"
     ],
     "views": [
       "journal"
@@ -2485,7 +2529,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "perte"
     }
   },
   {
@@ -2536,7 +2581,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2694,7 +2740,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2745,7 +2792,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -2760,7 +2808,8 @@
       "2026-12-03/alert-versions-recoverable",
       "2026-12-04/value-replacement",
       "2026-12-04-0505/q3-order-rules",
-      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping"
     ],
     "views": [
       "journal"
@@ -2801,7 +2850,9 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
     }
   },
   {
@@ -3013,7 +3064,8 @@
       ],
       "recoverable": [
         "v2"
-      ]
+      ],
+      "order": "perte"
     }
   },
   {
@@ -3074,7 +3126,8 @@
       "2026-12-04/intent-not-inferred",
       "2026-12-04-0505/q1-intent-proofs",
       "2026-12-04-0505/choice-C-untouched-line-by-extension",
-      "2026-12-04-0505/gesture-scope"
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
@@ -3112,7 +3165,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "perte"
     }
   },
   {
@@ -3129,7 +3183,8 @@
       "2026-12-04/intent-not-inferred",
       "2026-12-04-0505/q1-intent-proofs",
       "2026-12-04-0505/choice-C-untouched-line-by-extension",
-      "2026-12-04-0505/gesture-scope"
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "journal"
@@ -3167,7 +3222,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "perte"
     }
   },
   {
@@ -3422,7 +3478,9 @@
       "2026-12-02/line-order",
       "2026-12-04/nothing-lost-no-alert",
       "2026-12-04-0505/q2-blank-line-structure",
-      "2026-12-04-0505/q3-order-rules"
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/added-lines-meaning"
     ],
     "views": [
       "journal"
@@ -3431,7 +3489,7 @@
     "versions": {
       "v0": "Early paragraph.\n\n",
       "v1": "\nEarly paragraph.\n",
-      "v2": "\nA phone added this paragraph.\nEarly paragraph.\n\n"
+      "v2": "\nA phone added this paragraph.\n\nEarly paragraph.\n\n"
     },
     "events": [
       {
@@ -3647,7 +3705,8 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -3662,7 +3721,9 @@
       "2026-12-03/alert-versions-recoverable",
       "2026-12-04/value-replacement",
       "2026-12-04-0505/q3-order-rules",
-      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping",
+      "2026-12-04-0505/q2-inline-words"
     ],
     "views": [
       "journal"
@@ -3703,7 +3764,9 @@
       ],
       "recoverable": [
         "v1"
-      ]
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
     }
   },
   {
@@ -3764,7 +3827,6 @@
       "2026-12-04/value-replacement",
       "2026-12-04-0505/q2-inline-words",
       "2026-12-04-0505/q3-order-rules",
-      "2026-12-04-0505/choice-A-phone-noise",
       "2026-12-04-0505/choice-E-editor-typing"
     ],
     "views": [
@@ -3940,7 +4002,8 @@
       ],
       "recoverable": [
         "v2"
-      ]
+      ],
+      "order": "ambiguite"
     }
   },
   {
@@ -3991,6 +4054,55 @@
       "recoverable": [
         "v1"
       ]
+    }
+  },
+  {
+    "id": "ordre-oracle-ligne-collee-paragraphe-telephone",
+    "class": "line-order",
+    "title": "Un téléphone ajoute une ligne entière directement collée au paragraphe sauvegardé (sans ligne vide), fusionnant les deux en un seul bloc Markdown.",
+    "sources": [
+      "review recheck-334/oracle-witness.cjs (blankOnly)",
+      "Contre-vérification v3.2 (point 1, correction 1)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/q2-blank-line-structure",
+      "2026-12-04-0505/added-lines-meaning"
+    ],
+    "views": [
+      "journal"
+    ],
+    "pendingDecision": "Lorsqu'un autre appareil ajoute une ligne entière juste au-dessus d'un paragraphe sauvegardé sans ligne vide (fusionnant les deux en un seul bloc Markdown), est-ce une addition sans alerte ou un changement de structure à signaler ?",
+    "pendingTheme": "significant-form",
+    "reviewerVerdict": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë ; la fusion en un seul paragraphe Markdown n'est pas tranchée par Q2 ni added-lines-meaning.",
+    "versions": {
+      "v0": "Early paragraph.\n\n",
+      "v1": "\nEarly paragraph.\n",
+      "v2": "\nA phone added this paragraph.\nEarly paragraph.\n\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
     }
   }
 ]

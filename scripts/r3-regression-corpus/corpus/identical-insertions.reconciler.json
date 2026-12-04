@@ -194,14 +194,15 @@
       "review recheck-r3-gemini/probe-333-335.mjs test 5"
     ],
     "decisions": [
-      "2026-12-03/every-disappearance"
+      "2026-12-03/every-disappearance",
+      "2026-12-04/additions-preserved",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04-0505/q3-order-rules"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Should copies split by another line alert, at the noise cost measured in PR #335 (5 and 10 notified proposals per 50 at 8 s, 0 at 30 s)?",
-    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Silencieux, conforme à la documentation. Alerter sur ce cas est laissé à une décision produit ; un mutant qui alerte ajoute 5 (50) et 10 (50) propositions notifiées à 8 s sur les bancs de bruit, 0 à 30 s.",
     "versions": {
       "v1": "Project inventory.\n",
@@ -1200,14 +1201,15 @@
       "requalifié par review contre-285-v4/VERDICT.md §1 (lignes 12 à 16)"
     ],
     "decisions": [
-      "2026-12-02/saves-protected"
+      "2026-12-02/saves-protected",
+      "2026-12-04-0505/q5-rename-and-disk-races",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
     ],
     "views": [
       "reconciler",
       "alerts"
     ],
-    "pendingDecision": "Must the server report a person's save that vanished with no trace in Sync?",
-    "pendingTheme": "unseen-version",
     "documentary": "the person's lost save never reaches the history; only a journal on the person's device could see it",
     "reviewerVerdict": "v3 : ambigu et silencieux, devait sortir en ambiguous_occurrence. v4 : la perte est humaine (0/22 ambiguës prouvées serveur sur le contenu).",
     "versions": {
@@ -1241,7 +1243,12 @@
       }
     ],
     "expect": {
-      "alert": true
+      "statement": "Impossibilité d'observation côté serveur (Q5) : sans trace dans l'historique Sync, seul un journal sur l'appareil peut observer cette sauvegarde."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Côté serveur (réconciliateur Sync seul), une sauvegarde humaine qui n'a jamais atteint l'historique Sync ne laisse aucune trace observable par le serveur.",
+      "retryCondition": "Disposer d'un journal local sur l'appareil qui a effectué la sauvegarde (ou d'un protocole Sync conservant les versions locales remplacées avant envoi)."
     }
   },
   {
