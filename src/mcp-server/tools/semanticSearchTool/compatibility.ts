@@ -219,7 +219,25 @@ function cosineSimilarity(left: readonly number[], right: readonly number[]): nu
   return denom === 0 ? 0 : dot / denom;
 }
 
-const canaryCache = new Map<string, CanaryVerdict>();
+// A witness verdict describes one encoder at one moment: it expires like the
+// `/health` report it depends on, so a replaced or repaired encoder is re-checked.
+const CANARY_MAX_TTL_MS = 60_000;
+const canaryCache = new Map<string, { verdict: CanaryVerdict; expiresAt: number }>();
+
+export function readCachedCanary(key: string, now = Date.now()): CanaryVerdict | undefined {
+  const entry = canaryCache.get(key);
+  if (!entry) return undefined;
+  if (now >= entry.expiresAt) {
+    canaryCache.delete(key);
+    return undefined;
+  }
+  return entry.verdict;
+}
+
+export function storeCachedCanary(key: string, verdict: CanaryVerdict, ttlMs: number, now = Date.now()): void {
+  if (!(ttlMs > 0)) return;
+  canaryCache.set(key, { verdict, expiresAt: now + Math.min(ttlMs, CANARY_MAX_TTL_MS) });
+}
 
 async function hasSmartEnvExcludedHeadings(smartEnvDir: string): Promise<boolean> {
   try {
@@ -324,10 +342,14 @@ export async function verifyCanaryCompatibility(options: {
     selection.provider,
     selection.model,
     ollamaBaseUrl ?? "",
+    health?.model ?? "",
+    health?.dims ?? "",
     health?.modelSha256 ?? "",
+    health?.gpuModelSha256 ?? "",
+    health?.runtimeSha256 ?? "",
   ].join("|");
   if (ttlMs > 0) {
-    const cached = canaryCache.get(cacheKey);
+    const cached = readCachedCanary(cacheKey);
     if (cached) return cached;
   }
 
@@ -377,7 +399,7 @@ export async function verifyCanaryCompatibility(options: {
       sim >= CANARY_COSINE_THRESHOLD
         ? { status: "matched", cosine: sim }
         : { status: "mismatched", cosine: sim };
-    if (ttlMs > 0) canaryCache.set(cacheKey, verdict);
+    storeCachedCanary(cacheKey, verdict, ttlMs);
     return verdict;
   }
 
@@ -407,11 +429,18 @@ export function buildQueryCompatibilityContext(options: {
   let queryFingerprint: string | null = null;
   let queryFingerprintBasis: CompatibilityBasis = "unverified";
   let queryMaxTokens = 0;
+  // Smart Connections hashes the provider spelling it recorded (for example
+  // `xenova`, an alias of `transformers`). Reuse that spelling when it names
+  // the same provider, so an alias never becomes a fingerprint mismatch.
+  const providerKey = (canonical: string) =>
+    storeModel?.providerKey && canonicalProvider(storeModel.providerKey) === canonical
+      ? storeModel.providerKey
+      : canonical;
 
   if (selection.provider === "ollama" && health) {
     queryMaxTokens = health.maxTokens ?? 0;
     queryFingerprint = smartModelFingerprint({
-      provider_key: "ollama",
+      provider_key: providerKey("ollama"),
       model_key: health.model,
       dims: health.dims,
       max_tokens: queryMaxTokens,
@@ -422,7 +451,7 @@ export function buildQueryCompatibilityContext(options: {
     if (profile) {
       queryMaxTokens = profile.maxTokens;
       queryFingerprint = smartModelFingerprint({
-        provider_key: "transformers",
+        provider_key: providerKey("transformers"),
         model_key: selection.model,
         dims: dimension,
         max_tokens: profile.maxTokens,

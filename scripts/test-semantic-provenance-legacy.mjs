@@ -15,6 +15,7 @@ const dbPath = path.join(scratch, "cache.sqlite");
 await mkdir(path.join(source, "multi"), { recursive: true });
 await mkdir(path.join(vault, "SecretDir"), { recursive: true });
 await mkdir(path.join(vault, "OnlyWrongDim"), { recursive: true });
+await mkdir(path.join(vault, "OnlyUnencoded"), { recursive: true });
 
 await writeFile(path.join(vault, "Public.md"), "# Public", "utf8");
 await writeFile(path.join(vault, "RootLeak.md"), "# Root leak", "utf8");
@@ -57,6 +58,14 @@ await writeFile(
 await writeFile(
   path.join(source, "multi", "SecretDir_HiddenDim_md.ajson"),
   '"smart_sources:SecretDir/Plan confidentiel.md": ' + JSON.stringify({ path: "SecretDir/Plan confidentiel.md", embedding: [1, 0], model: "legacy-embed" }),
+  "utf8",
+);
+
+// 7) Note not encoded yet (empty vector): neither compatible nor incompatible
+await writeFile(path.join(vault, "OnlyUnencoded", "Pending.md"), "# Pending", "utf8");
+await writeFile(
+  path.join(source, "multi", "Pending_md.ajson"),
+  '"smart_sources:OnlyUnencoded/Pending.md": ' + JSON.stringify({ path: "OnlyUnencoded/Pending.md", embedding: [], model: "legacy-embed" }),
   "utf8",
 );
 
@@ -139,6 +148,14 @@ test("I3 & B1-partial & M2 (legacy store): excluded filename never leaks; differ
   assert.match(res.value.compatibility_warning, /dimension_mismatch/);
   assert.match(res.value.compatibility_warning, /model_mismatch/);
   assert.match(res.value.compatibility_warning, /text search/i);
+});
+
+test("legacy store: a note not encoded yet is not counted incompatible and never causes a refusal", async () => {
+  const res = await search({ folders: ["OnlyUnencoded"] });
+  assert.equal(res.isError, false, JSON.stringify(res.value));
+  assert.equal(res.value.results.length, 0);
+  assert.ok(!res.value.incompatible_vectors_excluded, "an empty vector must not be counted as excluded");
+  assert.equal(res.value.compatibility_warning, undefined);
 });
 
 test("B1-dim-total: folder containing only wrong-dimension vectors refuses with semantic_vectors_incompatible", async () => {

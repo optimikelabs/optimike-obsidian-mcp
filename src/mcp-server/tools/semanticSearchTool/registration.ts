@@ -575,7 +575,12 @@ async function performSearch(input: InType): Promise<OutType> {
   }
 
   const itemsWithDim = items.filter((item) => item.vec?.length === dimension);
-  const itemsOtherDim = items.filter((item) => (item.vec?.length ?? 0) !== dimension);
+  // A note not encoded yet (empty vector) is neither compatible nor incompatible:
+  // it has no vector to judge, as before provenance reporting.
+  const itemsOtherDim = items.filter((item) => {
+    const length = item.vec?.length ?? 0;
+    return length > 0 && length !== dimension;
+  });
   const model = snapshot.dominantModel ?? pickDominantModel(itemsWithDim);
 
   // Refuse before embedding the query: sections need block vectors of the
