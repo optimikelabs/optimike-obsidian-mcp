@@ -648,3 +648,90 @@ test("a replacement the judge checks completely still ages normally", t => {
     assert.equal(kept(reader, first), false);
   } finally { reader.close(); journal.close(); }
 });
+
+test("an external version replaced on a note with earlier local saves stays until a complete verdict covers it", t => {
+  // The local-history check that such a write queues judges only local versions, never the
+  // external version the write replaced.
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    write(journal, "Phone.md", "Base.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const phone = write(journal, "Phone.md", "Base.\nImportant phone text.\n", { observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    write(journal, "Phone.md", "Base.\n", { observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    write(journal, "Phone.md", "Base.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(31 * DAY);
+    journal.prune();
+    assert.ok(kept(reader, phone), "never judged, so never purgeable by ageing");
+    assert.deepEqual(reader.restore(phone.sha256), Buffer.from("Base.\nImportant phone text.\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a replacement whose preimage is unknown keeps the version it replaced", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const synced = write(journal, "Unknown.md", "Important Sync version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Unknown.md", "Local edit without preimage.\n", { origin: "editor-save", preimageUnknown: true, observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances().map(alert => alert.reasonCode), ["preimage-unknown"]);
+    for (const { seq, triggerSeq } of journal.openDisappearances()) journal.resolveDisappearance(seq, triggerSeq, "ignored");
+    advance(400 * DAY);
+    journal.prune();
+    assert.deepEqual(reader.restore(synced.sha256), Buffer.from("Important Sync version.\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("an external version a local plugin overwrote without a check stays, one a person replaced knowingly ages", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const overwritten = write(journal, "Plugin.md", "External version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Plugin.md", "Plugin overwrite.\n", { origin: "local", observedMs: clock.wall });
+    write(journal, "Plugin.md", "Plugin overwrite.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    const asked = write(journal, "Asked.md", "External version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Asked.md", "Restored by request.\n", { origin: "local", intentionalLocal: true, observedMs: clock.wall });
+    const displayed = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Shown.md", "Shown version, edited.\n",
+      { origin: "editor-save", editorBaseSha256: displayed.sha256, observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(31 * DAY);
+    journal.prune();
+    assert.ok(kept(reader, overwritten), "never judged, so never purgeable by ageing");
+    assert.equal(kept(reader, asked), false);
+    assert.equal(kept(reader, displayed), false);
+  } finally { reader.close(); journal.close(); }
+});
+
+test("upgrading a journal pins the external versions earlier writes replaced unverified", t => {
+  for (const earlier of ["DELETE FROM retention_policy WHERE slot IN (3, 4); DELETE FROM retention_active",
+    "DELETE FROM retention_policy WHERE slot = 4; DELETE FROM retention_active WHERE detached < 0",
+    "DELETE FROM retention_policy WHERE slot = 3; DELETE FROM retention_active"]) {
+    const { clock, open, advance } = clockedJournal(t);
+    let journal = open();
+    const synced = write(journal, "Upgraded.md", "Base.\nLine from Sync.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Upgraded.md", "Base.\n", { observedMs: clock.wall });
+    write(journal, "Upgraded.md", "Base.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    const displayed = write(journal, "Shown.md", "Shown version.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Shown.md", "Shown version, edited.\n",
+      { origin: "editor-save", editorBaseSha256: displayed.sha256, observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    const directory = journal.directory;
+    journal.close();
+    const db = new DatabaseSync(path.join(directory, DB_NAME));
+    db.exec(earlier);
+    db.close();
+    journal = open();
+    const reader = openReader(directory);
+    try {
+      advance(31 * DAY);
+      journal.prune();
+      assert.ok(kept(reader, synced), earlier);
+      assert.equal(kept(reader, displayed), false, earlier);
+    } finally { reader.close(); journal.close(); }
+  }
+});
