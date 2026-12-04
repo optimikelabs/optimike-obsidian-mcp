@@ -154,6 +154,55 @@ function checkRawFacts(id, row) {
   return issues;
 }
 
+/**
+ * Verify that the effective runtime rights of the live server process were
+ * actually observed and match the announced laboratory configuration. If
+ * missing or mismatched, the run is NOT EXERCISED and never qualified.
+ */
+function checkEffectiveRights(parsed, runName) {
+  const issues = [];
+  const er = parsed.info?.effectiveRights;
+  if (!isObject(er)) return [`NOT EXERCISED (${runName}: missing effective rights observation of the server process)`];
+  if (!Number.isInteger(er.pid) || er.pid <= 0) issues.push("missing real server PID");
+  const st = er.status;
+  if (!isObject(st)) {
+    issues.push("missing /proc/<pid>/status");
+  } else {
+    const uids = String(st.Uid ?? "").trim().split(/\s+/u).map(Number);
+    if (uids.length < 4 || uids.some(u => !Number.isInteger(u) || u <= 0)) issues.push(`server Uid is not non-root (${st.Uid})`);
+    if (st.CapEff !== "0000000000000000") issues.push(`CapEff not zero (${st.CapEff})`);
+    if (st.CapPrm !== "0000000000000000") issues.push(`CapPrm not zero (${st.CapPrm})`);
+    if (st.NoNewPrivs !== "1") issues.push(`NoNewPrivs not 1 (${st.NoNewPrivs})`);
+    for (const field of ["Gid", "Groups", "CapBnd", "Seccomp"]) {
+      if (st[field] === undefined || st[field] === "") issues.push(`missing status field ${field}`);
+    }
+  }
+  const mounts = er.mounts;
+  if (!isObject(mounts)) {
+    issues.push("missing /proc/<pid>/mountinfo");
+  } else {
+    if (mounts["/"]?.access !== "ro") issues.push(`rootfs / is not ro (${mounts["/"]?.access})`);
+    if (mounts["/vault"]?.access !== "ro") issues.push(`/vault is not ro (${mounts["/vault"]?.access})`);
+    for (const rwPoint of ["/vault/Agents", "/vault/Boite", "/work"]) {
+      if (mounts[rwPoint]?.access !== "rw") issues.push(`${rwPoint} is not rw (${mounts[rwPoint]?.access})`);
+    }
+    if (typeof mounts["/vault"]?.propagation !== "string" || !mounts["/vault"].propagation) issues.push("missing mount propagation");
+  }
+  const staging = er.paths?.["/work/.staging"];
+  const agents = er.paths?.["/work/agents"];
+  const serverUid = Number(String(st?.Uid ?? "").trim().split(/\s+/u)[0]);
+  if (!isObject(staging) || staging.mode !== "0700" || staging.uid !== serverUid) {
+    issues.push(`staging rights mismatch (${JSON.stringify(staging)})`);
+  }
+  if (!isObject(agents) || !agents.isDir) {
+    issues.push(`agents directory rights missing (${JSON.stringify(agents)})`);
+  }
+  if (er.protectedHardlinks !== "0" && er.protectedHardlinks !== "1") {
+    issues.push(`fs.protected_hardlinks not observed (${er.protectedHardlinks})`);
+  }
+  return issues.length ? [`NOT EXERCISED (${runName}: effective rights mismatch: ${issues.join("; ")})`] : [];
+}
+
 /** `runs`: [{ name, text }] of results files. Returns { ok, lines }. */
 export function compare(expectedText, runs) {
   const lines = [];
@@ -170,6 +219,7 @@ export function compare(expectedText, runs) {
     if (unattributed !== 0) problems.push(`${run.name}: ${unattributed === undefined ? "no audit summary" : unattributed + " forbidden audit records outside any case"}`);
     if (parsed.planned.includes("N1")) {
       hasAuditCounts = true;
+      problems.push(...checkEffectiveRights(parsed, run.name));
       if (!Number.isInteger(parsed.summary?.auditRecords) || parsed.summary.auditRecords <= 0) {
         problems.push(`${run.name}: audit hook inactive or dead (auditRecords=${parsed.summary?.auditRecords})`);
       } else totalAuditRecords += parsed.summary.auditRecords;

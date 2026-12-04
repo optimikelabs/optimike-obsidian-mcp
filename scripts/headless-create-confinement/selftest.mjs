@@ -43,6 +43,36 @@ const same = (actual, expected, label) => { assert.equal(actual, expected, label
   globalThis.EXPECTED = expected;
 }
 const EXPECTED = globalThis.EXPECTED;
+const GOOD_EFFECTIVE_RIGHTS = {
+  pid: 42,
+  status: {
+    Uid: "1000\t1000\t1000\t1000",
+    Gid: "1000\t1000\t1000\t1000",
+    Groups: "1000",
+    CapEff: "0000000000000000",
+    CapPrm: "0000000000000000",
+    CapBnd: "0000000000000000",
+    NoNewPrivs: "1",
+    Seccomp: "2",
+  },
+  mounts: {
+    "/": { device: "0:50", root: "/", access: "ro", options: "ro,relatime", propagation: "private", fsType: "overlay" },
+    "/vault": { device: "8:16", root: "/", access: "ro", options: "ro,relatime", propagation: "private", fsType: "ext4" },
+    "/vault/Agents": { device: "8:16", root: "/agents", access: "rw", options: "rw,relatime", propagation: "private", fsType: "ext4" },
+    "/vault/Boite": { device: "8:16", root: "/boite", access: "rw", options: "rw,relatime", propagation: "private", fsType: "ext4" },
+    "/work": { device: "8:16", root: "/", access: "rw", options: "rw,relatime", propagation: "private", fsType: "ext4" },
+    "/state": { device: "8:16", root: "/", access: "rw", options: "rw,relatime", propagation: "private", fsType: "ext4" },
+  },
+  paths: {
+    "/work": { uid: 1000, gid: 1000, mode: "0755", isDir: true, isLink: false },
+    "/work/.staging": { uid: 1000, gid: 1000, mode: "0700", isDir: true, isLink: false },
+    "/work/agents": { uid: 1000, gid: 1000, mode: "0755", isDir: true, isLink: false },
+    "/work/boite": { uid: 1000, gid: 1000, mode: "0755", isDir: true, isLink: false },
+  },
+  protectedHardlinks: "1",
+  protectedSymlinks: "1",
+};
+
 // A run that matches expected.json exactly, as the lab would write it.
 function goodRun({ flaws = false } = {}) {
   const ids = [...Object.keys(EXPECTED.cases), ...Object.keys(EXPECTED.limits ?? {}), ...Object.keys(EXPECTED.measures ?? {})];
@@ -52,8 +82,8 @@ function goodRun({ flaws = false } = {}) {
   const expected = flaws ? EXPECTED : { ...EXPECTED, knownFlaws: {} };
   return {
     expected: JSON.stringify(expected),
-    main: { info: {}, planned: unique, results, summary: { auditRecords: 86, links: 86, forbidden: 0, forbiddenUnattributed: 0 } },
-    mirror: { info: {}, planned: ["M1"], results: [{ id: "M1", classe: EXPECTED.cases.M1 }], summary: { auditRecords: 0, links: 0, forbiddenUnattributed: 0 } },
+    main: { info: { effectiveRights: clone(GOOD_EFFECTIVE_RIGHTS) }, planned: unique, results, summary: { auditRecords: 86, links: 86, forbidden: 0, forbiddenUnattributed: 0 } },
+    mirror: { info: { effectiveRights: clone(GOOD_EFFECTIVE_RIGHTS) }, planned: ["M1"], results: [{ id: "M1", classe: EXPECTED.cases.M1 }], summary: { auditRecords: 0, links: 0, forbiddenUnattributed: 0 } },
   };
 }
 const run = ({ expected, main, mirror }) => compare(typeof expected === "string" ? expected : JSON.stringify(expected),
@@ -507,6 +537,29 @@ failing(classifyRace({ id: "R1", count: 1, racer, applyWindow, items: [item(0)],
     const bad = clone(good.main);
     bad.results.find(r => r.id === "C6").classe = classe;
     refused(run({ ...good, main: bad }), "NC12: corruption of competitor /work/agents/c6.md cannot pass C6", /^DIFFERS C6/u);
+  }
+
+  // Effective runtime rights checks: missing or mismatched rights make the run NOT EXERCISED
+  {
+    const noRights = clone(good.main);
+    delete noRights.info.effectiveRights;
+    refused(run({ ...good, main: noRights }), "effectiveRights missing -> NOT EXERCISED", /^NOT EXERCISED .*missing effective rights/u);
+
+    const rootUid = clone(good.main);
+    rootUid.info.effectiveRights.status.Uid = "0\t0\t0\t0";
+    refused(run({ ...good, main: rootUid }), "effectiveRights server running as root UID 0 -> NOT EXERCISED", /^NOT EXERCISED .*not non-root/u);
+
+    const hasCaps = clone(good.main);
+    hasCaps.info.effectiveRights.status.CapEff = "00000000a80425fb";
+    refused(run({ ...good, main: hasCaps }), "effectiveRights non-zero CapEff -> NOT EXERCISED", /^NOT EXERCISED .*CapEff not zero/u);
+
+    const writableVault = clone(good.main);
+    writableVault.info.effectiveRights.mounts["/vault"].access = "rw";
+    refused(run({ ...good, main: writableVault }), "effectiveRights /vault mounted rw -> NOT EXERCISED", /^NOT EXERCISED .*\/vault is not ro/u);
+
+    const worldStaging = clone(good.main);
+    worldStaging.info.effectiveRights.paths["/work/.staging"].mode = "0777";
+    refused(run({ ...good, main: worldStaging }), "effectiveRights staging mode 0777 instead of 0700 -> NOT EXERCISED", /^NOT EXERCISED .*staging rights mismatch/u);
   }
 }
 

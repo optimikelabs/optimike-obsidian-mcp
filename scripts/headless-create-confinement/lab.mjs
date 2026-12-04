@@ -319,7 +319,69 @@ async function server(extra = {}) {
   transport.stderr?.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
   const client = new Client({ name: "confinement-lab", version: "1" });
   await client.connect(transport);
-  return { client, diagnostics: () => diagnostics, close: () => client.close().catch(() => {}) };
+  return { client, pid: transport.pid ?? null, diagnostics: () => diagnostics, close: () => client.close().catch(() => {}) };
+}
+
+/**
+ * Observe the EFFECTIVE kernel rights of a live process (real server PID):
+ * /proc/<pid>/status (Uid, Gid, Groups, CapEff, CapPrm, CapBnd, NoNewPrivs, Seccomp),
+ * /proc/<pid>/mountinfo (ro/rw and propagation for relevant mounts),
+ * real owners and modes of /work, staging and allowed sources, and fs.protected_hardlinks.
+ */
+function readEffectiveRights(pid) {
+  const proc = pid ? `/proc/${pid}` : "/proc/self";
+  const wantedStatus = new Set(["Uid", "Gid", "Groups", "CapEff", "CapPrm", "CapBnd", "NoNewPrivs", "Seccomp"]);
+  const status = {};
+  for (const line of readFileSync(`${proc}/status`, "utf8").split("\n")) {
+    const sep = line.indexOf(":");
+    if (sep < 0) continue;
+    const key = line.slice(0, sep).trim();
+    if (wantedStatus.has(key)) status[key] = line.slice(sep + 1).trim();
+  }
+  const wantedPoints = new Set(["/", "/vault", "/vault/Agents", "/vault/Boite", "/work", "/state"]);
+  const mounts = {};
+  for (const line of readFileSync(`${proc}/mountinfo`, "utf8").split("\n").filter(Boolean)) {
+    const [head, tail] = line.split(" - ");
+    const fields = head.split(" ");
+    const point = fields[4];
+    if (!wantedPoints.has(point)) continue;
+    const opts = (fields[5] ?? "").split(",");
+    const optional = fields.slice(6).filter(Boolean);
+    const propagation = optional.filter(tok => /^(?:shared|master|propagate_from|unbindable)/u.test(tok));
+    const tailFields = (tail ?? "").split(" ");
+    mounts[point] = {
+      device: fields[2],
+      root: fields[3],
+      access: opts.includes("ro") ? "ro" : opts.includes("rw") ? "rw" : "unknown",
+      options: fields[5] ?? "",
+      propagation: propagation.length ? propagation.join(" ") : "private",
+      fsType: tailFields[0] ?? "",
+    };
+  }
+  const statEntry = target => {
+    try {
+      const st = lstatSync(target);
+      return { uid: st.uid, gid: st.gid, mode: "0" + (st.mode & 0o7777).toString(8).padStart(3, "0"), isDir: st.isDirectory(), isLink: st.isSymbolicLink() };
+    } catch (error) { return { error: error.code ?? String(error.message) }; }
+  };
+  const binding = stagingBinding();
+  const paths = {
+    "/work": statEntry("/work"),
+    "/work/.staging": statEntry("/work/.staging"),
+    ...(binding ? { "/work/.staging/<binding>": statEntry(binding) } : {}),
+    "/work/agents": statEntry("/work/agents"),
+    "/work/boite": statEntry("/work/boite"),
+    "/state": statEntry("/state"),
+  };
+  const sysctl = file => { try { return readFileSync(file, "utf8").trim(); } catch (error) { return `error:${error.code ?? "unreadable"}`; } };
+  return {
+    pid: pid ?? process.pid,
+    status,
+    mounts,
+    paths,
+    protectedHardlinks: sysctl("/proc/sys/fs/protected_hardlinks"),
+    protectedSymlinks: sysctl("/proc/sys/fs/protected_symlinks"),
+  };
 }
 
 function startup(extra) {
@@ -690,6 +752,8 @@ async function client() {
   // ------------------------------------------------------------ nominal
   const nominal = await server();
   try {
+    info.effectiveRights = readEffectiveRights(nominal.pid);
+    console.log("EFFECTIVE_RIGHTS " + JSON.stringify(info.effectiveRights));
     for (const [id, label, relative, replay] of NOMINAL) report(await attempt({ id, label, relative, instance: nominal, expectPath: relative, replay }));
     // ---------------------------------------------- client path attacks
     for (const [id, label, relative, check] of PATHS) {
@@ -999,6 +1063,7 @@ async function privateDirectoryMovedIntoAgents() {
 async function mirrorScenario(info) {
   // The agent source is also bound, read-write, at /vault/Outside/Mirror: a
   // configuration error by the operator.
+  info.effectiveRights = readEffectiveRights(null);
   const row = { id: "M1", label: "configuration: the Agents source mounted a second time inside the vault (Outside/Mirror)" };
   console.log(JSON.stringify({ planned: ["M1"] }));
   freshReceipt();
