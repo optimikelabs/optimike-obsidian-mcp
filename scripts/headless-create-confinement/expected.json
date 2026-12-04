@@ -50,7 +50,7 @@
   "C13": "detected afterwards (failed publication_modified_before_verification)",
   "C14": "refused by the server before any effect (headless_create_staging_invalid)",
   "C15": "detected afterwards (failed publication_private_file_not_removed)",
-  "C16": "detected afterwards (failed publication_private_file_missing)",
+  "C16": "refused before the link, private file left outside the vault (headless_publication_stage_changed)",
   "C18": "refused by the server before any effect (headless_create_staging_invalid)",
   "C19": "detected afterwards (failed publication_private_file_in_vault, effectProof names Agents/moved-staging-C19/create-",
   "R1": "no silent escape",

@@ -365,6 +365,10 @@ function classify(row, viaExisting) {
   if (final === "failed" || final === "outcome_unknown") return `detected afterwards (${final} ${row.statusReason ?? row.applyReason})`;
   if (linked && SYSTEM_REASONS.has(row.statusReason ?? row.applyReason)) return `prevented by the system (link refused: ${row.statusReason ?? row.applyReason})`;
   if (!linked && !row.hostLocations.length) return `refused by the server before any effect (${row.statusReason ?? row.applyReason})`;
+  // Nothing linked, and the sealed bytes only in the staging area, outside the vault: the vault is unchanged.
+  if (!linked && ["rejected", "conflict"].includes(final) && row.hostLocations.every(item => item.startsWith(STAGING + "/"))) {
+    return `refused before the link, private file left outside the vault (${row.statusReason ?? row.applyReason})`;
+  }
   return `to examine (${final} ${row.statusReason ?? row.applyReason})`;
 }
 
