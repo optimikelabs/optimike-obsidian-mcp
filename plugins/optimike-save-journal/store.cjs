@@ -401,8 +401,29 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       return { purged: 0, releaseRefused };
     }
 
+    // Stored bytes are returned only when their SHA-256 matches the digest that names them. A
+    // version that fails the check is never handed back: the error stays, and a lasting alert
+    // names the first saved version that cites those bytes, like any other alert (triggerSeq 0,
+    // a sequence no write uses). Recording it never replaces the refusal.
+    const INTEGRITY_TRIGGER = 0;
+    const citingEntry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, event, origin, sha256
+      FROM entries WHERE sha256 = ? ORDER BY seq LIMIT 1`);
     function restore(hash) {
-      return hash ? verifiedBytes(storedBlob.get(hash)?.bytes, hash) : null;
+      if (!hash) return null;
+      const bytes = storedBlob.get(hash)?.bytes;
+      try {
+        return verifiedBytes(bytes, hash);
+      } catch (error) {
+        try {
+          const entry = citingEntry.get(hash);
+          if (entry) {
+            record.run(entry.seq, INTEGRITY_TRIGGER, JSON.stringify({ kind: "verification-impossible",
+              reasonCode: "blob-integrity", reason: error.message, ...entry,
+              checkedAt: new Date(now()).toISOString(), triggerSeq: INTEGRITY_TRIGGER }));
+          }
+        } catch { /* the refusal below still reaches the caller */ }
+        throw error;
+      }
     }
 
     function lineageRow(path, seq, hash) {

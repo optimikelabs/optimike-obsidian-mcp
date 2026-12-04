@@ -706,6 +706,8 @@ test("deletion uses the exact preimage or a checksum-verified prior version", t 
     append(journal, exact, { event: "create" });
     // Same size tests that a fallback verifies content, rather than length.
     db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.alloc(exact.length, 7), removed.sha256);
+    // A deliberate corruption: the oracle compares content, so the test declares it.
+    rebaseline();
     const corrupt = append(journal, null, { event: "delete" });
     assert.equal(corrupt.previousSha256, removed.sha256);
     assert.equal(corrupt.sha256, null);
@@ -2097,6 +2099,71 @@ test("a Sync overwrite reports each lost save, even when both were in one note",
   ]);
   assert.ok(findings.every(f => f.triggerSeq === overwrite.seq && f.headSha256 === overwrite.sha256));
   assert.deepEqual(journal.restoreDisappearance(a.seq), Buffer.from("heading\nline\nnew\n"));
+});
+
+// Alters the stored bytes of a version at the same length, through a separate connection.
+function corruptSameLength(directory, digest) {
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  try {
+    const bytes = Buffer.from(db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?").get(digest).bytes);
+    bytes[0] ^= 1;
+    db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(bytes, digest);
+  } finally { db.close(); }
+}
+
+test("a kept version whose bytes fail their SHA-256 check is never returned and keeps a lasting alert", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  const saved = save(journal, "Base\nSaved line\n");
+  put(journal, "Base\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [saved.seq]);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from("Base\nSaved line\n"));
+  corruptSameLength(journal.directory, saved.sha256);
+  rebaseline();
+  assert.throws(() => journal.restoreDisappearance(saved.seq), /failed its SHA-256 check/);
+  const integrity = () => journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity");
+  assert.deepEqual(integrity().map(f => [f.kind, f.seq, f.path, f.sha256, f.reason]),
+    [["verification-impossible", saved.seq, "Note.md", saved.sha256, "Journal blob failed its SHA-256 check"]]);
+  // The next check announces it like any new alert.
+  assert.deepEqual(journal.checkDisappearances().filter(f => f.reasonCode === "blob-integrity").map(f => f.seq), [saved.seq]);
+  journal.close();
+  journal = open();
+  // It outlives a restart, a second refusal adds no copy, and the bytes are still refused.
+  assert.throws(() => journal.restoreDisappearance(saved.seq), /failed its SHA-256 check/);
+  assert.deepEqual(integrity().map(f => f.seq), [saved.seq]);
+});
+
+test("a recovery download of altered bytes is refused and announces the integrity alert", async t => {
+  const config = fixture(t);
+  let journal = openJournal(config);
+  const saved = append(journal, "Base\nSaved line\n", { origin: "editor-save", observedMs: start - 2 });
+  append(journal, "Base\n", { observedMs: start - 1 });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [saved.seq]);
+  fs.writeFileSync(path.join(config.vault, "Note.md"), "Base\n");
+  const directory = journal.directory;
+  journal.close();
+  corruptSameLength(directory, saved.sha256);
+  rebaseline();
+  // The worker's own oracle cannot be told by rebaseline(): it is given the corrupted digest.
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"),
+    { workerData: config, env: { ...process.env, SAVE_JOURNAL_ORACLE_DECLARED_BLOBS: saved.sha256 } });
+  try {
+    let refused = false;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "ready") worker.postMessage({ type: "restore-disappearance", id: "r1", seq: saved.seq });
+      if (message.type === "restored-disappearance") {
+        assert.equal(message.bytes, undefined);
+        assert.match(message.error, /failed its SHA-256 check/);
+        refused = true;
+      }
+      if (message.type === "disappearances" && message.findings.some(f => f.reasonCode === "blob-integrity")) {
+        assert.ok(refused);
+        assert.deepEqual(message.findings.filter(f => f.reasonCode === "blob-integrity").map(f => [f.seq, f.path]),
+          [[saved.seq, "Note.md"]]);
+        return;
+      }
+    }
+  } finally { await worker.terminate(); }
 });
 
 test("one author's ordinary editing and intentional removal leaves no false alert", t => {

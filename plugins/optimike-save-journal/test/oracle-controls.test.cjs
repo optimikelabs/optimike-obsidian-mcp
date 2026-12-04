@@ -1,0 +1,157 @@
+"use strict";
+// Negative controls for the monotonic oracle. Each one alters a journal without changing any
+// length, then makes one public call or one open: the oracle must report the alteration.
+// An oracle that compared lengths only (its earlier form) stays silent on every one of them.
+const { rebaseline } = require("./monotonic-oracle.cjs");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { execFileSync } = require("node:child_process");
+const { DatabaseSync } = require("node:sqlite");
+const { test } = require("node:test");
+const { openJournal, DB_NAME } = require("../store.cjs");
+const { openReader } = require("../reader.cjs");
+
+const start = Date.UTC(2026, 11, 1);
+
+function fixture(t) {
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(parent, "save-journal-oracle-"));
+  t.after(() => {
+    const real = fs.realpathSync.native(dir);
+    if (/^save-journal-oracle-[A-Za-z0-9]+$/.test(path.relative(parent, real))) {
+      fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
+  const vault = path.join(dir, "vault");
+  const root = path.join(dir, "local");
+  fs.mkdirSync(vault);
+  return { dir, root, vault, syncRoots: [] };
+}
+
+function append(journal, text, traits = {}) {
+  return journal.append({ path: "Note.md", event: "modify", origin: "external", observedMs: start,
+    bytes: Buffer.from(text), ...traits });
+}
+
+// Runs an action the oracle must stop. Returns the kinds it reported, and removes them from its
+// record so the process does not fail for an alteration the control made on purpose.
+function caught(action) {
+  const state = globalThis.__saveJournalOracle;
+  const before = state.violations.length;
+  let error;
+  try { action(); } catch (thrown) { error = thrown; }
+  const found = state.violations.splice(before);
+  rebaseline();
+  assert.equal(error?.code, "SAVE_JOURNAL_ORACLE_LOSS",
+    "the oracle did not see the alteration" + (error ? ": " + error.message : ""));
+  return found.map(v => v.kind).sort();
+}
+
+function withDb(file, run) {
+  const db = new DatabaseSync(file);
+  try { return run(db); } finally { db.close(); }
+}
+
+const bytesOf = (db, digest) => Buffer.from(db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?").get(digest).bytes);
+
+test("oracle control: one byte changed in a kept version", t => {
+  const journal = openJournal(fixture(t));
+  try {
+    const kept = append(journal, "Version one, kept.\n");
+    append(journal, "Version two, kept.\n");
+    withDb(path.join(journal.directory, DB_NAME), db => {
+      const bytes = bytesOf(db, kept.sha256);
+      bytes[8] ^= 1;
+      db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(bytes, kept.sha256);
+    });
+    assert.deepEqual(caught(() => journal.openDisappearances()), ["blob-changed"]);
+    // The journal itself refuses to hand back the altered bytes.
+    const reader = openReader(journal.directory);
+    try { assert.throws(() => reader.restore(kept.sha256), /failed its SHA-256 check/); } finally { reader.close(); }
+  } finally { journal.close(); }
+});
+
+test("oracle control: two kept versions of the same length swapped", t => {
+  const journal = openJournal(fixture(t));
+  try {
+    const a = append(journal, "Version AAAA\n");
+    const b = append(journal, "Version BBBB\n");
+    assert.equal(a.size, b.size);
+    withDb(path.join(journal.directory, DB_NAME), db => {
+      const [bytesA, bytesB] = [bytesOf(db, a.sha256), bytesOf(db, b.sha256)];
+      db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(bytesB, a.sha256);
+      db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(bytesA, b.sha256);
+    });
+    assert.deepEqual(caught(() => append(journal, "Version CCCC\n")), ["blob-changed", "blob-changed"]);
+  } finally { journal.close(); }
+});
+
+test("oracle control: an entry's digest changed to another stored version of the same size", t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  const first = append(journal, "Alpha 1\n");
+  const second = append(journal, "Alpha 2\n");
+  const file = path.join(journal.directory, DB_NAME);
+  journal.close();
+  // While the journal is closed: the entry keeps its size and now names other existing bytes.
+  withDb(file, db => db.prepare("UPDATE entries SET sha256 = ? WHERE seq = ?").run(second.sha256, first.seq));
+  let reopened;
+  try {
+    assert.deepEqual(caught(() => { reopened = openJournal(config); }), ["entry-changed"]);
+  } finally { reopened?.close(); }
+});
+
+test("oracle control: a separate process alters a kept version between two public calls", t => {
+  const journal = openJournal(fixture(t));
+  try {
+    const older = append(journal, "Decision: Approved.\n");
+    append(journal, "Decision: Approved.\nNext step.\n");
+    const file = path.join(journal.directory, DB_NAME);
+    // Another process, with its own SQLite connection, rewrites the older version at the same length.
+    execFileSync(process.execPath, ["--no-warnings", "-e", `
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1]);
+      db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("Decision: Rejected.\\n"), process.argv[2]);
+      db.close();`, file, older.sha256], { stdio: "pipe" });
+    assert.deepEqual(caught(() => journal.openDisappearances()), ["blob-changed"]);
+  } finally { journal.close(); }
+});
+
+test("oracle control: the journal file altered on disk while closed", t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  append(journal, "MARKER-ZQX-original kept text\n");
+  append(journal, "Later text\n");
+  const file = path.join(journal.directory, DB_NAME);
+  journal.close();
+  // The same number of bytes, changed inside the file the journal reads at its next start.
+  const raw = fs.readFileSync(file);
+  const at = raw.indexOf("MARKER-ZQX-original");
+  assert.ok(at >= 0, "the kept text is stored in the file");
+  assert.equal(raw.indexOf("MARKER-ZQX-original", at + 1), -1);
+  raw.write("MARKER-ZQX-tampered", at);
+  fs.writeFileSync(file, raw);
+  let reopened;
+  try {
+    assert.deepEqual(caught(() => { reopened = openJournal(config); }), ["blob-changed"]);
+  } finally { reopened?.close(); }
+});
+
+test("oracle control: ordinary journal use reports nothing", t => {
+  const config = fixture(t);
+  let journal = openJournal(config);
+  const kept = append(journal, "Kept\n");
+  append(journal, "Kept\nMore\n");
+  journal.checkDisappearances();
+  journal.close();
+  journal = openJournal(config);
+  try {
+    append(journal, "Other\n", { path: "Other.md" });
+    assert.ok(journal.prune);
+    const reader = openReader(journal.directory);
+    try { assert.deepEqual(reader.restore(kept.sha256), Buffer.from("Kept\n")); } finally { reader.close(); }
+  } finally { journal.close(); }
+  assert.deepEqual(globalThis.__saveJournalOracle.violations, []);
+});

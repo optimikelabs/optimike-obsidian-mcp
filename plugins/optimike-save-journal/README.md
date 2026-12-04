@@ -2,7 +2,7 @@
 
 [Français](README.fr.md) · [Mobile analysis](MOBILE.md)
 
-This opt-in Obsidian Desktop prototype stores recoverable Markdown versions outside the vault. Each receipt names the exact bytes by SHA-256. The reader can list receipts, restore raw bytes and export a device for a judge or reconciler.
+This opt-in Obsidian Desktop prototype stores recoverable Markdown versions outside the vault. Each receipt names the exact bytes by SHA-256. Saved bytes are handed back only when they match that digest: a version that fails the check is refused, and the journal keeps an open save alert naming it. The reader can list receipts, restore raw bytes and export a device for a judge or reconciler.
 
 ## Install on a test vault
 
