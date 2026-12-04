@@ -497,7 +497,10 @@ and the protection. It writes the sealed bytes to a private file in the staging
 directory, checks all of that again, and then links the private file to the new
 note name. Just before each write in the staging directory and before the link,
 it checks that directory again: an ordinary directory, not a link or junction,
-outside the vault and outside every allowed directory and its source. That link is its only operation on a vault path. The server never
+outside the vault and outside every allowed directory and its source, and on
+Linux not shown inside the vault by another mount. Just before the link, it also
+checks that the private file is still the one it wrote, with no other name;
+otherwise nothing is linked. That link is its only operation on a vault path. The server never
 removes, renames, truncates or opens for writing any vault path; it opens the
 new note for reading only, to check it. After the link, it checks the note,
 removes the private file only after confirming that it is still the file it
@@ -515,15 +518,16 @@ named in NFD or with a non-breaking space is found again.
 | --- | --- |
 | `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
 | `conflict` or `rejected` | Nothing was linked and the private file is not in the vault. This plan left the vault unchanged. |
-| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing`, `publication_private_file_in_vault` (the private file, with the note's bytes, is in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For the last two, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
+| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing`, `publication_private_file_unexpected` (before any link, the file under the private name was replaced or had a second name outside the vault; it is kept), `publication_private_file_in_vault` (the private file, with the note's bytes, is in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For the last two, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
 | `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. `publication_private_file_search_incomplete` means that a vault directory could not be read while the server looked for the private file there. |
 
 Status settles an interrupted creation from the private journal. It never runs
 the creation again and never writes to the vault. A settled idempotency key
 returns its recorded outcome, even if the note was deleted since.
 `committed` is never returned while the private file still exists, even if its
-directory was moved: unless the server removed the private name itself, the
-note must have no other name. Before it answers `conflict` or `rejected` for a
+directory was moved: when the note has another name, the server searches the
+vault for the private file by its name, and unless it removed the private name
+itself, the note must have no other name. Before it answers `conflict` or `rejected` for a
 private file that is no longer in the staging directory, or that has another
 name, or when the file it removed may not be its own, status searches the vault
 for it by its name. If a vault directory cannot be read during that search,
@@ -540,7 +544,14 @@ first-level mount point that the server sees, or when its mount source no
 longer exists; `headless_create_staging_invalid` for a staging directory inside
 the vault or inside an allowed directory, including its mount source and any
 other name of it (symbolic link, junction, second bind mount), compared by
-device and inode after links are resolved and before anything is created there;
+device and inode after links are resolved and before anything is created there,
+or, on Linux in either mode, a staging directory that another mount shows
+inside the vault (read from `/proc/self/mountinfo` as a tree; checked again
+before each write in it);
+`headless_create_allowed_directory_unresolved` when an allowed directory cannot
+be resolved to a single directory of the vault (two names that Obsidian treats
+as the same, a link, an unreadable parent), so the staging directory cannot be
+checked against it (checked again before each creation);
 `headless_create_source_mounted_twice` with `linux-mount` when the source of an
 allowed directory, or a part of it, is mounted a second time elsewhere in the
 vault (read from `/proc/self/mountinfo` as a tree, so a mount hidden by a
@@ -574,7 +585,10 @@ in a folder that a sync tool copies.
 - The server checks only its own view of mounts. Run Sync in the same mount
   namespace, or Sync will not see the notes. A second view of an allowed
   directory's source is refused only with `linux-mount`, on Linux; with
-  `unprotected-lab`, on any system, the server does not look for one.
+  `unprotected-lab`, on any system, the server does not look for one. A
+  staging directory shown inside the vault by another mount is refused on
+  Linux in either mode; on Windows and macOS, only links and junctions are
+  looked for.
 - The staging directory is checked just before each write, not held open. A
   process that can replace it (its owner or root) between that check and the
   write can still make the private file land in an allowed directory. The
@@ -586,7 +600,14 @@ in a folder that a sync tool copies.
   covers the first creation of the staging directory and the removal of the
   private file: a process that replaces a parent of the staging directory with
   a link at that instant can make the server create that directory, or remove
-  the private file, through the link.
+  the private file, through the link. Just before the link, the server checks
+  that the private file is still the one it wrote, with one name. A process
+  that can write in the staging directory can still replace that file or give
+  it another name between this check and the link. The answer is then never
+  `committed`: a second name in the vault gives
+  `publication_private_file_in_vault`, and a replaced file gives `failed` with
+  `publication_private_file_missing`. In that last case the replacing file may
+  be the one linked at the sealed path: read the path before planning again.
 - A private file can stay outside the vault, in the staging directory, when
   that directory was moved aside and put back during a creation. The vault is
   unchanged and the answer is true, but the server does not remove such a

@@ -8,7 +8,7 @@ import { findSiblingPathCollisions, resolveUniqueVaultDiskPath, uniqueVaultDiskN
 import { operationDigest } from "./contract.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { assertProtectionAvailable, publicationSite, within } from "./headlessCreateProtection.js";
+import { assertProtectionAvailable, publicationSite, stagingVisibleThroughMounts, within } from "./headlessCreateProtection.js";
 import { PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
 import { filesystemJournalPath, overdue, type FilesystemWriteCommand, type FilesystemWriteWorkerContext,
   type NoteCreationCommand, type NoteCreationContext, type NoteCreationResult } from "./headlessWriteAuthority.js";
@@ -41,6 +41,9 @@ export const VERDICT = {
 
 export const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 const CLEANUP_PENDING = "publication_private_cleanup_pending";
+const ALLOWED_UNRESOLVED = "headless_create_allowed_directory_unresolved";
+/** Before any link, the file under the private name is not ours alone. */
+const UNEXPECTED = "publication_private_file_unexpected";
 const UNSETTLED_BATCH = 16;
 
 type Control = { cancelled: () => boolean };
@@ -98,7 +101,8 @@ function creationContext(context: FilesystemWriteWorkerContext): NoteCreationCon
  * before it is created and before every write in it, so nothing is ever made
  * in the vault: not a link or junction itself, not under the vault root nor
  * under an allowed directory `grants`, compared by device and inode, which
- * also covers a mount source and any other name of it.
+ * also covers a mount source and any other name of it, and on Linux not shown
+ * inside the vault by another mount.
  */
 export function stagingDirectory(context: Pick<FilesystemWriteWorkerContext, "root" | "binding">, staging: string,
   grants: readonly string[]) {
@@ -107,7 +111,8 @@ export function stagingDirectory(context: Pick<FilesystemWriteWorkerContext, "ro
     BaseErrorCode.CONFIGURATION_ERROR);
   let directory: string;
   try { directory = path.join(filesystemJournalPath(context.root, staging), context.binding); } catch { throw invalid(); }
-  const forbidden = () => [context.root, ...grants].some(place => within(directory, place));
+  const forbidden = () => [context.root, ...grants].some(place => within(directory, place))
+    || stagingVisibleThroughMounts(context.root, directory);
   const existing = lstatSync(directory, { throwIfNoEntry: false });
   if ((existing && !existing.isDirectory()) || forbidden()) throw invalid();
   // Made only when missing: an existing directory is never made again through
@@ -117,14 +122,28 @@ export function stagingDirectory(context: Pick<FilesystemWriteWorkerContext, "ro
   return directory;
 }
 
+/**
+ * Each configured allowed directory as the vault names it, or undefined when
+ * it does not exist. Any other failure refuses: an allowed directory that
+ * cannot be resolved to one directory (two names Obsidian cannot tell apart,
+ * a link, an unreadable parent) cannot be checked against the staging directory.
+ */
+async function resolveGrants(root: string, prefixes: readonly string[]) {
+  const grants = new Map<string, string | undefined>();
+  for (const prefix of prefixes) {
+    grants.set(prefix, await resolveUniqueVaultDiskPath(root, prefix, { directoryAliases: true }).catch(error => {
+      if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;
+      throw refused(ALLOWED_UNRESOLVED, "An allowed directory cannot be resolved to a single directory of the vault, so the staging directory cannot be checked against it.",
+        BaseErrorCode.CONFIGURATION_ERROR);
+    }));
+  }
+  return grants;
+}
+const present = (grants: Map<string, string | undefined>) => [...grants.values()].filter((directory): directory is string => directory !== undefined);
+
 /** Every allowed directory that exists, as the vault names it. */
 async function allowedDirectories(context: FilesystemWriteWorkerContext) {
-  const directories: string[] = [];
-  for (const prefix of creationContext(context).prefixes) {
-    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined);
-    if (directory) directories.push(directory);
-  }
-  return directories;
+  return present(await resolveGrants(context.root, creationContext(context).prefixes));
 }
 
 /** The private directory, checked just before a write in it. */
@@ -197,10 +216,9 @@ async function admit(context: FilesystemWriteWorkerContext, command: NoteCreatio
   }
   // The longest allowed directory that contains the parent.
   let grant: { directory: string; prefix: string } | undefined;
-  const grants: string[] = [];
-  for (const prefix of creation.prefixes) {
-    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined);
-    if (directory) grants.push(directory);
+  const resolved = await resolveGrants(context.root, creation.prefixes);
+  const grants = present(resolved);
+  for (const [prefix, directory] of resolved) {
     if (directory && (parent === directory || parent.startsWith(directory + path.sep))
       && (!grant || directory.length > grant.directory.length)) grant = { directory, prefix };
   }
@@ -288,10 +306,12 @@ async function privateFileInVault(context: FilesystemWriteWorkerContext, row: No
     }
     if (!entry.isFile()) continue;
     const file = await open(filename, READ_NOTE).catch(() => { throw new SearchIncomplete(); });
+    const incomplete = (): never => { throw new SearchIncomplete(); };
     try {
-      const opened = await file.stat({ bigint: true });
+      const opened = await file.stat({ bigint: true }).catch(incomplete);
       if (!opened.isFile() || filesystemIdentity(opened) !== filesystemIdentity(entry)) throw new SearchIncomplete();
-      return { name: row.stageName, path: path.relative(context.root, filename).split(path.sep).join("/"), sha256: sha256(await file.readFile()) };
+      const bytes = await file.readFile().catch(incomplete);
+      return { name: row.stageName, path: path.relative(context.root, filename).split(path.sep).join("/"), sha256: sha256(bytes) };
     } finally { await file.close(); }
   }
   return undefined;
@@ -342,25 +362,33 @@ async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, 
   }
   const published = await checkPublished(context, row);
   if (published !== MISSING) return published;
-  // A second name of our file exists elsewhere: published, then moved.
-  if (own.nlink >= 2n) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
+  // A second name of our file exists elsewhere: the private file given a name
+  // in the vault, or the note published, then moved.
+  if (own.nlink >= 2n) {
+    if (await privateFileInVault(context, row)) return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+    return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
+  }
   return unconfirmed(row.state === "linking" ? "publication_unconfirmed" : "publication_removed_or_replaced");
 }
 
 /** After the private cleanup: the same check, before the verdict is final.
- * Unless this worker removed the private name itself, the note must have no
- * other name: the private file may have been moved away with its directory. */
+ * A note with another name is searched for its private file in the vault,
+ * even after this worker removed the private name: a second name of the
+ * private file may have been made in the vault before that. Unless this worker
+ * removed the private name itself, the other name may also be the private file
+ * moved away with its directory. */
 async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCreation,
   removal: "removed" | "absent" | "kept"): Promise<Verdict> {
   if (row.verdict !== VERDICT.committed) return { verdict: row.verdict!, reason: row.reason };
   const published = await checkPublished(context, row);
   if (published === MISSING) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
-  if (published.verdict !== VERDICT.committed || removal === "removed") return published;
+  if (published.verdict !== VERDICT.committed) return published;
   const note = lstatSync(path.join(context.root, ...row.path.split("/")), { bigint: true, throwIfNoEntry: false });
   // The name read just before must still hold our file.
   if (!note?.isFile() || filesystemIdentity(note) !== row.stageIdentity) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
   if (note.nlink === 1n) return published;
-  return { verdict: VERDICT.leftBehind, reason: await privateFileInVault(context, row) ? IN_VAULT : NOT_REMOVED };
+  if (await privateFileInVault(context, row)) return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+  return removal === "removed" ? published : { verdict: VERDICT.leftBehind, reason: NOT_REMOVED };
 }
 
 /** What was left behind, for a creation settled with a private file left. */
@@ -404,7 +432,7 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
       row = advance(context, row, "verified", { verdict: VERDICT.leftBehind, reason: IN_VAULT });
     } else if (removal === "kept") {
       // Our private file has a second name although no link was recorded.
-      row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: "publication_private_file_unexpected" });
+      row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: UNEXPECTED });
     } else if (row.state === "link_refused" && row.reason === SYNC_RUNNING_RETRY) {
       // Sync started after the first admission: nothing was linked and the
       // private file is gone. The record is withdrawn so that the same plan
@@ -422,8 +450,9 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
     crashAt("after_verdict");
   }
   // `verified`: only the private cleanup remains before the verdict is final.
+  // A file that was not ours alone before any link is kept, as the answer says.
   await pauseAt("publish_before_clear");
-  const removal = await removePrivate(context, stage, row.stageIdentity, false);
+  const removal = await removePrivate(context, stage, row.stageIdentity, row.reason === UNEXPECTED);
   if (removal === "pending") return result(row);
   crashAt("after_cleanup");
   // `kept` is an unrelated file under the private name: finalVerdict looks for ours.
@@ -512,9 +541,15 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
   row = advance(context, row, "linking");
   await pauseAt("before_exchange");
   crashAt("linking_recorded");
-  // Just before the link: the private directory, checked again.
+  // Just before the link: the private directory, checked again, and in it the
+  // file as written, still with that one name. A file replaced or given a
+  // second name since is never linked; status then looks for it in the vault.
   const unchanged = await checkedStaging(context).then(current => current === directory, () => false);
   if (!unchanged) return settle(context, advance(context, row, "link_refused", { reason: "headless_create_staging_invalid" }));
+  const ready = await lstat(stage, { bigint: true }).catch(() => undefined);
+  if (!ready?.isFile() || ready.nlink !== 1n || filesystemIdentity(ready) !== row.stageIdentity || version(ready) !== row.stageVersion) {
+    return settle(context, advance(context, row, "link_refused", { reason: "headless_publication_stage_changed" }));
+  }
   try {
     await link(stage, last.writeTarget);
   } catch (error) {
@@ -577,11 +612,8 @@ export async function runNoteCreation(context: FilesystemWriteWorkerContext,
 export async function checkNoteCreationConfiguration(context: Pick<FilesystemWriteWorkerContext, "root" | "binding">,
   creation: NoteCreationContext) {
   assertProtectionAvailable(creation.protection);
-  const grants = new Map<string, string | undefined>();
-  for (const prefix of creation.prefixes) {
-    grants.set(prefix, await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined));
-  }
-  const staging = stagingDirectory(context, creation.staging, [...grants.values()].filter((directory): directory is string => directory !== undefined));
+  const grants = await resolveGrants(context.root, creation.prefixes);
+  const staging = stagingDirectory(context, creation.staging, present(grants));
   for (const [prefix, directory] of grants) {
     // A missing directory is checked before each creation; a mount cannot be missing.
     if (directory || creation.protection === "linux-mount") {

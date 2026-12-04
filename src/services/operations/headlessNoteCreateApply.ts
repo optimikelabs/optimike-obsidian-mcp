@@ -105,7 +105,7 @@ const MESSAGES: Record<string, string> = {
   publication_unconfirmed: "The creation may have happened, then the note was removed or replaced, or it never happened. It may have reached other devices.",
   publication_removed_or_replaced: "The note was created, then removed or replaced before verification. It may have reached other devices.",
   publication_private_file_missing: "The private staging file disappeared before verification, so the note cannot be attributed. Read the path before planning again.",
-  publication_private_file_unexpected: "The private staging file had an unexpected second name. It was kept; the outcome is unconfirmed.",
+  publication_private_file_unexpected: "The file under the private staging name was replaced or had an unexpected second name outside the vault. It was kept; the outcome is unconfirmed.",
   publication_private_file_in_vault: "The private staging file, which holds the sealed bytes, is inside the vault: effectProof gives its path and SHA-256. Nothing was removed from the vault: remove that file by hand.",
   publication_private_file_search_incomplete: "The private staging file is not where it was written, and a vault directory could not be read while looking for it there. Nothing is concluded yet: request status again once the vault can be read.",
   publication_private_file_not_removed: "The note was published, but its private staging file was moved away before it could be removed and still exists: effectProof gives its name and SHA-256. Find and remove that file by hand.",

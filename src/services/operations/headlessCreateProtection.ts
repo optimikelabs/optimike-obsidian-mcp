@@ -18,6 +18,8 @@ export const PROTECTION_UNAVAILABLE = "headless_create_protection_unavailable";
 export const PROTECTION_MISSING = "headless_create_protection_missing";
 export const STAGING_OTHER_VOLUME = "headless_create_staging_other_volume";
 export const SOURCE_MOUNTED_TWICE = "headless_create_source_mounted_twice";
+export const STAGING_INVALID = "headless_create_staging_invalid";
+const STAGING_VISIBLE_MESSAGE = "The staging directory must not be visible inside the vault through another mount.";
 
 function refusal(reasonCode: string, message: string, code = BaseErrorCode.CONFIGURATION_ERROR) {
   return new McpError(code, message, { reasonCode, mutationMayHaveApplied: false, retryable: false });
@@ -71,6 +73,34 @@ function mountOf(mounts: Mount[], resolved: string): Mount | undefined {
     current = next;
   }
   return undefined;
+}
+
+/**
+ * Whether another mount shows the staging directory, or a part of it, inside
+ * the vault: a bind mount of the staging directory or of one of its parents,
+ * from the same filesystem. `staging` and `root` are absolute and resolved.
+ * Read as a tree, so a view hidden by a later mount does not count; a staging
+ * directory reached through no listed mount counts as visible.
+ */
+export function stagingVisibleInVault(table: Mount[], root: string, staging: string): boolean {
+  const holder = mountOf(table, staging);
+  if (!holder) return true;
+  // The staging directory within its filesystem.
+  const source = path.posix.join(holder.root, path.posix.relative(holder.point, staging));
+  for (const mount of table) {
+    if (mount.device !== holder.device) continue;
+    const view = inside(source, mount.root) ? path.posix.join(mount.point, source.slice(mount.root === "/" ? 0 : mount.root.length))
+      : inside(mount.root, source) ? mount.point : undefined;
+    if (view !== undefined && inside(view, root) && mountOf(table, view) === mount) return true;
+  }
+  return false;
+}
+
+/** The same check against this process's own mounts, on Linux only. A mount
+ * table that cannot be read counts as visible. */
+export function stagingVisibleThroughMounts(root: string, staging: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "linux") return false;
+  try { return stagingVisibleInVault(readMounts(), realpathSync.native(root), staging); } catch { return true; }
 }
 
 const identity = (filename: string) => {
@@ -127,10 +157,14 @@ export type PublicationSite = {
 export function publicationSite(protection: CreateProtection | undefined, root: string, grant: string, relativeGrant: string,
   staging: string, platform: NodeJS.Platform = process.platform, mounts?: () => Mount[]): PublicationSite {
   assertProtectionAvailable(protection, platform);
+  const table = platform === "linux" ? (mounts ?? readMounts)() : [];
+  // In either mode on Linux, a private file must never be visible in the vault.
+  const stagingVisible = () => refusal(STAGING_INVALID, STAGING_VISIBLE_MESSAGE);
   if (protection === "unprotected-lab") {
     if (platform === "linux") {
-      const table = (mounts ?? readMounts)();
-      if (mountOf(table, staging)?.id !== mountOf(table, grant)?.id) {
+      if (stagingVisibleInVault(table, root, staging)) throw stagingVisible();
+      const holder = mountOf(table, staging);
+      if (!holder || holder.id !== mountOf(table, grant)?.id) {
         throw refusal(STAGING_OTHER_VOLUME, "The staging directory must be on the same mount as every allowed directory.");
       }
     } else if (lstatSync(staging, { bigint: true }).dev !== lstatSync(grant, { bigint: true }).dev) {
@@ -142,7 +176,6 @@ export function publicationSite(protection: CreateProtection | undefined, root: 
   if (relativeGrant.includes("/") || path.dirname(grant) !== root) {
     throw refusal(PROTECTION_MISSING, "With linux-mount, each allowed directory must be at the first level of the vault.");
   }
-  const table = (mounts ?? readMounts)();
   // The mount this server reaches at the allowed directory, not hidden by a later one.
   const own = mountOf(table, grant);
   if (!own || own.point !== grant) {
@@ -158,6 +191,7 @@ export function publicationSite(protection: CreateProtection | undefined, root: 
       throw refusal(SOURCE_MOUNTED_TWICE, "With linux-mount, an allowed directory's source must not be visible a second time inside the vault.");
     }
   }
+  if (stagingVisibleInVault(table, root, staging)) throw stagingVisible();
   // The staging directory and the mount source must share one mount, so that
   // `link` can create the note through that source.
   const holder = mountOf(table, staging);

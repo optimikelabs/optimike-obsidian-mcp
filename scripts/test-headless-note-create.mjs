@@ -1295,6 +1295,7 @@ try {
       mount("-t", "tmpfs", "tmpfs", path.join(parentView, "Agents"));
       const covered = startup(settings);
       assert.doesNotMatch(covered.output, /headless_create_source_mounted_twice/u, "a covered view is not a second view");
+      assert.equal(covered.status, 0, covered.output.slice(-2000));
       // The source's parent bound again on Outside/Work hides the tmpfs: Agents shows the source there again.
       mount("--bind", path.dirname(source), parentView);
       const stacked = startup(settings);
@@ -1312,6 +1313,7 @@ try {
       mount("-t", "tmpfs", "tmpfs", path.dirname(hiddenView));
       const hidden = startup(settings);
       assert.doesNotMatch(hidden.output, /headless_create_source_mounted_twice/u, "a hidden view is not a second view");
+      assert.equal(hidden.status, 0, hidden.output.slice(-2000));
     } finally { spawnSync("umount", [path.dirname(hiddenView)]); spawnSync("umount", [hiddenView]); }
   });
 

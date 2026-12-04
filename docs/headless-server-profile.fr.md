@@ -545,7 +545,10 @@ la protection. Il écrit les octets scellés dans un fichier privé du dossier d
 préparation, revérifie tout, puis lie ce fichier privé au nom de la nouvelle
 note. Juste avant chaque écriture dans le dossier de préparation et avant le
 lien, il revérifie ce dossier : un dossier ordinaire, ni lien ni jonction, hors
-du coffre et hors de tout dossier autorisé et de sa source. Ce lien est sa seule opération sur un chemin du coffre. Le serveur ne
+du coffre et hors de tout dossier autorisé et de sa source, et, sous Linux,
+montré dans le coffre par aucun autre montage. Juste avant le lien, il vérifie
+aussi que le fichier privé est toujours celui qu’il a écrit, sans autre nom ;
+sinon, rien n’est lié. Ce lien est sa seule opération sur un chemin du coffre. Le serveur ne
 supprime, ne renomme, ne tronque et n’ouvre en écriture aucun chemin du coffre ;
 il ouvre la nouvelle note en lecture seule, pour la vérifier. Après le lien, il
 vérifie la note, supprime le fichier privé seulement après avoir confirmé que
@@ -564,15 +567,16 @@ insécable est donc retrouvé.
 | --- | --- |
 | `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le fichier privé a disparu. Ceci a été vérifié après la suppression du fichier privé. |
 | `conflict` ou `rejected` | Rien n’a été lié et le fichier privé n’est pas dans le coffre. Ce plan a laissé le coffre intact. |
-| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing`, `publication_private_file_in_vault` (le fichier privé, avec les octets de la note, est dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour ces deux derniers, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
+| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing`, `publication_private_file_unexpected` (avant tout lien, le fichier sous le nom privé a été remplacé ou avait un second nom hors du coffre ; il est gardé), `publication_private_file_in_vault` (le fichier privé, avec les octets de la note, est dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour ces deux derniers, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
 | `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. `publication_private_file_search_incomplete` signifie qu’un dossier du coffre n’a pas pu être lu pendant que le serveur y cherchait le fichier privé. |
 
 Le statut règle une création interrompue à partir du journal privé. Il ne
 relance jamais la création et n’écrit jamais dans le coffre. Une clé
 d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
 supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
-existe, même si son dossier a été déplacé : sauf si le serveur a supprimé
-lui-même le nom privé, la note ne doit avoir aucun autre nom. Avant de répondre
+existe, même si son dossier a été déplacé : quand la note a un autre nom, le
+serveur cherche le fichier privé dans le coffre par son nom, et sauf s’il a
+supprimé lui-même le nom privé, la note ne doit avoir aucun autre nom. Avant de répondre
 `conflict` ou `rejected` pour un fichier privé qui n’est plus dans le dossier de
 préparation, ou qui a un autre nom, ou quand le fichier supprimé n’est peut-être
 pas le sien, le statut le cherche dans le coffre par son nom. Si un dossier du
@@ -590,7 +594,14 @@ son montage n’existe plus ; `headless_create_staging_invalid` pour un dossier 
 préparation situé dans le coffre ou dans un dossier autorisé, y compris la
 source de son montage et tout autre nom de celle-ci (lien symbolique, jonction,
 second montage `bind`), comparés par périphérique et inode après résolution des
-liens et avant toute création ; `headless_create_source_mounted_twice` avec
+liens et avant toute création, ou, sous Linux dans les deux modes, un dossier
+de préparation qu’un autre montage montre dans le coffre (lu dans
+`/proc/self/mountinfo` comme un arbre ; revérifié avant chaque écriture dans ce
+dossier) ; `headless_create_allowed_directory_unresolved` quand un dossier
+autorisé ne se résout pas en un seul dossier du coffre (deux noms qu’Obsidian
+confond, un lien, un parent illisible), si bien que le dossier de préparation
+ne peut pas être vérifié par rapport à lui (revérifié avant chaque création) ;
+`headless_create_source_mounted_twice` avec
 `linux-mount` quand la source d’un dossier autorisé, ou une partie de celle-ci,
 est montée une seconde fois ailleurs dans le coffre (lu dans
 `/proc/self/mountinfo` comme un arbre, si bien qu’un montage masqué par un
@@ -625,7 +636,10 @@ copié par un outil de synchronisation.
 - Le serveur ne vérifie que sa propre vue des montages. Lancez Sync dans le même
   espace de montage, sinon Sync ne verra pas les notes. Une seconde vue de la
   source d’un dossier autorisé n’est refusée qu’avec `linux-mount`, sous Linux ;
-  avec `unprotected-lab`, sur tout système, le serveur ne la cherche pas.
+  avec `unprotected-lab`, sur tout système, le serveur ne la cherche pas. Un
+  dossier de préparation montré dans le coffre par un autre montage est refusé
+  sous Linux dans les deux modes ; sous Windows et macOS, seuls les liens et
+  les jonctions sont recherchés.
 - Le dossier de préparation est vérifié juste avant chaque écriture, pas tenu
   ouvert. Un processus qui peut le remplacer (son propriétaire ou root) entre
   cette vérification et l’écriture peut encore faire atterrir le fichier privé
@@ -638,6 +652,15 @@ copié par un outil de synchronisation.
   dossier de préparation et la suppression du fichier privé : un processus qui
   remplace à cet instant un parent du dossier de préparation par un lien peut
   faire créer ce dossier, ou supprimer le fichier privé, à travers ce lien.
+  Juste avant le lien, le serveur vérifie que le fichier privé est toujours
+  celui qu’il a écrit, avec un seul nom. Un processus qui peut écrire dans le
+  dossier de préparation peut encore remplacer ce fichier ou lui donner un
+  autre nom entre cette vérification et le lien. La réponse n’est alors jamais
+  `committed` : un second nom dans le coffre donne
+  `publication_private_file_in_vault`, et un fichier remplacé donne `failed`
+  avec `publication_private_file_missing`. Dans ce dernier cas, le fichier de
+  remplacement est peut-être celui lié au chemin scellé : lisez le chemin avant
+  de planifier de nouveau.
 - Un fichier privé peut rester hors du coffre, dans le dossier de préparation,
   quand ce dossier a été mis de côté puis remis en place pendant une création.
   Le coffre est intact et la réponse est vraie, mais le serveur ne supprime pas
