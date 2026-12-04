@@ -419,23 +419,30 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       return hash ? verifiedBytes(storedBlob.get(hash)?.bytes, hash) : null;
     }
 
+    function lineageRow(path, seq, hash) {
+      const row = hash && lineageEntry.get(path, seq);
+      return row && row.sha256 === hash && row.event !== "delete" &&
+        (lineageMoveAway.get(path, seq)?.seq ?? 0) <= row.seq ? row : null;
+    }
     function* externalHistory(path, seq, hash) {
       // Follow the exact preceding bytes on this path and through moves. A
       // recreated path or a gap in retained history cannot establish lineage.
+      // The earliest version left of a lineage whose older versions expired (or were
+      // never recorded) is judged whole: no older version is left to own its lines,
+      // so a missing history never reads as a complete verdict without loss.
       const currentPath = path;
-      while (hash) {
-        const row = lineageEntry.get(path, seq);
-        if (!row || row.sha256 !== hash || row.event === "delete" ||
-            (lineageMoveAway.get(path, seq)?.seq ?? 0) > row.seq) return;
+      let row = lineageRow(path, seq, hash);
+      while (row) {
+        const previousPath = row.fromPath ?? path;
+        const earlier = lineageRow(previousPath, row.seq - 1, row.previousSha256);
         if (row.origin === "external" && !row.localWrite && row.event !== "rename" &&
             row.contentSource !== "observed-before-first-write") {
-          yield { ...row, path: currentPath };
+          yield { ...row, path: currentPath, ...(row.previousSha256 && !earlier ? { previousSha256: null } : {}) };
         } else {
           yield null;
         }
-        seq = row.seq - 1;
-        hash = row.previousSha256;
-        path = row.fromPath ?? path;
+        row = earlier;
+        path = previousPath;
       }
     }
 

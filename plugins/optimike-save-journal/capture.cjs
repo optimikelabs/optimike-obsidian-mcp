@@ -221,8 +221,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           customFiles.includes(script)) && vault.getFileByPath?.(script);
     })) return true;
     const section = extraction.getStore();
+    // As for the core gestures below, a plugin frame anywhere in the stack makes it a plugin write.
     if (method === "process" && section?.path === name && !section.used &&
-        /\bapp\.js:\d+:\d+\)?$/.test(frame)) {
+        /\bapp\.js:\d+:\d+\)?$/.test(frame) && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) {
       section.used = true;
       return "intentional";
     }
