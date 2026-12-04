@@ -482,6 +482,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       "A Markdown prose comparison exceeded its resource limit": "La comparaison du texte Markdown a atteint sa limite de ressources.",
       "A Markdown structure comparison exceeded its resource limit": "La comparaison de la structure Markdown a atteint sa limite de ressources.",
       "Journal blob failed its SHA-256 check": "La vérification SHA-256 d’une version enregistrée a échoué.",
+      "The loss judge ended without a complete verdict": "La comparaison s’est arrêtée sans verdict complet.",
     })[reason] ?? reason : reason;
     if (finding.kind === "verification-impossible") {
       if (finding.reasonCode === "preimage-unknown") {

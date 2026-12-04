@@ -384,6 +384,68 @@ for (const [label, setup] of [
   }
 }
 
+// A faulty judge, as the R3 corpus injects it: silent (returns at once, no verdict) or
+// throwing on its first step. A check ends only on the judge's explicit complete verdict.
+function openWithJudge(judge) {
+  const storeFile = require.resolve("../store.cjs");
+  const judgeFile = require.resolve("../disappearance.cjs");
+  const real = require.cache[judgeFile];
+  const store = require.cache[storeFile];
+  try {
+    require.cache[judgeFile] = { id: judgeFile, filename: judgeFile, loaded: true,
+      exports: { ...real.exports, disappearanceSteps: judge } };
+    delete require.cache[storeFile];
+    return require(storeFile).openJournal;
+  } finally {
+    require.cache[judgeFile] = real;
+    require.cache[storeFile] = store;
+  }
+}
+
+for (const [kind, judge] of [
+  ["silent", function* () { return; }],
+  ["throwing", function* () { throw new Error("faulty judge"); }],
+]) {
+  for (const [label, setup] of [
+    ["an overwritten editor save", (journal, at) => {
+      const saved = write(journal, "Note.md", "Saved line\n", { origin: "editor-save", event: "create", observedMs: at });
+      write(journal, "Note.md", "Overwritten\n", { observedMs: at });
+      return [saved];
+    }],
+    // No editor save to name in an alert: the failure has nothing to record.
+    ["a history of plugin writes only", (journal, at) => {
+      const plugin = write(journal, "Note.md", "Written by a plugin\n", { origin: "local", event: "create", observedMs: at });
+      write(journal, "Note.md", "Overwritten\n", { observedMs: at });
+      return [plugin];
+    }],
+    // An editor save over an external version it never displayed: only the preimage branch runs,
+    // and it fails before its first candidate.
+    ["the preimage branch before its first candidate", (journal, at) => {
+      const external = write(journal, "Note.md", "Written elsewhere\n", { event: "create", captureId: "pre", observedMs: at });
+      write(journal, "Note.md", "Saved over it\n", { origin: "editor-save", preimageCaptureId: "pre", observedMs: at });
+      return [external];
+    }],
+  ]) {
+    test("a " + kind + " judge leaves the check pending: " + label, t => {
+      const config = fixture(t);
+      const clock = { wall: start, elapsed: 0 };
+      const advance = ms => { clock.wall += ms; clock.elapsed += ms; };
+      const journal = openWithJudge(judge)({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed });
+      const reader = openReader(journal.directory);
+      try {
+        const protect = setup(journal, clock.wall);
+        const errors = [];
+        journal.checkDisappearances(error => errors.push(error));
+        survives(journal, reader, advance, protect, kind + " judge, " + label);
+        // With an editor save to name, the failure is a stored alert; otherwise the worker shows
+        // its non-persistent notice, again at each start while the check stays pending.
+        assert.deepEqual(errors.map(error => error.persisted), [label === "an overwritten editor save"]);
+        assert.equal(journal.openDisappearances().length, label === "an overwritten editor save" ? 1 : 0);
+      } finally { reader.close(); journal.close(); }
+    });
+  }
+}
+
 test("a replacement judged completely without loss becomes purgeable after 30 days", t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();

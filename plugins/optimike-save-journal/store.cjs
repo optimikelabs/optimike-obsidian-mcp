@@ -518,9 +518,21 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
 
-    // A check whose judgment failed stays queued: its paths stay blocked from pruning until a
-    // complete verdict. It is tried again at the next start, not again in this session.
+    // A check ends only on the judge's explicit complete verdict. One whose judgment failed or
+    // ended without that verdict stays queued: its paths stay blocked from pruning. It is tried
+    // again at the next start, not again in this session.
     const failedChecks = new Set();
+    function* judge(steps, findings) {
+      for (;;) {
+        const step = steps.next();
+        if (step.done) {
+          if (step.value?.complete !== true) throw new Error("The loss judge ended without a complete verdict");
+          return;
+        }
+        if (step.value) findings.push(step.value);
+        yield;
+      }
+    }
     function* checkSteps(reportError = () => {}) {
       for (const trigger of checks.all()) {
         if (failedChecks.has(trigger.seq)) continue;
@@ -541,12 +553,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               }
             }
             try {
-              for (const finding of disappearanceSteps(candidates(), heads, restore, {
+              yield* judge(disappearanceSteps(candidates(), heads, restore, {
                 beforeHeads, externalHistory: true, managed,
-              })) {
-                if (finding) findings.push(finding);
-                yield;
-              }
+              }), findings);
             } catch (error) {
               failure = error;
               if (candidate) {
@@ -586,13 +595,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               heads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq));
               beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
             }
-            for (const finding of disappearanceSteps(entries, heads, restore, {
+            yield* judge(disappearanceSteps(entries, heads, restore, {
               beforeHeads, managed, orderOnly: trigger.orderOnly, contentOnly: trigger.contentOnly,
               watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
-            })) {
-              if (finding) findings.push(finding);
-              yield;
-            }
+            }), findings);
           }
         } catch (error) {
           failure = error;
