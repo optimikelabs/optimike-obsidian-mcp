@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +52,9 @@ async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => b
     for (;;) {
       try { db.exec("BEGIN IMMEDIATE"); break; } catch (error) {
         if (((error as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw error;
+        // Test seam, inert unless NODE_ENV=test: record that this worker met a held lock.
+        const contended = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_LOCK_CONTENDED : undefined;
+        if (contended && !existsSync(contended)) writeFileSync(contended, String(process.pid));
         try {
           const owner = JSON.parse(readFileSync(ownerPath, "utf8")) as { until: number };
           if (Date.now() >= owner.until) throw overdue();

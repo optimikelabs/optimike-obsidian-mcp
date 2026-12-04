@@ -424,6 +424,13 @@ class HeadlessJournalTransaction {
     return next;
   }
 
+  /** Remove a creation that ended before any link (state `from`), so its
+   * identifier can start again. Compare-and-delete on the state. */
+  withdrawCreation(id: string, from: NoteCreationState): void {
+    const removed = this.db.prepare("DELETE FROM headless_note_creations WHERE id = ? AND state = ?").run(id, from);
+    if (removed.changes !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The headless note creation changed.");
+  }
+
   pending(): string | undefined {
     return this.db.prepare("SELECT operation_id FROM headless_file_reservations WHERE binding=?")
       .get(this.binding)?.operation_id as string | undefined;

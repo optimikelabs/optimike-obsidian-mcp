@@ -520,6 +520,9 @@ Status settles an interrupted creation from the private journal. It never runs
 the creation again and never writes to the vault. A settled idempotency key
 returns its recorded outcome, even if the note was deleted since.
 `committed` is never returned while the private file still exists.
+If Sync is running when the server checks it, before or after writing the
+private file, nothing is linked and the plan stays valid: send the same apply
+again once Sync is idle (`headless_markdown_sync_running_retry`).
 
 **What the server refuses at startup.** `headless_create_protection_unset`
 when no protection is set; `headless_create_protection_unavailable` for

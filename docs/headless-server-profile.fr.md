@@ -569,7 +569,9 @@ Le statut règle une création interrompue à partir du journal privé. Il ne
 relance jamais la création et n’écrit jamais dans le coffre. Une clé
 d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
 supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
-existe.
+existe. Si Sync tourne quand le serveur le vérifie, avant ou après l’écriture du
+fichier privé, rien n’est lié et le plan reste valide : renvoyez le même apply
+quand Sync est au repos (`headless_markdown_sync_running_retry`).
 
 **Ce que le serveur refuse au démarrage.** `headless_create_protection_unset`
 sans protection ; `headless_create_protection_unavailable` pour

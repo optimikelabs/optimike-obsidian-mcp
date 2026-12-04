@@ -290,6 +290,12 @@ async function settle(context: FilesystemWriteWorkerContext, row: NoteCreation):
     if (removal === "kept") {
       // Our private file has a second name although no link was recorded.
       row = advance(context, row, "verified", { verdict: VERDICT.unconfirmed, reason: "publication_private_file_unexpected" });
+    } else if (row.state === "link_refused" && row.reason === SYNC_RUNNING_RETRY) {
+      // Sync started after the first admission: nothing was linked and the
+      // private file is gone. The record is withdrawn so that the same plan
+      // can run again, as when the first admission sees Sync running.
+      journalOf(context).transaction(tx => tx.withdrawCreation(row.id, "link_refused"));
+      return { operationId: row.id, state: "absent" };
     } else {
       return result(advance(context, row, "settled", { verdict: VERDICT.notPublished,
         reason: row.state === "link_refused" ? row.reason : "publication_not_started" }));
@@ -321,7 +327,11 @@ async function settleUnsettled(context: FilesystemWriteWorkerContext, except?: s
 async function create(context: FilesystemWriteWorkerContext, command: CreateCommand, control: Control): Promise<NoteCreationResult> {
   const existing = journalOf(context).transaction(tx => tx.creation(command.operationId));
   // A recorded creation is never started again: its recorded outcome stands.
-  if (existing) return settle(context, existing);
+  // Only a creation withdrawn before any link (Sync running) has no record.
+  if (existing) {
+    const recorded = await settle(context, existing);
+    if (recorded.state !== "absent") return recorded;
+  }
   await settleUnsettled(context);
   creating = true;
   const after = sha256(command.bytes);
@@ -411,7 +421,10 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
  * missing record is fenced as never started, so no late worker can start it. */
 async function reconcile(context: FilesystemWriteWorkerContext, id: string, fence: boolean): Promise<NoteCreationResult> {
   const row = journalOf(context).transaction(tx => tx.creation(id));
-  if (row) return settle(context, row);
+  if (row) {
+    const recorded = await settle(context, row);
+    if (recorded.state !== "absent") return recorded;
+  }
   if (!fence) return { operationId: id, state: "absent" };
   journalOf(context).transaction(tx => tx.insertCreation({ id, path: "", afterSha256: id, stageName: "create-" + randomUUID() + ".tmp",
     state: "settled", chain: null, verdict: VERDICT.notPublished, reason: "publication_not_started" }));

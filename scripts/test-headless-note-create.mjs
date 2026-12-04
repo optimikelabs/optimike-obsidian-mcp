@@ -521,19 +521,26 @@ try {
   if (wanted("two-instances")) await check("two instances with different state directories share one vault lock", async () => {
     await freshReceipt();
     const marker = path.join(scratch, "pause.marker");
+    const contended = path.join(scratch, "contended.marker");
     const otherState = path.join(scratch, "state-b");
     const otherStaging = path.join(scratch, "staging-b");
     const first = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE: "before_exchange:" + marker });
-    const second = await server({ LOCALAPPDATA: otherState, XDG_STATE_HOME: otherState, OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: otherStaging });
+    const second = await server({ LOCALAPPDATA: otherState, XDG_STATE_HOME: otherState, OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: otherStaging,
+      OPTIMIKE_TEST_HEADLESS_LOCK_CONTENDED: contended });
     try {
       const one = key("one"), two = key("two");
       const planOne = (await plan(first, "Allowed/One.md", one)).body;
       const planTwo = (await plan(second, "Allowed/Two.md", two)).body;
       const applyOne = apply(first, planOne, one);
       for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the first creation reached its pause"); await delay(20); }
+      // Only the paused first worker holds the lock from here on.
+      await rm(contended, { force: true });
+      let answered = false;
       const applyTwo = apply(second, planTwo, two);
-      const early = await Promise.race([applyTwo.then(() => true), delay(2_000).then(() => false)]);
-      assert.equal(early, false, "the second instance waits for the vault lock");
+      applyTwo.then(() => { answered = true; }, () => { answered = true; });
+      // The event itself, not a delay: the second worker met the lock the first one holds.
+      for (let wait = 0; !existsSync(contended); wait++) { assert.ok(wait < 1_500, "the second instance met the held vault lock"); await delay(20); }
+      assert.equal(answered, false, "the second instance waits for the vault lock");
       assert.equal(await bytes("Allowed/Two.md"), undefined);
       await unlink(marker);
       assert.equal((await applyOne).body.outcome, "committed");
@@ -542,7 +549,40 @@ try {
       assert.equal(last.outcome, "committed", JSON.stringify(last));
       assert.deepEqual(await residue(), []);
       assert.deepEqual(await readdir(path.join(otherStaging)).then(async dirs => (await Promise.all(dirs.map(dir => readdir(path.join(otherStaging, dir))))).flat()), []);
-    } finally { await rm(marker, { force: true }); await first.close(); await second.close(); }
+    } finally { await rm(marker, { force: true }); await rm(contended, { force: true }); await first.close(); await second.close(); }
+  });
+
+  if (wanted("sync-started")) await check("Sync starts between the two admissions: nothing is linked and the same plan applies later", async () => {
+    await freshReceipt();
+    const marker = path.join(scratch, `pause-${++sequence}.marker`);
+    const relative = "Allowed/Sync-started.md";
+    const id = key("sync-started");
+    let planned;
+    const instance = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE: "stage_written:" + marker });
+    try {
+      planned = (await plan(instance, relative, id)).body;
+      assert.ok(planned.planRef, JSON.stringify(planned));
+      const applying = apply(instance, planned, id);
+      for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the creation reached stage_written"); await delay(20); }
+      // The first admission passed; Sync is running at the last one.
+      await freshReceipt({ state: "running" });
+      await unlink(marker);
+      const refused = (await applying).body;
+      assert.equal(refused.outcome, null, JSON.stringify(refused));
+      assert.equal(refused.refusal?.reasonCode, "headless_markdown_sync_running_retry");
+      assert.equal(refused.nextAction, "apply");
+    } finally { await rm(marker, { force: true }); await instance.close(); }
+    assert.equal(await bytes(relative), undefined);
+    assert.deepEqual(await residue(), []);
+    assert.deepEqual(creations().filter(row => row.path === relative), [], "the refused creation leaves no record");
+    await freshReceipt();
+    const again = await server();
+    try {
+      const applied = (await apply(again, planned, id)).body;
+      assert.equal(applied.outcome, "committed", JSON.stringify(applied));
+    } finally { await again.close(); }
+    assert.ok((await bytes(relative)).toString().endsWith("New note.\n"), "the sealed note is published");
+    assert.deepEqual(await residue(), []);
   });
 
   if (wanted("collision-before-link")) await check("a sibling with an NBSP appears just before the link: never committed", async () => {
