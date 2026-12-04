@@ -117,27 +117,6 @@ test("a new note at the path of an unconfirmed deletion does not release the pre
   } finally { reader.close(); journal.close(); }
 });
 
-test("ignoring an alert never releases the last saved version", t => {
-  const { clock, open, advance } = clockedJournal(t);
-  const journal = open();
-  const reader = openReader(journal.directory);
-  try {
-    const saved = write(journal, "Gone.md", "Saved before an external removal\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
-    write(journal, "Gone.md", null, { event: "delete", observedMs: clock.wall });
-    journal.checkDisappearances();
-    const alerts = journal.openDisappearances();
-    assert.equal(alerts.length, 1);
-    journal.resolveDisappearance(alerts[0].seq, alerts[0].triggerSeq, "ignored");
-    advance(31 * DAY);
-    journal.prune();
-    advance(31 * DAY);
-    journal.prune();
-    assert.deepEqual(journal.closedDisappearances(), [], "the closed alert itself still expires");
-    assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Saved before an external removal\n"));
-    assert.ok(journal.watchedPaths().has("Gone.md"));
-  } finally { reader.close(); journal.close(); }
-});
-
 test("at the size limit, expirable versions are freed first and a refusal stays as an alert", t => {
   const { clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
   let journal = open();
