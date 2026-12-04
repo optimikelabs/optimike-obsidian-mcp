@@ -1,3 +1,5 @@
+// Fails any call after which the journal lost an entry, a blob or an alert.
+require("./monotonic-oracle.cjs");
 const assert = require("node:assert/strict");
 const { mkdtempSync, mkdirSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");

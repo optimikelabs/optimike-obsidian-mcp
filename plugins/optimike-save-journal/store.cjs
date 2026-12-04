@@ -304,49 +304,33 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
       WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?)
         AND json_extract(d.report, '$.reasonCode') IS NOT 'preimage-unknown' LIMIT 1`);
-    const expireReports = db.prepare("DELETE FROM disappearances WHERE COALESCE(resolvedRetentionMs, resolvedMs) <= ?");
-    db.exec("CREATE TEMP TABLE prune_blocked(path TEXT PRIMARY KEY)");
-    const blockPath = db.prepare("INSERT OR IGNORE INTO prune_blocked VALUES (?)");
-    const outstanding = db.prepare(`SELECT e.path, e.fromPath FROM disappearance_checks c JOIN entries e ON e.seq = c.seq`);
-    const adjacent = db.prepare(`SELECT path, fromPath FROM entries WHERE event = 'rename'
-      AND (path = ? OR fromPath = ?)`);
-    const expire = db.prepare(`DELETE FROM entries AS e WHERE
-      ((replacedMs IS NULL AND capturedMs <= ?) OR (replacedMs IS NOT NULL AND replacedRetentionMs <= ?))
-      AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = e.seq)
-      AND NOT EXISTS (SELECT 1 FROM prune_blocked b WHERE b.path IN (e.path, e.fromPath))
-      AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)
-      AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.path = e.path
-        AND e.seq = (SELECT MAX(last.seq) FROM entries last WHERE last.path = e.path))`);
-    const collect = db.prepare(`DELETE FROM blobs WHERE
-      NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
-      AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.previousSha256 = blobs.sha256)`);
+    // Nothing saved is ever removed automatically: no entry, blob, alert or refusal. Rows are only
+    // added; later facts change their metadata (replacement, proof, resolution). A full journal
+    // refuses new captures and keeps every version. The one place that could release saved data
+    // is releaseVersions, and it refuses while no release rule is qualified.
+    const RELEASE_REFUSED = "Release rule not qualified (règle de libération non qualifiée): " +
+      "saved versions, blobs and alerts are kept";
+    function releaseVersions() {
+      throw Object.assign(new Error(RELEASE_REFUSED), { code: "RELEASE_NOT_QUALIFIED" });
+    }
 
-    function prune(unverified = []) {
-      const purged = transaction(db, () => {
-        const { ageMs } = clock.observe();
-        const blocked = new Set([...unverified, ...unreadable.all().map(row => row.path)]);
-        for (const { path, fromPath } of outstanding.all()) {
-          blocked.add(path);
-          if (fromPath) blocked.add(fromPath);
-        }
-        db.exec("DELETE FROM prune_blocked");
-        for (const name of blocked) {
-          blockPath.run(name);
-          for (const { path, fromPath } of adjacent.iterate(name, name)) {
-            blocked.add(path);
-            if (fromPath) blocked.add(fromPath);
-          }
-        }
-        expireReports.run(ageMs - retentionDays * DAY_MS);
-        const { changes } = expire.run(now() - retentionDays * DAY_MS, ageMs - retentionDays * DAY_MS);
-        if (changes) collect.run();
-        return changes;
-      });
-      if (purged || limit > maxPages) {
+    function prune() {
+      let releaseRefused;
+      try {
+        releaseVersions();
+      } catch (error) {
+        if (error.code !== "RELEASE_NOT_QUALIFIED") throw error;
+        releaseRefused = error.message;
+      }
+      if (releaseRefused === undefined) throw new Error("The save journal must not release saved data");
+      // The verified retention clock keeps its samples current for a future release rule.
+      transaction(db, clock.observe);
+      // Returns free pages only (rows this journal itself dropped from its queues and pins).
+      if (limit > maxPages) {
         db.exec("PRAGMA incremental_vacuum");
         db.prepare("PRAGMA max_page_count = " + maxPages).get();
       }
-      return { purged };
+      return { purged: 0, releaseRefused };
     }
 
     function restore(hash) {
@@ -744,7 +728,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
 
-    return { append, prune, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
+    return { append, prune, releaseVersions, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       unreadablePaths: () => unreadable.all().map(row => row.path),
