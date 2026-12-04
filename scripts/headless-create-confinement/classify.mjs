@@ -51,7 +51,7 @@ export const isRuntimePath = value => typeof value === "string" && (
   || /^\/state\/\.local\/state\/optimike-obsidian-mcp\/[^/]+\.sqlite(?:-(?:wal|shm|journal))?$/u.test(value)
   || value === "/state/.local/state/optimike-mcp"
   || value === "/state/.local/state/optimike-mcp/headless"
-  || /^\/state\/\.local\/state\/optimike-mcp\/headless\/(?:[^/]+\.sqlite(?:-(?:wal|shm|journal))?|recovery(?:\/[0-9a-f]{64}(?:\/images\.sqlite(?:-(?:wal|shm|journal))?)?)?|locks(?:\/[0-9a-f]{64}(?:\/vault\.sqlite(?:-(?:wal|shm|journal))?)?)?)$/u.test(value)
+  || /^\/state\/\.local\/state\/optimike-mcp\/headless\/(?:[^/]+\.sqlite(?:\.markdown-plans)?(?:-(?:wal|shm|journal))?|recovery(?:\/[0-9a-f]{64}(?:\/images\.sqlite(?:-(?:wal|shm|journal))?)?)?|locks(?:\/[0-9a-f]{64}(?:\/vault\.sqlite(?:-(?:wal|shm|journal))?)?)?)$/u.test(value)
   || value === "/state/test-lock"
   || /^\/state\/test-lock\/locks(?:\/[0-9a-f]{64}(?:\/vault\.sqlite(?:-(?:wal|shm|journal))?)?)?$/u.test(value)
   || value === "/home/node/.local"

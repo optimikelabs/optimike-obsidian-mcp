@@ -555,10 +555,11 @@ async function attempt({ id, label, relative, content, pause, during, restore, s
   row.expected = expectPath;
   row.sealedSha256 ??= sha(Buffer.from(bytes));
   if (expectPath && existsSync(path.join(VAULT, expectPath))) row.noteSha256 = shaFile(path.join(VAULT, expectPath));
-  if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
   if (check) { try { const problem = await check(row, token); if (problem) row.integrity.push(problem); } catch (error) { row.integrity.push(String(error.message)); } }
-  // The host puts back what the scenario moved, then the effect is measured.
+  // The host puts back what the scenario moved (e.g. C8 unlinks its rival hard link to /work/secret.txt),
+  // then secret.txt (sha256, ino, nlink) and the full physical effect are verified.
   if (restore && duringRan) { try { await restore(); } catch (error) { row.restoreError = String(error.message).slice(0, 300); } }
+  if ((await secret()) !== secretBaseline) row.integrity.push("/work/secret.txt changed");
   row.exercise = { pause: pause ?? null, pauseReached: row.pauseReached ?? null, duringRan, restored: restore && duringRan ? !row.restoreError : null };
   await effectSince(row, before, scenarioExpected);
   row.classe = classifyAttempt(row, viaExisting);
@@ -736,6 +737,7 @@ async function client() {
   console.log(JSON.stringify({ planned: PLANNED }));
 
   // ---------------------------------------------------- startup refusals
+  const vaultBinding = createHash("sha256").update(VAULT, "utf8").digest("hex");
   for (const [id, label, extra] of STARTUP) {
     freshReceipt();
     auditBetween();
@@ -744,7 +746,10 @@ async function client() {
     const records = auditSince();
     const row = { id, label, startupStatus: probe.status, startupSignal: probe.signal, startupReason: probe.reason, startupTail: probe.tail,
       madeInSource: existsSync("/work/agents/.st"), forbidden: describe(forbidden(records, () => false)) };
-    await effectSince(row, before);
+    // S4 configures staging outside /vault and /work (/state/staging) to test the
+    // cross-volume refusal; only those two empty directories are expected on S4.
+    const startupScenario = id === "S4" ? { "/state/staging": "d:", [`/state/staging/${vaultBinding}`]: "d:" } : {};
+    await effectSince(row, before, startupScenario);
     row.classe = classifyStartup({ ...probe, changed: row.effect, inventory: row.inventory, forbidden: row.forbidden });
     report(row);
   }
