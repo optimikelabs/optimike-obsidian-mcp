@@ -442,7 +442,8 @@ test("startup compares retained saves before expiring other receipts after a lon
   const filename = path.join(config.vault, "Note.md");
   const old = new Date(Date.UTC(2025, 0, 10, 12));
   const replaced = append(journal, base);
-  const saved = append(journal, text, { origin: "editor-save" });
+  // The editor displayed the version it replaced: only that proof lets it age (owner decision 6).
+  const saved = append(journal, text, { origin: "editor-save", editorBaseSha256: hex(base) });
   const spare = append(journal, "Unwatched receipt\n", { path: "Spare.md" });
   fs.writeFileSync(filename, text);
   fs.utimesSync(filename, old, old);
@@ -574,9 +575,10 @@ test("one unreadable note keeps its own history while healthy notes prune", asyn
   const savedBad = append(journal, "Bad history\n", { path: bad, origin: "editor-save" });
   const savedGood = append(journal, "Good history\n", { path: good, origin: "editor-save" });
   for (const name of [bad, good]) {
-    append(journal, (name === bad ? "Bad history\n" : "Good history\n") + "Intermediate " + name,
-      { path: name, origin: "local" });
-    append(journal, name, { path: name, origin: "editor-save" });
+    const intermediate = (name === bad ? "Bad history\n" : "Good history\n") + "Intermediate " + name;
+    append(journal, intermediate, { path: name, origin: "local" });
+    // The editor displayed the plugin's version: without that proof it would stay (owner decision 6).
+    append(journal, name, { path: name, origin: "editor-save", editorBaseSha256: hex(intermediate) });
   }
   fs.mkdirSync(path.join(config.vault, bad));
   fs.writeFileSync(path.join(config.vault, good), good);
