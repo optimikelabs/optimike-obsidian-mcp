@@ -11,7 +11,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { test } = require("node:test");
-const { openJournal } = require("../store.cjs");
+const { DatabaseSync } = require("node:sqlite");
+const { openJournal, DB_NAME } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
 
 const DAY = 86_400_000;
@@ -114,6 +115,58 @@ test("a new note at the path of an unconfirmed deletion does not release the pre
     journal.prune();
     assert.equal(reader.restore(confirmed.sha256), null);
     assert.ok(reader.restore(successor.sha256));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("upgrading a journal detaches the pins of deletions recorded before deletion identity", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const saved = write(journal, "Reused.md", "Saved before the upgrade\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+  write(journal, "Reused.md", null, { event: "delete", observedMs: clock.wall });
+  const directory = journal.directory;
+  journal.close();
+  // The earlier format: pins attached to their path, no deletion identity.
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  db.exec("DELETE FROM retention_policy WHERE slot <> 1; ALTER TABLE retention_active DROP COLUMN detached");
+  db.close();
+  journal = open();
+  const reader = openReader(directory);
+  try {
+    write(journal, "Reused.md", "A different note\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    journal.checkDisappearances();
+    for (const { seq, triggerSeq } of journal.openDisappearances()) journal.resolveDisappearance(seq, triggerSeq, "ignored");
+    for (let month = 0; month < 3; month++) {
+      advance(31 * DAY);
+      journal.prune();
+    }
+    assert.deepEqual(reader.restore(saved.sha256), Buffer.from("Saved before the upgrade\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a matched move carries the deleted note's versions to its destination, not older identities", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const older = write(journal, "Moved.md", "An older note at this path\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Moved.md", null, { event: "delete", observedMs: clock.wall });
+    const text = "Saved, then moved by Sync\n";
+    const saved = write(journal, "Moved.md", text, { origin: "editor-save", event: "create", observedMs: clock.wall });
+    const deletion = write(journal, "Moved.md", null, { event: "delete", waitForRelocation: true, observedMs: clock.wall });
+    const [pending] = journal.pendingDeletions();
+    assert.equal(pending.seq, deletion.seq);
+    assert.equal(journal.reconcilePendingRelocation(pending, "Destination.md", Buffer.from(text)), true);
+    const edited = write(journal, "Destination.md", "Edited after the move\n", { origin: "editor-save", observedMs: clock.wall });
+    journal.checkDisappearances();
+    for (const { seq, triggerSeq } of journal.openDisappearances()) journal.resolveDisappearance(seq, triggerSeq, "ignored");
+    for (let month = 0; month < 3; month++) {
+      advance(31 * DAY);
+      journal.prune();
+    }
+    assert.equal(kept(reader, saved), false, "replaced at its new path, then expired");
+    assert.equal(kept(reader, deletion), false, "the matched deletion was a move");
+    assert.ok(kept(reader, edited));
+    assert.deepEqual(reader.restore(older.sha256), Buffer.from("An older note at this path\n"));
   } finally { reader.close(); journal.close(); }
 });
 

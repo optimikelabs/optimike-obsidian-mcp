@@ -271,9 +271,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // - Only a newer version at the same path, or a deletion made in Obsidian, replaces it.
     //   A replaced version expires 30 verified days later unless an alert or check cites it.
     // - Note identity is the path until a deletion that Obsidian did not make: that deletion
-    //   is unconfirmed, so its pins become detached from the path. A later note at the same
-    //   path starts a new identity and cannot release them. A recognized move carries the
-    //   pins to the new path. An alert resolution never releases anything.
+    //   is unconfirmed, so its pins become detached from the path (detached = that deletion's
+    //   seq). A later note at the same path starts a new identity and cannot release them. A
+    //   recognized move carries the pins to the new path; a move matched to a deletion carries
+    //   the pins that deletion detached. An alert resolution never releases anything.
     const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
     const movePins = db.prepare("UPDATE retention_active SET path = ? WHERE path = ? AND detached = 0");
     const markReplaced = db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2
@@ -281,7 +282,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         OR (path = ?3 AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = entries.seq)))`);
     const markDeletion = db.prepare("UPDATE entries SET replacedMs = ?, replacedRetentionMs = ? WHERE seq = ?");
     const unpin = db.prepare("DELETE FROM retention_active WHERE path = ? AND detached = 0");
-    const detachSave = db.prepare("UPDATE retention_active SET detached = 1 WHERE path = ? AND detached = 0");
+    const detachSave = db.prepare("UPDATE retention_active SET detached = ? WHERE path = ? AND detached = 0");
+    const reattachSave = db.prepare("UPDATE retention_active SET path = ?, detached = 0 WHERE path = ? AND detached = ?");
+    const priorAtPath = db.prepare("SELECT seq, event FROM entries WHERE path = ? AND seq < ? ORDER BY seq DESC LIMIT 1");
     function replaceSave(name, at, ageMs, seq) {
       markReplaced.run(at, ageMs, name, seq);
       unpin.run(name);
@@ -291,8 +294,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (fromPath) {
         if (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation") {
           movePins.run(name, fromPath);
+          const deletion = contentSource === "matched-relocation" && priorAtPath.get(fromPath, seq);
+          if (deletion?.event === "delete") {
+            reattachSave.run(name, fromPath, deletion.seq);
+            markDeletion.run(capturedMs, ageMs, deletion.seq);
+          }
         } else {
-          detachSave.run(fromPath);
+          detachSave.run(seq, fromPath);
         }
         if (sha256) pin.run(name, seq);
       } else if (event === "delete") {
@@ -300,7 +308,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           replaceSave(name, capturedMs, ageMs, seq);
           markDeletion.run(capturedMs, ageMs, seq);
         } else {
-          detachSave.run(name);
+          detachSave.run(seq, name);
         }
       } else if (sha256) {
         replaceSave(name, capturedMs, ageMs, seq);
@@ -310,8 +318,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     transaction(db, () => {
       const initialize = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes;
       if (initialize) db.exec("UPDATE retention_clock SET uncertain = NULL");
+      // Slot 2: pins follow deletion identity. Earlier journals rebuild them from history,
+      // so a deletion recorded before the upgrade detaches its note's pins.
+      const identity = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (2)").run().changes;
       const { ageMs } = clock.observe();
-      if (initialize) {
+      if (identity) {
+        db.exec("DELETE FROM retention_active");
         for (const entry of db.prepare(`SELECT seq, path, fromPath, origin, event, sha256, capturedMs, contentSource,
           localWrite, previousSha256 FROM entries ORDER BY seq`).all()) trackSave(entry, ageMs);
       }
