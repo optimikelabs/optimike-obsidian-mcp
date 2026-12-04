@@ -3632,6 +3632,61 @@ test("R3: a saved order that no longer reads is a loss, also after an insertion-
     [[edited.seq, ["[2]B!", "[1]A"]]]);
 });
 
+// I6 (owner rule of 04/12): the latest save protects the order of its whole version, even on a
+// new note and even when an earlier save set that order.
+test("I6: the latest save protects its whole order, on a new note or set by an earlier save", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const created = save(journal, "First\nSecond\n", { path: "New.md", event: "create" });
+  put(journal, "Second\nFirst\n", { path: "New.md" });
+  const first = journal.checkDisappearances();
+  assert.deepEqual(first.map(f => [f.seq, f.details.reordered, Boolean(f.details.orderAmbiguous)]),
+    [[created.seq, ["First", "Second"], false]], "a new note's order");
+  journal.markNotified(first);
+  put(journal, "[1]A\n[2]B\n[3]C\n", { path: "Old.md", event: "create" });
+  const reordered = save(journal, "[2]B\n[1]A\n[3]C\n", { path: "Old.md" });
+  const edited = save(journal, "[2]B!\n[1]A\n[3]C\n", { path: "Old.md", editorBaseSha256: reordered.sha256 });
+  const latest = save(journal, "[2]B!\n[1]A\n[3]C!\n", { path: "Old.md", editorBaseSha256: edited.sha256 });
+  put(journal, "[1]A\n[2]B!\n[3]C!\nX\n", { path: "Old.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered, Boolean(f.details.orderAmbiguous)]),
+    [[latest.seq, ["[2]B!", "[1]A"], false]], "an order an earlier save set");
+});
+
+// I2-v4: a reflow moves words within one paragraph. Saved lines of two sections merged into one
+// line ("Approved." + "Not" -> "Not Approved.") are not a reflow: their value changed.
+test("I2: words of saved lines from different paragraphs merged into one line are a loss, a reflow is not", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const sections = save(journal, "# Section A\nApproved.\n\n# Section B\nNot\n", { path: "Sections.md", event: "create" });
+  put(journal, "# Section A\nNot Approved.\n\n# Section B\n", { path: "Sections.md" });
+  const paragraphs = save(journal, "Approved.\n\nNot\n", { path: "Paragraphs.md", event: "create" });
+  put(journal, "Not Approved.\n", { path: "Paragraphs.md" });
+  save(journal, "Approved by\nthe client\n", { path: "Reflow.md", event: "create" });
+  put(journal, "Approved by the client\n", { path: "Reflow.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, [...f.details.missing].sort()]), [
+    [sections.seq, ["Approved.", "Not"]],
+    [paragraphs.seq, ["Approved.", "Not"]],
+  ]);
+});
+
+// M2-v4: a YAML comment and a link definition no link reads render nothing, yet hold text the
+// person wrote. Removing them is a loss; rewriting a link between inline and reference is not.
+test("M2: removing a YAML comment or an unused link definition is a loss, a link rewrite is not", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const comment = save(journal, "---\n# CRITICAL: do not delete\ntitle: Spec\n---\nBody.\n", { path: "Comment.md", event: "create" });
+  put(journal, "---\ntitle: Spec\n---\nBody.\n", { path: "Comment.md" });
+  const unused = save(journal, "Body.\n\n[ref]: https://example.invalid/kept\n", { path: "Unused.md", event: "create" });
+  put(journal, "Body.\n", { path: "Unused.md" });
+  save(journal, "See [the spec][ref].\n\n[ref]: https://example.invalid/spec\n", { path: "Used.md", event: "create" });
+  put(journal, "See [the spec](https://example.invalid/spec).\n", { path: "Used.md" });
+  save(journal, "---\n# Owner: Mike\ntitle: Spec\n---\nBody.\n", { path: "Kept.md", event: "create" });
+  put(journal, "---\ntitle: Spec\n# Owner: Mike\n---\nBody.\nMore.\n", { path: "Kept.md" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => f.seq), [comment.seq, unused.seq]);
+  assert.ok(findings.every(f => f.details.missing.length === 1), JSON.stringify(findings.map(f => f.details.missing)));
+});
+
 test("R3: a saved order kept only inside a code block is lost, not ambiguous", t => {
   const { kept, findings: [findings] } = r3Case(t, "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
     "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n", ["# Work\nA\nB\n~~~md\n# literal\nB\nA\n~~~\n# End\n"]);

@@ -525,7 +525,30 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
   }
 
   function* orderLoss(entry, prior, hash, previous, saved, whole) {
-    if (!entry.previousSha256 || entry.previousSha256 === entry.sha256 || entry.previousSha256 === prior) return null;
+    const set = entry.previousSha256 && entry.previousSha256 !== entry.sha256 && entry.previousSha256 !== prior;
+    const evidence = set ? yield* setOrderLoss(entry, prior, hash, previous, saved, whole) : null;
+    if ((evidence && !evidence.ambiguous) || !whole || !prior || !hash || prior === entry.previousSha256) return evidence;
+    // The latest save protects the order of its whole version even on a new note, or where an
+    // earlier save set that order (owner rule I6 of 04/12). The reading above leaves out pairs
+    // the previous version already had; read the saved version again from no older order.
+    const versions = [EMPTY, projection(entry.sha256, saved), projection(prior), projection(hash)];
+    if (versions.some(incompleteBody)) return evidence;
+    const orders = [];
+    for (const version of versions) orders.push(yield* readOrder(version));
+    // Only a write that kept every saved line reads this order: where lines changed too, the
+    // content comparison judges the write, and a reflowed line can be another copy of a text.
+    const copies = (order, line) => { const at = order.positions.get(line); return Array.isArray(at) ? at.length : at === undefined ? 0 : 1; };
+    let seen = 0;
+    for (const line of orders[1].positions.keys()) {
+      if ((++seen & 2047) === 0) yield;
+      if (copies(orders[3], line) < copies(orders[1], line)) return evidence;
+    }
+    const lost = yield* savedOrderLost(...orders);
+    if (!lost || (lost.ambiguous && evidence)) return evidence;
+    return { ...lost, lines: lost.lines.map(line => Buffer.from(label(line)).toString("latin1")) };
+  }
+
+  function* setOrderLoss(entry, prior, hash, previous, saved, whole) {
     let evidence = null;
     const context = yield* headOrders(entry.path, prior, hash);
     if (context) {
