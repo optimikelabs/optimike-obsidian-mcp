@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { link, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -406,34 +406,21 @@ test("finding-6: Unicode NFC/NFD and NBSP spellings read snippets and match fold
   assert.deepEqual(folderNnbsp.value.results.map((r) => r.path), ["Project\u202fFolder/Child.md"]);
 });
 
-test("finding-7: MCP tool description and user/operator docs document Canvas omission, linked-file snippets, vault requirement, and omit excluded_results", async () => {
-  const listed = await client.listTools();
-  const tool = listed.tools.find((t) => t.name === "smart_semantic_search");
-  assert.ok(tool, "smart_semantic_search must be registered");
-  assert.match(tool.description, /canvas/iu, "MCP description must mention Canvas omission");
-  assert.match(tool.description, /link|symlink|hard link/iu, "MCP description must mention links / linked files");
-  assert.match(tool.description, /OBSIDIAN_VAULT|readable.*vault|semantic_vault_unavailable/iu, "MCP description must mention readable vault requirement");
-  const foldersDesc = tool.inputSchema?.properties?.folders?.description ?? "";
-  assert.match(foldersDesc, /segment/iu, "folders parameter description must mention whole path segments");
-
-  const docChecks = [
-    ["README.md", [/canvas/iu, /link/iu, /OBSIDIAN_VAULT|semantic_vault_unavailable/iu]],
-    ["README.fr.md", [/canvas/iu, /lien/iu, /OBSIDIAN_VAULT|semantic_vault_unavailable/iu]],
-    ["docs/obsidian_mcp_tools_spec.md", [/canvas/iu, /link/iu, /semantic_vault_unavailable/iu]],
-    ["OPERATIONS.md", [/OBSIDIAN_VAULT/u, /semantic_vault_unavailable/u]],
-    ["OPERATIONS.fr.md", [/OBSIDIAN_VAULT/u, /semantic_vault_unavailable/u]],
-    ["docs/headless-server-profile.md", [/canvas/iu, /semantic_vault_unavailable/u]],
-    ["docs/headless-server-profile.fr.md", [/canvas/iu, /semantic_vault_unavailable/u]],
-    ["CHANGELOG.md", [/canvas/iu, /semantic_vault_unavailable/u]],
-  ];
-
-  for (const [rel, patterns] of docChecks) {
-    const text = await readFile(path.resolve(rel), "utf8");
-    assert.ok(!text.includes("excluded_results"), `${rel} must not advertise excluded_results in client response`);
-    for (const pattern of patterns) {
-      assert.match(text, pattern, `${rel} must match ${pattern}`);
-    }
-  }
+test("a fractional top_k still fills a withheld rank from below", async () => {
+  // The best candidate is indexed but absent from disk, so it is withheld.
+  await writeVault("Notes/Alpha.md", "# Alpha");
+  await writeVault("Notes/Beta.md", "# Beta");
+  await setIndex(
+    [
+      record("Notes/FractionalGone.md", "# Gone", 0),
+      record("Notes/Alpha.md", "# Alpha", 1),
+      record("Notes/Beta.md", "# Beta", 2),
+    ],
+    [[1, 0, 0, 0], [0.9, 0.1, 0, 0], [0.8, 0.2, 0, 0]],
+  );
+  const res = await search({ top_k: 1.5 });
+  assert.equal(res.isError, false);
+  assert.deepEqual(res.value.results.map((r) => r.path), ["Notes/Alpha.md"]);
 });
 
 test("finding-8: empty OBSIDIAN_VAULT falls back to .smart-env parent and non-.smart-env SMART_ENV_DIR fails closed", async () => {

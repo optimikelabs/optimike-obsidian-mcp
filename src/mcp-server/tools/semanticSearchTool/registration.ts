@@ -666,14 +666,17 @@ async function performSearch(input: InType): Promise<OutType> {
   };
   const currentNotes = new Map<string, Awaited<ReturnType<typeof files.read>>>();
   const needTextForRead = input.with_snippets || input.granularity !== "notes";
+  // The schema accepts fractional values; count whole results, as slice() did
+  // before the refill loop existed, so every batch takes at least one candidate.
+  const topK = Math.floor(input.top_k);
   let merged: Candidate[] = [];
   let excludedResults = 0;
-  for (let limit = input.top_k; ; limit *= 4) {
+  for (let limit = topK; ; limit *= 4) {
     const candidates = rankCandidates(limit);
     merged = [];
     excludedResults = 0;
-    for (let next = 0; next < candidates.length && merged.length < input.top_k; ) {
-      const batch = candidates.slice(next, next + input.top_k - merged.length);
+    for (let next = 0; next < candidates.length && merged.length < topK; ) {
+      const batch = candidates.slice(next, next + topK - merged.length);
       next += batch.length;
       const observedBatch = await Promise.all(
         batch.map((entry) => observeCandidate(notePathOf(entry))),
@@ -715,7 +718,7 @@ async function performSearch(input: InType): Promise<OutType> {
         else excludedResults += 1;
       });
     }
-    if (merged.length >= input.top_k || candidates.length < limit) break;
+    if (merged.length >= topK || candidates.length < limit) break;
   }
   timings.identity_check = elapsedSince(identityStartedAt);
 
