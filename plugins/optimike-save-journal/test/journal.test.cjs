@@ -3279,6 +3279,26 @@ test("R3: a saved order that no longer reads is a loss, also after an insertion-
     [[edited.seq, ["[2]B!", "[1]A"]]]);
 });
 
+// I6 (owner rule of 04/12): the latest save protects the order of its whole version, even on a
+// new note and even when an earlier save set that order.
+test("I6: the latest save protects its whole order, on a new note or set by an earlier save", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const created = save(journal, "First\nSecond\n", { path: "New.md", event: "create" });
+  put(journal, "Second\nFirst\n", { path: "New.md" });
+  const first = journal.checkDisappearances();
+  assert.deepEqual(first.map(f => [f.seq, f.details.reordered, Boolean(f.details.orderAmbiguous)]),
+    [[created.seq, ["First", "Second"], false]], "a new note's order");
+  journal.markNotified(first);
+  put(journal, "[1]A\n[2]B\n[3]C\n", { path: "Old.md", event: "create" });
+  const reordered = save(journal, "[2]B\n[1]A\n[3]C\n", { path: "Old.md" });
+  const edited = save(journal, "[2]B!\n[1]A\n[3]C\n", { path: "Old.md", editorBaseSha256: reordered.sha256 });
+  const latest = save(journal, "[2]B!\n[1]A\n[3]C!\n", { path: "Old.md", editorBaseSha256: edited.sha256 });
+  put(journal, "[1]A\n[2]B!\n[3]C!\nX\n", { path: "Old.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered, Boolean(f.details.orderAmbiguous)]),
+    [[latest.seq, ["[2]B!", "[1]A"], false]], "an order an earlier save set");
+});
+
 test("R3: a saved order kept only inside a code block is lost, not ambiguous", t => {
   const { kept, findings: [findings] } = r3Case(t, "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
     "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n", ["# Work\nA\nB\n~~~md\n# literal\nB\nA\n~~~\n# End\n"]);
