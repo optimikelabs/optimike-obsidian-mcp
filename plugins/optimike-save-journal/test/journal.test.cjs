@@ -88,7 +88,7 @@ test("exact binary bytes, rename lineage and read-only export survive restart", 
   }
 });
 
-test("data remains available when referenced by a recent save; expiry never reuses a sequence", t => {
+test("only replaced versions expire, the last one stays; expiry never reuses a sequence", t => {
   const config = fixture(t);
   let now = start;
   const settings = { retentionDays: 2, maxBytes: 512 * 1024 };
@@ -118,17 +118,18 @@ test("data remains available when referenced by a recent save; expiry never reus
   journal.prune();
   const reader = openReader(journal.directory);
   try {
-    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [c.seq, repeat.seq]);
+    // Replaced one day ago: not yet expired, whatever its capture date.
+    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, c.seq, repeat.seq]);
     assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     now = start + 3 * DAY;
     journal.prune();
-    assert.deepEqual([...reader.entries()], []);
+    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [repeat.seq], "the last version stays");
     assert.equal(reader.restore(a.sha256), null);
-    assert.equal(reader.restore(c.sha256), null);
+    assert.deepEqual(reader.restore(c.sha256), Buffer.from("Second"));
     const expired = append(journal, null, { event: "delete", observedMs: now });
     assert.equal(expired.previousSha256, c.sha256);
-    assert.equal(expired.sha256, null);
-    assert.equal(expired.contentSource, "unavailable-unretained");
+    assert.equal(expired.sha256, c.sha256);
+    assert.equal(expired.contentSource, "last-journaled");
     const later = append(journal, "Third", { observedMs: now });
     assert.ok(later.seq > repeat.seq);
   } finally {
@@ -272,7 +273,7 @@ test("a 45-day clock jump cannot expire replaced editor saves", t => {
   } finally { reader.close(); journal.close(); }
 });
 
-test("ignoring external removals releases the last editor saves after 30 verified days", t => {
+test("ignoring external removals never releases the last editor saves", t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
@@ -307,8 +308,8 @@ test("ignoring external removals releases the last editor saves after 30 verifie
     advance(1);
     journal.prune();
     assert.deepEqual(journal.closedDisappearances(), []);
-    assert.deepEqual(journal.watchedPaths(), new Set());
-    for (const { entry } of saved) assert.equal(reader.restore(entry.sha256), null);
+    assert.equal(journal.watchedPaths().size, saved.length);
+    for (const { entry, text } of saved) assert.deepEqual(reader.restore(entry.sha256), Buffer.from(text));
   } finally { reader.close(); journal.close(); }
 });
 
@@ -351,7 +352,7 @@ test("a 45-day clock jump cannot expire the resolved alert for a replaced save",
   try {
     journal.prune();
     assert.equal(journal.takeClockWarning(), false);
-    assert.equal(reader.restore(history.sha256), null, "unrelated history expires despite the clock gap");
+    assert.ok(reader.restore(history.sha256), "the last version of an unrelated note stays");
     assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from("A\n"));
     assert.ok(reader.restore(replacement.sha256));
     assert.equal(journal.closedDisappearances()[0].resolution, "ignored");
@@ -432,7 +433,7 @@ test("startup compares retained saves before expiring other receipts after a lon
   const outside = base + "Remote replacement\n";
   const filename = path.join(config.vault, "Note.md");
   const old = new Date(Date.UTC(2025, 0, 10, 12));
-  append(journal, base);
+  const replaced = append(journal, base);
   const saved = append(journal, text, { origin: "editor-save" });
   const spare = append(journal, "Unwatched receipt\n", { path: "Spare.md" });
   fs.writeFileSync(filename, text);
@@ -466,7 +467,9 @@ test("startup compares retained saves before expiring other receipts after a lon
         assert.equal(message.reason, null);
         assert.ok(signaled, "the comparison must publish before the purge");
         assert.deepEqual(reader.restore(saved.sha256), Buffer.from(text));
-        assert.equal(reader.restore(spare.sha256), null);
+        const retained = [...reader.entries()].map(entry => entry.seq);
+        assert.ok(!retained.includes(replaced.seq), "a version replaced 31 verified days ago expires");
+        assert.ok(retained.includes(spare.seq), "the last version of an unwatched note stays");
         return;
       }
     }
@@ -629,7 +632,10 @@ test("capacity refusal preserves retained saves and exposes an unavailable delet
     assert.deepEqual([...reader.entries()], [kept, missing]);
     assert.deepEqual(reader.restore(kept.sha256), Buffer.from("kept"));
     assert.equal(reader.restore(hex(Buffer.alloc(250_000, 23))), null);
-    assert.ok(fs.statSync(path.join(journal.directory, DB_NAME)).size <= 128 * 1024);
+    assert.deepEqual(journal.openDisappearances().map(finding => [finding.path, finding.reasonCode, finding.sha256]),
+      [["Note.md", "journal-capacity", null]]);
+    // Only the refusal record may use the reserve of eight pages above the limit.
+    assert.ok(fs.statSync(path.join(journal.directory, DB_NAME)).size <= 128 * 1024 + 8 * 4096);
   } finally {
     reader.close();
     journal.close();
