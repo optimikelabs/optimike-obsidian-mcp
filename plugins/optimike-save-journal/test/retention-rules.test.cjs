@@ -58,7 +58,9 @@ test("the last version of a note stays whatever its origin, and older ones age f
     const phone = write(journal, "Phone.md", "Written on another device\n", { event: "create", observedMs: clock.wall });
     const first = write(journal, "Synced.md", "Version 1\n", { event: "create", observedMs: clock.wall });
     advance(29 * DAY);
-    const second = write(journal, "Synced.md", "Version 2\n", { observedMs: clock.wall });
+    // An observed write is judged; only a verified replacement starts the 30 days (owner decision 6 of 04/12).
+    const second = write(journal, "Synced.md", "Version 1\nVersion 2\n", { observedMs: clock.wall, skipIfSame: true });
+    assert.deepEqual(journal.checkDisappearances(), []);
     advance(2 * DAY);
     journal.prune();
     assert.ok(kept(reader, phone), "the only version of a note written elsewhere is its last version");
@@ -86,7 +88,7 @@ test("the last version of a note stays whatever its origin, and older ones age f
     assert.ok(kept(reader, phone));
     assert.ok(kept(reader, second));
     assert.deepEqual(reader.restore(phone.sha256), Buffer.from("Written on another device\n"));
-    assert.deepEqual(reader.restore(second.sha256), Buffer.from("Version 2\n"));
+    assert.deepEqual(reader.restore(second.sha256), Buffer.from("Version 1\nVersion 2\n"));
   } finally { reader.close(); journal.close(); }
 });
 
@@ -179,8 +181,10 @@ test("at the size limit, expirable versions are freed first and a refusal stays 
   try {
     journal.prune();
     const v1 = write(journal, "Big.md", big(1), { event: "create", observedMs: clock.wall });
-    const v2 = write(journal, "Big.md", "Shortened\n", { observedMs: clock.wall });
-    const v3 = write(journal, "Big.md", "Rewritten\n", { observedMs: clock.wall });
+    // An unjudged replacement keeps v1 (owner decision 6 of 04/12): a confirmed deletion frees it.
+    const v2 = write(journal, "Big.md", null, { event: "delete", observedMs: clock.wall });
+    journal.confirmDeletion(v2.seq);
+    const v3 = write(journal, "Big.md", "Rewritten\n", { event: "create", observedMs: clock.wall });
     advance(31 * DAY);
     // No regular pruning ran since v1 and v2 became expirable: this capture needs their space.
     const other = write(journal, "Other.md", big(2), { event: "create", observedMs: clock.wall });
@@ -598,5 +602,49 @@ test("confirming a deletion closes its open alert, which then expires with the v
     journal.prune();
     assert.deepEqual(journal.closedDisappearances(), []);
     assert.equal(kept(reader, saved), false);
+  } finally { reader.close(); journal.close(); }
+});
+
+test("an external version replaced by another external write stays until a complete verdict covers it", t => {
+  // Owner decision 6 of 04/12: an unverified version does not become purgeable by ageing alone.
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const lost = write(journal, "Lost.md", "Base.\nLine from Sync.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Lost.md", "Base.\n", { observedMs: clock.wall });
+    const grown = write(journal, "Grown.md", "Base.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Grown.md", "Base.\nNext.\n", { observedMs: clock.wall });
+    write(journal, "Grown.md", "Base.\nNext.\nOther.\n", { observedMs: clock.wall });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(31 * DAY);
+    journal.prune();
+    assert.ok(kept(reader, lost), "never judged, so never purgeable by ageing");
+    assert.ok(kept(reader, grown), "neither ageing nor a later version releases it");
+    // A later observed write is judged, but only for what it removed itself: the earlier
+    // replacements stay unjudged, so their versions stay.
+    write(journal, "Lost.md", "Base.\nAgain.\n", { observedMs: clock.wall, skipIfSame: true });
+    write(journal, "Grown.md", "Base.\nNext.\nOther.\nMore.\n", { observedMs: clock.wall, skipIfSame: true });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(400 * DAY);
+    journal.prune();
+    assert.ok(kept(reader, lost));
+    assert.ok(kept(reader, grown));
+    assert.deepEqual(reader.restore(lost.sha256), Buffer.from("Base.\nLine from Sync.\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("a replacement the judge checks completely still ages normally", t => {
+  // The unverified pin applies only when no check judges the replacement.
+  const { clock, open, advance } = clockedJournal(t);
+  const journal = open();
+  const reader = openReader(journal.directory);
+  try {
+    const first = write(journal, "Observed.md", "Base.\n", { event: "create", observedMs: clock.wall, skipIfSame: true });
+    write(journal, "Observed.md", "Base.\nNext.\n", { observedMs: clock.wall, skipIfSame: true });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    advance(30 * DAY);
+    journal.prune();
+    assert.equal(kept(reader, first), false);
   } finally { reader.close(); journal.close(); }
 });

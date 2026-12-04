@@ -286,6 +286,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     //   starts a new identity and cannot release them. Only confirmDeletion releases them. A
     //   recognized move carries the pins to the new path; a move matched to a deletion carries
     //   the pins that deletion detached. An alert resolution never releases anything.
+    // - A version an external write replaced with no check to judge that replacement is
+    //   unverified: it keeps its own pin (detached = minus the replacing seq), which neither
+    //   ageing, a later version nor a later check releases, since none of them judges that
+    //   replacement (owner decision 6 of 04/12).
     // Prepared on first use: a blocked upgrade may lack the detached column, and never tracks saves.
     const later = sql => { let statement; return { run: (...args) => (statement ??= db.prepare(sql)).run(...args) }; };
     const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
@@ -295,6 +299,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         OR (path = ?3 AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = entries.seq)))`);
     const markDeletion = db.prepare("UPDATE entries SET replacedMs = ?, replacedRetentionMs = ? WHERE seq = ?");
     const unpin = later("DELETE FROM retention_active WHERE path = ? AND detached = 0");
+    const pinUnverified = later("INSERT OR IGNORE INTO retention_active(path, seq, detached) VALUES (?, ?, ?)");
+    const replacedVersion = db.prepare("SELECT seq, sha256 FROM entries WHERE path = ? AND seq < ? ORDER BY seq DESC LIMIT 1");
     const detachSave = later("UPDATE retention_active SET detached = ? WHERE path = ? AND detached = 0");
     const reattachSave = later("UPDATE retention_active SET path = ?, detached = 0 WHERE path = ? AND detached = ?");
     const priorAtPath = db.prepare("SELECT seq, event FROM entries WHERE path = ? AND seq < ? ORDER BY seq DESC LIMIT 1");
@@ -1039,7 +1045,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             ((localWrite && !input.intentionalLocal) || uncertainEditor);
           const watchSave = (scan || orderOnly || contentOnly) && [name, fromPath].some(target =>
             target && localHistory.get(seq, target, target));
-          if (!matchedRelocation && (overwritesPreimage || watchSave)) {
+          const queued = !matchedRelocation && (overwritesPreimage || watchSave);
+          if (!queued && origin === "external" && !localWrite && (event === "modify" || event === "create") &&
+              previousSha256 && hash && hash !== previousSha256) {
+            // No check will judge the version this write replaced: it stays until a verdict covers it.
+            const replaced = replacedVersion.get(name, seq);
+            if (replaced?.sha256 === previousSha256) pinUnverified.run(name, replaced.seq, -seq);
+          }
+          if (queued) {
             queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)), Number(Boolean(contentOnly && watchSave)));
             if (overwritesPreimage) queuePreimage.run(seq, preimage.seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&

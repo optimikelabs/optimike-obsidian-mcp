@@ -123,8 +123,10 @@ test("only replaced versions expire, the last one stays; expiry never reuses a s
     assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     now = start + 3 * DAY;
     journal.prune();
-    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [repeat.seq], "the last version stays");
-    assert.equal(reader.restore(a.sha256), null);
+    // No check judged the write that replaced "First": an unverified version does not expire
+    // by ageing (owner decision 6 of 04/12). The identical repeat replaced no content.
+    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, repeat.seq], "the last version stays");
+    assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     assert.deepEqual(reader.restore(c.sha256), Buffer.from("Second"));
     const expired = append(journal, null, { event: "delete", observedMs: now });
     assert.equal(expired.previousSha256, c.sha256);
