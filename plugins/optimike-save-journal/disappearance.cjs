@@ -116,7 +116,9 @@ function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
   };
   const old = yield* common(before, after);
   const next = yield* common(after, before);
-  if (includeNewOccurrences && next.length > old.length) return true;
+  // Removing an occurrence cannot create an order, but it can remove the
+  // last occurrence of a saved order that the previous head still held.
+  if (includeNewOccurrences && next.length !== old.length) return true;
   const [shorter, longer] = old.length <= next.length ? [old, next] : [next, old];
   let matched = 0;
   for (let i = 0; i < longer.length && matched < shorter.length; i++) {

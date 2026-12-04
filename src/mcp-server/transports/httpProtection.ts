@@ -6,6 +6,29 @@ import type { VerifiedHttpIdentity } from "./httpRequestState.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * DAY_MS;
+const VALID_SCOPE_TOKEN = /^[A-Za-z0-9._:/-]{1,128}$/u;
+const MAX_REQUIRED_SCOPES = 32;
+
+function splitCsv(value: string): string[] {
+  return value
+    .split(/[\s,]+/u)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+export function parseRequiredScopes(raw: string): readonly string[] {
+  if (raw === "") return [];
+  const scopes = [...new Set(splitCsv(raw))];
+  if (scopes.length === 0 || scopes.length > MAX_REQUIRED_SCOPES) {
+    throw new Error("Invalid required scopes configuration.");
+  }
+  for (const scope of scopes) {
+    if (!VALID_SCOPE_TOKEN.test(scope) || scope === "dev-scope") {
+      throw new Error("Invalid required scope token.");
+    }
+  }
+  return scopes;
+}
 
 function envInteger(defaultValue: number, min: number, max: number) {
   return z.preprocess(
@@ -54,8 +77,20 @@ const HttpProtectionEnvSchema = z
     MCP_TRUST_PROXY: z.string().optional(),
     MCP_HTTP_IDENTITY_HASH_KEY: z.string().min(32).optional(),
     MCP_AUTH_SECRET_KEY: z.string().optional(),
+    MCP_AUTH_REQUIRED_SCOPES: z.string().optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.MCP_AUTH_REQUIRED_SCOPES !== undefined && value.MCP_AUTH_REQUIRED_SCOPES !== "") {
+      try {
+        parseRequiredScopes(value.MCP_AUTH_REQUIRED_SCOPES);
+      } catch (error) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["MCP_AUTH_REQUIRED_SCOPES"],
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     const legacyTrust = (value.MCP_TRUST_PROXY ?? "false").toLowerCase();
     if (!new Set(["true", "false", ""]).has(legacyTrust)) {
       ctx.addIssue({
@@ -114,6 +149,9 @@ export const httpProtectionConfig = {
   trustedProxyRanges: splitCsv(protectionEnv.MCP_TRUSTED_PROXIES).map(
     parseIpRange,
   ),
+  requiredScopes: parseRequiredScopes(
+    protectionEnv.MCP_AUTH_REQUIRED_SCOPES ?? "",
+  ),
 };
 
 const identityDigestKey = Buffer.from(
@@ -122,13 +160,6 @@ const identityDigestKey = Buffer.from(
     randomBytes(32).toString("base64url"),
   "utf8",
 );
-
-function splitCsv(value: string): string[] {
-  return value
-    .split(/[\s,]+/u)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
 
 function normalizeIpLiteral(value: string): string | undefined {
   let candidate = value.trim().replace(/^"|"$/gu, "");

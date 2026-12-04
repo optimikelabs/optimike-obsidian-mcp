@@ -4,7 +4,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
 const { on, once, EventEmitter } = require("node:events");
-const { Worker } = require("node:worker_threads");
+const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
 const { openJournal, DB_NAME } = require("../store.cjs");
@@ -786,11 +786,15 @@ test("actor attribution survives restart and old entries remain readable", t => 
   } finally { journal.close(); }
 });
 
-function pluginFixture(config, wrapWorker = startWorker => startWorker) {
+function pluginFixture(config, wrapWorker = startWorker => startWorker, {
+  clock = performance, installCapture,
+} = {}) {
   class FileSystemAdapter {
     getBasePath() { return config.vault; }
     getFullPath() { return path.resolve(__dirname, ".."); }
   }
+  const commands = new Map();
+  const notices = [];
   class Plugin {
     app = { vault: { adapter: new FileSystemAdapter(), on() {} } };
     manifest = {};
@@ -800,13 +804,13 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
         setAttribute(name, value) { this[name] = value; },
       };
     }
-    addCommand() {}
+    addCommand(command) { commands.set(command.id, command.callback); }
     registerEvent() {}
     registerInterval(timer) { clearInterval(timer); }
   }
   class Notice {
     noticeEl = { isConnected: true, addEventListener() {} };
-    constructor(message) { this.setMessage(message); }
+    constructor(message) { this.setMessage(message); notices.push(message); }
     setMessage(message) { this.noticeEl.textContent = message; }
     hide() { this.noticeEl.isConnected = false; }
   }
@@ -823,27 +827,128 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
     open() { this.opened = true; }
     close() { this.onClose?.(); }
   }
-  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
-  const electron = { remote: {
-    require: name => name.endsWith("worker.cjs") ? wrapWorker(require(name)) : require(name),
+  const ipcRenderer = new EventEmitter();
+  const owner = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    postMessage: (channel, _data, ports) => setImmediate(() => ipcRenderer.emit(channel, { ports })),
+  });
+  class MessageChannelMain {
+    constructor() {
+      const { port1, port2 } = new MessageChannel();
+      this.port1 = {
+        on: (event, listen) => port1.on(event, event === "message" ? data => listen({ data }) : listen),
+        postMessage: data => port1.postMessage(data),
+        start: () => port1.start(),
+        close: () => port1.close(),
+      };
+      this.port2 = port2;
+    }
+  }
+  const electron = { ipcRenderer, remote: {
+    require(name) {
+      if (!name.endsWith("worker.cjs")) return require(name);
+      const connect = require(name);
+      const launch = wrapWorker(connect.start);
+      return (owner, channel) => connect(owner, channel, { MessageChannelMain }, launch);
+    },
     getCurrentWebContents: () => owner,
   } };
   const pluginRequire = name => name === "obsidian"
-    ? { Plugin, Notice, Modal, FileSystemAdapter, MarkdownView: class {}, TFile: class {} }
+    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {}, Modal, ButtonComponent: class {} }
     : require(name);
   const window = {
     require(name) {
       if (name === "electron") return electron;
       if (name.endsWith("paths.cjs")) return { ...require(name), localRoot: () => config.root };
+      if (installCapture && name.endsWith("capture.cjs")) return { ...require(name), installNativeCapture: installCapture };
       return require(name);
     },
     setInterval, setTimeout, clearTimeout,
   };
   const pluginModule = {};
   const code = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
-  new Function("require", "module", "window", code)(pluginRequire, pluginModule, window);
-  return { create: () => new pluginModule.exports(), window };
+  new Function("require", "module", "window", "performance", code)(pluginRequire, pluginModule, window, clock);
+  return { create: () => new pluginModule.exports(), window, commands, notices };
 }
+
+test("native write diagnostics measure startup through successful hook installation", async t => {
+  let now = 42;
+  const { create, commands, notices } = pluginFixture(fixture(t), undefined, {
+    clock: { now: () => now },
+    installCapture() {
+      now += 11;
+      return { uninstall() {} };
+    },
+  });
+  const plugin = create();
+  plugin.onload();
+  try {
+    const activated = once(plugin.receipts, "capture-activated");
+    now += 493;
+    const show = commands.get("native-write-diagnostics");
+    show();
+    assert.match(notices.at(-1), /inactive after 493\.0 ms/);
+    await activated;
+    now += 20;
+    assert.equal(plugin.nativeWriteDiagnostics().startupMs, 504);
+    show();
+    assert.match(notices.at(-1), /Startup until native hooks were active: 504\.0 ms/);
+    plugin.french = () => true;
+    show();
+    assert.match(notices.at(-1), /Démarrage jusqu’à l’activation des crochets : 504\.0 ms/);
+  } finally { plugin.onunload(); await plugin.stopped; }
+});
+
+test("native write diagnostics time the current outage after the hooks fall back to events", async t => {
+  let now = 42;
+  let degrade;
+  const { create, commands, notices } = pluginFixture(fixture(t), undefined, {
+    clock: { now: () => now },
+    installCapture(_vault, _view, capture) {
+      degrade = capture.degraded;
+      return { uninstall() {} };
+    },
+  });
+  const plugin = create();
+  plugin.onload();
+  try {
+    const activated = once(plugin.receipts, "capture-activated");
+    now += 504;
+    await activated;
+    const show = commands.get("native-write-diagnostics");
+
+    now += 200;
+    degrade();
+    now += 37;
+    show();
+    assert.match(notices.at(-1), /Native hooks inactive for 37\.0 ms/);
+
+    degrade();
+    now += 18;
+    plugin.french = () => true;
+    show();
+    assert.match(notices.at(-1), /Crochets natifs inactifs depuis 55\.0 ms/);
+
+    plugin.armNativeCapture();
+    show();
+    assert.match(notices.at(-1), /Démarrage jusqu’à l’activation des crochets : 504\.0 ms/);
+
+    now += 170;
+    degrade();
+    now += 9;
+    show();
+    assert.match(notices.at(-1), /Crochets natifs inactifs depuis 9\.0 ms/);
+  } finally { plugin.onunload(); await plugin.stopped; }
+});
+
+test("recordNativeWait counts only deadline overruns and retains the longest wait", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  plugin.nativeWait = { count: 0, over100ms: 0, maxMs: 0 };
+  for (const wait of [154.9, 99.9, 100, 100.1]) plugin.recordNativeWait(wait, 100);
+  const { count, over100ms, maxMs } = plugin.nativeWriteDiagnostics();
+  assert.deepEqual({ count, over100ms, maxMs }, { count: 4, over100ms: 2, maxMs: 154.9 });
+});
 
 test("editor capacity refusal stays visible with localized recovery steps", t => {
   const { create } = pluginFixture(fixture(t));
@@ -985,47 +1090,246 @@ test("plugin persists real bytes outside the vault without launching any executa
 
   const { create } = pluginFixture(config);
   const plugin = create();
-  const bytes = Buffer.from([0xef, 0x0d, 0xff]);
-  let receipt;
+  const bytes = Buffer.alloc(1024 * 1024 + 17, Buffer.from([0xef, 0x0d, 0xff]));
+  const text = "a".repeat(65_535) + "📒".repeat(100_000) + "\ud800!";
+  const receipts = [];
   plugin.onload();
   try {
+    await once(plugin.receipts, "capture-activated");
     assert.match(plugin.modeNotice?.noticeEl?.textContent ?? "", /after-the-fact events.*Fast overwrites can escape/);
     assert.ok(plugin.modeNotice.noticeEl.isConnected);
-    plugin.receipts.addEventListener("durable", ({ detail }) => { receipt = detail; }, { once: true });
+    plugin.receipts.addEventListener("durable", ({ detail }) => receipts.push(detail));
     plugin.submit({
       path: "Note.md", event: "modify", origin: "editor-save", observedMs: Date.now(),
     }, bytes);
+    plugin.submit({ path: "Text.md", event: "modify", origin: "editor-save", observedMs: Date.now() }, text);
   } finally {
     // Shutdown drains pending captures and uses the plugin's own worker watchdog.
     plugin.onunload();
     await plugin.stopped;
   }
-  assert.ok(receipt, plugin.lastGap ?? "Worker stopped without a durable receipt");
-  const directory = path.join(config.root, receipt.entry.vaultId);
+  assert.equal(receipts.length, 2, plugin.lastGap ?? "Worker stopped without both durable receipts");
+  const [binary, unicode] = receipts.map(receipt => receipt.entry);
+  const directory = path.join(config.root, binary.vaultId);
   const reader = openReader(directory);
-  try { assert.deepEqual(reader.restore(receipt.entry.sha256), bytes); }
+  try {
+    assert.deepEqual(binary.path, "Note.md");
+    assert.deepEqual(reader.restore(binary.sha256), bytes);
+    assert.deepEqual(unicode.path, "Text.md");
+    assert.deepEqual(reader.restore(unicode.sha256), Buffer.from(text));
+  }
   finally { reader.close(); }
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
+});
+
+test("an empty binary capture is durable even when its digest is new", async t => {
+  const config = fixture(t);
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  plugin.onload();
+  const receipts = [];
+  plugin.receipts.addEventListener("durable", ({ detail }) => receipts.push(detail.entry));
+  try {
+    plugin.submit({ path: "Vide.md", event: "modify", origin: "editor-save", observedMs: start }, Buffer.alloc(0));
+  } finally { plugin.onunload(); await plugin.stopped; }
+  assert.equal(receipts.length, 1, plugin.lastGap);
+  const entry = receipts[0];
+  assert.equal(entry.size, 0);
+  assert.equal(entry.sha256, hex(""));
+  const reader = openReader(path.join(config.root, entry.vaultId));
+  try { assert.deepEqual(reader.restore(entry.sha256), Buffer.alloc(0)); }
+  finally { reader.close(); }
+});
+
+test("a streamed editor base proves which version the editor was displaying", async t => {
+  const config = fixture(t);
+  fs.writeFileSync(path.join(config.vault, "Note.md"), "Base\n");
+  let journal = openJournal(config);
+  append(journal, "Base\n", { origin: "editor-save" });
+  journal.close();
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  const external = "Base\n" + "a".repeat(65_530) + "📒".repeat(100_000) + "\ud800!\n";
+  plugin.showDisappearances = async () => {};
+  plugin.onload();
+  try {
+    await plugin.initialDiskCheck;
+    assert.ok(plugin.directory, plugin.lastGap);
+    const common = { path: "Note.md", event: "modify", observedMs: Date.now() };
+    const preimageCaptureId = plugin.submit({ ...common, origin: "external", gapOnly: true }, external);
+    plugin.submit({ ...common, origin: "editor-save", preimageCaptureId }, "Base\n", undefined,
+      { editorBase: { text: external } });
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+  }
+  journal = openJournal(config);
+  const reader = openReader(journal.directory);
+  try {
+    const entries = [...reader.entries()];
+    assert.deepEqual(entries.map(row => row.origin), ["editor-save", "external", "editor-save"]);
+    assert.deepEqual(reader.restore(entries[1].sha256), Buffer.from(external));
+    assert.deepEqual(journal.checkDisappearances(), [], "the editor deliberately removed the version it displayed");
+  } finally {
+    reader.close();
+    journal.close();
+  }
+});
+
+test("a recovery download streams bounded chunks and preserves the exact saved version", { timeout: 10_000 }, async t => {
+  const config = fixture(t);
+  const bytes = Buffer.from("saved line\n".repeat(140_000));
+  const journal = openJournal(config);
+  const saved = append(journal, bytes, { origin: "editor-save" });
+  append(journal, "different contents\n");
+  const finding = journal.checkDisappearances().find(row => row.seq === saved.seq);
+  journal.close();
+  assert.ok(finding, "the saved bytes must be linked to an alert");
+  const { create, window } = pluginFixture(config);
+  const plugin = create();
+  const link = Promise.withResolvers();
+  let download;
+  window.URL = {
+    createObjectURL(blob) { download = blob; return "blob:test"; },
+    revokeObjectURL() {},
+  };
+  window.document = {
+    createElement() { return { click() { link.resolve(this); } }; },
+  };
+  plugin.showDisappearances = async () => {};
+  const finish = plugin.finishRecovery;
+  const sizes = [];
+  plugin.finishRecovery = function (message) {
+    if (message.error) link.reject(new Error(message.error));
+    else sizes.push(message.bytes.byteLength);
+    finish.call(this, message);
+  };
+  plugin.onload();
+  try {
+    await plugin.initialDiskCheck;
+    assert.ok(plugin.directory, plugin.lastGap);
+    plugin.requestRecovery(finding);
+    const result = await link.promise;
+    assert.equal(result.download, "Note.md.saved.md");
+    assert.ok(sizes.length > 1);
+    assert.ok(sizes.every(size => size <= 256 * 1024));
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+  }
 });
 
 function fakeWorkerTimers(window) {
   const timers = new Map();
   let nextId = 0;
+  let now = 0;
   window.setTimeout = (callback, delay) => {
-    timers.set(++nextId, { callback, delay });
+    timers.set(++nextId, { callback, at: now + delay });
     return nextId;
   };
   window.clearTimeout = id => timers.delete(id);
+  const next = () => [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+  const fire = () => {
+    const [id, timer] = next();
+    timers.delete(id);
+    const elapsed = timer.at - now;
+    now = timer.at;
+    timer.callback();
+    return elapsed;
+  };
   return {
-    delays: () => [...timers.values()].map(timer => timer.delay),
-    fire: () => {
-      const [id, timer] = timers.entries().next().value;
-      timers.delete(id);
-      timer.callback();
-      return timer.delay;
+    delays: () => [...timers.values()].map(timer => timer.at - now),
+    fire,
+    advance(ms) {
+      const target = now + ms;
+      while (next()?.[1].at <= target) fire();
+      now = target;
     },
   };
 }
+
+test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", { timeout: 15_000 }, async t => {
+  const config = fixture(t);
+  const progress = new EventEmitter();
+  let generations = 0;
+  const { create, window } = pluginFixture(config, startWorker => (owner, config, notify, exit) => {
+    generations++;
+    return startWorker(owner, config, message => {
+      if (message.type !== "append-chunk-received") return notify(message);
+      window.setTimeout(() => notify(message), 125);
+      progress.emit("held");
+    }, exit);
+  });
+  const timers = fakeWorkerTimers(window);
+  const plugin = create();
+  const held = on(progress, "held");
+  const receipts = [];
+  plugin.onload();
+  try {
+    await plugin.initialDiskCheck;
+    assert.ok(plugin.directory, plugin.lastGap);
+    const reader = openReader(plugin.directory);
+    try {
+      const done = Promise.withResolvers();
+      plugin.receipts.addEventListener("durable", ({ detail: { entry } }) => {
+        receipts.push([entry, [...reader.entries({ path: entry.path })].map(row => row.seq)]);
+        if (receipts.length === 2) done.resolve();
+      });
+      const big = Buffer.alloc(32 * 1024 * 1024, 97);
+      for (const [path, value] of [["Big.md", big], ["Tiny.md", "Following save"]]) {
+        plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, value);
+      }
+      for (let elapsed = 0; elapsed < 16_000; elapsed += 125) {
+        await held.next();
+        timers.advance(125);
+        assert.equal(generations, 1, "one valid block at a time keeps the first connection alive");
+        assert.equal(plugin.gapActive, false);
+      }
+      await done.promise;
+      assert.deepEqual(receipts.map(([entry, visible]) => [entry.path, visible]),
+        [["Big.md", [receipts[0][0].seq]], ["Tiny.md", [receipts[1][0].seq]]]);
+      assert.deepEqual(reader.restore(receipts[0][0].sha256), big);
+      assert.equal(reader.restore(receipts[1][0].sha256).toString(), "Following save");
+      assert.equal(plugin.unconfirmedLosses, 0);
+    } finally { reader.close(); }
+  } finally { await held.return(); plugin.onunload(); await plugin.stopped; }
+});
+
+test("an exhausted durable-receipt retry skips only the stalled capture", { timeout: 15_000 }, async t => {
+  const stalled = new EventEmitter();
+  const config = fixture(t);
+  const { create, window } = pluginFixture(config, startWorker => (...args) => {
+    const worker = startWorker(...args);
+    return { ...worker, post(request) {
+      if (request.type === "append" && request.input.path === "Stalled.md") stalled.emit("blocked");
+      else worker.post(request);
+    } };
+  });
+  const timers = fakeWorkerTimers(window);
+  const plugin = create();
+  const attempts = on(stalled, "blocked");
+  plugin.onload();
+  try {
+    const received = once(plugin.receipts, "durable");
+    for (const path of ["Stalled.md", "Following.md"]) {
+      plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, path);
+    }
+    for (let i = 0; i < 6; i++) {
+      await attempts.next();
+      timers.advance(15_000);
+      if (timers.delays().length) timers.fire();
+    }
+    assert.equal(plugin.unconfirmedLosses, 1);
+    assert.match(plugin.lastLoss, /Stalled.md/);
+    assert.doesNotMatch(plugin.lastLoss, /Following.md/);
+    const [{ detail: { entry } }] = await received;
+    assert.equal(entry.path, "Following.md");
+    const reader = openReader(plugin.directory);
+    try { assert.deepEqual([...reader.entries()], [entry]); }
+    finally { reader.close(); }
+  } finally { await attempts.return(); plugin.onunload(); await plugin.stopped; }
+});
 
 test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", async t => {
   const config = fixture(t);
@@ -1046,7 +1350,7 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
   const keepAlive = setTimeout(() => {}, 10_000);
   const submit = (path, bytes) =>
     plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: Date.now() }, bytes);
-  const original = Buffer.from([0xef, 0x0d, 0xff]);
+  const original = Buffer.alloc(768 * 1024 + 1, Buffer.from([0xef, 0x0d, 0xff]));
   const duringOutage = Buffer.from("captured during backoff");
   plugin.onload();
   try {
@@ -1096,15 +1400,27 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
 });
 
 test("bounded restart failure counts discarded captures and names their paths in the visible notice", async t => {
-  const { create, window } = pluginFixture(fixture(t), () => () => { throw new Error("Cannot start worker"); });
+  const { create, window } = pluginFixture(fixture(t), () => { throw new Error("Cannot start worker"); });
   const timers = fakeWorkerTimers(window);
   const plugin = create();
   const submit = path => plugin.submit({ path, event: "modify", origin: "external", observedMs: Date.now() }, "bytes");
+  const failures = new EventEmitter();
+  const stopped = plugin.workerStopped;
+  plugin.workerStopped = function (...args) {
+    stopped.apply(this, args);
+    failures.emit("failed");
+  };
+  const failed = once(failures, "failed");
   plugin.onload();
   try {
+    await failed;
     const notice = plugin.notice;
     submit("Queued.md");
-    for (const delay of [500, 1000, 2000, 4000, 8000]) assert.equal(timers.fire(), delay);
+    for (const delay of [500, 1000, 2000, 4000, 8000]) {
+      const retried = once(failures, "failed");
+      assert.equal(timers.fire(), delay);
+      await retried;
+    }
     assert.deepEqual(timers.delays(), []);
     assert.equal(plugin.notice, notice, "failed retries update one failure episode");
     assert.match(notice.noticeEl.textContent, /discarded: 1.*restart limit reached.*Queued.md/i);
@@ -1416,6 +1732,72 @@ test("file actions require matching file-manager, adapter and Vault events", asy
   ]);
 });
 
+test("a folder deletion reads siblings and new children after one child moves during a snapshot", async t => {
+  const { installNativeCapture, observeVault } = require("../capture.cjs");
+  const config = fixture(t);
+  const events = new EventEmitter();
+  class File { constructor(path) { this.path = path; } }
+  class View { save() {} getViewData() {} }
+  const a = new File("Folder/A.md");
+  const b = new File("Folder/B.md");
+  const c = new File("Folder/C.md");
+  const folder = { path: "Folder", children: [a, b] };
+  const full = name => path.join(config.vault, name);
+  fs.mkdirSync(full(folder.path));
+  fs.writeFileSync(full(a.path), "A");
+  fs.writeFileSync(full(b.path), "Current B");
+  const adapter = {
+    files: { Folder: { type: "folder" } }, fsPromises: { writeFile() {} }, write() {},
+    getBasePath: () => config.vault, getFullPath: full,
+    trashLocal() {
+      fs.rmSync(full(folder.path), { recursive: true });
+      for (const file of folder.children) events.emit("delete", file);
+    },
+  };
+  const vault = { adapter, modify() {}, on: events.on.bind(events) };
+  const manager = { trashFile: item => adapter.trashLocal(item.path) };
+  const journal = openJournal(config);
+  const reader = openReader(journal.directory);
+  const saved = append(journal, "Old B", { path: b.path, origin: "editor-save" });
+  const deletion = [];
+  let first = true;
+  const capture = {
+    snapshot(read) {
+      const move = first;
+      first = false;
+      const result = read(() => {}).then(value => {
+        if (move) {
+          fs.renameSync(full(a.path), full("A.md"));
+          a.path = "A.md";
+          folder.children.shift();
+          fs.writeFileSync(full(c.path), "New child C");
+          folder.children.push(c);
+        }
+        return { value };
+      });
+      return { result, release() {} };
+    },
+    submit(entry, staged) {
+      if (staged) staged.consumed = true;
+      deletion.push((staged?.result ?? Promise.resolve({ value: null })).then(({ value }) =>
+        append(journal, value, entry)));
+    },
+    failed: assert.fail,
+  };
+  const native = installNativeCapture(vault, View.prototype, capture, manager);
+  observeVault(vault, File, capture, native);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await manager.trashFile(folder);
+    const receipts = await Promise.all(deletion);
+    assert.deepEqual(receipts.map(row => [row.path, row.previousSha256, row.contentSource, reader.restore(row.sha256)]), [
+      [b.path, saved.sha256, "captured", Buffer.from("Current B")],
+      [c.path, null, "captured", Buffer.from("New child C")],
+    ]);
+    assert.equal(fs.readFileSync(full(a.path), "utf8"), "A");
+  } finally { native.uninstall(); reader.close(); journal.close(); }
+});
+
 test("stalled preimages yield native saves, renames and folder deletes within one fixed budget", async t => {
   const { installNativeCapture } = require("../capture.cjs");
   const config = fixture(t);
@@ -1423,6 +1805,9 @@ test("stalled preimages yield native saves, renames and folder deletes within on
   const writes = [];
   const receipts = [];
   const warnings = [];
+  const waits = [];
+  let clock = 0;
+  t.mock.method(require("node:perf_hooks").performance, "now", () => clock);
   let entered;
   const adapter = {
     files: { "Note.md": { type: "file" }, Folder: { type: "folder" },
@@ -1435,7 +1820,9 @@ test("stalled preimages yield native saves, renames and folder deletes within on
     rmdir() { return this.queue(() => { writes.push("delete"); }); },
     queue(fn) { return Promise.resolve().then(fn); },
   };
-  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data) };
+  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data),
+    getAbstractFileByPath: () => ({ children: [{ path: "Folder/A.md" }, { path: "Folder/B.md" }] }),
+  };
   const file = { path: "Note.md" };
   class View {
     app = { vault };
@@ -1457,6 +1844,7 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       if (latePreimage) void latePreimage.result.then(latePreimage.release);
     },
     failed: message => warnings.push(message),
+    nativeWait: (elapsed, budget) => waits.push({ elapsed, budget }),
   };
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const hooks = installNativeCapture(vault, View.prototype, capture, manager);
@@ -1469,8 +1857,10 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       const began = new Promise(resolve => { entered = resolve; });
       const operation = run();
       await began;
+      clock += 99;
       t.mock.timers.tick(99);
       assert.equal(writes.length, index);
+      clock += index === 0 ? 55 : 1;
       t.mock.timers.tick(1);
       await operation;
       assert.equal(writes.length, index + 1);
@@ -1482,6 +1872,7 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       assert.equal(started[index].release.mock.callCount(), 1);
     }
     assert.deepEqual(writes, ["save", "rename", "delete"]);
+    assert.deepEqual(waits, [{ elapsed: 154, budget: 100 }], "diagnostics retain the actual wait after a delayed renderer turn");
     assert.equal(warnings.length, 2, "the native save reports its gap with the durable capture");
     assert.deepEqual(receipts.map(([entry, bytes]) => [entry.origin, entry.preimageUnknown, bytes]),
       [["editor-save", true, "New editor bytes"]]);
@@ -2247,7 +2638,7 @@ test("adding order checks to a journal keeps pending plugin content checks", t =
 });
 
 test("a later write leaves persistent evidence for a lost or ambiguous saved order", async t => {
-  const cases = [
+  await orderCases(t, [
     ["exact E1 replay with an unrelated addition", "A\nB\n", "B\nA\n", "A\nB\nExternal line.\n", "reordered"],
     ["extra occurrence fits both orders", "A\nB\n", "B\nA\n", "A\nB\nA\nExternal line.\n", "orderAmbiguous"],
     ["repeated lines fit both orders", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
@@ -2255,6 +2646,25 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
     // Both orders read, even beside the intact saved block (owner rule Q3 of 04/12).
     ["the saved block precedes the competing duplicate", "A\nB\n", "B\nA\n",
       "B\nA\nB\nExternal line.\n", "orderAmbiguous"],
+    // The cases below keep an intact saved span beside the old order: both
+    // orders read (owner rule Q3 of 04/12). Lines the write removed from the
+    // saved version are content losses (the whole saved version is protected).
+    ["an updated frontmatter value does not settle both orders", "---\nm: 1\n---\nA\nB\n",
+      "---\nm: 1\n---\nB\nA\n", "---\nm: 2\n---\nB\nA\nB\nExternal line.\n", "orderAmbiguous", { missing: ["m: 1"] }],
+    ["an insertion above does not settle both orders", "Title\nA\nB\n", "Title\nB\nA\n",
+      "Title\nInserted\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
+    ["an edit to a neighboring line does not settle both orders", "A\nB\nC\n", "B\nA\nC\n",
+      "B\nA\nC2\nB\n", "orderAmbiguous", { missing: ["C"] }],
+    ["a changed setext heading is a content loss, not an order loss", "m: 1\nA\n---\nB\n---\n",
+      "m: 1\nB\n---\nA\n---\n", "m: 2\nB\n---\nA\n---\nC\n---\n", "missing", { missing: ["## m: 1 B"] }],
+    ["a full copy in the old order after the saved order reads both orders", "A\nB\n", "B\nA\n",
+      "B\nA\nA\nB\n", "orderAmbiguous"],
+    ["a full copy of the saved order follows the old order", "A\nB\n", "B\nA\n",
+      "A\nB\nB\nA\n", "orderAmbiguous"],
+    ["a changed line inside the saved span leaves the order uncertain", "A\nC\nB\n", "B\nC\nA\n",
+      "B\nC2\nA\nB\n", "orderAmbiguous", { missing: ["C"] }],
+    ["all saved repetitions must fit inside the intact span", "A\nB\nB\n", "B\nA\nB\n",
+      "B\nA\nC\nB\nB\n", "orderAmbiguous"],
     ["two full sections still form a block before the appended paragraph",
       "# Plan\n\n## North\nBirds\n\n## South\nTrees\n",
       "# Plan\n\n## South\nTrees\n\n## North\nBirds\n",
@@ -2263,8 +2673,38 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
       "Early paragraph.\n\n", "\nEarly paragraph.\n",
       "\nA phone added this paragraph.\nEarly paragraph.\n\n"],
     ["extra occurrence preserves only the saved order", "A\nB\n", "B\nA\n", "B\nA\nA\nExternal line.\n"],
-  ];
-  for (const [label, before, saved, after, component] of cases) await t.test(label, t => {
+  ]);
+});
+
+test("a copy in another section does not stand in for the saved section", async t => {
+  await orderCases(t, [
+    ["a copy in an earlier section does not stand in for the saved section",
+      "# Archive\n# Work\nA\nB\n", "# Archive\n# Work\nB\nA\n", "# Archive\nB\nA\n# Work\nA\nB\n", "orderAmbiguous"],
+    ["a copy with a new line in an earlier section does not stand in for the saved section",
+      "# Archive\n# Work\nA\nB\n", "# Archive\n# Work\nB\nNew\nA\n", "# Archive\nB\nNew\nA\n# Work\nA\nB\n",
+      // The saved new line now sits on the other side of a heading: a context
+      // question, the first ambiguous pair found (owner rule Q3 of 04/12).
+      "orderAmbiguous", { pair: ["# Work", "New"] }],
+    ["a copy in a later section does not stand in for the saved section",
+      "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nA\nB\n# Archive\nB\nA\n", "orderAmbiguous"],
+    ["mixed line endings do not hide a copy in an earlier section",
+      "# Archive\r\n# Work\nA\rB\n", "# Archive\r\n# Work\nB\nA\r", "# Archive\r\nB\nA\r# Work\nA\rB\n", "orderAmbiguous"],
+  ]);
+});
+
+test("an intact saved section beside old copies outside it still reads both orders", async t => {
+  // Owner rule Q3 of 04/12: an intact saved block does not settle the order.
+  await orderCases(t, [
+    ["an old copy in a later section",
+      "# Work\nA\nB\n# Archive\n", "# Work\nB\nA\n# Archive\n", "# Work\nB\nA\n# Archive\nA\nB\n", "orderAmbiguous"],
+    ["a conflict copy after the saved section",
+      "# Archive\n## Work\nA\nB\n# Annex\n", "# Archive\n## Work\nB\nA\n# Annex\n",
+      "# Archive\n## Work\nB\nA\nA\nB\n# Annex\n", "orderAmbiguous"],
+  ]);
+});
+
+async function orderCases(t, cases) {
+  for (const [label, before, saved, after, component, expected = {}] of cases) await t.test(label, t => {
     const path = "Order.md";
     const opts = { ...fixture(t), now: () => start, monotonicNow: () => 0,
       settings: { retentionDays: 30, maxBytes: 128 * 1024, actorId: "e1-client" } };
@@ -2285,12 +2725,89 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
       if (component) {
         const { missing, reordered, orderAmbiguous } = alerts[0].details;
         assert.deepEqual({ missing, reordered, orderAmbiguous }, {
-          missing: [], reordered: component === "reordered" ? ["B", "A"] : undefined,
-          orderAmbiguous: component === "orderAmbiguous" ? ["B", "A"] : undefined,
+          missing: expected.missing ?? [], reordered: component === "reordered" ? expected.pair ?? ["B", "A"] : undefined,
+          orderAmbiguous: component === "orderAmbiguous" ? expected.pair ?? ["B", "A"] : undefined,
         });
       }
     } finally { reader.close(); }
   });
+}
+
+test("removing the last saved copy after a conflict copy reports the lost order once", async t => {
+  for (const [label, last] of [["old order only", "A\nB\n"], ["old order and an addition", "A\nB\nZ\n"]]) {
+    await t.test(label, t => {
+      const { open, put, save } = disappearanceFixture(t);
+      const journal = open();
+      put(journal, "A\nB\n");
+      const saved = save(journal, "B\nA\n");
+      const copy = put(journal, "B\nA\nA\nB\n");
+      // Both orders read beside the intact saved block (owner rule Q3 of 04/12).
+      const uncertain = journal.checkDisappearances();
+      assert.deepEqual(uncertain.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]),
+        [[saved.seq, copy.seq, ["B", "A"]]]);
+      journal.markNotified(uncertain);
+      const removal = put(journal, last);
+      const alerts = journal.checkDisappearances();
+      assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.reordered]),
+        [[saved.seq, removal.seq, ["B", "A"]]]);
+      journal.markNotified(alerts);
+      put(journal, last + "Later edit\n");
+      assert.deepEqual(journal.checkDisappearances(), [], "the loss is reported only at the write that caused it");
+    });
+  }
+});
+
+test("a conflict copy is reported once; a later unrelated write adds no order alert", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "m: 1\n# Work\nA\nB\n");
+  const saved = save(journal, "m: 1\n# Work\nB\nA\n");
+  const copy = put(journal, "m: 1\n# Work\nB\nA\nA\nB\n");
+  // Both orders read beside the intact saved block (owner rule Q3 of 04/12).
+  const alerts = journal.checkDisappearances();
+  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]), [[saved.seq, copy.seq, ["B", "A"]]]);
+  journal.markNotified(alerts);
+  const date = put(journal, "m: 2\n# Work\nB\nA\nA\nB\n");
+  // The removed saved line is a content loss; the order is not reported again.
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing,
+    f.details.reordered, f.details.orderAmbiguous]), [[saved.seq, date.seq, ["m: 1"], undefined, undefined]]);
+});
+
+test("an uncertain saved order is reported at the write that made it uncertain, not again later", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "m: 1\n# Work\nA\nB\n");
+  const saved = save(journal, "m: 1\n# Work\nB\nA\n");
+  const copy = put(journal, "m: 1\n# Work\nA\nB\nB\nA\n");
+  const alerts = journal.checkDisappearances();
+  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.orderAmbiguous]), [[saved.seq, copy.seq, ["B", "A"]]]);
+  journal.markNotified(alerts);
+  // This write also adds an occurrence, so the order comparison runs again.
+  // The removed saved line is a content loss (the whole saved version is
+  // protected); the order is not reported again.
+  const later = put(journal, "m: 2\n# Work\nA\nB\nB\nA\nA\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing,
+    f.details.reordered, f.details.orderAmbiguous]), [[saved.seq, later.seq, ["m: 1"], undefined, undefined]]);
+});
+
+test("retaining one moved pair does not hide a different lost pair", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "A\nB\nC\n");
+  const saved = save(journal, "C\nA\nB\n");
+  const overwrite = put(journal, "A\nB\nC\nA\nExternal line.\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.reordered]),
+    [[saved.seq, overwrite.seq, ["C", "B"]]]);
+});
+
+test("retaining the saved span does not hide the loss of a newly saved line", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "A\nB\n");
+  const saved = save(journal, "B\nA\nNew content\n");
+  const overwrite = put(journal, "B\nA\nB\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, overwrite.seq, ["New content"]]]);
 });
 
 test("an existing journal keeps pending comparisons when it learns to check order", t => {
@@ -2436,6 +2953,22 @@ test("a repeated line added to a large note with no saved reordering stays silen
   save(journal, common + "One addition\n");
   put(journal, common + "One addition\nEntry 0\n");
   assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("adding or removing one of many empty lines after a reordering save stays within the comparison budget", async t => {
+  const tasks = Array.from({ length: 4000 }, (_, n) => `- [ ] task ${n}\n\n`);
+  const moved = [...tasks];
+  [moved[2000], moved[2001]] = [moved[2001], moved[2000]];
+  for (const [label, after] of [["removal", moved.join("").replace("\n\n", "\n")], ["addition", "\n" + moved.join("")]]) {
+    await t.test(label, t => {
+      const { open, put, save } = disappearanceFixture(t);
+      const journal = open();
+      put(journal, tasks.join(""));
+      save(journal, moved.join(""));
+      put(journal, after);
+      assert.deepEqual(journal.checkDisappearances(), []);
+    });
+  }
 });
 
 test("a line moved then edited keeps its saved order, which a later reversal loses", t => {

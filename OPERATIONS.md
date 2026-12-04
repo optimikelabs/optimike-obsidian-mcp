@@ -764,6 +764,7 @@ source documents.
 Check:
 
 - `SMART_ENV_DIR`
+- readable local vault access via `OBSIDIAN_VAULT` (required in every mode, including `live`, to verify candidates against the direct read policy; fails with `semantic_vault_unavailable` when unavailable; `.canvas` files and linked-file snippets are omitted from semantic search even in `live` mode)
 - query embedding provider availability
 - runtime status via `obsidian_runtime_status`
 

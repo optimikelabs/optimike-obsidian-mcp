@@ -5,11 +5,12 @@ const SYNC_STATE_POLL_MS = 500;
 const RECENT_WRITE_MS = 2_000;
 const STARTUP_READS = 16;
 const STARTUP_READ_BYTES = 64 * 1024 * 1024;
+const WIRE_BYTES = 256 * 1024;
 
 if (isMainThread) {
   // Called in Electron's main process. Workers are threads in that process,
   // so there is no executable argument, PATH lookup or run-as-node mode.
-  module.exports = function startJournalWorker(owner, config, onMessage, onExit) {
+  function startJournalWorker(owner, config, onMessage, onExit) {
     const [major, minor] = process.versions.node.split(".").map(Number);
     if (major < 22 || (major === 22 && minor < 13)) {
       throw new Error("The Obsidian installer must include Node.js 22.13+ for the save journal");
@@ -39,7 +40,36 @@ if (isMainThread) {
     });
     worker.unref();
     return { post: message => worker.postMessage(message), terminate };
-  };
+  }
+  module.exports = connectJournalWorker;
+
+  function connectJournalWorker(owner, channel, electron = require("electron"), launch = startJournalWorker) {
+    const { port1, port2 } = new electron.MessageChannelMain();
+    let worker;
+    port1.on("message", ({ data }) => {
+      if (worker) {
+        worker.post(data);
+        return;
+      }
+      if (data.type !== "transport-start") return;
+      try {
+        worker = launch(owner, { ...data.config, rendererWire: true }, message => port1.postMessage(message),
+          error => port1.postMessage({ type: "transport-exit", error }));
+      } catch (error) {
+        port1.postMessage({ type: "transport-exit", error: error.message });
+      }
+    });
+    port1.on("close", () => worker?.terminate());
+    port1.start();
+    try {
+      owner.postMessage(channel, null, [port2]);
+    } catch (error) {
+      port1.close();
+      port2.close();
+      throw error;
+    }
+  }
+  module.exports.start = startJournalWorker;
 } else {
   start();
 }
@@ -74,13 +104,28 @@ function start() {
   let nextFence = 0;
   const fences = new Map();
   const diskState = new Map();
-  const inventory = new Map();
-  const knownHeads = journal.knownHeadPaths();
-  for (const [name, size] of workerData.inventory ?? []) {
-    if (knownHeads.has(name)) continue;
-    if (!inventory.has(size)) inventory.set(size, []);
-    inventory.get(size).push(name);
-  }
+  // Build once, only when a move needs an ambiguity check. SQLite supplies
+  // the journaled paths separately, including creates after startup.
+  let inventory;
+  const verifyCandidate = (source, candidate) => {
+    inventory ??= buildInventory(workerData.vault);
+    return verifyMove(journal, workerData.vault, inventory, source, candidate);
+  };
+  let incoming;
+  const restores = new Map();
+  const postFindings = message => {
+    if (!workerData.rendererWire) {
+      parentPort.postMessage(message);
+      return;
+    }
+    const { findings, history, ...header } = message;
+    for (const [field, rows] of [["findings", findings], ["history", history ?? []]]) {
+      for (let i = 0; i < rows.length; i += 32) {
+        parentPort.postMessage({ type: "finding-chunk", field, rows: rows.slice(i, i + 32) });
+      }
+    }
+    parentPort.postMessage(header);
+  };
   const enqueueScan = () => {
     scanAgain = true;
     if (queued || closing) return;
@@ -100,7 +145,7 @@ function start() {
         const step = scan.next();
         if (step.done) {
           scan = undefined;
-          if (step.value.length) parentPort.postMessage({ type: "disappearances", findings: step.value });
+          if (step.value.length) postFindings({ type: "disappearances", findings: step.value });
           if (scanAgain) enqueueScan();
           else if (initialized && pruneRequested && !checkingDisk) {
             pruneRequested = false;
@@ -183,14 +228,14 @@ function start() {
 
   async function settleMove(deletion, candidate) {
     if (!candidate) return;
-    const bytes = await verifyMove(journal, workerData.vault, inventory, deletion.path, candidate);
+    const bytes = await verifyCandidate(deletion.path, candidate);
     if (!bytes || closing) return;
     const { lateArrival } = candidate;
     const moved = journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
       bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion, lateArrival });
     if (moved) parentPort.postMessage({ type: "relocation", entry: moved });
     if (lateArrival && moved) {
-      parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(), matchedContent: candidate.destination });
+      postFindings({ type: "open-disappearances", findings: journal.openDisappearances(), matchedContent: candidate.destination });
     }
   }
 
@@ -235,8 +280,64 @@ function start() {
     });
   }
 
+  function sendRestoreChunk(id) {
+    const restore = restores.get(id);
+    if (!restore) return;
+    const end = Math.min(restore.offset + WIRE_BYTES, restore.bytes.length);
+    const bytes = new Uint8Array(restore.bytes.subarray(restore.offset, end));
+    const final = end === restore.bytes.length;
+    if (final) restores.delete(id);
+    else restore.offset = end;
+    parentPort.postMessage({ type: "restored-disappearance", id, bytes, final }, [bytes.buffer]);
+  }
+
   parentPort.on("message", request => {
     try {
+      if (request.type === "append-start") {
+        const { fields } = request;
+        const valid = new Set(["bytes", "preimage", "editorBase"]);
+        if (incoming || fields.length > 3 || new Set(fields.map(field => field.target)).size !== fields.length ||
+            fields.some(({ target, length, text }) => !valid.has(target) || !Number.isSafeInteger(length) ||
+              length < 0 || (target === "editorBase" && !text)) ||
+            fields.reduce((total, { target, length }) => total + (target === "editorBase" ? 0 : length), 0) > STARTUP_READ_BYTES) {
+          throw new Error("Invalid capture payload");
+        }
+        incoming = { request: request.append, fields: fields.map(field => ({ ...field, offset: 0,
+          value: field.target === "editorBase" ? require("node:crypto").createHash("sha256")
+            : field.text ? [] : Buffer.allocUnsafe(field.length) })) };
+        return;
+      }
+      if (request.type === "append-chunk") {
+        const field = incoming?.fields[request.field];
+        const isText = typeof request.data === "string";
+        if (!field || field.text !== isText || request.data.length > WIRE_BYTES ||
+            !request.data.length || field.offset + request.data.length > field.length) throw new Error("Invalid capture chunk");
+        if (field.target === "editorBase") field.value.update(request.data);
+        else if (field.text) field.value.push(request.data);
+        else field.value.set(request.data, field.offset);
+        field.offset += request.data.length;
+        parentPort.postMessage({ type: "append-chunk-received", id: incoming.request.id,
+          field: request.field, offset: field.offset });
+        return;
+      }
+      if (request.type === "append-end") {
+        const { fields } = incoming;
+        request = incoming.request;
+        incoming = undefined;
+        for (const field of fields) {
+          if (field.offset !== field.length) throw new Error("Incomplete capture payload");
+          if (field.target === "editorBase") request.input.editorBaseSha256 = field.value.digest("hex");
+          else {
+            const bytes = field.text ? field.value.join("") : field.value;
+            if (field.target === "preimage") request.input.preimageEvidence.bytes = bytes;
+            else request.input.bytes = bytes;
+          }
+        }
+      }
+      if (request.type === "restore-next") {
+        sendRestoreChunk(request.id);
+        return;
+      }
       if (request.type === "close") {
         closing = true;
         clearTimeout(moveTimer);
@@ -274,33 +375,41 @@ function start() {
         const grouped = request.type === "resolve-disappearances";
         const findings = grouped ? request.findings : [{ seq: request.seq, triggerSeq: request.triggerSeq }];
         journal.resolveDisappearances(findings, request.reason);
-        parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
+        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
           history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: grouped });
         return;
       }
       if (request.type === "confirm-deletion") {
         journal.confirmDeletion(request.seq);
-        parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
+        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
           history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: true });
         return;
       }
       if (request.type === "open-disappearances") {
-        parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
+        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
           history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: request.refresh });
         return;
       }
       if (request.type === "restore-disappearance") {
         try {
+          if (restores.size) throw new Error("A recovery download is already in progress.");
           const bytes = journal.restoreDisappearance(request.seq, request.triggerSeq);
-          parentPort.postMessage({ type: "restored-disappearance", id: request.id, bytes });
+          if (!bytes) throw new Error("The version may have expired.");
+          restores.set(request.id, { bytes, offset: 0 });
+          sendRestoreChunk(request.id);
         } catch (error) {
           parentPort.postMessage({ type: "restored-disappearance", id: request.id, error: error.message });
         }
         return;
       }
+      if (request.type !== "append") return;
       serialize(async () => {
         const { input } = request;
         if (typeof input.bytes === "string") input.bytes = Buffer.from(input.bytes, "utf8");
+        if (input.editorBaseText !== undefined) {
+          input.editorBaseSha256 = require("./paths.cjs").sha256(input.editorBaseText);
+          delete input.editorBaseText;
+        }
         // If a matched destination is about to change, preserve its lineage
         // first so the next comparison can still see the deletion's bytes.
         const head = journal.reconciliationHead(input.path);
@@ -311,7 +420,7 @@ function start() {
         }
         if (closing) return;
         const candidate = journal.liveRelocation(input);
-        const bytes = candidate && await verifyMove(journal, workerData.vault, inventory, input.path, candidate);
+        const bytes = candidate && await verifyCandidate(input.path, candidate);
         if (closing) return;
         const preimage = input.preimageEvidence;
         const checked = preimage?.version && diskState.get(input.path);
@@ -330,7 +439,13 @@ function start() {
         if (input.event === "delete" || deletion) scheduleMoves();
       }, request.id);
     } catch (error) {
-      parentPort.postMessage({ type: "error", id: request.id, code: error.code, message: error.message });
+      if (request.type.startsWith("append-")) {
+        const id = incoming?.request.id ?? request.append?.id;
+        incoming = undefined;
+        parentPort.postMessage({ type: "error", id, code: error.code, message: error.message });
+      } else {
+        parentPort.postMessage({ type: "error", id: request.id, code: error.code, message: error.message });
+      }
     }
   });
   async function startup() {
@@ -356,7 +471,7 @@ function start() {
     initialized = true;
     reportRetention();
     parentPort.postMessage({ type: "ready", directory: journal.directory });
-    parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances() });
+    postFindings({ type: "open-disappearances", findings: journal.openDisappearances() });
     scheduleMoves();
     if (workerData.maintenance) diskTimer = setInterval(() => void diskCheck(), DISK_CHECK_MS);
     enqueueScan();
@@ -367,6 +482,35 @@ function start() {
   });
 }
 
+async function buildInventory(vault) {
+  const fs = require("node:fs/promises");
+  const sizes = new Map();
+  const directories = [""];
+  while (directories.length) {
+    const directory = directories.pop();
+    const entries = await fs.readdir(path.join(vault, directory), { withFileTypes: true });
+    const files = [];
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const name = directory ? directory + "/" + entry.name : entry.name;
+      if (entry.isDirectory()) directories.push(name);
+      else if (entry.isFile() && /.md$/i.test(entry.name)) files.push(name);
+    }
+    for (let offset = 0; offset < files.length; offset += 32) {
+      await Promise.all(files.slice(offset, offset + 32).map(async name => {
+        try {
+          const { size } = await fs.stat(path.join(vault, name));
+          if (!sizes.has(size)) sizes.set(size, []);
+          sizes.get(size).push(name);
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+      }));
+    }
+  }
+  return sizes;
+}
+
 async function verifyMove(journal, vault, inventory, source, candidate) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const { sha256 } = require("./paths.cjs");
@@ -374,7 +518,7 @@ async function verifyMove(journal, vault, inventory, source, candidate) {
     // Recent writes are already indexed by digest. Only pre-existing,
     // unjournaled files in this size bucket need an exact-byte check.
     let checked = 0;
-    for (const name of inventory.get(candidate.size) ?? []) {
+    for (const name of (await inventory).get(candidate.size) ?? []) {
       if (name === source || name === candidate.destination || journal.reconciliationHead(name)) continue;
       if (++checked > 32 || checked * candidate.size > 64 * 1024 * 1024) return null;
       const copy = await readReconciliationSnapshot(vault, name);

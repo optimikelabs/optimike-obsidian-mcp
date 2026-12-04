@@ -6,15 +6,22 @@ const RESTART_LIMIT = 5;
 const HEALTHY_MS = 60_000;
 const WORKER_DEADLINE_MS = 15_000;
 const HOOK_CHECK_MS = 5_000;
+const WIRE_BYTES = 256 * 1024;
+const TURN_MS = 5;
+const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
 
 module.exports = class OptimikeSaveJournal extends Plugin {
   onload() {
+    this.captureStartedAt = performance.now();
+    this.captureInactiveSince = this.captureStartedAt;
+    this.captureStartupMs = null;
     this.receipts = new EventTarget();
     this.indicator = this.addStatusBarItem();
     this.status("starting");
     this.pending = new Map();
     this.nativeWrites = new Map();
     this.lossNotices = new Map();
+    this.alertDisplay = Promise.resolve();
     this.checkNotices = new Map();
     this.reconciliationNotices = new Map();
     this.initialDiskCheck = new Promise(resolve => { this.releaseInitialCheck = resolve; });
@@ -23,6 +30,32 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       callback: () => {
         if (this.directory) this.send({ type: "open-disappearances" });
         else new Notice("Save journal is not ready.");
+      },
+    });
+    this.nativeWait = { count: 0, over100ms: 0, maxMs: 0 };
+    this.addCommand({
+      id: "native-write-diagnostics", name: this.french() ? "Afficher l’attente des écritures" : "Show native write wait",
+      callback: () => {
+        const { count, over100ms, maxMs, startupMs } = this.nativeWriteDiagnostics();
+        const french = this.french();
+        let hookStatus;
+        if (this.captureInactiveSince === null) {
+          const elapsed = startupMs.toFixed(1);
+          hookStatus = french ? `Démarrage jusqu’à l’activation des crochets : ${elapsed} ms.`
+            : `Startup until native hooks were active: ${elapsed} ms.`;
+        } else {
+          const elapsed = (performance.now() - this.captureInactiveSince).toFixed(1);
+          if (startupMs === null) {
+            hookStatus = french ? `Crochets natifs toujours inactifs après ${elapsed} ms.`
+              : `Native hooks still inactive after ${elapsed} ms.`;
+          } else {
+            hookStatus = french ? `Crochets natifs inactifs depuis ${elapsed} ms.`
+              : `Native hooks inactive for ${elapsed} ms.`;
+          }
+        }
+        new Notice((french
+          ? `Journal de sauvegarde. Écritures mesurées : ${count}. Au-delà de 100 ms : ${over100ms}. Maximum : ${maxMs.toFixed(1)} ms.`
+          : `Save journal. Writes measured: ${count}. Over 100 ms: ${over100ms}. Maximum: ${maxMs.toFixed(1)} ms.`) + " " + hookStatus);
       },
     });
     this.downloads = new Map();
@@ -56,6 +89,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         failed: message => this.failed(message),
         degraded: () => this.useEventsOnly(),
         repairHooks: () => this.checkCaptureHooks(),
+        nativeWait: (elapsed, budget) => this.recordNativeWait(elapsed, budget),
         beginWrite: name => {
           this.nativeWrites.set(name, (this.nativeWrites.get(name) ?? 0) + 1);
           return () => {
@@ -110,24 +144,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
             };
           },
         });
-      try {
-        this.nativeCapture = this.installCapture();
-      } catch {
-        // A non-writable or incompatible adapter still supports Vault events.
-      }
-      if (!this.nativeCapture) this.useEventsOnly();
       for (const event of observeVault(vault, TFile, capture, {
         duringEvent: (...args) => this.nativeCapture?.duringEvent(...args),
       })) this.registerEvent(event);
 
-      const remote = window.require("electron").remote;
-      const start = remote.require(path.join(pluginDir, "worker.cjs"));
-      const owner = remote.getCurrentWebContents();
+      const { remote, ipcRenderer } = window.require("electron");
       const config = { root: localRoot(), vault: adapter.getBasePath(), configDir: vault.configDir };
-      this.launch = (onMessage, onExit) =>
-        start(owner, { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true,
-          inventory: vault.getMarkdownFiles?.().map(file => [file.path, file.stat.size]) ?? [],
-        }, onMessage, onExit);
+      this.launch = (onMessage, onExit, onConnected) => connectWorker(remote, ipcRenderer, path.join(pluginDir, "worker.cjs"),
+        { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true }, onMessage, onExit, onConnected);
       this.startWorker();
       this.registerInterval(window.setInterval(() => this.checkCaptureHooks(), HOOK_CHECK_MS));
       this.registerInterval(window.setInterval(() => {
@@ -140,9 +164,36 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
   }
 
+  activateCapture() {
+    if (this.closing || this.captureActivated) return;
+    this.captureActivated = true;
+    try {
+      this.armNativeCapture();
+    } catch { /* An incompatible adapter can still use Vault events. */ }
+    if (!this.nativeCapture) this.useEventsOnly();
+    this.receipts.dispatchEvent(new CustomEvent("capture-activated"));
+  }
+
+  armNativeCapture() {
+    this.nativeCapture = this.installCapture();
+    if (this.nativeCapture) {
+      this.captureStartupMs ??= performance.now() - this.captureStartedAt;
+      this.captureInactiveSince = null;
+    }
+  }
+
+  recordNativeWait(elapsed, budget) {
+    this.nativeWait.count++;
+    if (elapsed > budget) this.nativeWait.over100ms++;
+    this.nativeWait.maxMs = Math.max(this.nativeWait.maxMs, elapsed);
+  }
+
+  nativeWriteDiagnostics() { return { ...this.nativeWait, startupMs: this.captureStartupMs }; }
+
   useEventsOnly() {
     this.nativeCapture?.uninstall();
     this.nativeCapture = null;
+    this.captureInactiveSince ??= performance.now();
     if (this.modeNotice) return;
     const message = "Save journal is using after-the-fact events. Fast overwrites can escape capture.";
     this.modeNotice = new Notice(message, 0);
@@ -154,7 +205,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (this.nativeCapture) {
       if (!this.nativeCapture.repair()) return false;
     } else {
-      try { this.nativeCapture = this.installCapture(); } catch { /* retry on the next health check */ }
+      try { this.armNativeCapture(); } catch { /* retry on the next health check */ }
     }
     if (!this.nativeCapture) {
       this.useEventsOnly();
@@ -183,6 +234,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           generation.resolve();
           this.workerStopped(generation, error ?? generation.startupError);
         },
+        () => { if (this.generation === generation) this.activateCapture(); },
       );
       this.watchWorker(generation, "Journal worker did not become ready");
     } catch (error) {
@@ -191,23 +243,32 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
   }
 
-  watchWorker(generation, reason, since = new Date().toISOString()) {
+  watchWorker(generation, reason, captureId) {
+    const since = new Date().toISOString();
+    window.clearTimeout(generation.watchdog);
     const timer = window.setTimeout(() => {
-      if (this.generation === generation && generation.watchdog === timer) this.restartWorker(reason, since);
+      if (this.generation === generation && generation.watchdog === timer) this.restartWorker(reason, since, captureId);
     }, WORKER_DEADLINE_MS);
     generation.watchdog = timer;
   }
 
-  restartWorker(reason, since) {
+  watchCapture(generation, id, transferring = false) {
+    const item = this.pending.get(id);
+    if (!item) return;
+    const reason = transferring ? "Journal worker did not receive another block of " : "Journal worker did not confirm ";
+    this.watchWorker(generation, reason + item.entry.path, id);
+  }
+
+  restartWorker(reason, since, captureId) {
     const { generation, worker } = this;
     if (!generation) return;
-    this.workerStopped(generation, reason, since);
+    this.workerStopped(generation, reason, since, captureId);
     // A native I/O call can delay termination. Fence off its callbacks and
     // let the next worker recover through SQLite rather than waiting on it.
     worker.terminate();
   }
 
-  workerStopped(generation, error, since = new Date().toISOString()) {
+  workerStopped(generation, error, since = new Date().toISOString(), captureId) {
     if (this.generation !== generation) return;
     window.clearTimeout(generation.watchdog);
     this.generation = null;
@@ -226,6 +287,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     this.healthySince = undefined;
     this.outageStarted ??= since;
+    const stalled = captureId !== undefined && this.pending.get(captureId);
+    if (stalled && this.restartAttempts >= RESTART_LIMIT) {
+      // A worker which became ready but kept timing out on the head capture
+      // can still commit the later items. Only this receipt is unconfirmed.
+      this.release(captureId);
+      this.lost([stalled.entry.path], error + ". Capture skipped after the retry limit");
+      this.restartAttempts = 0;
+    }
     const retry = this.restartAttempts < RESTART_LIMIT;
     const detail = (error || "Journal worker stopped") + ". " + this.pending.size +
       " captures awaiting confirmation since the outage began at " + this.outageStarted;
@@ -379,6 +448,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.queuedBytes += reserved;
     this.pending.set(id, item);
     this.serial = this.serial.then(async () => {
+      if (this.captureTurn === undefined || performance.now() - this.captureTurn >= TURN_MS) {
+        await yieldTurn();
+        this.captureTurn = performance.now();
+      }
       try {
         const { value: observed, error } = staged ? await staged.result : { value: bytes };
         const value = nativeCaptureId && observed ? observed.bytes : observed;
@@ -386,9 +459,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         if (!this.pending.has(id)) return;
         // The worker can try the retained head for a delete or a renamed note.
         if (error && entry.event !== "delete" && entry.event !== "rename") throw error;
-        if (nativeBytes !== undefined && value?.equals(
-          typeof nativeBytes === "string" ? Buffer.from(nativeBytes, "utf8") : nativeBytes,
-        )) {
+        if (nativeBytes !== undefined && value && await matchesCapture(value, nativeBytes)) {
           if (nativeCaptureId) {
             this.verifiedWrites.delete(entry.path);
             this.verifiedWrites.set(entry.path, { version: observed.version, captureId: nativeCaptureId });
@@ -407,15 +478,21 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         const available = this.queueLimit - (this.queuedBytes + this.snapshotBytes - reserved + size);
         if (available < 0) throw new Error("Capture queue byte limit reached");
         const retainedEvidence = evidence?.bytes?.byteLength > available ? undefined : evidence;
-        item.size = size + (retainedEvidence?.bytes?.byteLength ?? 0);
+        const evidenceSize = retainedEvidence?.bytes?.byteLength ?? 0;
+        const baseSize = (editorBase?.text.length ?? 0) * 2;
+        const baseFits = baseSize <= available - evidenceSize;
+        item.size = size + evidenceSize + (baseFits ? baseSize : 0);
         this.queuedBytes += item.size - reserved;
-        const editorBaseSha256 = editorBase &&
-          (editorBase.sha256 ??= createHash("sha256").update(editorBase.text).digest("hex"));
+        // A very large old editor buffer must not crowd a new capture out of
+        // the queue. Hash it in short turns if it cannot be held for the worker.
+        const editorProof = !editorBase ? {} : baseFits ? { editorBaseText: editorBase.text }
+          : { editorBaseSha256: await (editorBase.sha256 ??= hashInSlices(editorBase.text)) };
+        if (!this.pending.has(id)) return;
         item.request = {
           type: "append", id,
           input: { ...entry, bytes: value ?? null, snapshotFailed: !!error, captureId: this.sessionId + ":" + id,
             ...(retainedEvidence ? { preimageEvidence: retainedEvidence } : {}),
-            ...(editorBaseSha256 ? { editorBaseSha256 } : {}) },
+            ...editorProof },
         };
       } catch (error) {
         this.release(id);
@@ -455,7 +532,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     if (!item.request) return;
     generation.inFlight = item.request.id;
-    this.watchWorker(generation, "Journal worker did not confirm " + item.entry.path);
+    this.watchCapture(generation, item.request.id);
     this.send(item.request);
   }
 
@@ -539,45 +616,78 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       : (count === 1 ? " unverified save" : " unverified saves"));
   }
 
-  incidentDates(parent, incidents) {
+  async incidentDates(parent, incidents, format, turn) {
     const dates = parent.createEl("ul");
     for (const { savedAt } of incidents) {
-      dates.createEl("li", { text: new Date(savedAt).toLocaleString(this.french() ? "fr" : "en") });
+      if (turn.elapsed()) await turn.next();
+      dates.createEl("li", { text: format.format(new Date(savedAt)) });
     }
   }
 
-  showDisappearances(findings, replace = false) {
+  async showDisappearances(findings, replace, generation) {
+    const turn = displayTurn();
+    const active = () => !this.closing && this.generation === generation;
     const byNote = new Map();
     for (const finding of findings) {
+      if (turn.elapsed()) await turn.next();
+      if (!active()) return;
       if (!byNote.has(finding.path)) byNote.set(finding.path, []);
       byNote.get(finding.path).push(finding);
     }
     if (replace) {
       for (const [name, group] of this.lossNotices) {
+        if (turn.elapsed()) await turn.next();
+        if (!active()) return;
         if (byNote.has(name)) continue;
         group.notice.hide();
         this.lossNotices.delete(name);
       }
     }
+    const french = this.french();
+    const format = alertDateFormat(french);
     for (const [name, batch] of byNote) {
-      const group = this.lossNotices.get(name) ?? { findings: new Map() };
-      const reannounce = batch.some(finding => finding.reasonCode === "preimage-unknown" &&
-        !finding.notifiedAt && !group.findings.has(this.findingKey(finding)));
-      if (replace) group.findings.clear();
-      for (const finding of batch) group.findings.set(this.findingKey(finding), finding);
-      const current = [...group.findings.values()].sort((a, b) => a.triggerSeq - b.triggerSeq || a.seq - b.seq);
-      const latest = current.at(-1);
-      const incidents = current.filter(finding => finding.reasonCode === "preimage-unknown");
-      const french = this.french();
+      if (turn.elapsed()) await turn.next();
+      if (!active()) return;
+      const prior = this.lossNotices.get(name);
+      const group = { notice: prior?.notice, findings: new Map() };
+      let reannounce = false;
+      if (!replace && prior) {
+        for (const [key, finding] of prior.findings) {
+          if (turn.elapsed()) await turn.next();
+          if (!active()) return;
+          group.findings.set(key, finding);
+        }
+      }
+      for (const finding of batch) {
+        if (turn.elapsed()) await turn.next();
+        if (!active()) return;
+        const key = this.findingKey(finding);
+        if (finding.reasonCode === "preimage-unknown" && !finding.notifiedAt && !group.findings.has(key)) {
+          reannounce = true;
+        }
+        group.findings.set(key, finding);
+      }
+      let latest;
+      let restorable = false;
+      const incidents = [];
+      for (const finding of group.findings.values()) {
+        if (turn.elapsed()) await turn.next();
+        if (!active()) return;
+        if (!latest || finding.triggerSeq > latest.triggerSeq ||
+            (finding.triggerSeq === latest.triggerSeq && finding.seq > latest.seq)) latest = finding;
+        if (finding.sha256) restorable = true;
+        if (finding.reasonCode === "preimage-unknown") incidents.push(finding);
+      }
       const body = window.document.createDocumentFragment();
-      body.createEl("strong", { text: name + " · " + this.alertCount(current.length) });
-      body.createEl("p", { text: new Date(latest.savedAt).toLocaleString(french ? "fr" : "en") });
+      body.createEl("strong", { text: name + " · " + this.alertCount(group.findings.size) });
+      body.createEl("p", { text: format.format(new Date(latest.savedAt)) });
       body.createEl("pre", { text: this.previewLoss(latest) });
       if (incidents.length > 1 || (incidents.length && latest.reasonCode !== "preimage-unknown")) {
         body.createEl("p", { text: this.incidentCount(incidents.length) });
-        this.incidentDates(body, incidents);
+        await this.incidentDates(body, incidents, format, turn);
+        if (!active()) return;
       }
-      const button = body.createEl("button", { text: current.some(finding => finding.sha256)
+      const button = body.createEl("button", { text: restorable
         ? (french ? "Consulter et récupérer" : "Review and recover")
         : (french ? "Consulter l’alerte" : "Review alert") });
       button.addEventListener("click", event => {
@@ -596,13 +706,20 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       }
       this.lossNotices.set(name, group);
     }
-    const unannounced = findings.filter(finding => !finding.notifiedAt);
-    if (unannounced.length) {
-      this.send({ type: "notified", findings: unannounced.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })) });
+    let unannounced = [];
+    for (const { seq, triggerSeq, notifiedAt } of findings) {
+      if (turn.elapsed()) await turn.next();
+      if (!active()) return;
+      if (!notifiedAt) unannounced.push({ seq, triggerSeq });
+      if (unannounced.length === 32) {
+        this.send({ type: "notified", findings: unannounced });
+        unannounced = [];
+      }
     }
+    if (unannounced.length) this.send({ type: "notified", findings: unannounced });
   }
 
-  reviewLosses(findings, name, history = [], deletions = []) {
+  async reviewLosses(findings, name, history = [], deletions = []) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
@@ -610,6 +727,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     modal.onClose = () => { if (this.lossReview === modal) this.lossReview = null; };
     const french = this.french();
     const title = french ? "Alertes de sauvegarde" : "Save alerts";
+    const turn = displayTurn();
+    const format = alertDateFormat(french);
     modal.setTitle(name ? title + " · " + name : title);
     modal.contentEl.createEl("p", {
       text: findings.some(finding => finding.sha256)
@@ -619,13 +738,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           : (french ? "Aucune alerte de sauvegarde ouverte." : "There are no open save alerts."),
     });
     const byNote = new Map();
+    modal.open();
     for (const finding of findings) {
+      if (turn.elapsed()) await turn.next();
+      if (this.lossReview !== modal) return;
       if (finding.reasonCode === "preimage-unknown") {
         if (!byNote.has(finding.path)) byNote.set(finding.path, []);
         byNote.get(finding.path).push(finding);
         continue;
       }
-      const label = (name ? "" : finding.path + " · ") + new Date(finding.savedAt).toLocaleString(french ? "fr" : "en");
+      const label = (name ? "" : finding.path + " · ") + format.format(new Date(finding.savedAt));
       modal.contentEl.createEl("h3", { text: label });
       modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
       if (finding.recoveredAt) modal.contentEl.createEl("p", { text: this.recoveredText(finding) });
@@ -643,10 +765,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       if (finding.confirmableDeletion) this.confirmDeletionButton(modal.contentEl, finding.confirmableDeletion);
     }
     for (const [path, incidents] of byNote) {
+      if (turn.elapsed()) await turn.next();
+      if (this.lossReview !== modal) return;
       const heading = this.incidentCount(incidents.length);
       modal.contentEl.createEl("h3", { text: name ? heading : path + " · " + heading });
       modal.contentEl.createEl("pre", { text: this.previewLoss(incidents.at(-1)) });
-      this.incidentDates(modal.contentEl, incidents);
+      await this.incidentDates(modal.contentEl, incidents, format, turn);
+      if (this.lossReview !== modal) return;
       // Resolve exactly the rows this button displayed, even if a newer
       // incident is already durable when the worker receives the click.
       const displayed = incidents.map(({ seq, triggerSeq }) => ({ seq, triggerSeq }));
@@ -657,7 +782,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (history.length) {
       modal.contentEl.createEl("h2", { text: french ? "Alertes closes" : "Closed alerts" });
       for (const finding of history) {
-        const label = finding.path + " · " + new Date(finding.resolvedAt).toLocaleString();
+        if (turn.elapsed()) await turn.next();
+        if (this.lossReview !== modal) return;
+        const label = finding.path + " · " + format.format(new Date(finding.resolvedAt));
         modal.contentEl.createEl("h3", { text: (french ? "Close · " : "Closed · ") + label });
         // Earlier journal rows used the more specific wording for the same check.
         const match = /^(?:identical content found in |renamed to )([\s\S]+)$/.exec(finding.resolution);
@@ -682,7 +809,6 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         modal.contentEl.createEl("p", { text: (french ? "Et " : "And ") + (deletions.length - 100) + (french ? " autres." : " more.") });
       }
     }
-    modal.open();
   }
 
   // Confirming is distinct from ignoring: only it starts the 30 days of the deleted note's last version.
@@ -702,22 +828,31 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       new Notice("Save journal is unavailable. Try again when it is active.");
       return;
     }
+    if (this.downloads.size) return;
     const id = randomUUID();
-    this.downloads.set(id, finding.path.split("/").at(-1) + ".saved.md");
+    this.downloads.set(id, { filename: finding.path.split("/").at(-1) + ".saved.md", parts: [] });
     this.send({ type: "restore-disappearance", id, seq: finding.seq, triggerSeq: finding.triggerSeq });
   }
 
   finishRecovery(message) {
-    const filename = this.downloads.get(message.id);
-    if (!filename) return;
-    this.downloads.delete(message.id);
+    const download = this.downloads.get(message.id);
+    if (!download) return;
     if (!message.bytes) {
+      this.downloads.delete(message.id);
       new Notice("Saved version unavailable. " + (message.error ?? "The version may have expired."));
       return;
     }
-    const url = window.URL.createObjectURL(new Blob([Uint8Array.from(message.bytes)]));
+    download.parts.push(new Blob([message.bytes]));
+    if (!message.final) {
+      this.send({ type: "restore-next", id: message.id });
+      return;
+    }
+    this.downloads.delete(message.id);
+    // Chromium assembles Blob parts by reference. Only one bounded byte
+    // chunk is copied into Blob storage per message.
+    const url = window.URL.createObjectURL(new Blob(download.parts));
     const link = window.document.createElement("a");
-    link.download = filename;
+    link.download = download.filename;
     link.href = url;
     link.click();
     window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
@@ -749,6 +884,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       }
       return;
     }
+    if (message.type === "append-progress") {
+      if (message.id === generation.inFlight) this.watchCapture(generation, message.id, message.transferring);
+      return;
+    }
     if (message.type === "startup-error") {
       generation.startupError = message.message;
       return;
@@ -772,9 +911,11 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       return;
     }
     if (message.type === "disappearances" || message.type === "open-disappearances") {
-      if (!this.closing) {
+      this.alertDisplay = this.alertDisplay.then(async () => {
+        if (this.closing || this.generation !== generation) return;
         try {
-          this.showDisappearances(message.findings, message.type === "open-disappearances");
+          await this.showDisappearances(message.findings, message.type === "open-disappearances", generation);
+          if (this.closing || this.generation !== generation) return;
           if (message.matchedContent) {
             const prefix = this.french() ? "Alerte close : " : "Alert closed: ";
             new Notice(prefix + this.matchingContent(message.matchedContent), 5_000);
@@ -783,13 +924,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           if (message.list && (!message.refresh || this.lossReview)) {
             const name = message.refresh ? this.lossReviewName : undefined;
             const forNote = finding => !name || finding.path === name;
-            this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote),
+            await this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote),
               (message.deletions ?? []).filter(forNote));
           }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
         }
-      }
+      });
       return;
     }
     if (message.type === "disappearances-notified") {
@@ -882,3 +1023,162 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     else this.abandonPending("Journal shut down during worker outage");
   }
 };
+
+function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit, onConnected) {
+  const channel = "optimike-save-journal:" + randomUUID();
+  let port;
+  let active = true;
+  let sending;
+  let findings = { findings: [], history: [] };
+  const close = error => {
+    if (!active) return;
+    active = false;
+    ipcRenderer.removeListener(channel, receive);
+    port?.close();
+    sending = undefined;
+    onExit(error);
+  };
+
+  function sendChunk() {
+    while (sending.fields[sending.index]?.value.length === 0) sending.index++;
+    const index = sending.index;
+    const field = sending.fields[index];
+    if (!field) {
+      const { id } = sending;
+      port.postMessage({ type: "append-end" });
+      sending = undefined;
+      onMessage({ type: "append-progress", id, transferring: false });
+      return;
+    }
+    const end = field.text ? textSliceEnd(field.value, sending.offset)
+      : Math.min(sending.offset + WIRE_BYTES, field.value.length);
+    const data = field.text ? field.value.slice(sending.offset, end)
+      : new Uint8Array(field.value.subarray(sending.offset, end));
+    if (end === field.value.length) {
+      sending.index++;
+      sending.offset = 0;
+    } else {
+      sending.offset = end;
+    }
+    sending.awaiting = { field: index, offset: end };
+    port.postMessage({ type: "append-chunk", field: index, data }, field.text ? [] : [data.buffer]);
+  }
+
+  function receive(event) {
+    port = event.ports[0];
+    port.onmessage = ({ data }) => {
+      if (!active) return;
+      if (data.type === "transport-exit") close(data.error);
+      else if (data.type === "append-chunk-received") {
+        if (sending?.id === data.id && sending.awaiting.field === data.field && sending.awaiting.offset === data.offset) {
+          onMessage({ type: "append-progress", id: data.id, transferring: true });
+          sendChunk();
+        }
+      } else if (data.type === "finding-chunk") {
+        findings[data.field].push(...data.rows);
+      } else if (data.type === "disappearances" || data.type === "open-disappearances") {
+        const message = { ...findings, ...data };
+        findings = { findings: [], history: [] };
+        onMessage(message);
+      } else onMessage(data);
+    };
+    port.onmessageerror = () => close("Could not decode a message from the save journal worker.");
+    port.onclose = () => close("The save journal worker connection closed.");
+    // Finish Electron Remote setup before arming native writes. The Vault
+    // observer is already active. The worker starts scanning after arming.
+    onConnected();
+    port.postMessage({ type: "transport-start", config });
+  }
+  async function bootstrap() {
+    // Keep cold module loading and connection setup in separate turns.
+    await yieldTurn();
+    if (!active) return;
+    const connect = remote.require(filename);
+    await yieldTurn();
+    if (!active) return;
+    ipcRenderer.once(channel, receive);
+    connect(remote.getCurrentWebContents(), channel);
+  }
+  void bootstrap().catch(error => close(error.message));
+
+  return {
+    post(message) {
+      if (message.type !== "append") {
+        port.postMessage(message);
+        return;
+      }
+      const input = { ...message.input };
+      if (input.preimageEvidence) input.preimageEvidence = { ...input.preimageEvidence };
+      const fields = [];
+      for (const [object, key, target] of [[input, "bytes", "bytes"],
+        [input.preimageEvidence, "bytes", "preimage"], [input, "editorBaseText", "editorBase"]]) {
+        const value = object?.[key];
+        if (value == null) continue;
+        fields.push({ value, target, text: typeof value === "string" });
+        delete object[key];
+      }
+      const wireSize = fields.reduce((size, { value, text }) => size + value.length * (text ? 2 : 1), 0);
+      if (wireSize <= WIRE_BYTES) {
+        port.postMessage(message);
+        return;
+      }
+      sending = { id: message.id, index: 0, offset: 0, fields };
+      onMessage({ type: "append-progress", id: message.id, transferring: true });
+      port.postMessage({ type: "append-start", append: { ...message, input },
+        fields: fields.map(({ value, target, text }) => ({ length: value.length, target, text })) });
+      sendChunk();
+    },
+    terminate: close,
+  };
+}
+
+function textSliceEnd(text, offset) {
+  const end = Math.min(offset + WIRE_BYTES / 4, text.length);
+  const lead = text.charCodeAt(end - 1);
+  const trail = text.charCodeAt(end);
+  return lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff ? end - 1 : end;
+}
+
+async function hashInSlices(text) {
+  const hash = createHash("sha256");
+  for (let offset = 0; offset < text.length;) {
+    const end = textSliceEnd(text, offset);
+    hash.update(text.slice(offset, end));
+    offset = end;
+    if (offset < text.length) await yieldTurn();
+  }
+  return hash.digest("hex");
+}
+
+async function matchesCapture(observed, expected) {
+  const text = typeof expected === "string";
+  if (!text && observed.length !== expected.length) return false;
+  let byteOffset = 0;
+  for (let offset = 0; offset < expected.length;) {
+    const end = text ? textSliceEnd(expected, offset) : Math.min(offset + WIRE_BYTES, expected.length);
+    const slice = text ? Buffer.from(expected.slice(offset, end), "utf8") : expected.subarray(offset, end);
+    const byteEnd = byteOffset + slice.length;
+    if (!observed.subarray(byteOffset, byteEnd).equals(slice)) return false;
+    byteOffset = byteEnd;
+    offset = end;
+    if (offset < expected.length) await yieldTurn();
+  }
+  return byteOffset === observed.length;
+}
+
+function displayTurn() {
+  let until = performance.now() + TURN_MS;
+  return {
+    elapsed: () => performance.now() >= until,
+    async next() {
+      await yieldTurn();
+      until = performance.now() + TURN_MS;
+    },
+  };
+}
+
+function alertDateFormat(french) {
+  return new Intl.DateTimeFormat(french ? "fr" : "en", {
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+  });
+}
