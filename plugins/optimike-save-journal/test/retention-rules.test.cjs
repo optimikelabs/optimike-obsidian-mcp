@@ -1029,6 +1029,50 @@ test("a version moved by an editor rename stays after a rebuild or a replay when
   }
 });
 
+// I3-v4: slots 4 and 5 held a note overwritten by a rename with a pin decided by origin
+// (detached < 0) and never marked it replaced. The upgrade removes those pins; the replay must
+// then name the write that replaced the version, as a rebuild does, and give it its pins.
+test("upgrading a slot 5 journal names the replacing write of a version only an origin pin held", t => {
+  const { clock, open, advance } = clockedJournal(t);
+  let journal = open();
+  const overwritten = write(journal, "Target.md", "Original Target from phone.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Other.md", "Other note.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+  const moved = write(journal, "Target.md", "Other note.\n", { origin: "local", event: "rename", fromPath: "Other.md", observedMs: clock.wall });
+  const edited = write(journal, "Target.md", "Other note edited.\n", { origin: "editor-save", editorBaseSha256: moved.sha256, observedMs: clock.wall });
+  journal.checkDisappearances();
+  const facts = directory => {
+    const db = new DatabaseSync(path.join(directory, DB_NAME), { readOnly: true });
+    try {
+      return [db.prepare("SELECT seq, replacedBySeq, retentionProof, replacedMs IS NOT NULL AS replaced FROM entries ORDER BY seq").all().map(row => ({ ...row })),
+        db.prepare("SELECT path, seq, detached FROM retention_active ORDER BY path, seq").all().map(row => ({ ...row }))];
+    } finally { db.close(); }
+  };
+  const live = facts(journal.directory);
+  assert.equal(live[0].find(row => row.seq === overwritten.seq).replacedBySeq, edited.seq, "live: the edit replaced it");
+  // The state a slot 5 journal left: an origin pin, no replacement date, no proof columns.
+  journal = reopenAs(journal, open, "DELETE FROM retention_policy WHERE slot = 6; " +
+    `UPDATE entries SET replacedMs = NULL, replacedRetentionMs = NULL WHERE seq = ${overwritten.seq}; ` +
+    `DELETE FROM retention_active WHERE seq = ${overwritten.seq}; ` +
+    `INSERT INTO retention_active (path, seq, detached) VALUES ('Target.md', ${overwritten.seq}, ${-moved.seq}); ` + NO_PROOFS);
+  const upgraded = facts(journal.directory);
+  assert.deepEqual(upgraded[0].find(row => row.seq === overwritten.seq),
+    { seq: overwritten.seq, replacedBySeq: edited.seq, retentionProof: null, replaced: 1 }, "the upgrade names the edit");
+  assert.ok(upgraded[1].every(pin => pin.detached >= 0), "no origin pin remains");
+  journal = reopenAs(journal, open, REBUILD);
+  assert.deepEqual(facts(journal.directory), upgraded, "a rebuild from history records the same facts");
+  // A later edit does not take it over, and it stays without a proof.
+  write(journal, "Target.md", "Other note edited again.\n", { origin: "editor-save", editorBaseSha256: edited.sha256, observedMs: clock.wall });
+  journal.checkDisappearances();
+  assert.equal(facts(journal.directory)[0].find(row => row.seq === overwritten.seq).replacedBySeq, edited.seq);
+  const reader = openReader(journal.directory);
+  try {
+    advance(31 * DAY);
+    journal.checkDisappearances();
+    journal.prune();
+    assert.ok(kept(reader, overwritten));
+  } finally { reader.close(); journal.close(); }
+});
+
 test("replaying the proofs twice changes nothing, and keeps the deletions a person confirmed", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   let journal = open();

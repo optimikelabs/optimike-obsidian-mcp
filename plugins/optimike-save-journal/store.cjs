@@ -321,7 +321,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // The one function that could release saved data, releaseVersions, refuses (see prune below).
     // Live writes and every rebuild record the same facts with the same statements (trackSave),
     // and the judge's verdict depends only on bytes.
-    function retentionStatements(table, replayOnly = false) {
+    // A replay names only versions the journal already replaced, plus those an origin pin held.
+    function retentionStatements(table, held) {
+      const replayOnly = held ? `AND (replacedMs IS NOT NULL OR seq IN (SELECT seq FROM ${held}))` : "";
       return {
         pin: later(`INSERT INTO ${table}(path, seq) VALUES (?, ?)`),
         movePins: later(`UPDATE ${table} SET path = ? WHERE path = ? AND detached = 0`),
@@ -329,12 +331,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         markReplaced: later(`UPDATE entries SET replacedMs = COALESCE(replacedMs, ?1),
             replacedRetentionMs = COALESCE(replacedRetentionMs, ?2), replacedBySeq = ?4,
             retentionProof = CASE WHEN sha256 = ?5 THEN 'editor-base' WHEN sha256 = ?6 THEN 'person-restore' END
-          WHERE replacedBySeq IS NULL AND seq < ?4 ${replayOnly ? "AND replacedMs IS NOT NULL" : ""}
+          WHERE replacedBySeq IS NULL AND seq < ?4 ${replayOnly}
             AND (seq IN (SELECT seq FROM ${table} WHERE path = ?3 AND detached = 0)
               OR (path = ?3 AND NOT EXISTS (SELECT 1 FROM ${table} a WHERE a.seq = entries.seq)))`),
         markDeletion: later(`UPDATE entries SET replacedMs = COALESCE(replacedMs, ?1),
             replacedRetentionMs = COALESCE(replacedRetentionMs, ?2), replacedBySeq = ?4
-          WHERE seq = ?3 AND replacedBySeq IS NULL ${replayOnly ? "AND replacedMs IS NOT NULL" : ""}`),
+          WHERE seq = ?3 AND replacedBySeq IS NULL ${replayOnly}`),
         unpin: later(`DELETE FROM ${table} WHERE path = ? AND detached = 0`),
         detachSave: later(`UPDATE ${table} SET detached = ? WHERE path = ? AND detached = 0`),
         reattachSave: later(`UPDATE ${table} SET path = ?, detached = 0 WHERE path = ? AND detached = ?`),
@@ -378,9 +380,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       // (detached < 0), which decided by origin. History records the replacing write of every
       // version, so a replay names it; the proofs then follow from stored facts and bytes. A
       // version an earlier journal replaced that the replay cannot name keeps no proof and stays.
+      // A version only an origin pin held was never marked replaced: the replay names it too and
+      // gives it the pins a rebuild would.
       const proofs = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (6)").run().changes;
       const { ageMs } = clock.observe();
-      if (proofs) db.exec("DELETE FROM retention_active WHERE detached < 0");
+      if (proofs) {
+        db.exec("DROP TABLE IF EXISTS temp.origin_held");
+        db.exec("CREATE TEMP TABLE origin_held AS SELECT DISTINCT seq FROM retention_active WHERE detached < 0");
+        db.exec("DELETE FROM retention_active WHERE detached < 0");
+      }
       if (identity) {
         db.exec("DELETE FROM retention_active");
         for (const entry of history()) trackSave(entry, ageMs);
@@ -388,8 +396,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         // Replay into a scratch table: the live pins also hold the deletions a person confirmed.
         db.exec(`CREATE TEMP TABLE replay_pins (path TEXT NOT NULL, seq INTEGER NOT NULL,
           detached INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (path, seq))`);
-        const replay = retentionStatements("temp.replay_pins", true);
+        const replay = retentionStatements("temp.replay_pins", "temp.origin_held");
         for (const entry of history()) trackSave(entry, ageMs, replay);
+        db.exec(`INSERT OR IGNORE INTO retention_active (path, seq, detached)
+          SELECT path, seq, detached FROM temp.replay_pins WHERE seq IN (SELECT seq FROM temp.origin_held)`);
         // A deletion whose pins the replay keeps and the journal released was confirmed by a person.
         db.exec(`UPDATE entries SET retentionProof = 'deletion-confirmed', replacedBySeq = CASE
             WHEN event = 'delete' AND EXISTS (SELECT 1 FROM temp.replay_pins r WHERE r.detached = entries.seq) THEN seq
@@ -401,6 +411,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.detached = r.detached)))`);
         db.exec("DROP TABLE temp.replay_pins");
       }
+      if (proofs) db.exec("DROP TABLE temp.origin_held");
       // Existing replacement dates were wall timestamps. Give them a fresh
       // verified window because their elapsed age cannot be reconstructed.
       db.prepare(`UPDATE entries SET replacedRetentionMs = ?
