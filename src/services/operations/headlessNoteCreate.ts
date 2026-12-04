@@ -1,15 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, writeFileSync, type BigIntStats } from "node:fs";
+import { constants, existsSync, lstatSync, mkdirSync, writeFileSync, type BigIntStats } from "node:fs";
 import { link, lstat, open, readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { hasFoldedNameCollision } from "../noteNameRules.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
-import { resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
+import { findSiblingPathCollisions, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { assertProtectionAvailable, publicationSite } from "./headlessCreateProtection.js";
+import { assertProtectionAvailable, publicationSite, within } from "./headlessCreateProtection.js";
 import { PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
 import { filesystemJournalPath, overdue, type FilesystemWriteCommand, type FilesystemWriteWorkerContext,
   type NoteCreationCommand, type NoteCreationContext, type NoteCreationResult } from "./headlessWriteAuthority.js";
@@ -48,6 +47,9 @@ type Admitted = { parent: string; target: string; writeTarget: string; chain: st
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const version = (stat: BigIntStats) => `${filesystemIdentity(stat)}:${stat.size}:${stat.mtimeNs}`;
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
+/** The one rule for names Obsidian cannot tell apart in a directory: the same
+ * identity after NFC, NBSP folding and lower case (vaultPathIdentity). */
+const collides = (names: string[], leaf: string) => findSiblingPathCollisions([...names, leaf], true).has(leaf);
 
 function refused(reasonCode: string, message: string, code = BaseErrorCode.CONFLICT, extra: Record<string, unknown> = {}) {
   return new McpError(code, message, { reasonCode, mutationMayHaveApplied: false, retryable: false, ...extra });
@@ -86,13 +88,20 @@ function creationContext(context: FilesystemWriteWorkerContext): NoteCreationCon
   return context.creation;
 }
 
-/** The private directory for one vault, outside the vault, owner-only. */
-export function stagingDirectory(context: Pick<FilesystemWriteWorkerContext, "root" | "binding">, staging: string) {
+/**
+ * The private directory for one vault, outside the vault, owner-only. Checked
+ * before it is created, so nothing is ever made in the vault: not under the
+ * vault root nor under an allowed directory `grants`, compared by device and
+ * inode, which also covers a mount source and any other name of it.
+ */
+export function stagingDirectory(context: Pick<FilesystemWriteWorkerContext, "root" | "binding">, staging: string,
+  grants: readonly string[] = []) {
   const invalid = () => refused("headless_create_staging_invalid",
-    "The staging directory must be an ordinary directory outside the vault.", BaseErrorCode.CONFIGURATION_ERROR);
+    "The staging directory must be an ordinary directory outside the vault and outside every allowed directory's source.",
+    BaseErrorCode.CONFIGURATION_ERROR);
   let directory: string;
-  // Checked before the directory is created: nothing is ever made in the vault.
   try { directory = filesystemJournalPath(context.root, path.join(staging, context.binding)); } catch { throw invalid(); }
+  if ([context.root, ...grants].some(forbidden => within(directory, forbidden))) throw invalid();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (filesystemJournalPath(context.root, directory) !== directory || !lstatSync(directory).isDirectory()) throw invalid();
   return directory;
@@ -157,7 +166,7 @@ async function admit(context: FilesystemWriteWorkerContext, command: NoteCreatio
   const names = await readdir(parent);
   const existing = uniqueVaultDiskName(names, leaf);
   if (existing !== undefined) throw refused("headless_create_target_exists", "The create target already exists.");
-  if (hasFoldedNameCollision(leaf, names)) throw refused("note_name_case_collision", "A sibling differs only by case or Unicode form.");
+  if (collides(names, leaf)) throw refused("note_name_case_collision", "A sibling differs only by case or Unicode form.");
   if (filesystemIdentity(await lstat(parent, { bigint: true })) !== command.expectedParent) {
     throw refused("headless_markdown_plan_changed", "The parent directory changed identity since planning.");
   }
@@ -169,7 +178,8 @@ async function admit(context: FilesystemWriteWorkerContext, command: NoteCreatio
       && (!grant || directory.length > grant.directory.length)) grant = { directory, prefix };
   }
   if (!grant) throw refused(PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE, BaseErrorCode.FORBIDDEN);
-  const site = publicationSite(creation.protection, context.root, grant.directory, grant.prefix, stagingDirectory(context, creation.staging));
+  const site = publicationSite(creation.protection, context.root, grant.directory, grant.prefix,
+    stagingDirectory(context, creation.staging, [grant.directory]));
   const chain = directoryChain(context.root, parent);
   if (!chain) throw refused("headless_markdown_plan_non_ordinary_path", "Ordinary directories are required.");
   assertVaultBinding(context.root, context.binding);
@@ -200,8 +210,46 @@ async function removePrivate(stage: string, identity: string | null): Promise<"r
   }
 }
 
-/** The verdict of a creation whose link may have run. Never reads a vault file. */
-async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, stage: string): Promise<{ verdict: string; reason: string | null }> {
+type Verdict = { verdict: string; reason: string | null };
+const MISSING = "missing";
+// Never follows a link and never waits on a special file put in its place.
+const READ_NOTE = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * The one check of a published note, run after the link and again before any
+ * `committed`: under its recorded path, the file we linked (device and inode),
+ * the sealed bytes (size, time and SHA-256, read through the note's own name),
+ * the recorded directories, and no sibling that Obsidian cannot tell apart.
+ * Opens the note for reading only. `missing`: our file is not under this name.
+ */
+async function checkPublished(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<Verdict | typeof MISSING> {
+  const target = path.join(context.root, ...row.path.split("/"));
+  const parent = path.dirname(target);
+  const ours = (entry?: BigIntStats) => Boolean(entry?.isFile() && row.stageIdentity && filesystemIdentity(entry) === row.stageIdentity);
+  if (!ours(lstatSync(target, { bigint: true, throwIfNoEntry: false }))) return MISSING;
+  let file;
+  try { file = await open(target, READ_NOTE); } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP", "EISDIR"].includes(errno(error) ?? "")) return MISSING;
+    throw error;
+  }
+  try {
+    const before = await file.stat({ bigint: true });
+    if (!ours(before)) return MISSING;
+    const bytes = await file.readFile();
+    const after = await file.stat({ bigint: true });
+    if (version(before) !== row.stageVersion || version(after) !== row.stageVersion || sha256(bytes) !== row.afterSha256) {
+      return { verdict: VERDICT.modified, reason: "publication_modified_before_verification" };
+    }
+  } finally { await file.close(); }
+  // After the read: the name still holds our file, in the same directories.
+  if (!ours(lstatSync(target, { bigint: true, throwIfNoEntry: false }))) return MISSING;
+  if (directoryChain(context.root, parent) !== row.chain) return { verdict: VERDICT.moved, reason: "publication_directory_moved" };
+  if (collides(await readdir(parent), path.basename(target))) return { verdict: VERDICT.collision, reason: "publication_name_collision" };
+  return { verdict: VERDICT.committed, reason: null };
+}
+
+/** The verdict of a creation whose link may have run. */
+async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, stage: string): Promise<Verdict> {
   const unconfirmed = (reason: string) => ({ verdict: VERDICT.unconfirmed, reason });
   const own = await lstat(stage, { bigint: true }).catch(error => {
     if (errno(error) === "ENOENT") return undefined;
@@ -210,41 +258,18 @@ async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, 
   if (!own || !row.stageIdentity || filesystemIdentity(own) !== row.stageIdentity) {
     return unconfirmed("publication_private_file_missing");
   }
-  const target = path.join(context.root, ...row.path.split("/"));
-  const parent = path.dirname(target);
-  const note = lstatSync(target, { bigint: true, throwIfNoEntry: false });
-  if (!note || filesystemIdentity(note) !== row.stageIdentity) {
-    // A second name of our file exists elsewhere: published, then moved.
-    if (own.nlink >= 2n) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
-    return unconfirmed(row.state === "linking" ? "publication_unconfirmed" : "publication_removed_or_replaced");
-  }
-  if (directoryChain(context.root, parent) !== row.chain) return { verdict: VERDICT.moved, reason: "publication_directory_moved" };
-  if (hasFoldedNameCollision(path.basename(target), await readdir(parent))) {
-    return { verdict: VERDICT.collision, reason: "publication_name_collision" };
-  }
-  // The version recorded before the link, and the sealed bytes, read through
-  // the private name: an in-place rewrite keeps the identity, not these.
-  const file = await open(stage, "r");
-  try {
-    const before = await file.stat({ bigint: true });
-    const bytes = await file.readFile();
-    const after = await file.stat({ bigint: true });
-    if (version(before) !== row.stageVersion || version(after) !== row.stageVersion || sha256(bytes) !== row.afterSha256) {
-      return { verdict: VERDICT.modified, reason: "publication_modified_before_verification" };
-    }
-  } finally { await file.close(); }
-  return { verdict: VERDICT.committed, reason: null };
+  const published = await checkPublished(context, row);
+  if (published !== MISSING) return published;
+  // A second name of our file exists elsewhere: published, then moved.
+  if (own.nlink >= 2n) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
+  return unconfirmed(row.state === "linking" ? "publication_unconfirmed" : "publication_removed_or_replaced");
 }
 
-/** After the private file is gone: the note must still be ours, unchanged, in place. */
-function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCreation) {
+/** After the private file is gone: the same check, before the verdict is final. */
+async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<Verdict> {
   if (row.verdict !== VERDICT.committed) return { verdict: row.verdict!, reason: row.reason };
-  const target = path.join(context.root, ...row.path.split("/"));
-  const note = lstatSync(target, { bigint: true, throwIfNoEntry: false });
-  if (!note || filesystemIdentity(note) !== row.stageIdentity) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
-  if (directoryChain(context.root, path.dirname(target)) !== row.chain) return { verdict: VERDICT.moved, reason: "publication_directory_moved" };
-  if (version(note) !== row.stageVersion) return { verdict: VERDICT.modified, reason: "publication_modified_before_verification" };
-  return { verdict: VERDICT.committed, reason: null };
+  const published = await checkPublished(context, row);
+  return published === MISSING ? { verdict: VERDICT.moved, reason: "publication_moved_after_create" } : published;
 }
 
 /**
@@ -281,7 +306,7 @@ async function settle(context: FilesystemWriteWorkerContext, row: NoteCreation):
   if (removal === "pending") return result(row);
   crashAt("after_cleanup");
   // `kept` (an unrelated file under the private name) or a removal: ours is gone.
-  return result(advance(context, row, "settled", finalVerdict(context, row)));
+  return result(advance(context, row, "settled", await finalVerdict(context, row)));
 }
 
 async function settleUnsettled(context: FilesystemWriteWorkerContext, except?: string) {
@@ -306,7 +331,9 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
   crashAt("before_intent");
   const stageName = "create-" + randomUUID() + ".tmp";
   const stage = path.join(stagingDirectory(context, creationContext(context).staging), stageName);
-  journalOf(context).transaction(tx => tx.insertCreation({ id: command.operationId, path: command.relativePath, afterSha256: after,
+  // The disk spelling: an existing parent may be named in NFD or with an NBSP.
+  const recorded = path.relative(context.root, admitted.target).split(path.sep).join("/");
+  journalOf(context).transaction(tx => tx.insertCreation({ id: command.operationId, path: recorded, afterSha256: after,
     stageName, state: "intent", chain: admitted.chain, verdict: null, reason: null }));
   let row = journalOf(context).transaction(tx => tx.creation(command.operationId))!;
   await pauseAt("after_intent");
@@ -339,7 +366,7 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
   let last: Admitted;
   try {
     last = await admit(context, command);
-    if (last.chain !== admitted.chain || last.writeTarget !== admitted.writeTarget) {
+    if (last.chain !== admitted.chain || last.target !== admitted.target || last.writeTarget !== admitted.writeTarget) {
       throw refused("publication_directory_changed", "The publication directory changed before the link.");
     }
     if (control.cancelled()) throw overdue();
@@ -411,9 +438,12 @@ export async function runNoteCreation(context: FilesystemWriteWorkerContext,
 export async function checkNoteCreationConfiguration(context: Pick<FilesystemWriteWorkerContext, "root" | "binding">,
   creation: NoteCreationContext) {
   assertProtectionAvailable(creation.protection);
-  const staging = stagingDirectory(context, creation.staging);
+  const grants = new Map<string, string | undefined>();
   for (const prefix of creation.prefixes) {
-    const directory = await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined);
+    grants.set(prefix, await resolveUniqueVaultDiskPath(context.root, prefix, { directoryAliases: true }).catch(() => undefined));
+  }
+  const staging = stagingDirectory(context, creation.staging, [...grants.values()].filter((directory): directory is string => directory !== undefined));
+  for (const [prefix, directory] of grants) {
     // A missing directory is checked before each creation; a mount cannot be missing.
     if (directory || creation.protection === "linux-mount") {
       publicationSite(creation.protection, context.root, directory ?? path.join(context.root, prefix), prefix, staging);

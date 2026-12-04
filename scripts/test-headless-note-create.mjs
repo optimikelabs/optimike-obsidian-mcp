@@ -25,6 +25,7 @@ const state = path.join(scratch, "state");
 process.env.LOCALAPPDATA = state;
 process.env.XDG_STATE_HOME = state;
 process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT = path.join(scratch, "lock-root");
+process.env.NODE_ENV = "test";
 const { Client } = await import("@modelcontextprotocol/client");
 const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
 const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
@@ -267,6 +268,27 @@ async function interrupted(point, relative, whole = true, content = "Interrupted
   return { planned, id, first };
 }
 
+/**
+ * Apply with a worker paused at `point` while `during` stands for another
+ * process; then the apply result and a later status.
+ */
+async function paused(point, relative, during, content = "Paused note.\n") {
+  await freshReceipt();
+  const marker = path.join(scratch, `pause-${++sequence}.marker`);
+  const instance = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE: point + ":" + marker });
+  try {
+    const id = key(point);
+    const planned = (await plan(instance, relative, id, content)).body;
+    assert.ok(planned.planRef, JSON.stringify(planned));
+    const applying = apply(instance, planned, id);
+    for (let wait = 0; !existsSync(marker); wait++) { assert.ok(wait < 1_500, "the creation reached " + point); await delay(20); }
+    await during();
+    await unlink(marker);
+    const applied = (await applying).body;
+    return { planned, applied, settled: (await status(instance, planned)).body };
+  } finally { await rm(marker, { force: true }); await instance.close(); }
+}
+
 async function settleWithFreshServer(planned) {
   const instance = await server();
   try {
@@ -340,6 +362,25 @@ try {
     } finally { if (other) await rm(other, { recursive: true, force: true }); }
     assert.deepEqual(await inventory(), before);
     if (!other) console.log("SKIP staging on another volume: pass --other-volume=<directory on another volume or mount>");
+  });
+
+  if (wanted("guards")) await check("the test lock root is honoured only with NODE_ENV=test", async () => {
+    const { filesystemLockRoot } = await import("../dist/services/operations/headlessWriteAuthority.js");
+    const testRoot = process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT;
+    assert.equal(filesystemLockRoot(), testRoot);
+    process.env.NODE_ENV = "production";
+    try { assert.notEqual(filesystemLockRoot(), testRoot, "a production server ignores the test lock root"); }
+    finally { process.env.NODE_ENV = "test"; }
+  });
+
+  if (wanted("guards")) await check("a vanished mount source is a missing protection, not a raw error", async () => {
+    const { publicationSite } = await import("../dist/services/operations/headlessCreateProtection.js");
+    // The mount table names a source that no longer exists.
+    const grant = path.join(vault, "Allowed");
+    const gone = `/optimike-vanished-source-${process.pid}`;
+    const mounts = () => [{ id: 1, device: "0:1", root: "/", point: "/" }, { id: 2, device: "0:1", root: gone, point: grant }];
+    assert.throws(() => publicationSite("linux-mount", vault, grant, "Allowed", staging, "linux", mounts),
+      error => error?.details?.reasonCode === "headless_create_protection_missing", "a refusal, not a raw ENOENT");
   });
 
   if (wanted("surface")) await check("a publication session exposes note creation and no other writer", async () => {
@@ -504,6 +545,60 @@ try {
     } finally { await rm(marker, { force: true }); await first.close(); await second.close(); }
   });
 
+  if (wanted("collision-before-link")) await check("a sibling with an NBSP appears just before the link: never committed", async () => {
+    const folder = path.join(vault, "Allowed/Nbsp");
+    await mkdir(folder, { recursive: true });
+    const { applied, settled } = await paused("before_exchange", "Allowed/Nbsp/Note 1.md",
+      () => writeFile(path.join(folder, "Note\u00a01.md"), "Twin.\n", { flag: "wx" }));
+    assert.equal(applied.outcome, "failed", JSON.stringify(applied));
+    assert.equal(applied.refusal?.reasonCode, "publication_name_collision");
+    assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+    assert.deepEqual((await readdir(folder)).sort(), ["Note 1.md", "Note\u00a01.md"], "nothing is removed from the vault");
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("collision-late")) for (const [label, twin] of [["another Unicode form", "Cafe\u0301Late.md"], ["another letter case", "caf\u00e9late.md"]]) {
+    await check(`a sibling with ${label} appears after the verification: never committed`, async () => {
+      const relative = `Allowed/Late-${twin.length}-${label.length}`;
+      const folder = path.join(vault, relative);
+      await mkdir(folder, { recursive: true });
+      let twinCreated = true;
+      const { applied, settled } = await paused("publish_before_clear", `${relative}/Caf\u00e9Late.md`, async () => {
+        try { await writeFile(path.join(folder, twin), "Twin.\n", { flag: "wx" }); } catch (error) {
+          // A case-insensitive volume gives the same file: no second name, nothing to detect.
+          if (error.code !== "EEXIST") throw error;
+          twinCreated = false;
+        }
+      });
+      if (!twinCreated) {
+        console.log(`SKIP ${label}: this volume folds letter case`);
+        assert.equal(applied.outcome, "committed", JSON.stringify(applied));
+        return;
+      }
+      assert.equal(applied.outcome, "failed", JSON.stringify(applied));
+      assert.equal(applied.refusal?.reasonCode, "publication_name_collision");
+      assert.equal(settled.outcome, "failed");
+      assert.equal((await readdir(folder)).length, 2, "nothing is removed from the vault");
+      assert.deepEqual(await residue(), []);
+    });
+  }
+
+  if (wanted("unicode-parent")) await check("under a parent named in NFD or with an NBSP, the note is committed and recorded as on disk", async () => {
+    await freshReceipt();
+    const instance = await server();
+    try {
+      for (const [disk, requested] of [["Allowed/Cafe\u0301", "Allowed/Caf\u00e9"], ["Allowed/Projet\u00a01", "Allowed/Projet 1"]]) {
+        await mkdir(path.join(vault, disk), { recursive: true });
+        const { planned, applied } = await committedCreation(instance, `${requested}/Note.md`, "Unicode parent.\n");
+        assert.equal(applied.outcome, "committed", disk + " " + JSON.stringify(applied));
+        assert.equal((await readdir(path.join(vault, disk))).join(), "Note.md");
+        assert.equal((await status(instance, planned)).body.outcome, "committed");
+        assert.ok(creations().some(row => row.path === `${disk}/Note.md` && row.state === "settled"), "the journal names the disk spelling");
+      }
+      assert.deepEqual(await residue(), []);
+    } finally { await instance.close(); }
+  });
+
   if (wanted("crash")) for (const whole of [true, false]) for (const [point, expected] of Object.entries(TABLE)) {
     await check(`crash at ${point} (${whole ? "server and worker" : "worker"}): ${expected.outcome}`, async () => {
       const relative = `Allowed/Crash-${point}-${whole ? "s" : "w"}.md`;
@@ -627,6 +722,19 @@ try {
     assert.match(unmounted.output, /headless_create_protection_missing/u);
     const other = argument("other-volume");
     if (other) assert.match(startup({ ...settings, OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: other }).output, /headless_create_staging_other_volume/u);
+    // A staging directory in the mount source, directly or through a second
+    // bind of it, is inside the vault: refused before anything is made there.
+    const mirror = path.join(scratch, "mirror");
+    await mkdir(mirror, { recursive: true });
+    assert.equal(spawnSync("mount", ["--bind", source, mirror]).status, 0);
+    try {
+      for (const inSource of [path.join(source, ".staging"), path.join(mirror, ".staging")]) {
+        const refused = startup({ ...settings, OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: inSource });
+        assert.notEqual(refused.status, 0, inSource + " must not start");
+        assert.match(refused.output, /headless_create_staging_invalid/u, refused.output.slice(-2000));
+        assert.equal(existsSync(path.join(source, ".staging")), false, "nothing was made in the mount source");
+      }
+    } finally { spawnSync("umount", [mirror]); }
   });
 
   await check("system-call audit: the only vault mutation is link(private file, new note)", async () => {

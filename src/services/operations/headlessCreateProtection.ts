@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 
@@ -49,9 +49,32 @@ function mountOf(mounts: Mount[], resolved: string): Mount | undefined {
 }
 
 const identity = (filename: string) => {
-  const entry = lstatSync(filename, { bigint: true });
-  return entry.isDirectory() ? `${entry.dev}:${entry.ino}` : undefined;
+  const entry = lstatSync(filename, { bigint: true, throwIfNoEntry: false });
+  return entry?.isDirectory() ? `${entry.dev}:${entry.ino}` : undefined;
 };
+
+/**
+ * Whether `candidate` is `directory` or lies below it. Compared by device and
+ * inode along the real path of the candidate's nearest existing ancestor, so
+ * a symbolic link, junction or bind mount of `directory` counts as it.
+ */
+export function within(candidate: string, directory: string): boolean {
+  const wanted = identity(directory);
+  if (!wanted) return false;
+  let current = path.resolve(candidate);
+  while (!existsSync(current)) {
+    const up = path.dirname(current);
+    if (up === current) return false;
+    current = up;
+  }
+  current = realpathSync.native(current);
+  for (;;) {
+    if (identity(current) === wanted) return true;
+    const up = path.dirname(current);
+    if (up === current) return false;
+    current = up;
+  }
+}
 
 export function assertProtectionAvailable(protection: CreateProtection | undefined,
   platform: NodeJS.Platform = process.platform): asserts protection is CreateProtection {

@@ -13,7 +13,9 @@ export const isolatedStateDirectory = mkdtempSync(
 );
 process.env.LOCALAPPDATA = isolatedStateDirectory;
 process.env.XDG_STATE_HOME = isolatedStateDirectory;
-// The vault lock ignores the two variables above (one lock per vault for an OS user).
+// The vault lock ignores the two variables above (one lock per vault for an OS
+// user). Its test root is honoured only with NODE_ENV=test.
+process.env.NODE_ENV = "test";
 process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT = path.join(isolatedStateDirectory, "lock-root");
 
 /** For child processes started with an explicit `env` object. */
@@ -21,6 +23,7 @@ export const isolatedStateEnv = () => ({
   LOCALAPPDATA: isolatedStateDirectory,
   XDG_STATE_HOME: isolatedStateDirectory,
   OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(isolatedStateDirectory, "lock-root"),
+  NODE_ENV: "test",
 });
 
 process.on("exit", () => {

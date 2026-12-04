@@ -44,12 +44,15 @@ export function defaultFilesystemAuthorityStateDirectory() {
  * The vault lock belongs to the operating system account, not to a profile:
  * it ignores LOCALAPPDATA, XDG_STATE_HOME and the state directory argument, so
  * two instances with different state directories still share one lock per
- * vault. Test suites may move it with OPTIMIKE_TEST_HEADLESS_LOCK_ROOT.
+ * vault. With NODE_ENV=test only, test suites may move it with
+ * OPTIMIKE_TEST_HEADLESS_LOCK_ROOT. An account without a passwd entry (a
+ * container started with an unmapped UID) falls back to the home directory.
  */
 export function filesystemLockRoot() {
-  const test = process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT;
+  const test = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT : undefined;
   if (test && path.isAbsolute(test)) return test;
-  const home = os.userInfo().homedir;
+  let home: string;
+  try { home = os.userInfo().homedir; } catch { home = os.homedir(); }
   return process.platform === "win32" ? path.join(home, "AppData", "Local", "optimike-mcp", "headless")
     : path.join(home, ".local", "state", "optimike-mcp", "headless");
 }
