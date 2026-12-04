@@ -1360,60 +1360,67 @@ try {
 
   if (linuxMount && wanted("linux-mount")) await check("linux-mount: a staging directory visible inside the vault through another mount: refused at startup and before each creation", async () => {
     const work = path.join(scratch, "source");
-    // A staging directory beside the mount source, on the same volume.
+    // A staging directory beside the mount source, on the same volume. The
+    // audit watches only the source itself meanwhile: the staging directory
+    // beside it is not a vault path.
     const beside = path.join(work, ".staging");
     await mkdir(beside, { recursive: true });
-    const settings = { OBSIDIAN_HEADLESS_CREATE_PROTECTION: "linux-mount", OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Agents,Allowed",
-      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents", OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: beside };
-    const healthy = startup(settings);
-    assert.equal(healthy.status, 0, "without another mount, it starts\n" + healthy.output.slice(-2000));
-    const mount = (...args) => assert.equal(spawnSync("mount", args, { encoding: "utf8" }).status, 0, args.join(" "));
-    const privateFiles = async directory => {
-      const found = [];
-      for (const item of await readdir(directory, { withFileTypes: true, recursive: true }).catch(() => [])) {
-        if (item.name.startsWith("create-")) found.push(path.join(item.parentPath ?? item.path, item.name));
+    const audited = auditRoots.indexOf(work);
+    assert.ok(audited >= 0, "the first linux-mount check ran");
+    auditRoots[audited] = path.join(work, "Agents");
+    try {
+      const settings = { OBSIDIAN_HEADLESS_CREATE_PROTECTION: "linux-mount", OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Agents,Allowed",
+        OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Agents", OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: beside };
+      const healthy = startup(settings);
+      assert.equal(healthy.status, 0, "without another mount, it starts\n" + healthy.output.slice(-2000));
+      const mount = (...args) => assert.equal(spawnSync("mount", args, { encoding: "utf8" }).status, 0, args.join(" "));
+      const privateFiles = async directory => {
+        const found = [];
+        for (const item of await readdir(directory, { withFileTypes: true, recursive: true }).catch(() => [])) {
+          if (item.name.startsWith("create-")) found.push(path.join(item.parentPath ?? item.path, item.name));
+        }
+        return found;
+      };
+      const views = [
+        ["the staging directory bound inside the vault", () => {
+          const point = path.join(vault, "Outside", "StagingView");
+          return { point, view: point, make: () => mount("--bind", beside, point), points: [point] };
+        }],
+        // The covered view: the source's parent inside the vault, the source itself under a tmpfs.
+        ["the staging volume bound inside the vault, its agent directory covered", () => {
+          const point = path.join(vault, "Outside", "SourceView");
+          return { point, view: path.join(point, ".staging"),
+            make: () => { mount("--bind", work, point); mount("-t", "tmpfs", "tmpfs", path.join(point, "Agents")); },
+            points: [path.join(point, "Agents"), point] };
+        }],
+      ];
+      for (const [label, describe] of views) {
+        const { point, view, make, points } = describe();
+        await mkdir(point, { recursive: true });
+        await freshReceipt();
+        // A server started before the mount: its creation is refused before any write.
+        const instance = await server(settings);
+        try {
+          const id = key("staging-view");
+          const relative = `Agents/Staging-view-${points.length}.md`;
+          const planned = (await plan(instance, relative, id)).body;
+          assert.ok(planned.planRef, JSON.stringify(planned));
+          make();
+          const refused = startup(settings);
+          assert.notEqual(refused.status, 0, label + ": must not start");
+          assert.match(refused.output, /headless_create_staging_invalid/u, label + "\n" + refused.output.slice(-2000));
+          const applied = (await apply(instance, planned, id)).body;
+          assert.equal(applied.outcome, "rejected", label + " " + JSON.stringify(applied));
+          assert.equal(applied.refusal?.reasonCode, "headless_create_staging_invalid", label);
+          assert.equal(await bytes(relative), undefined, label);
+          assert.deepEqual(await privateFiles(view), [], label + ": no private file was ever written in the vault");
+        } finally {
+          await instance.close();
+          for (const target of points) spawnSync("umount", [target]);
+        }
       }
-      return found;
-    };
-    const views = [
-      ["the staging directory bound inside the vault", () => {
-        const point = path.join(vault, "Outside", "StagingView");
-        return { point, view: point, make: () => mount("--bind", beside, point), points: [point] };
-      }],
-      // The covered view: the source's parent inside the vault, the source itself under a tmpfs.
-      ["the staging volume bound inside the vault, its agent directory covered", () => {
-        const point = path.join(vault, "Outside", "SourceView");
-        return { point, view: path.join(point, ".staging"),
-          make: () => { mount("--bind", work, point); mount("-t", "tmpfs", "tmpfs", path.join(point, "Agents")); },
-          points: [path.join(point, "Agents"), point] };
-      }],
-    ];
-    for (const [label, describe] of views) {
-      const { point, view, make, points } = describe();
-      await mkdir(point, { recursive: true });
-      await freshReceipt();
-      // A server started before the mount: its creation is refused before any write.
-      const instance = await server(settings);
-      try {
-        const id = key("staging-view");
-        const relative = `Agents/Staging-view-${points.length}.md`;
-        const planned = (await plan(instance, relative, id)).body;
-        assert.ok(planned.planRef, JSON.stringify(planned));
-        make();
-        const refused = startup(settings);
-        assert.notEqual(refused.status, 0, label + ": must not start");
-        assert.match(refused.output, /headless_create_staging_invalid/u, label + "\n" + refused.output.slice(-2000));
-        const applied = (await apply(instance, planned, id)).body;
-        assert.equal(applied.outcome, "rejected", label + " " + JSON.stringify(applied));
-        assert.equal(applied.refusal?.reasonCode, "headless_create_staging_invalid", label);
-        assert.equal(await bytes(relative), undefined, label);
-        assert.deepEqual(await privateFiles(view), [], label + ": no private file was ever written in the vault");
-      } finally {
-        await instance.close();
-        for (const target of points) spawnSync("umount", [target]);
-      }
-    }
-    assert.deepEqual(await privateFiles(beside), []);
+      assert.deepEqual(await privateFiles(beside), []);
+    } finally { auditRoots[audited] = work; }
   });
 
   await check("system-call audit: the only vault mutation is link(private file, new note)", async () => {
