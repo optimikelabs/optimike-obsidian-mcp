@@ -34,6 +34,7 @@ import { applyWalSizeLimit } from "./sqliteWal.js";
 export type { SemanticSectionSnapshot } from "./semanticCacheReads.js";
 
 export type SemanticCacheSnapshot = {
+  storeModifiedAt?: number;
   sourceSignature: string;
   sourceFileCount: number;
   vectorCount: number;
@@ -44,6 +45,8 @@ export type SemanticCacheSnapshot = {
 };
 
 type SmartEnvSourceState = {
+  storeModifiedAt: number;
+  sectionStoreModifiedAt: number;
   signature: string;
   fileCount: number;
   /** Notes signature inputs plus the block vector files; scanned on request. */
@@ -80,7 +83,9 @@ CREATE TABLE IF NOT EXISTS semantic_vectors (
   dim INTEGER NOT NULL,
   vec_json TEXT NOT NULL,
   source_id TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  read_hash TEXT,
+  encoded_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_semantic_vectors_dim ON semantic_vectors (dim);
 CREATE INDEX IF NOT EXISTS idx_semantic_vectors_model ON semantic_vectors (model);
@@ -101,7 +106,8 @@ CREATE TABLE IF NOT EXISTS semantic_sections (
   line_start INTEGER NOT NULL,
   line_end INTEGER NOT NULL,
   file_index INTEGER NOT NULL,
-  read_hash TEXT NOT NULL
+  read_hash TEXT NOT NULL,
+  encoded_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS semantic_section_tags (
   note_path TEXT PRIMARY KEY,
@@ -121,7 +127,7 @@ function makeSourceSignature(
     createHash("sha1")
       // A reader-contract change must invalidate persisted snapshots even when
       // the vault files themselves have not changed.
-      .update("smart-env-v3:last-read-v1:float64le-base64-v1\n")
+      .update("smart-env-v3:last-read-v2:float64le-base64-v1\n")
       .update(JSON.stringify(entries))
       .digest("hex")
   );
@@ -183,11 +189,13 @@ async function scanSmartEnvSourceState(
     (entry) => !entry.path.startsWith(`${SECTION_SUBDIR}/`),
   );
   return {
+    storeModifiedAt: noteEntries.reduce((max, file) => Math.max(max, file.mtimeMs), 0),
+    sectionStoreModifiedAt: entries.reduce((max, file) => Math.max(max, file.mtimeMs), 0),
     signature: makeSourceSignature(noteEntries),
     fileCount: noteEntries.length,
     sectionSignature: includeSections
       ? createHash("sha1")
-          .update("smart-env-v3:sections-v1\n")
+          .update("smart-env-v3:sections-v2\n")
           .update(JSON.stringify(entries))
           .digest("hex")
       : undefined,
@@ -373,6 +381,8 @@ export class SemanticCacheService {
       return this.refreshSnapshot(context);
 
     if (this.memorySnapshot?.sourceSignature === sourceState.signature) {
+      // A TTL refresh is a new observation even if no vectors changed.
+      this.memorySnapshot = { ...this.memorySnapshot };
       this.memorySnapshotLoadedAt = Date.now();
       return this.memorySnapshot;
     }
@@ -386,6 +396,7 @@ export class SemanticCacheService {
       const snapshot = await this.loadSnapshotFromDb(sourceState.signature, opContext);
       if (generation !== this.refreshGeneration) return this.refreshSnapshot(context);
       if (snapshot) {
+        snapshot.storeModifiedAt = sourceState.storeModifiedAt;
         this.memorySnapshot = snapshot;
         this.memorySnapshotLoadedAt = Date.now();
         return snapshot;
@@ -465,7 +476,7 @@ export class SemanticCacheService {
       const snapshot = await this.tryLoadSectionsFromDb(signature, opContext);
       if (generation !== this.refreshGeneration)
         return this.refreshSections(context);
-      if (snapshot) return this.publishSections(snapshot);
+      if (snapshot) return this.publishSections({ ...snapshot, storeModifiedAt: sourceState.sectionStoreModifiedAt });
     }
 
     logger.info("Refreshing semantic section cache from .smart-env", {
@@ -503,6 +514,7 @@ export class SemanticCacheService {
     if (refreshedAt === null) throw new McpError(BaseErrorCode.TIMEOUT, "Semantic section cache write expired.");
     return this.publishSections({
       ...metadata,
+      storeModifiedAt: sourceState.sectionStoreModifiedAt,
       sourceSignature: signature,
       refreshedAt,
       vectors: blocks?.vectors ?? new Float32Array(0),
@@ -562,6 +574,7 @@ export class SemanticCacheService {
           sourceSignature: manifest.source_signature,
           sourceFileCount: manifest.source_file_count,
           vectorCount: items.length,
+          storeModifiedAt: sourceState.storeModifiedAt,
           dominantModel: pickDominantModel(items),
           dominantDim: pickDominantDimension(items),
           refreshedAt: manifest.refreshed_at,
@@ -830,7 +843,7 @@ export class SemanticCacheService {
     if (generation !== this.refreshGeneration) return null;
     if (!result) throw new McpError(BaseErrorCode.TIMEOUT, "Semantic note cache write expired.");
     const unpacked = await unpackSemanticVectors(result.items);
-    return { ...result.receipt, items: unpacked };
+    return { ...result.receipt, storeModifiedAt: sourceState.storeModifiedAt, items: unpacked };
   }
 
 }

@@ -42,6 +42,13 @@ Independent publication configuration:
 
 These are examples, not a claim that those local sources have been qualified. Paths are relative to the authorized external root. Every publication is explicit; no disk/vault scan or source copy takes place. `listed:false` suppresses enumeration but permits an exact get/read under the same profile policy; it is not a secrecy boundary.
 
+A publication may declare `"requiredTools": ["obsidian_read_note"]`. Use exact MCP
+tool names for operations the Skill needs to run. When an allowlist is active,
+listing, lookup and resource reads withhold the publication if any required
+tool is missing from the effective catalogue. Skill prose and authored
+`allowed-tools` metadata are kept as authored. With an unset or empty
+allowlist, the publication policy remains profile-based.
+
 Existing profiles are unchanged. Publications default to `full`; they can select existing profiles. Profiles control exposure, not a new user-role ACL. HTTP authentication and any existing authorization policies still apply. MCP `clientInfo`, capabilities, `allowed-tools` and skill metadata never grant access. Separate trust domains require appropriate server/auth isolation, not merely a different skill name.
 
 For the stdio proxy, the configured local sources belong to that proxy. Backend Skills are not blindly forwarded. A direct HTTP server uses its own configured sources. Legacy serving never reads the Skills configuration or advertises this extension.

@@ -23,7 +23,7 @@ const buildOptions = {
   platform: "browser",
   outfile,
   banner: { js: "/* Optimike Atomic Write Bridge - build via esbuild */" },
-  external: ["obsidian", "node:crypto", "node:fs", "node:path", "node:util"],
+  external: ["obsidian", "node:crypto", "node:os", "node:fs", "node:fs/promises", "node:path", "node:util"],
   minify: false,
   logLevel: "info",
 };

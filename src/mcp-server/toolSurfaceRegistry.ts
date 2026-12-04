@@ -70,7 +70,7 @@ export type ToolAnnotationClass =
   | "governed-mutation";
 
 export type GovernedLifecycleRole = "plan" | "apply" | "status" | "recover";
-export type ToolStaticRequirement = "vault-cache" | "asset-policy";
+export type ToolStaticRequirement = "vault-cache" | "asset-policy" | "direct-vault-read";
 
 export interface ToolAvailabilityRule {
   modes: readonly ToolRegistrationMode[];
@@ -374,8 +374,9 @@ const OPERON_MUTATION_TOOLS = [
 ] as const;
 
 export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
-  defineTool("obsidian_get_frontmatter", "notes.read", "frontmatter-read", LIVE_MODES, {
+  defineTool("obsidian_get_frontmatter", "notes.read", "frontmatter-read", [...LIVE_MODES, "headless-readonly"], {
     annotationClass: "read-only",
+    availabilityRules: [{ modes: ["headless-readonly"], requires: ["direct-vault-read"] }],
   }),
   ...governedFamily("asset_import", "assets.governed", "asset-import").map(entry => ({...entry, availabilityRules: [{modes: LIVE_MODES, requires: ["asset-policy" as const]}]})),
   defineTool("obsidian_read_note", "notes.read", "notes-core", ALL_MODES),
@@ -682,6 +683,21 @@ export interface CompileToolSurfaceInput {
   groups?: readonly ToolGroupId[];
   availableStaticRequirements?: readonly ToolStaticRequirement[];
   planningOnlyFamilies?: readonly string[];
+  /** Headless planning families whose sealed plans can also be applied. */
+  publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
+}
+
+export function toolCanRegisterInMode(
+  entry: ToolSurfaceEntry,
+  registrationMode: ToolRegistrationMode,
+  planningOnlyFamilies: readonly string[] = [],
+  publishingFamilies: readonly string[] = [],
+): boolean {
+  return entry.registrationModes.includes(registrationMode) ||
+    (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
+      (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
+        (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))));
 }
 
 function staticRequirementsSatisfied(
@@ -689,9 +705,8 @@ function staticRequirementsSatisfied(
   registrationMode: ToolRegistrationMode,
   availableStaticRequirements: readonly ToolStaticRequirement[] | undefined,
 ): boolean {
-  // Optional asset publication is not assumed configured by legacy callers.
-  if (!availableStaticRequirements) return entry.family !== "asset-import";
-  const available = new Set<ToolStaticRequirement>(availableStaticRequirements);
+  // Legacy callers assume the shared cache. The other requirements are opt-ins.
+  const available = new Set<ToolStaticRequirement>(availableStaticRequirements ?? ["vault-cache"]);
   return (entry.availabilityRules ?? [])
     .filter((rule) => rule.modes.includes(registrationMode))
     .every((rule) =>
@@ -699,19 +714,36 @@ function staticRequirementsSatisfied(
     );
 }
 
+/** Applies to tools/list and to a direct call, including an unregistered
+ * writer. Retained external move endpoints have read-only annotations because
+ * their present implementation refuses to move anything. */
+export function allowedInPublicationSession(entry: ToolSurfaceEntry | undefined, publishingFamilies: readonly string[]): boolean {
+  if (!entry) return false;
+  if (entry.lifecycleRole && publishingFamilies.includes(entry.family)) return true;
+  if (entry.group === "external.move") return entry.name === "external_move_status";
+  if (entry.annotationClass === "governed-plan") {
+    return entry.family === "note-create";
+  }
+  // A governed family is all or nothing: without its plan, its status alone
+  // would be an incomplete lifecycle, which the capability manifest refuses.
+  if (entry.lifecycleRole) return entry.family === "note-create" && entry.annotationClass !== "governed-mutation";
+  return entry.annotationClass === "read-only" || entry.annotationClass === "read-only-open-world";
+}
+
 export function compileToolSurface({
   registrationMode,
   groups = TOOL_GROUP_IDS,
   availableStaticRequirements,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
+  publicationSession = publishingFamilies.length > 0,
 }: CompileToolSurfaceInput): readonly ToolSurfaceEntry[] {
   const selectedGroups = new Set<ToolGroupId>(groups);
   return TOOL_SURFACE_REGISTRY.filter(
     (entry) =>
       selectedGroups.has(entry.group) &&
-      (entry.registrationModes.includes(registrationMode) ||
-        (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
-          (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status"))) &&
+      (registrationMode !== "headless-filesystem" || !publicationSession || allowedInPublicationSession(entry, publishingFamilies)) &&
+      toolCanRegisterInMode(entry, registrationMode, planningOnlyFamilies, publishingFamilies) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,

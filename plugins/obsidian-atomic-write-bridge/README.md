@@ -5,6 +5,12 @@ extension for governed note and JSON Canvas writes. It uses Obsidian `Vault.proc
 SHA-256 precondition and replacement happen inside the same atomic
 read-modify-write operation.
 
+The authenticated status route can attest the open vault directory for a local
+MCP backend configured with `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`.
+It holds one read-only connection per verified backend (up to eight per Bridge
+mount). Closing the connection revokes that proof. See the [vault instructions
+configuration](../../docs/vault-instructions.md#read-instruction-files-from-local-disk).
+
 ## Routes
 
 - `GET /extensions/obsidian-atomic-write-bridge/status`

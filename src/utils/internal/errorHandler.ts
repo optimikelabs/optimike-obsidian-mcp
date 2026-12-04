@@ -5,6 +5,7 @@
  * offers static methods for consistent error processing, logging, and transformation.
  * @module src/utils/internal/errorHandler
  */
+import { ASSET_FILE_REASON_CODES } from "../../services/assets/assetFileReasonCodes.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { generateUUID, sanitizeInputForLogging } from "../index.js"; // Import from main barrel file
 import { logger } from "./logger.js";
@@ -239,7 +240,10 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "hint",
   "suggestedPath",
   "suggestedName",
+  // Asset host refusal: the hostname the caller itself supplied, nothing more.
+  "refusedHost",
   "retryable",
+  "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
   "mutationMayHaveApplied",
@@ -255,7 +259,15 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
 
 type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost"]);
+
+
+function isDnsHostname(value: string): boolean {
+  return (
+    value.length <= 253 &&
+    /^(?=.*[a-z])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value)
+  );
+}
 
 const HEADLESS_SEARCH_MESSAGES = new Map([
   ["headless_search_ranked_unavailable", "Ranked search requires direct local filesystem search. Hybrid fusion was not applied. Request exact mode for lexical results."],
@@ -293,6 +305,11 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_entry_changed",
   "headless_markdown_plan_changed",
   "headless_markdown_plan_forbidden",
+  "headless_markdown_publish_path_forbidden",
+  "headless_publication_create_only",
+  "headless_recovery_database_blocked",
+  "headless_markdown_invalid_path",
+  "headless_create_target_exists",
   "headless_markdown_plan_non_ordinary_path",
   "headless_markdown_plan_protected_key",
   "headless_note_path_spelling",
@@ -303,9 +320,15 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "proposal_base_changed",
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
+  "frontmatter_requires_obsidian",
+  "listing_requires_obsidian",
   "headless_note_too_large",
+  "headless_base_file_too_large",
   "headless_note_unsupported_encoding",
+  "note_json_requires_obsidian",
   "base_query_invalid_filter",
+  "base_query_requires_obsidian",
+  "base_schema_requires_obsidian",
   "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
@@ -354,6 +377,8 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "ambiguous_trailing_comment",
   "asset_bytes_invalid",
   "asset_conversion_unverified",
+  ...ASSET_FILE_REASON_CODES,
+  "asset_import_disabled",
   "asset_destination_exists",
   "asset_idempotency_conflict",
   "asset_plan_busy",
@@ -538,6 +563,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "semantic_query_embedding_failed",
   "semantic_query_vector_invalid",
   "semantic_sections_unavailable",
+  "semantic_vault_unavailable",
   "atomic_write_creation_property_missing",
   "date_preparation_unverified",
   "date_preparation_bridge_upgrade_required",
@@ -713,6 +739,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
     return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
   }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
+  if (field === "refusedHost") return isDnsHostname(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
   if (field === "operationId") {
@@ -747,6 +774,7 @@ function isSafeDiagnosticValue(
   }
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
+    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
@@ -793,6 +821,10 @@ function safeDiagnosticFields(
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "asset_file_host_not_allowed")
+    return "The download URL that the host gave for this file is on a host this server does not accept (MCP_ASSET_CHATGPT_FILE_HOSTS). Nothing was planned or written, and retrying will not change it. Tell the vault owner the refusedHost so they can check it and add that exact host.";
+  if (reasonCode === "asset_file_url_forbidden")
+    return "The download URL that the host gave for this file is not a plain HTTPS URL on port 443. Nothing was planned or written.";
   if (reasonCode === "link_snapshot_capacity")
     return "The filesystem link inventory exceeds 50,000 notes or 8 MiB of paths. Reduce the indexed scope before retrying.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_building")
@@ -803,16 +835,36 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "The filesystem link index was written by a newer server version that shares this cache. Update or restart this server; it will not rewrite that index.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
+  if (reasonCode === "headless_publication_create_only")
+    return "Headless publication only creates new Markdown notes in configured agent directories.";
+  if (reasonCode === "headless_markdown_invalid_path")
+    return "Headless publication requires a visible, vault-relative Markdown path.";
+  if (reasonCode === "headless_create_target_exists")
+    return "Headless creation requires an absent target. The existing note was preserved.";
+  if (reasonCode === "headless_markdown_publish_path_forbidden")
+    return "Headless publication requires a target inside OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.";
   if (reasonCode === "headless_entry_changed")
     return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")
-    return "Direct note reads require UTF-8 Markdown without NUL bytes.";
+    return "Direct note reads require UTF-8 Markdown.";
   if (reasonCode === "headless_note_too_large")
     return "This note exceeds the 16 MiB limit for direct note reads.";
+  if (reasonCode === "headless_base_file_too_large")
+    return "This Base exceeds the 256 KiB limit for direct Base file reads.";
   if (reasonCode === "headless_note_hard_link")
     return "Direct reads refuse notes with multiple hard links.";
   if (reasonCode === "headless_note_case_ambiguous")
     return "Multiple notes match this case-insensitive vault path. Use the exact path.";
+  if (reasonCode === "note_json_requires_obsidian")
+    return "The JSON note format is not served without Obsidian yet. Read the note with format \"markdown\", or use Obsidian.";
+  if (reasonCode === "frontmatter_requires_obsidian")
+    return "The Markdown does not establish a matching frontmatter result. Use Obsidian Desktop to read its metadata cache.";
+  if (reasonCode === "listing_requires_obsidian")
+    return "Without Obsidian, a listing needs the folder path exactly as Obsidian Desktop indexes it (no surrounding spaces, dot segments or leading slash), and a scope without symbolic links, refused names, user exclusions or name collisions, within the read budget. Use Obsidian Desktop for this listing.";
+  if (reasonCode === "base_query_requires_obsidian")
+    return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
+  if (reasonCode === "base_schema_requires_obsidian")
+    return "Base schemas are only served by Obsidian's Bases Bridge. Open Obsidian Desktop with the live runtime and retry.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
@@ -1393,7 +1445,7 @@ export function publicMcpToolErrorPayload(
      * from Streamable HTTP. */
     requestId?: string;
   },
-): Record<string, unknown> {
+) {
   const requestId = options.requestId ?? activeRequestCorrelationId();
   const handled = ErrorHandler.handleError(error, {
     operation: options.operation,

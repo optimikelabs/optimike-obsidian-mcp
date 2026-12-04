@@ -2,6 +2,7 @@ name: Native parity judge contracts
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'scripts/native-oracle/**'
       - 'scripts/compare-operon-read-oracle.mjs'
@@ -40,8 +41,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   offline:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -51,8 +57,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: node --test scripts/native-oracle/host-judge/*.test.mjs
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - name: Compare compiled Operon reads with captured task and filter results
         run: |

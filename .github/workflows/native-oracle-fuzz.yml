@@ -2,6 +2,7 @@ name: Native oracle fixtures
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'scripts/native-oracle/**'
       - 'scripts/test-headless-bases-selection.mjs'
@@ -25,8 +26,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   fixtures:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -39,11 +45,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: node --test scripts/native-oracle/replay.test.mjs scripts/native-oracle/fuzz/fuzz.test.mjs
       # The captured Desktop vault includes case-sensitive paths. Replay the
       # compiled selector on Linux and keep fixture checks on both runners.
       - if: runner.os == 'Linux'
-        run: npm ci
+        uses: ./.github/actions/npm-ci
       - if: runner.os == 'Linux'
         run: npm run build
       - if: runner.os == 'Linux'

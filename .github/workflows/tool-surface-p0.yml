@@ -2,6 +2,7 @@ name: Tool Surface P0
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/mcp-server/**"
       - "scripts/test-tool-surface-registry.mjs"
@@ -19,8 +20,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   registry:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -37,7 +43,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: node scripts/test-tool-surface-registry.mjs
       - run: node scripts/test-tool-surface-runtime-conformance.mjs

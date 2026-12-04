@@ -8,22 +8,26 @@ exports scanNative and evaluateNative. It uses the native parser, scanner
 and filter engine with an Obsidian stub. The fixtures contain synthetic inputs
 and expected results. CI needs no copy of the GPLv3 oracle.
 
-Regenerate operon-read-markdown.json and operon-read-relative-filters.json
-from the repository root with Node 22 or later. Set TZ to Europe/Paris
+Regenerate operon-read-markdown.json from the repository root with Node 22 or later. Set TZ to Europe/Paris
 before running the commands.
 
     npm run build
     node scripts/compare-operon-read-oracle.mjs /path/to/native-oracle.mjs --write-fixture
 
-Omit the last argument to compare without writing the fixtures. The finite
-calendar corpus uses frozen instants and tests the flat filter API response,
-including filters whose UI settings specify grouping. The Markdown generator
+Omit the last argument to compare without writing the fixtures. The Markdown generator
 replays 6,753 original cases and 22 focused cases from the third review.
 Markdown comparisons
 cover task presence, one-based line or file location, description, checkbox,
 tags, and the managed fields present in the generated inputs. Machine-specific
 file times are excluded. Entries marked refused exercise Markdown that the
 reader flags as partial, including links with nested labels or destinations.
+
+Saved filters are not served without Obsidian Desktop: the native engine cuts
+saved-filter pages itself, and its order among tied tasks is unknown. The
+filter captures (operon-read-filters.json, operon-read-relative-filters.json
+and the filters in operon-scheduling-*.json) stay in the repository as data
+for a future evaluator; no test evaluates them. The task projection of
+operon-read-filters.json is still checked by test-operon-headless.mjs.
 
 The earlier operon-read-filters.json records the first independent review.
 The review harness generated task and filter results with the following

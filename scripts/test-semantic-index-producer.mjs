@@ -8,7 +8,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { MessageChannel, Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
+import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
 import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { bitnetClient } from "./semantic-index/bitnet.mjs";
@@ -20,6 +22,7 @@ import { pruneGenerations } from "./semantic-index/service.mjs";
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
 const model = "fixture-model";
 const weights = "a".repeat(64);
+const fixtureQueryPrefix = "Instruct: Given a search query, retrieve relevant documents that answer the query\nQuery: ";
 const hash = input => createHash("sha256").update(input).digest("hex");
 const note = text => `# Heading\n\n${text}\n`;
 const producerTimeout = Number(process.env.SEMANTIC_INDEX_TEST_TIMEOUT_MS ?? 20_000);
@@ -37,11 +40,13 @@ async function fixture(t, env = {}) {
     gpu_worker_sha256: "c".repeat(64), gpu_model_sha256: "d".repeat(64),
   };
   const requests = [];
+  const queryRequests = [];
   const httpRequests = [];
   const batches = [];
   let beforeEncode;
   let beforeEncodeMatches;
   let transformRow = row => row;
+  let transformQueryRow = row => row;
   let refuseBatch = () => false;
   let serviceBusy = false;
   const server = createServer(async (req, res) => {
@@ -54,6 +59,23 @@ async function fixture(t, env = {}) {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       assert.equal(req.method, "POST");
       assert.equal(body.model, model);
+      if (req.url === "/bitnet/embed" && body.purpose !== "document") {
+        queryRequests.push(body);
+        assert.deepEqual(Object.keys(body), ["model", "input"]);
+        if (serviceBusy) {
+          res.statusCode = Number.isInteger(serviceBusy) ? serviceBusy : 503;
+          return res.end(JSON.stringify({ error: "busy" }));
+        }
+        const row = transformQueryRow({
+          vector: [0, 1],
+          tokens: 9,
+          truncated: false,
+          prefix_applied: false,
+          device: health.query_device,
+          input_sha256: hash(body.input),
+        });
+        return res.end(JSON.stringify({ model, results: [row] }));
+      }
       assert.equal(req.url, health.document_device === "cuda" ? "/bitnet/embed-batch" : "/bitnet/embed");
       const items = body.items ?? [body];
       assert.ok(items.length >= 1 && items.length <= 4);
@@ -165,13 +187,15 @@ async function fixture(t, env = {}) {
     }
   }
   return {
-    root, vault, index, requests, httpRequests, batches, health, launch, start, run, fail, put, current, generation, manifest, load,
+    root, vault, index, requests, queryRequests, httpRequests, batches, health, launch, start, run, fail, put, current, generation, manifest, load,
+    endpoint: `http://127.0.0.1:${server.address().port}`,
     withService, until,
     beforeEncode(callback, matches = () => true) {
       beforeEncode = callback;
       beforeEncodeMatches = matches;
     },
     transformRow(callback) { transformRow = callback; },
+    transformQueryRow(callback) { transformQueryRow = callback; },
     refuseBatch(callback) { refuseBatch = callback; },
     setBusy(value) { serviceBusy = value; },
   };
@@ -235,6 +259,185 @@ test("the opt-in reader pins and validates the producer's generation", async t =
   changed[0] ^= 1;
   await writeFile(vectorFile, changed);
   await assert.rejects(readExternalSemanticGeneration(generation), /vector checksum/u);
+});
+
+test("external query encoding requires a matching profile and validates every encoded input and vector", async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  Object.assign(f.health, {
+    openblas_dll_sha256: "e".repeat(64), flash_attention: false, blas_attention: true, clear_kv_data: true,
+  });
+  await f.put("Published.md", note("A synthetic vector."));
+  const { generation: id } = await f.run();
+  const manifest = await f.manifest(id);
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_QUERY_FINGERPRINT = manifest.fingerprint;
+  const { encoderProfile: expected } = (await resolveExternalSemanticGeneration()).manifest;
+  const { createBitNetQueryEncoder } = await import("../dist/adapters/embed/bitnet.js");
+  const { verifyExternalSemanticQueryEncoder } = await import("../dist/services/externalSemanticQueryEncoder.js");
+  const encoder = createBitNetQueryEncoder(f.endpoint, model, { revision: "fixture-revision" });
+  const refuse = (call, reasonCode, retryable = false) =>
+    assert.rejects(call, { name: "SemanticQueryEncoderError", reasonCode, retryable });
+  const manifestFile = path.join(f.generation(id), "generation.json");
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, identity: { ...manifest.identity, queryPrefix: "Altered without updating the seal." },
+  }));
+  const unsealed = (await resolveExternalSemanticGeneration()).manifest.encoderProfile;
+  const metadataRequests = f.httpRequests.length;
+  await refuse(() => verifyExternalSemanticQueryEncoder(unsealed, encoder), "generation_encoder_profile_unknown");
+  assert.equal(f.httpRequests.length, metadataRequests);
+  const { model: oldModel, chunking } = manifest;
+  const identity = { ...manifest.identity, queryPrefix: "A distinct sealed query prefix: " };
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, identity, lockHash: hash(JSON.stringify({ model: oldModel, identity, chunking })),
+  }));
+  const alternate = await resolveExternalSemanticGeneration();
+  assert.equal(alternate.manifest.fingerprint, manifest.fingerprint);
+  assert.equal(alternate.manifest.encoderProfile.query.prefix, identity.queryPrefix);
+  const cudaIdentity = { ...manifest.identity, queryDevice: "cuda" };
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, identity: cudaIdentity, lockHash: hash(JSON.stringify({ model: oldModel, identity: cudaIdentity, chunking })),
+  }));
+  const { encoderProfile: cudaProfile } = (await resolveExternalSemanticGeneration()).manifest;
+  await writeFile(manifestFile, JSON.stringify(manifest));
+
+  for (const [patch, reasonCode] of [
+    [{ runtime_sha256: undefined }, "query_encoder_profile_unknown"],
+    [{ model_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ runtime: "new-runtime" }, "query_encoder_profile_mismatch"],
+    [{ backend: "new-backend" }, "query_encoder_profile_mismatch"],
+    [{ runtime_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ openblas_dll_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ flash_attention: true }, "query_encoder_profile_mismatch"],
+    [{ blas_attention: false }, "query_encoder_profile_mismatch"],
+  ]) {
+    const original = Object.fromEntries(Object.keys(patch).map(key => [key, f.health[key]]));
+    Object.assign(f.health, patch);
+    await refuse(async () => {
+      const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
+      await embed("Synthetic query");
+    }, reasonCode);
+    assert.equal(f.queryRequests.length, 0, JSON.stringify(patch));
+    Object.assign(f.health, original);
+  }
+  // Recorded from the same fixture before changing the reader's profile projection.
+  assert.equal(manifest.lockHash, "38a4e7bfe58da3fc4baf74ac26ca07e5aaaef0e7ec378ce3a8bff754597e82d1");
+  assert.deepEqual(expected, {
+    version: 1,
+    provider: "ollama",
+    model,
+    dimensions: 2,
+    revision: "fixture-revision",
+    modelSha256: weights,
+    tokenizer: "GGUF Gemma 3 vocabulary, llama_tokenize with special tokens, BOS and EOS",
+    pooling: "last causal token (EOS)",
+    normalization: "L2",
+    document: {
+      prefix: "",
+      prefixApplications: 0,
+      context: 256,
+      truncation: "reject",
+      weightsSha256: "d".repeat(64),
+      runtime: {
+        runtime: "fixture", backend: "fixture", device: "cuda", binarySha256: "c".repeat(64),
+        blasSha256: null, flashAttention: false, blasAttention: true,
+      },
+    },
+    query: {
+      prefix: fixtureQueryPrefix,
+      prefixApplications: 1,
+      context: 128,
+      truncation: "reject",
+      weightsSha256: weights,
+      runtime: {
+        runtime: "fixture", backend: "fixture", device: "cpu", binarySha256: "b".repeat(64),
+        blasSha256: "e".repeat(64), flashAttention: false, blasAttention: true,
+      },
+    },
+  });
+  assert.deepEqual(expected, await encoder.readProfile());
+  await refuse(() => verifyExternalSemanticQueryEncoder(alternate.manifest.encoderProfile, encoder),
+    "query_encoder_profile_mismatch");
+  f.health.query_device = "cuda";
+  await verifyExternalSemanticQueryEncoder(cudaProfile, encoder);
+  const oldWorker = f.health.gpu_worker_sha256;
+  f.health.gpu_worker_sha256 = "f".repeat(64);
+  await refuse(() => verifyExternalSemanticQueryEncoder(cudaProfile, encoder), "query_encoder_profile_mismatch");
+  Object.assign(f.health, { query_device: "cpu", gpu_worker_sha256: oldWorker });
+  const otherRevision = createBitNetQueryEncoder(f.endpoint, model, { revision: "other-revision" });
+  await refuse(() => verifyExternalSemanticQueryEncoder(expected, otherRevision), "query_encoder_profile_mismatch");
+  assert.equal(f.queryRequests.length, 0);
+
+  // The documents are already encoded. The live document device and its digests may change.
+  Object.assign(f.health, { document_device: "cpu", gpu_worker_sha256: undefined, gpu_model_sha256: undefined });
+  f.health.clear_kv_data = false;
+  const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
+  const query = "Synthetic query";
+  assert.deepEqual(await embed(query), [0, 1]);
+  assert.deepEqual(f.queryRequests, [{ model, input: fixtureQueryPrefix + query }]);
+  f.transformQueryRow(({ input_sha256, ...row }) => row);
+  assert.deepEqual(await embed(query), [0, 1]);
+
+  for (const [changes, reasonCode] of [
+    [{ input_sha256: hash(fixtureQueryPrefix + fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
+    [{ prefix_applied: true }, "query_encoder_prefix_mismatch"],
+    [{ truncated: true }, "query_encoder_truncated"],
+    [{ tokens: 129 }, "query_encoder_truncated"],
+    [{ tokens: "9" }, "query_encoder_response_invalid"],
+    [{ device: "cuda" }, "query_encoder_response_invalid"],
+    [{ vector: [0, 0] }, "query_vector_invalid"],
+    [{ vector: [1] }, "query_vector_invalid"],
+    [{ vector: [1, 1] }, "query_vector_invalid"],
+    [{ vector: [0, null] }, "query_vector_invalid"],
+  ]) {
+    const calls = f.queryRequests.length;
+    f.transformQueryRow(row => ({ ...row, ...changes }));
+    await refuse(() => embed(query), reasonCode);
+    assert.equal(f.queryRequests.length, calls + 1);
+  }
+  for (const status of [429, 503]) {
+    f.setBusy(status);
+    await refuse(() => embed(query), "query_encoder_unavailable", true);
+  }
+  f.setBusy(false);
+
+  const { document: _document, ...queryProfile } = expected;
+  f.transformQueryRow(row => ({ ...row, profile_sha256: hash(JSON.stringify(queryProfile)) }));
+  assert.deepEqual(await embed(query), [0, 1]);
+  for (const serialized of [
+    JSON.stringify(queryProfile, (_, value) => value && typeof value === "object"
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value),
+    JSON.stringify(queryProfile).replace(/":/g, '": ').replace(/,"/g, ', "'),
+  ]) {
+    f.transformQueryRow(row => ({ ...row, profile_sha256: hash(serialized) }));
+    await assert.rejects(() => embed(query), {
+      reasonCode: "query_encoder_profile_mismatch", retryable: false, message: /JSON.stringify.*schema order/u,
+    });
+  }
+
+  f.transformQueryRow(row => row);
+  const embedNaN = await verifyExternalSemanticQueryEncoder(expected, {
+    ...encoder,
+    async encodeQuery(...args) {
+      return { ...await encoder.encodeQuery(...args), vector: [0, NaN] };
+    },
+  });
+  await refuse(() => embedNaN(query), "query_vector_invalid");
+});
+
+test("query encoder classifies transient fetch failures during health and encoding", async t => {
+  const { createBitNetQueryEncoder } = await import("../dist/adapters/embed/bitnet.js");
+  const encoder = createBitNetQueryEncoder("http://127.0.0.1:1", model, { revision: "fixture-revision" });
+  for (const error of [
+    new DOMException("Deadline reached", "TimeoutError"),
+    new TypeError("fetch failed", { cause: Object.assign(new Error("Transient I/O"), { code: "EIO" }) }),
+  ]) {
+    const fetch = t.mock.method(globalThis, "fetch", async () => { throw error; });
+    const retryable = { reasonCode: "query_encoder_unavailable", retryable: true };
+    await assert.rejects(() => encoder.readProfile(), retryable);
+    await assert.rejects(() => encoder.encodeQuery("Synthetic query"), retryable);
+    fetch.mock.restore();
+  }
 });
 
 test("reader rejects missing, stale, partial and foreign generations", async t => {
@@ -1095,6 +1298,7 @@ async function smartEnvFixture(f, { maxTokens = 256, settings = {}, extraNames =
 
 test("bootstrap imports fresh rows and encodes stale, transformed and tombstoned inputs", async t => {
   const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
   const desktop = await smartEnvFixture(f);
   await f.put("changed.md", note("edited"));
   const receipt = await f.run("bootstrap", "--from-smart-env", desktop, "--exclude-heading", "Private");
@@ -1107,6 +1311,14 @@ test("bootstrap imports fresh rows and encodes stale, transformed and tombstoned
   assert.equal(manifest.sources["fresh.md"].note.provenance, "sc-hash32");
   assert.equal(manifest.sources["fresh.md"].blocks["#Heading#{1}"].provenance, "sc-hash32");
   assert.equal(manifest.sources["changed.md"].note.provenance, undefined);
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_QUERY_FINGERPRINT = manifest.fingerprint;
+  const generation = await resolveExternalSemanticGeneration();
+  assert.ok(generation.manifest.encoderProfile);
+  const { sourceProofs } = await readExternalSemanticGeneration(generation);
+  assert.equal(sourceProofs.get("fresh.md").note.provenance, "sc-hash32");
+  assert.equal(sourceProofs.get("fresh.md").blocks["#Heading#{1}"].provenance, "sc-hash32");
+  assert.equal(sourceProofs.get("changed.md").note.provenance, undefined);
   assert.equal(manifest.stats.encoded, f.requests.length - 3);
   assert.equal(await f.current(), receipt.generation);
   const loaded = await f.load(receipt.generation);
@@ -1342,4 +1554,250 @@ test("bootstrap stops when the bridge serves the sample from its cache", async t
   assert.equal(JSON.parse(result.stdout).verification.status, "incomplete");
   assert.equal(f.requests.length, 1);
   await assert.rejects(f.current(), { code: "ENOENT" });
+});
+
+async function acquisitionFixture(t, { notes = 1, sections = true } = {}) {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  for (let i = 0; i < notes; i++) await f.put(`N${i}.md`, note("Synthetic source #fixture."));
+  const { generation: id } = await f.run(...(sections ? [] : ["--min-block-chars", "1000"]));
+  const manifest = await f.manifest(id);
+  const pointer = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_GENERATION_POINTER = pointer;
+  process.env.SMART_ENV_QUERY_FINGERPRINT = manifest.fingerprint;
+  const activate = next => activateGeneration(pointer, next);
+  return { ...f, id, manifest, pointer, activate,
+    save: m => writeFile(path.join(f.generation(id), "generation.json"), JSON.stringify(m)) };
+}
+
+function searchWorker(t, pauseLoads = [], pauseManifest) {
+  const worker = new Worker(new URL("./fixtures/semantic-generation-acquisition-worker.mjs", import.meta.url),
+    { workerData: { pauseLoads, pauseManifest }, execArgv: [] });
+  t.after(() => worker.terminate());
+  function begin(options = {}) {
+    const { port1, port2 } = new MessageChannel();
+    const first = once(port1, "message").then(([message]) => message);
+    worker.postMessage({ ...options, port: port2 }, [port2]);
+    async function finish() {
+      try {
+        let reply = await first;
+        if (reply.pinned) {
+          const next = once(port1, "message");
+          port1.postMessage("release");
+          [reply] = await next;
+        }
+        if (reply.error) throw Object.assign(new Error(reply.error.message), reply.error);
+        return reply.result;
+      } finally {
+        port1.close();
+      }
+    }
+    return { first, finish };
+  }
+  return { begin, acquire: options => begin(options).finish(),
+    loading: () => once(worker, "message").then(([message]) => message) };
+}
+
+const invalidPublication = { reasonCode: "semantic_publication_invalid", retryable: false };
+
+test("acquisition refuses a produced manifest without its encoding and source proofs", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  for (const [label, change] of [
+    ["unsupported version", m => { m.version++; }],
+    ["encoding lock", m => { m.lockHash = "0".repeat(64); }],
+    ["absent inventory hashes", m => { delete m.inventoryHashes; }],
+    ["absent inventory stamps", m => { delete m.inventoryStamps; }],
+    ["absent proofs", m => { delete m.sources; }],
+    ["absent artifacts", m => { delete m.artifacts; }],
+    ["wrong stats", m => { m.stats.sections++; }],
+    ["wrong disposition counts", m => { m.stats.encoded++; }],
+    ["registry seal", m => { m.artifacts["smart_env.json"].sha256 = "0".repeat(64); }],
+    ["wrong proof row", m => { m.sources["N0.md"].note.row++; }],
+    ["wrong block range", m => { Object.values(m.sources["N0.md"].blocks)[0].lines[1]++; }],
+    ["unknown provenance", m => { m.sources["N0.md"].note.provenance = "unknown"; }],
+    ["missing input seal", m => { delete m.sources["N0.md"].note.inputSha256; }],
+    ["missing section proof", m => { m.sources["N0.md"].blocks = {}; }],
+    ["vector seal disagrees", m => { m.vectors.sections.sha256 = "0".repeat(64); }],
+    ["artifact length", m => { m.artifacts["smart_env.json"].size++; }],
+    ["unresealed model identity", m => { m.identity.revision += " changed"; }],
+    ["indexed notes exceed candidates", m => { m.coverage.indexedNotes = ++m.vectors.notes.count; }],
+    ["source digest contradicts inventory", m => { m.sources["N0.md"].sha256 = "0".repeat(64); }],
+    ["unreported candidate", m => { m.inventoryStamps["Other.md"] = "synthetic"; }],
+    ["foreign vault", m => { m.vaultBinding = "0".repeat(64); }],
+    ["wrong coverage counts", m => { m.coverage.indexedSections++; }],
+  ]) await t.test(label, async () => {
+    const m = structuredClone(f.manifest);
+    change(m);
+    await f.save(m);
+    await assert.rejects(reader.acquire(), invalidPublication);
+  });
+});
+
+test("acquisition refuses sealed vector rows that violate unit L2", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  for (const [kind, folder, scale] of [["notes", "smart_sources", 0], ["sections", "smart_blocks", 2]]) {
+    const relative = folder + "/" + f.manifest.fingerprint;
+    const disk = path.join(f.generation(f.id), relative);
+    const original = await readFile(disk);
+    const vector = Buffer.from(original);
+    for (let offset = 0; offset < f.manifest.model.dimensions * 4; offset += 4) {
+      vector.writeFloatLE(vector.readFloatLE(offset) * scale, offset);
+    }
+    const manifest = structuredClone(f.manifest);
+    manifest.artifacts[relative].sha256 = manifest.vectors[kind].sha256 = hash(vector);
+    await writeFile(disk, vector);
+    await f.save(manifest);
+    await assert.rejects(reader.acquire(), invalidPublication);
+    await writeFile(disk, original);
+  }
+});
+
+test("acquisition classifies transient manifest reads as retryable and reloads", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  for (const readError of [
+    ...["EMFILE", "EIO", "EAGAIN", "EBUSY", "ETIMEDOUT"].map(code => ({ code })),
+    { name: "TimeoutError" },
+  ]) {
+    await t.test(JSON.stringify(readError), async () => {
+      await assert.rejects(reader.acquire({ readError }), { reasonCode: "semantic_publication_unavailable", retryable: true });
+    });
+  }
+  assert.equal((await reader.acquire()).id, f.id);
+});
+
+test("every sealed file participates in warm acquisition, including the section vector file", async t => {
+  const f = await acquisitionFixture(t);
+  const reader = searchWorker(t);
+  const valid = await reader.acquire({ checkImmutable: true });
+  assert.deepEqual(valid.tags, ["fixture"]);
+  assert.ok(valid.blocks > 0);
+  for (const file of Object.keys(f.manifest.artifacts)) {
+    const disk = path.join(f.generation(f.id), file);
+    const original = await readFile(disk);
+    const corrupt = Buffer.from(original);
+    corrupt[0] ^= 1;
+    await writeFile(disk, corrupt);
+    await assert.rejects(reader.acquire(), invalidPublication, file);
+    await writeFile(disk, original);
+  }
+  const blockFile = path.join(f.generation(f.id), "smart_blocks", f.manifest.fingerprint);
+  await unlink(blockFile);
+  await assert.rejects(reader.acquire(), invalidPublication);
+  await mkdir(blockFile);
+  await assert.rejects(reader.acquire(), invalidPublication);
+  await writeFile(f.pointer, f.id);
+  await assert.rejects(reader.acquire(), invalidPublication);
+});
+
+test("acquisition admits zero declared sections and rechecks age and note coverage on warm hits", async t => {
+  const f = await acquisitionFixture(t, { notes: 9, sections: false });
+  // One short candidate has no vector; use the real producer's denominator.
+  await f.put("Short.md", "");
+  const { generation: id } = await f.run("--min-block-chars", "1000");
+  const file = path.join(f.generation(id), "generation.json");
+  const manifest = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(manifest.coverage, { indexedNotes: 9, candidateNotes: 10, indexedSections: 0 });
+  const reader = searchWorker(t);
+  const builtAt = Date.parse(manifest.builtAt);
+  const limit = builtAt + 86_400_000;
+  const first = await reader.acquire({ now: limit });
+  assert.equal(first.blocks, 0);
+  assert.equal((await reader.acquire({ now: limit })).loads, 1);
+  await assert.rejects(reader.acquire({ now: limit + 1, requireFresh: true }), { reasonCode: "semantic_generation_too_old" });
+  const reply = await reader.acquire({ now: limit - 1, nowAfterUse: limit + 120_000 });
+  assert.equal(reply.checkedAt, new Date(limit + 120_000).toISOString());
+  assert.equal(reply.ageSeconds, 86_520);
+  assert.equal((await reader.acquire({ now: limit + 1 })).ageSeconds, 86_400.001);
+  await assert.rejects(reader.acquire({ now: limit - 1, nowAfterUse: limit + 1, requireFresh: true }),
+    { reasonCode: "semantic_generation_too_old", retryable: false });
+  assert.equal((await reader.acquire({ now: limit, requireFresh: true })).ageSeconds, 86_400);
+  await assert.rejects(reader.acquire({ now: builtAt - 1 }), invalidPublication);
+  await reader.acquire({ now: builtAt });
+  await assert.rejects(reader.acquire({ minCoverage: 90.0001 }), { reasonCode: "semantic_coverage_insufficient" });
+  for (let i = 9; i < 89; i++) await f.put(`N${i}.md`, note("Synthetic source."));
+  for (let i = 1; i < 10; i++) await f.put(`Short${i}.md`, "");
+  const below = await f.run("--min-block-chars", "1000");
+  const next = JSON.parse(await readFile(path.join(f.generation(below.generation), "generation.json"), "utf8"));
+  assert.equal(next.coverage.indexedNotes, 89);
+  assert.equal(next.coverage.candidateNotes, 99);
+  await assert.rejects(reader.acquire({ minCoverage: 90, now: Date.parse(next.builtAt) }),
+    { reasonCode: "semantic_coverage_insufficient" });
+});
+
+test("atomic rotation coalesces cold B, preserves leased A and refuses a third active generation", { timeout: 30_000 }, async t => {
+  const f = await acquisitionFixture(t);
+  await f.put("Second.md", note("Another synthetic note."));
+  const { generation: b } = await f.run();
+  await f.put("Third.md", note("Third synthetic note."));
+  const { generation: c } = await f.run();
+  await f.activate(f.id);
+  const reader = searchWorker(t, [f.id, b]);
+  const gateA = reader.loading();
+  const a = reader.begin({ hold: true });
+  const pausedA = await gateA;
+  assert.equal(pausedA.id, f.id);
+  await f.activate(b);
+  const gateB = reader.loading();
+  const one = reader.begin();
+  const pausedB = await gateB;
+  const requested = reader.loading();
+  const two = reader.begin({ announce: true });
+  assert.equal((await requested).requested, true);
+  assert.equal(pausedB.id, b);
+  pausedB.port.postMessage("release");
+  const [first, second] = await Promise.all([one.finish(), two.finish()]);
+  assert.equal(first.key, second.key);
+  assert.equal(second.notes, 2);
+  assert.equal(second.loads, 1);
+  pausedA.port.postMessage("release");
+  assert.equal((await a.first).pinned, f.id);
+  const warm = reader.begin({ hold: true });
+  assert.equal((await warm.first).pinned, b);
+  await f.activate(c);
+  await assert.rejects(reader.acquire(), { reasonCode: "semantic_generation_busy", retryable: true });
+  assert.equal((await a.finish()).notes, 1);
+  assert.equal((await reader.acquire()).notes, 3);
+  const pinnedB = await warm.finish();
+  assert.equal(pinnedB.key, second.key);
+  assert.equal(pinnedB.loads, 1);
+});
+
+test("purged cold A fails before delivery and an unreadable B never serves warm A", async t => {
+  const f = await acquisitionFixture(t);
+  await f.put("Second.md", note("Another synthetic note."));
+  const { generation: b } = await f.run();
+  await f.activate(f.id);
+  const warm = searchWorker(t);
+  assert.equal((await warm.acquire()).id, f.id);
+  const cold = searchWorker(t, [f.id]);
+  const gate = cold.loading();
+  const pending = cold.begin();
+  const paused = await gate;
+  await f.activate(b);
+  await rm(f.generation(f.id), { recursive: true });
+  paused.port.postMessage("release");
+  await assert.rejects(pending.finish(), { reasonCode: "semantic_generation_disappeared", retryable: true });
+  const file = path.join(f.generation(b), "generation.json");
+  await writeFile(file, "{");
+  await assert.rejects(warm.acquire(), invalidPublication);
+});
+
+test("B is immediately usable while A is still reading its first manifest", { timeout: 30_000 }, async t => {
+  const f = await acquisitionFixture(t);
+  await f.put("Second.md", note("Another synthetic note."));
+  const { generation: b } = await f.run();
+  await f.activate(f.id);
+  const reader = searchWorker(t, [], f.id);
+  const gate = reader.loading();
+  const a = reader.begin();
+  const paused = await gate;
+  await f.activate(b);
+  try {
+    assert.equal((await reader.acquire()).id, b);
+  } finally { paused.port.postMessage("release"); }
+  assert.equal((await a.finish()).id, f.id);
+  assert.equal((await reader.acquire()).loads, 1);
 });

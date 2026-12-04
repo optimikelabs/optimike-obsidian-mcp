@@ -14,10 +14,9 @@ import {
   type OperonSnapshotEnvelope, type OperonTask, type OperonRelationships, type OperonQuery,
 } from "./contract.js";
 import {
-  digest, filesystemDateSources, object, parseOperonMarkdown, projectFilesystemConfiguration,
+  digest, filesystemDateSources, filesystemTaskForRead, object, parseOperonMarkdown, projectFilesystemConfiguration,
   projectFilesystemTask, splitOperonList, supportsFilesystemField, type FilesystemConfiguration,
 } from "./filesystemFormat.js";
-import { compareSavedFilterIdentity, compileSavedFilter, localDate } from "./filesystemFilters.js";
 import type { ScheduleValueField } from "./filesystemScheduleValues.js";
 import { OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES, type OperonRefusalCode } from "./refusalCodes.js";
 
@@ -71,15 +70,21 @@ type ParsedFile = {
   mtime: number;
   ctime: number;
   invalidFrontmatter: boolean;
+  invalidFrontmatterId: string | null;
   unknownTaskInventory: boolean;
+  unknownTaskEntries: { source: "file" | "inline"; id: string | null }[];
   unsupportedLinkTaskIds: (string | null)[];
   usesBirthtime: boolean;
   sourceDigest: string;
   tasks: { task: OperonTask; unsupportedScheduleFields: ReadonlySet<ScheduleValueField> }[];
 };
 
-function unavailable(reasonCode: OperonRefusalCode, message: string): never {
-  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, message, { reasonCode });
+function unavailable(
+  reasonCode: OperonRefusalCode,
+  message: string,
+  details?: { retryable?: boolean; affectedNoteCount?: number },
+): never {
+  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, message, { reasonCode, ...details });
 }
 
 const readers = new WeakMap<VaultCacheService, FilesystemOperonService>();
@@ -106,10 +111,25 @@ export class FilesystemOperonService {
   private readonly sessionId = randomUUID();
   private pending: ReturnType<FilesystemOperonService["read"]> | undefined;
   private clock = resolveTimeZone();
+  private readonly errorProvenance = new WeakMap<object, ReturnType<FilesystemOperonService["provenance"]>>();
 
   constructor(private readonly cache?: VaultCacheService) {}
 
-  provenance() {
+  provenance(error?: unknown): {
+    source: "filesystem";
+    freshness: unknown;
+    cacheStatus: unknown;
+    lastRefreshAt: unknown;
+    lastRefreshCompletedAt: unknown;
+    partial: boolean;
+    timeZone: string;
+    timeZoneSource: "configured" | "server";
+    timeZoneWarning?: string;
+  } {
+    if (error && typeof error === "object") {
+      const captured = this.errorProvenance.get(error);
+      if (captured) return captured;
+    }
     const stats = this.cache?.getStats();
     return {
       source: "filesystem" as const,
@@ -120,6 +140,17 @@ export class FilesystemOperonService {
       partial: !this.cache?.isReady(),
       ...this.clock,
     };
+  }
+
+  private unavailableWithProvenance(
+    reasonCode: OperonRefusalCode,
+    message: string,
+    provenance: ReturnType<FilesystemOperonService["provenance"]>,
+    details?: { retryable?: boolean; affectedNoteCount?: number },
+  ): never {
+    const error = new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, message, { reasonCode, ...details });
+    this.errorProvenance.set(error, provenance);
+    throw error;
   }
 
   private async pluginData(name: string): Promise<Record<string, unknown> | null> {
@@ -185,11 +216,15 @@ export class FilesystemOperonService {
     const next = new Map<string, ParsedFile>();
     const paths = [...configuration.indexing.excludedFolders, configuration.creation.fileTaskTemplateFolder]
       .map(p => p.trim().replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""));
+    const outsideInventory = (path: string) =>
+      path.split("/").some(segment => segment.startsWith(".")) || paths.some(excluded => excluded && matchesPath(path, excluded));
     const now = Date.now();
     const tasks: OperonTask[] = [];
     const sourceDigests = new Map<OperonTask, string>();
     const unsupportedSchedules = new Map<OperonTask, ReadonlySet<ScheduleValueField>>();
     const invalidFrontmatter: string[] = [];
+    const unknownTaskSyntaxPaths: string[] = [];
+    const incompleteInventoryTasks: { path: string; source: "file" | "inline"; id: string | null }[] = [];
     let usesBirthtime = false;
     let unknownTaskInventory = false;
     const unsupportedLinkTasks: { path: string; id: string | null }[] = [];
@@ -198,7 +233,7 @@ export class FilesystemOperonService {
     const entries = this.cache.getEntriesByPrefix();
     for (const entry of entries) {
       const path = entry.path.replace(/^\//u, "");
-      if (path.split("/").some(segment => segment.startsWith(".")) || paths.some(excluded => excluded && matchesPath(path, excluded))) continue;
+      if (outsideInventory(path)) continue;
       let parsed = previous.get(path);
       if (parsed?.hash !== entry.hash || parsed.mtime !== entry.mtime || parsed.ctime !== entry.ctime) {
         const content = await this.cache.getEntry(entry.path);
@@ -216,7 +251,9 @@ export class FilesystemOperonService {
         parsed = {
           hash: entry.hash, mtime: entry.mtime, ctime: entry.ctime,
           invalidFrontmatter: markdown.invalidFrontmatter,
+          invalidFrontmatterId: markdown.invalidFrontmatterId,
           unknownTaskInventory: markdown.unknownTaskInventory,
+          unknownTaskEntries: markdown.unknownTaskEntries,
           unsupportedLinkTaskIds: markdown.unsupportedLinkTaskIds,
           usesBirthtime: birthtime !== undefined,
           sourceDigest: markdown.tasks.length ? digest(content.content) : "",
@@ -230,7 +267,12 @@ export class FilesystemOperonService {
       usesBirthtime ||= parsed.usesBirthtime;
       unknownTaskInventory ||= parsed.unknownTaskInventory;
       for (const id of parsed.unsupportedLinkTaskIds) unsupportedLinkTasks.push({ path, id });
-      if (parsed.invalidFrontmatter) invalidFrontmatter.push(path);
+      if (parsed.invalidFrontmatter) {
+        invalidFrontmatter.push(path);
+        incompleteInventoryTasks.push({ path, source: "file", id: parsed.invalidFrontmatterId });
+      }
+      if (parsed.unknownTaskInventory) unknownTaskSyntaxPaths.push(path);
+      for (const item of parsed.unknownTaskEntries) incompleteInventoryTasks.push({ path, ...item });
       for (const { task, unsupportedScheduleFields } of parsed.tasks) {
         tasks.push(task);
         if (unsupportedScheduleFields.size) unsupportedSchedules.set(task, unsupportedScheduleFields);
@@ -242,17 +284,38 @@ export class FilesystemOperonService {
     this.files = next;
     this.configurationSignature = settingsSignature;
     if (changed) this.sequence++;
+    const endStats = this.cache.getStats();
     const provenance = this.provenance();
-    if (this.cache.getStats().refreshSource === "rest") {
+    if (endStats.refreshSource === "rest") {
       return unavailable("operon_filesystem_cache_source_unverified", "Refresh the shared cache from the local filesystem before reading Operon.");
     }
     const currentEntries = this.cache.getEntriesByPrefix();
     const cacheChangedDuringRead = missingEntry || entries.length !== currentEntries.length ||
       entries.some((entry, index) => entry !== currentEntries[index]) ||
       start.lastRefreshAt !== provenance.lastRefreshAt;
+    const cacheBuilding = provenance.cacheStatus === "empty" || provenance.cacheStatus === "building";
+    const cacheError = !cacheBuilding && (provenance.cacheStatus === "error" || start.cacheStatus === "error");
+    const transientCachePartial = cacheBuilding || cacheChangedDuringRead || (!cacheError && start.partial);
+    const failedFileCount = typeof endStats.lastRefreshFailedFiles === "number" &&
+      Number.isInteger(endStats.lastRefreshFailedFiles) && endStats.lastRefreshFailedFiles > 0
+      ? endStats.lastRefreshFailedFiles : 0;
+    // A custom exclusion pattern cannot be compared with a query scope: the
+    // notes it hides may hold tasks in any scope, including any operonId.
     const customExclusions = config.obsidianVaultExcludePatterns.some(pattern =>
       !DEFAULT_VAULT_EXCLUDE_PATTERNS.includes(pattern));
-    if (cacheChangedDuringRead || start.partial || invalidFrontmatter.length || unknownTaskInventory || customExclusions) {
+    // Notes the cache failed to read. Only their paths are known, so a query
+    // is refused when its scope can include them. Without a complete path
+    // list, every query is refused.
+    const reportedFailedPaths = cacheError
+      ? (this.cache.getLastRefreshFailedPaths?.() ?? []).map(path => path.replace(/^\/+/u, ""))
+      : [];
+    const unreadablePaths = reportedFailedPaths.filter(path => !outsideInventory(path));
+    const unreadableUnscoped = cacheError && (failedFileCount === 0 || reportedFailedPaths.length < failedFileCount);
+    const unreadableInventory = unreadableUnscoped || unreadablePaths.length > 0;
+    const permanentInventoryIncomplete = customExclusions || invalidFrontmatter.length > 0 || unknownTaskInventory;
+    const inventoryIncomplete = unreadableInventory || permanentInventoryIncomplete;
+    const baseFreshness = provenance.freshness;
+    if (transientCachePartial || inventoryIncomplete) {
       provenance.partial = true;
       provenance.freshness = "uncertain";
     }
@@ -261,12 +324,18 @@ export class FilesystemOperonService {
       provenance.freshness = "uncertain";
       limitations.push("A cached snapshot can miss local changes since snapshotAt. Use forceRefresh to rescan.");
     }
+    if (cacheError) {
+      limitations.push(failedFileCount > 0
+        ? `The shared vault cache failed to read ${failedFileCount} note(s). Reads whose scope can include them are refused. Retry with forceRefresh, or run operon_validate to inspect affected paths.`
+        : "The shared vault cache refresh failed. Reads are refused. Retry with forceRefresh, or run operon_validate and check file permissions.");
+    }
     if (config.obsidianVaultExcludePatterns.length) limitations.push("Shared-cache exclusions may omit notes within Operon's configured scope.");
+    if (customExclusions) limitations.push("Custom vault exclusions can hide tasks in any scope. Operon task reads are refused while they are configured.");
     if (tasks.some(task => task.source === "file" && !task.dates.created)) limitations.push("A file task without a stored creation date or filesystem birthtime has dates.created=null.");
     if (unsupportedSchedules.size) limitations.push("Some stored appointment or estimate values could not be decoded. Queries using these values are refused.");
     if (unknownTaskInventory) limitations.push("A task uses stored syntax or values outside the filesystem decoder. The inventory is partial.");
     if (invalidFrontmatter.length) limitations.push("Invalid frontmatter prevents a complete task inventory.");
-    if (usesBirthtime) limitations.push("A file-task creation time derived from filesystem birthtime may reflect when synchronization created the local copy.");
+    if (usesBirthtime) limitations.push("A file-task creation time derived from the filesystem (birthtime, else inode change time) may reflect when synchronization created the local copy.");
     if (!data) limitations.push("Operon data.json is absent. Only canonical fields can be decoded. File checkbox state, workflow and saved-filter definitions require the plugin settings.");
     if (legacyWithoutPipelines) limitations.push("Legacy Operon data has no pipeline list. Workflow status resolution is unavailable.");
     const timestamp = typeof provenance.lastRefreshAt === "number" ? provenance.lastRefreshAt : now;
@@ -277,13 +346,20 @@ export class FilesystemOperonService {
       snapshotSchemaVersion: OPERON_SNAPSHOT_SCHEMA_VERSION, settingsSignature, generation: this.sequence,
       capabilities: OperonCapabilitiesSchema.parse({
         status: true, configuration: Boolean(data), list: true, get: true, query: true, validate: true,
-        relationships: true, filterQuery: configuration.views.filters.length > 0,
+        // Saved filters are always refused without Desktop (querySavedFilter).
+        relationships: true, filterQuery: false,
         create: false, update: false, transition: false, convert: false,
       }),
       tasks, limitations,
     };
-    return { snapshot, configuration, provenance, invalidFrontmatter, sourceDigests, unsupportedSchedules, legacyWithoutPipelines, unsupportedLinkTasks,
-      pinned: pinItems && pinItems === object(pinItems) ? new Set(Object.entries(object(pinItems)).filter(([, item]) => object(item).pinned === true).map(([id]) => id)) : null };
+    return {
+      snapshot, configuration, provenance, baseFreshness,
+      transientCachePartial, cacheError, failedFileCount, customExclusions, permanentInventoryIncomplete, inventoryIncomplete,
+      unreadablePaths, unreadableUnscoped,
+      invalidFrontmatter, unknownTaskSyntaxPaths, incompleteInventoryTasks,
+      sourceDigests, unsupportedSchedules, legacyWithoutPipelines, unsupportedLinkTasks,
+      pinned: pinItems && pinItems === object(pinItems) ? new Set(Object.entries(object(pinItems)).filter(([, item]) => object(item).pinned === true).map(([id]) => id)) : null,
+    };
   }
 
   private async view(forceRefresh = false) {
@@ -293,6 +369,27 @@ export class FilesystemOperonService {
     this.pending = pending;
     try { return await pending; }
     finally { if (this.pending === pending) this.pending = undefined; }
+  }
+
+  /**
+   * Refuses a read whose scope can include tasks missing from the local
+   * inventory. inScope receives a path and, when known, the task source and ID.
+   */
+  private refuseIncompleteScope(
+    view: Awaited<ReturnType<FilesystemOperonService["read"]>>,
+    inScope: (path: string, source: "file" | "inline" | null, id: string | null) => boolean,
+  ) {
+    const refuse = (reasonCode: OperonRefusalCode, retryable: boolean, affectedNoteCount: number) =>
+      this.unavailableWithProvenance(reasonCode, OPERON_REFUSAL_MESSAGES[reasonCode], view.provenance,
+        { retryable, ...(affectedNoteCount > 0 ? { affectedNoteCount } : {}) });
+    if (view.customExclusions) return refuse("operon_filesystem_inventory_incomplete", false, 0);
+    const matchingIncomplete = view.incompleteInventoryTasks.filter(item => inScope(item.path, item.source, item.id));
+    if (matchingIncomplete.length > 0) {
+      return refuse("operon_filesystem_inventory_incomplete", false, new Set(matchingIncomplete.map(item => item.path)).size);
+    }
+    if (view.unreadableUnscoped) return refuse("operon_filesystem_note_unreadable", true, view.failedFileCount);
+    const unreadable = view.unreadablePaths.filter(path => inScope(path, null, null));
+    if (unreadable.length > 0) return refuse("operon_filesystem_note_unreadable", true, unreadable.length);
   }
 
   private refuseUnsupportedLinks(dependsOnLinkTasks: boolean) {
@@ -359,12 +456,32 @@ export class FilesystemOperonService {
   private async queryPage(query: OperonQuery, signal?: AbortSignal, single = false) {
     const view = await this.view(query.forceRefresh);
     signal?.throwIfAborted();
+    if (view.transientCachePartial) {
+      return this.unavailableWithProvenance(
+        "operon_filesystem_cache_partial",
+        OPERON_REFUSAL_MESSAGES.operon_filesystem_cache_partial,
+        view.provenance,
+        { retryable: true },
+      );
+    }
+    this.refuseIncompleteScope(view, (path, source, id) =>
+      (source === null || !query.sources?.length || query.sources.includes(source)) &&
+      matchesOperonTaskPath(path, query) &&
+      (id === null || !query.operonIds?.length || query.operonIds.includes(id)));
     this.refuseUnsupportedLinks((!query.sources?.length || query.sources.includes("inline")) &&
       view.unsupportedLinkTasks.some(({ path, id }) => matchesOperonTaskPath(path, query) &&
         (id === null || !query.operonIds?.length || query.operonIds.includes(id))));
     this.checkQueryFields(query, view);
     if (!single) this.checkDuplicates(view.snapshot.tasks);
-    return { ...queryOperonSnapshot(view.snapshot, query, compareSavedFilterIdentity), ...view.provenance };
+    const projectedSnapshot = { ...view.snapshot, tasks: view.snapshot.tasks.map(filesystemTaskForRead) };
+    const page = queryOperonSnapshot(projectedSnapshot, query);
+    return {
+      ...page,
+      ...view.provenance,
+      partial: false,
+      stale: !query.forceRefresh,
+      freshness: query.forceRefresh ? view.baseFreshness : "uncertain",
+    };
   }
 
   async getTask(options: { operonId: string; includeProperties?: boolean; forceRefresh?: boolean }, signal?: AbortSignal) {
@@ -372,11 +489,10 @@ export class FilesystemOperonService {
       operonIds: [options.operonId], includeProperties: options.includeProperties, forceRefresh: options.forceRefresh, limit: 2,
     });
     let page = await this.queryPage(query, signal, true);
-    if (page.total === 0 && !page.partial && !options.forceRefresh) {
+    if (page.total === 0 && !options.forceRefresh) {
       page = await this.queryPage({ ...query, forceRefresh: true }, signal, true);
     }
     const { tasks, total, count: _count, cursor: _cursor, nextCursor: _next, hasMore: _more, snapshotSchemaVersion: _schema, ...metadata } = page;
-    if (page.partial) return unavailable("operon_filesystem_cache_partial", "The shared vault cache is incomplete. Retry when it is ready.");
     if (total > 1) throw new McpError(BaseErrorCode.CONFLICT, "Multiple sources declare this Operon ID.", { reasonCode: "operon_filesystem_duplicate_id" });
     if (total === 0) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "The requested Operon task does not exist in the shared cache.");
@@ -401,52 +517,19 @@ export class FilesystemOperonService {
       ] : configurationDifferences };
   }
 
-  async querySavedFilter(input: unknown) {
-    const query = parseToolInput(FilesystemOperonFilterQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
-    const { snapshot, provenance, configuration, pinned, unsupportedSchedules, unsupportedLinkTasks } = await this.view(query.forceRefresh);
-    const filter = configuration.views.filters.find(item => item.id === query.filterSetId);
-    if (!snapshot.capabilities.configuration) return unavailable("operon_filesystem_configuration_missing", "Operon data.json is absent from this vault copy.");
-    if (provenance.partial) return unavailable("operon_filesystem_cache_partial", "A saved filter requires a complete cache view.");
-    if (snapshot.operonVersion !== "4.6.0") {
-      return unavailable("operon_filesystem_filter_unsupported", "The filesystem saved-filter evaluator is qualified for Operon 4.6.0. Use the Desktop Bridge for this version.");
-    }
-    if (!filter) throw new McpError(BaseErrorCode.NOT_FOUND, "No saved Operon filter has this ID in the synchronized settings.");
-    const scope = query.scopePath?.replace(/\\/gu, "/").replace(/\/+$/u, "");
-    this.refuseUnsupportedLinks(unsupportedLinkTasks.some(task => !scope || matchesPath(task.path, scope)));
-    const now = new Date();
-    let compiled: ReturnType<typeof compileSavedFilter>;
-    // A scoped native query can use a different ancestor universe.
-    // Qualify tree predicates only against a complete, unscoped inventory.
-    this.checkDuplicates(snapshot.tasks);
-    try { compiled = compileSavedFilter(filter.definition, pinned, configuration, now,
-      validTimeZone(config.operonTimeZone), query.scopePath ? undefined : snapshot.tasks); }
-    catch { return unavailable("operon_filesystem_filter_unsupported", "This saved filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge."); }
-    const candidates = scope ? snapshot.tasks.filter(task => matchesPath(task.path, scope)) : snapshot.tasks;
-    this.checkFileDates(candidates, compiled.dateTimeFields);
-    if (compiled.dateTimeFields.size && candidates.some(task =>
-      [...(unsupportedSchedules.get(task) ?? [])].some(field => compiled.dateTimeFields.has(field)))) {
-      return unavailable(OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES[OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]);
-    }
-    const tasks = candidates.filter(compiled.predicate)
-      .sort((a, b) => compiled.compare(a, b) || compareSavedFilterIdentity(a, b));
-    const binding = digest(JSON.stringify([this.sessionId, snapshot.generation, snapshot.settingsSignature,
-      query.filterSetId, query.scopePath, query.includeProperties, query.limit, localDate(now, provenance.timeZone), [...(pinned ?? [])].sort(),
-    ])).slice(0, 24);
-    const match = query.cursor && /^filesystem:([0-9a-f]{24}):(\d+)$/u.exec(query.cursor);
-    if (query.cursor && (!match || match[1] !== binding || !Number.isSafeInteger(Number(match[2])))) {
-      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use a saved-filter cursor from the same filesystem query and cache generation.");
-    }
-    const offset = match ? Number(match[2]) : 0;
-    const page = tasks.slice(offset, offset + query.limit);
-    const next = offset + page.length;
-    const { tasks: _full, source: _source, ...metadata } = snapshot;
-    return { ok: true, ...metadata, ...provenance, total: tasks.length, count: page.length, cursor: String(offset),
-      hasMore: next < tasks.length, ...(next < tasks.length ? { nextCursor: "filesystem:" + binding + ":" + next } : {}),
-      tasks: query.includeProperties ? page : page.map(stripOperonTaskProperties) };
+  async querySavedFilter(input: unknown): Promise<never> {
+    parseToolInput(FilesystemOperonFilterQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
+    // Native Operon pages a saved filter itself, and its order among tasks
+    // that tie on every sort key is not known. A page read from disk could
+    // differ from Desktop, so the filter is refused before any cache read.
+    unavailable("operon_filesystem_desktop_required", OPERON_REFUSAL_MESSAGES.operon_filesystem_desktop_required, { retryable: false });
   }
 
   async validate(forceRefresh = false) {
-    const { snapshot, invalidFrontmatter, provenance, legacyWithoutPipelines, unsupportedLinkTasks } = await this.view(forceRefresh);
+    const {
+      snapshot, invalidFrontmatter, unknownTaskSyntaxPaths, cacheError, customExclusions,
+      provenance, legacyWithoutPipelines, unsupportedLinkTasks,
+    } = await this.view(forceRefresh);
     this.refuseUnsupportedLinks(unsupportedLinkTasks.length > 0);
     const ids = new Set<string>();
     const violations: { severity: "P0" | "P1" | "P2"; code: string; operonId?: string; path?: string; target?: string }[] = [];
@@ -466,6 +549,11 @@ export class FilesystemOperonService {
       for (const [code, target] of targets) if (!ids.has(target)) violations.push({ severity: "P2", code, operonId: task.operonId, target });
     }
     for (const path of invalidFrontmatter) violations.push({ severity: "P2", code: "invalid_frontmatter", path });
+    for (const path of unknownTaskSyntaxPaths) violations.push({ severity: "P2", code: "unsupported_task_syntax", path });
+    const failedPaths = this.cache?.getLastRefreshFailedPaths?.() ?? [];
+    for (const path of failedPaths) violations.push({ severity: "P2", code: "unreadable_note", path });
+    if (cacheError && failedPaths.length === 0) violations.push({ severity: "P2", code: "cache_refresh_error" });
+    if (customExclusions) violations.push({ severity: "P2", code: "custom_vault_exclusions" });
     const summary = { P0: 0, P1: 0, P2: 0 };
     for (const violation of violations) summary[violation.severity]++;
     const { contractVersion, stale, snapshotAt, snapshotAgeMs, operonVersion, bridgeVersion, capabilities, limitations, generation, settingsSignature } = snapshot;
@@ -502,7 +590,9 @@ export class FilesystemOperonService {
   private context(view: Awaited<ReturnType<FilesystemOperonService["read"]>>, graph: TaskGraph, task: OperonTask) {
     const optional = (values: Record<string, string | null>) => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null));
     const { datetimeStart, datetimeEnd, created, modified, ...dates } = task.dates;
-    const priorityId = resolveOperonPriorityStableId(task.priority, view.configuration.priorities.items);
+    const priorities = view.configuration.priorities.items;
+    const priorityId = resolveOperonPriorityStableId(task.priority, priorities);
+    const priority = priorityId ? priorities.find(item => item.id === priorityId) : undefined;
     return {
       identity: { operonId: task.operonId, validity: graph.duplicates.has(task.operonId) ? "duplicate" : "canonical", mutationAllowed: false },
       description: task.description, representation: task.source,
@@ -512,7 +602,7 @@ export class FilesystemOperonService {
         pipeline: { id: task.pipelineId, label: task.pipeline },
         status: { id: task.statusId, label: task.statusLabel },
       } } : {}),
-      ...(priorityId ? { priority: { id: priorityId, label: task.priority } } : {}),
+      ...(priority ? { priority: { id: priority.id, label: priority.label } } : {}),
       dates: optional(dates), datetimes: optional({ start: datetimeStart, end: datetimeEnd, created, modified }),
       relationships: {
         ...(task.parentTask ? { parentOperonId: task.parentTask } : {}),
@@ -534,7 +624,24 @@ export class FilesystemOperonService {
     const q = parseToolInput(OperonRelationshipsSchema.strict(), input, OPERON_PUBLIC_INPUT_MESSAGES);
     const view = await this.view();
     this.refuseUnsupportedLinks(view.unsupportedLinkTasks.length > 0);
-    if (view.provenance.partial) return unavailable("operon_filesystem_cache_partial", "A relationship graph requires a complete cache view.");
+    if (view.transientCachePartial) {
+      return this.unavailableWithProvenance(
+        "operon_filesystem_cache_partial",
+        OPERON_REFUSAL_MESSAGES.operon_filesystem_cache_partial,
+        view.provenance,
+        { retryable: true },
+      );
+    }
+    // The graph can cross any note: every gap in the vault inventory applies.
+    this.refuseIncompleteScope(view, () => true);
+    if (view.inventoryIncomplete) {
+      return this.unavailableWithProvenance(
+        "operon_filesystem_inventory_incomplete",
+        OPERON_REFUSAL_MESSAGES.operon_filesystem_inventory_incomplete,
+        view.provenance,
+        { retryable: false },
+      );
+    }
     this.checkDuplicates(view.snapshot.tasks);
     const graph = new TaskGraph(view.snapshot.tasks);
     if (graph.duplicates.has(q.operonId)) throw new McpError(BaseErrorCode.CONFLICT, "Multiple sources declare this Operon ID.", { reasonCode: "operon_filesystem_duplicate_id" });

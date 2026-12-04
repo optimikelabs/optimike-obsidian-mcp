@@ -18,6 +18,7 @@ import { activeToolName } from "./activeTool.js";
 import { ERROR_CLASSES, classifyErrorClass } from "./errorClass.js";
 import { RequestContext } from "./requestContext.js";
 import { NOTE_NAME_REASON_CODES } from "../../services/noteNameRules.js";
+import { ASSET_FILE_REASON_CODES } from "../../services/assets/assetFileReasonCodes.js";
 
 /**
  * Defines the supported logging levels based on RFC 5424 Syslog severity levels,
@@ -232,14 +233,17 @@ const SAFE_LOG_ENUM_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
     "live_api_probe_unavailable",
     "live_api_probe_recovered",
     "log_events_suppressed",
+    "semantic_results_withheld",
   ]),
   reasonCode: new Set<string>([
     ...NOTE_NAME_REASON_CODES,
+    ...ASSET_FILE_REASON_CODES,
     "semantic_index_unavailable",
     "semantic_embedder_configuration_invalid",
     "semantic_query_embedding_failed",
     "semantic_query_vector_invalid",
     "semantic_sections_unavailable",
+    "semantic_vault_unavailable",
     "atomic_write_creation_property_missing",
   ]),
   errorCode: new Set([

@@ -1,0 +1,13 @@
+name: Install npm dependencies
+description: Run a locked npm install with bounded retries for transient failures.
+inputs:
+  working-directory:
+    description: Directory containing package.json and package-lock.json, relative to the workspace.
+    default: .
+runs:
+  using: composite
+  steps:
+    - name: Install npm dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: bash "$GITHUB_ACTION_PATH/retry.sh"

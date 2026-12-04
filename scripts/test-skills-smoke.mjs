@@ -66,5 +66,74 @@ try {
   assert.notDeepEqual(await snapshotVaultDocuments(backend.root), before);
   await writeFile(sentinel, original);
   assert.deepEqual(await snapshotVaultDocuments(backend.root), before);
-  console.log('PASS: reusable local canary over real HTTP/stdio/proxy; digest/source drift, wrong SHA and configured-only live proof rejected');
+  await backend.close();
+  for (const name of ['masked', 'lost']) {
+    await mkdir(path.join(skillRoot, name));
+    await writeFile(path.join(skillRoot, name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: Synthetic canary fixture\n---\nRead notes.\n`);
+  }
+  const sample = { rootId: 'canary', path: 'sample', requiredTools: ['obsidian_read_note'] };
+  const masked = { rootId: 'canary', path: 'masked', requiredTools: ['obsidian_list_notes'] };
+  const maskedUri = 'skill://canary/masked/SKILL.md';
+  const writePublications = (file, skills) => writeFile(file, JSON.stringify({ version: 1, skills }));
+  await writePublications(publications, [sample, masked]);
+
+  const allowlist = 'obsidian_read_note,obsidian_runtime_status';
+  backend = await fixture({
+    MCP_EXTERNAL_ROOTS_FILE: roots, MCP_SKILLS_CONFIG_FILE: publications,
+    MCP_TOOL_ALLOWLIST: allowlist, MCP_HTTP_MAX_SESSIONS: '20',
+    OBSIDIAN_ENABLE_CACHE: 'false', OBSIDIAN_HEADLESS_DIRECT_READS: 'true',
+  });
+  const restrictedBearer = await token('restricted-readonly-canary');
+  const restricted = { ...backend.env, MCP_SMOKE_EXPECTED_SHA: candidate, MCP_SMOKE_REQUIRE_LIVE: 'false',
+    MCP_SMOKE_VAULT: backend.root, MCP_SMOKE_HTTP_URL: backend.base + '/mcp/full',
+    MCP_SMOKE_BEARER_TOKEN: restrictedBearer, MCP_BACKEND_BEARER_TOKEN: restrictedBearer,
+    MCP_PROXY_REQUIRE_EXISTING_BACKEND: 'true', MCP_SMOKE_EXPECT_SKILLS: env.MCP_SMOKE_EXPECT_SKILLS };
+  for (const transport of ['http', 'stdio', 'proxy']) {
+    const receipt = await qualifyLocalSkills({
+      ...restricted, MCP_SMOKE_TRANSPORT: transport, MCP_TOOL_ALLOWLIST: transport === 'stdio' ? allowlist : '',
+    });
+    assert.equal(receipt.skills.verified, 1);
+    assert.equal(receipt.skills.resources, 2);
+    assert.deepEqual(receipt.skills.refused, [{ uri: maskedUri, state: 'refused', reason: 'tool_surface_mismatch' }]);
+  }
+
+  const lostConfig = path.join(sandbox, 'lost.json');
+  await writePublications(lostConfig, [sample, masked, { ...sample, path: 'lost' }]);
+  await assert.rejects(() => qualifyLocalSkills({
+    ...restricted, MCP_SMOKE_TRANSPORT: 'http', MCP_SKILLS_CONFIG_FILE: lostConfig,
+  }), /wire listing differs from independent local source/u);
+  await assert.rejects(() => qualifyLocalSkills({
+    ...restricted, MCP_SMOKE_TRANSPORT: 'http', MCP_SMOKE_EXPECT_SKILLS: maskedUri,
+  }), /required publication refused/u);
+  const nested = { ...masked, path: 'sample/other' };
+  const nestedUri = 'skill://canary/sample/other/SKILL.md';
+  const nestedDir = path.join(skillRoot, 'sample', 'other');
+  await mkdir(nestedDir);
+  const nestedSource = '---\nname: other\ndescription: Nested canary fixture\n---\nList notes.\n';
+  await writeFile(path.join(nestedDir, 'SKILL.md'), nestedSource);
+  const nestedEnv = { ...restricted, MCP_SMOKE_TRANSPORT: 'http' };
+  await writePublications(publications, [sample]);
+  const parentOnly = await qualifyLocalSkills(nestedEnv);
+  assert.equal(parentOnly.skills.resources, 3);
+  assert.deepEqual(parentOnly.skills.refused, []);
+
+  // The enclosing manifest authorizes the nested document even when its own
+  // Skill lookup is refused, including when the parent is addressable only by URI.
+  for (const listed of [true, false]) {
+    await writePublications(publications, [{ ...sample, listed }, nested]);
+    const receipt = await qualifyLocalSkills(nestedEnv);
+    assert.deepEqual(receipt.skills, {
+      ...parentOnly.skills,
+      refused: [{ uri: nestedUri, state: 'refused', reason: 'tool_surface_mismatch' }],
+    });
+  }
+
+  await writePublications(publications, [masked]);
+  const allMasked = await qualifyLocalSkills({
+    ...restricted, MCP_SMOKE_TRANSPORT: 'http', MCP_SMOKE_EXPECT_SKILLS: '',
+  });
+  assert.equal(allMasked.skills.verified, 0);
+  assert.deepEqual(allMasked.skills.refused, [{ uri: maskedUri, state: 'refused', reason: 'tool_surface_mismatch' }]);
+  console.log('PASS: reusable local canary over real HTTP/stdio/proxy; digest/source drift, expected masks, genuine publication loss and Desktop evidence');
 } finally { await backend?.close(); await rm(sandbox, { recursive: true, force: true }); }

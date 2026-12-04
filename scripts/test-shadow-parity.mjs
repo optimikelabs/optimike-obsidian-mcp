@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { envelope, fixture as httpRuntime, raw, token } from "./fixtures/mcp-2026/runtime.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
-import { compareShadow, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
+import { compareShadow, isExplicitRefusal, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
 import { appendShadowRecord, setShadowPaused, shadowDirectory, shadowReport } from "../dist/services/shadowParity/journal.js";
 
 const native = typeof DatabaseSync.prototype.setAuthorizer === "function";
@@ -215,6 +215,14 @@ async function noWork(run) {
   await assert.rejects(stat(run.observed), { code: "ENOENT" });
   await assert.rejects(stat(run.state), { code: "ENOENT" });
 }
+
+test("documented Operon filesystem refusals count as refusals", () => {
+  const refusal = reasonCode => ({ error: { details: { reasonCode } } });
+  for (const reason of ["operon_filesystem_desktop_required", "operon_filesystem_filter_unsupported", "operon_filesystem_configuration_missing"]) {
+    assert.equal(isExplicitRefusal(refusal(reason)), true, reason);
+  }
+  assert.equal(isExplicitRefusal(refusal("operon_filesystem_cache_partial")), false);
+});
 
 test("inert across the five profiles and five modes without both opt-ins", async t => {
   const rest = await bench(t);

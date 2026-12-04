@@ -172,7 +172,7 @@ export function isExplicitRefusal(data: Data) {
   const error = object(data.error);
   const reason = object(error.details).reasonCode;
   return typeof reason === "string" &&
-    (/^(headless_link_|link_(?:index|snapshot)_|base_row_selection_requires_desktop|operon_filesystem_(?:filter_unsupported|configuration_missing)|headless_bases_|base_query_(?:requires_obsidian|unsupported_local_input))/u.test(reason));
+    (/^(headless_link_|link_(?:index|snapshot)_|base_row_selection_requires_desktop|operon_filesystem_(?:filter_unsupported|configuration_missing|desktop_required)|headless_bases_|base_query_(?:requires_obsidian|unsupported_local_input))/u.test(reason));
 }
 
 // A valid empty page must have the same public fields as a populated page.

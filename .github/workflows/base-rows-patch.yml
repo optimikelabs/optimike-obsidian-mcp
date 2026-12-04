@@ -1,6 +1,7 @@
 name: M5 Governed Base Row Patch
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'src/**'
       - 'scripts/**'
@@ -9,8 +10,12 @@ on:
       - '.github/workflows/base-rows-patch.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+          cache: npm
+      - uses: ./.github/actions/npm-ci
       - run: npm run test:base-rows
       - run: npm run test:profiles
       - run: node scripts/test-tool-catalog.mjs
