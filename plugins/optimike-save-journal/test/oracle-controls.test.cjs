@@ -209,29 +209,108 @@ test("waits for something", { todo: "control" }, () => {
   assert.match(swallowed.out, /SAVE_JOURNAL_ORACLE_LOSS/, "the file fails because of the oracle, not for another reason");
 });
 
-// The hook above is added when a file declares its first test through the oracle's wrapper. Other
-// forms escape it (independent review of 2026-12-05, measured): test.todo, test.skip, test.only and
-// their it. forms, the node:test module called directly, a describe or suite declared first, and a
-// root after hook declared after the first test. No test file may use them, and every test file
-// loads the oracle before node:test.
-test("oracle control: every test file loads the oracle and declares its tests in the forms it watches", () => {
-  const forbidden = [
-    [/\.(?:todo|skip|only)\s*\(/, "test.todo, test.skip or test.only"],
-    [/^\s*(?:describe|suite|it)\s*\(/m, "a describe, suite or it declaration"],
-    [/(?:const|let|var)\s+\w+\s*=\s*require\(\s*["']node:test["']\s*\)/, "the node:test module called directly"],
-    [/^(?:\w+\.)?(?:after|afterEach)\s*\(/m, "a root after hook"],
-  ];
+// Under node --test the oracle adds its hook when it loads, before the file declares anything, and
+// checks again after each root after hook the file declares. The forms that escaped the earlier
+// hook, added at the first declared test (independent reviews of 2026-12-05, measured), are
+// declared here: each one that loses a version fails its file because of the oracle, and the
+// forms without a loss still pass. A loss after the last hook (a timer still running) is outside
+// this check: it sets the exit code only.
+test("oracle control: a loss fails its file whatever form declares the test", t => {
+  const { dir } = fixture(t);
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const loss = name => `(() => {
+  const dir = ${JSON.stringify(path.join(dir, name + ".d"))};
+  require("node:fs").mkdirSync(path.join(dir, "vault"), { recursive: true });
+  const journal = openJournal({ root: path.join(dir, "local"), vault: path.join(dir, "vault"), syncRoots: [], now: () => ${start}, monotonicNow: () => 0 });
+  try {
+    journal.append({ path: "A.md", event: "create", origin: "external", observedMs: ${start}, bytes: Buffer.from("one\\n") });
+    journal.append({ path: "A.md", event: "modify", origin: "external", observedMs: ${start + 1}, bytes: Buffer.from("two\\n") });
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+    try { db.exec("PRAGMA foreign_keys = OFF; DELETE FROM entries WHERE seq = (SELECT min(seq) FROM entries)"); } finally { db.close(); }
+    try { journal.append({ path: "B.md", event: "create", origin: "external", observedMs: ${start + 2}, bytes: Buffer.from("b\\n") }); } catch { /* swallowed */ }
+  } finally { try { journal.close(); } catch { /* swallowed too */ } }
+  console.log("reached the loss");
+})()`;
+  const todo = `{ todo: "control" }, () => { throw new Error("not there yet"); }`;
+  const lossy = {
+    "describe-first": `const { test } = require("node:test");
+test.describe("group", () => { test("fine", () => {}); });
+test("w", { todo: "control" }, () => { ${loss("describe-first")}; throw new Error("not there yet"); });`,
+    "renamed-describe": `const { describe: group, test } = require("node:test");
+group("group", () => { test("fine", () => {}); });
+test("w", { todo: "control" }, () => { ${loss("renamed-describe")}; throw new Error("not there yet"); });`,
+    "builtin-module": `const nt = process.getBuiltinModule("node:test");
+nt("w", { todo: "control" }, () => { ${loss("builtin-module")}; throw new Error("not there yet"); });`,
+    "assigned-module": `let nt;
+nt = require("node:test");
+nt("w", { todo: "control" }, () => { ${loss("assigned-module")}; throw new Error("not there yet"); });`,
+    "inline-module": `require("node:test")("w", { todo: "control" }, () => { ${loss("inline-module")}; throw new Error("not there yet"); });`,
+    "todo-by-key": `const { test } = require("node:test");
+test["todo"]("w", () => { ${loss("todo-by-key")}; throw new Error("not there yet"); });`,
+    "todo-destructured": `const { test } = require("node:test");
+const { todo } = test;
+todo("w", () => { ${loss("todo-destructured")}; throw new Error("not there yet"); });`,
+    "module-test-property": `const test = require("node:test").test;
+test("w", { todo: "control" }, () => { ${loss("module-test-property")}; throw new Error("not there yet"); });`,
+    "root-after-indented": `const { test, after } = require("node:test");
+test("w", ${todo});
+  after(() => { ${loss("root-after-indented")}; });`,
+    "root-after-first": `const { test, after } = require("node:test");
+after(() => { ${loss("root-after-first")}; });
+test("w", ${todo});`,
+    "root-after-callback": `const { test, after } = require("node:test");
+test("w", ${todo});
+after((context, done) => { ${loss("root-after-callback")}; done(); });`,
+  };
+  const safe = {
+    "context-skip": `const { test } = require("node:test");
+test("w", t => { if (process.platform === "none") t.skip("platform"); });`,
+    "context-todo": `const { test } = require("node:test");
+test("w", t => { t.todo("later"); });`,
+    "root-after-without-loss": `const { test, after } = require("node:test");
+test("w", ${todo});
+after(() => {});`,
+  };
+  const run = (name, body) => {
+    const file = path.join(dir, name + ".test.cjs");
+    fs.writeFileSync(file, `"use strict";
+require(${JSON.stringify(path.join(__dirname, "monotonic-oracle.cjs"))});
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+const { openJournal, DB_NAME } = require(${JSON.stringify(path.join(__dirname, "..", "store.cjs"))});
+${body}
+`);
+    try {
+      return { name, status: 0, out: execFileSync(process.execPath, ["--test", "--test-reporter=tap", file], { env, stdio: "pipe", encoding: "utf8" }) };
+    } catch (error) {
+      return { name, status: error.status, out: String(error.stdout) };
+    }
+  };
+  const wrong = [];
+  for (const [name, body] of Object.entries(lossy)) {
+    const result = run(name, body);
+    if (!/reached the loss/.test(result.out)) wrong.push(`${name}: the control did not reach its loss`);
+    else if (result.status !== 1 || !/SAVE_JOURNAL_ORACLE_LOSS/.test(result.out)) wrong.push(`${name}: the loss did not fail the file (exit ${result.status})`);
+  }
+  for (const [name, body] of Object.entries(safe)) {
+    const result = run(name, body);
+    if (result.status !== 0) wrong.push(`${name}: a file without a loss failed (exit ${result.status})`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// The oracle watches a store loaded after it: a test file loads it first, before node:test and the
+// store (a store loaded earlier keeps an unwatched openJournal in the file's own bindings).
+test("oracle control: every test file loads the oracle first", () => {
   const files = fs.readdirSync(__dirname).filter(name => /\.test\.c?js$/.test(name));
   assert.ok(files.length >= 6, "the test files are found");
   const found = [];
   for (const name of files) {
     const text = fs.readFileSync(path.join(__dirname, name), "utf8");
     const oracle = text.search(/require\(\s*["']\.\/monotonic-oracle\.cjs["']\s*\)/);
-    const nodeTest = text.search(/require\(\s*["']node:test["']\s*\)/);
-    if (oracle < 0 || (nodeTest >= 0 && nodeTest < oracle)) found.push(`${name}: the oracle is not loaded before node:test`);
-    // Fixture sources written by a control are strings: only the file's own code is checked.
-    const code = text.replace(/`(?:\\[\s\S]|[^`\\])*`/g, "``");
-    for (const [pattern, form] of forbidden) if (pattern.test(code)) found.push(`${name}: ${form}`);
+    const first = text.search(/require\(\s*["'](?:node:test|\.\.\/store\.cjs)["']\s*\)/);
+    if (oracle < 0 || (first >= 0 && first < oracle)) found.push(name);
   }
   assert.deepEqual(found, []);
 });
