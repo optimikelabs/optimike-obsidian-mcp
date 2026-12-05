@@ -668,5 +668,5 @@ test("suivi: prepared versions are indexed by publication and by path and bytes"
   publish(s, journal, "plan-k2", AGENT);
   const columns = name => s.query("SELECT name FROM pragma_index_info(?) ORDER BY seqno", name).map(row => row.name).join(",");
   const indexes = s.query("SELECT name FROM pragma_index_list('prepared_versions') WHERE origin = 'c'").map(row => columns(row.name));
-  assert.deepEqual(indexes.sort(), ["path,sha256", "publishedSeq"]);
+  for (const required of ["path,sha256", "publishedSeq", "path,afterSeq"]) assert.ok(indexes.includes(required), `missing index ${required}`);
 });
