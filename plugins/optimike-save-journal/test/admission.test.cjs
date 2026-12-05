@@ -412,6 +412,25 @@ test("a replay of a kept plan refused by the storage says the version is kept an
   assert.equal(journal.capacityStatus().saturated, false);
   assert.deepEqual(journal.preparePublication(request), receipt);
 });
+
+// D (same review, earlier defect): a confirmation refused by the storage returned a raw SQLite error
+// and left the journal « not saturated », as a refused preparation did before.
+test("a confirmation refused by the storage is a capacity refusal until a capture is recorded", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const request = plan(s, "plan-link", "Sealed bytes\n");
+  journal.preparePublication(request);
+  s.put(journal, "Sealed bytes\n", { path: "Prepared.md" });
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => journal.confirmPublication({ planId: "plan-link", bytes: request.bytes }), { code: "JOURNAL_CAPACITY" });
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().saturated, true, "a refused link is not followed by an accepted state");
+  assert.equal(journal.preparedStatus("plan-link").state, "observed", "nothing was linked");
+  s.put(journal, "Other\n", { path: "Other.md", origin: "editor-save" });
+  assert.equal(journal.capacityStatus().saturated, false, "the next recorded capture ends it");
+  assert.equal(journal.confirmPublication({ planId: "plan-link", bytes: request.bytes }).state, "published");
+});
 // Création d'agent surveillée. A version the server published under a sealed plan is protected like
 // a person's save: if Sync later replaces it with other bytes, the journal alerts. The alert names
 // the agent, never the person. Only a plan at the registry marks a version: a local write is not one.
