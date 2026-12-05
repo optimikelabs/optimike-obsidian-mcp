@@ -118,14 +118,28 @@ function start() {
       parentPort.postMessage(message);
       return;
     }
-    const { findings, history, ...header } = message;
-    for (const [field, rows] of [["findings", findings], ["history", history ?? []]]) {
+    const { findings, history, publications, ...header } = message;
+    for (const [field, rows] of [["findings", findings], ["history", history ?? []], ["publications", publications ?? []]]) {
       for (let i = 0; i < rows.length; i += 32) {
         parentPort.postMessage({ type: "finding-chunk", field, rows: rows.slice(i, i + 32) });
       }
     }
     parentPort.postMessage(header);
   };
+  // Publications to verify are an uncertainty, not a loss: they travel apart from the loss alerts
+  // (publications), and once handled they join the closed alerts with their resolution.
+  const review = refresh => ({ type: "open-disappearances", findings: journal.openDisappearances(),
+    history: [...journal.closedDisappearances(), ...journal.publicationsToVerify({ closed: true })],
+    publications: journal.publicationsToVerify(), deletions: journal.unconfirmedDeletions(), list: true, refresh });
+  // A notice not shown yet is announced once; the plugin marks it shown (markNotified).
+  function announcePublications() {
+    try {
+      const publications = journal.publicationsToVerify().filter(notice => !notice.notifiedAt);
+      if (publications.length) postFindings({ type: "disappearances", findings: [], publications });
+    } catch (failure) {
+      error({ path: "publications to verify", message: failure.message });
+    }
+  }
   const enqueueScan = () => {
     scanAgain = true;
     if (queued || closing) return;
@@ -148,6 +162,7 @@ function start() {
           reportCapacity();
           scheduleWaitingScan();
           if (step.value.length) postFindings({ type: "disappearances", findings: step.value });
+          announcePublications();
           if (scanAgain) enqueueScan();
           else if (initialized && pruneRequested && !checkingDisk) {
             pruneRequested = false;
@@ -409,19 +424,16 @@ function start() {
         const grouped = request.type === "resolve-disappearances";
         const findings = grouped ? request.findings : [{ seq: request.seq, triggerSeq: request.triggerSeq }];
         journal.resolveDisappearances(findings, request.reason);
-        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: grouped });
+        postFindings(review(grouped));
         return;
       }
       if (request.type === "confirm-deletion") {
         journal.confirmDeletion(request.seq);
-        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: true });
+        postFindings(review(true));
         return;
       }
       if (request.type === "open-disappearances") {
-        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: request.refresh });
+        postFindings(review(request.refresh));
         return;
       }
       if (request.type === "restore-disappearance") {
@@ -511,7 +523,7 @@ function start() {
     reportRetention();
     reportCapacity();
     parentPort.postMessage({ type: "ready", directory: journal.directory });
-    postFindings({ type: "open-disappearances", findings: journal.openDisappearances() });
+    postFindings({ type: "open-disappearances", findings: journal.openDisappearances(), publications: journal.publicationsToVerify() });
     scheduleMoves();
     if (workerData.maintenance) diskTimer = setInterval(() => void diskCheck(), DISK_CHECK_MS);
     enqueueScan();

@@ -1489,7 +1489,7 @@ function sectionOf(rows, heading, until) {
 function assertFive(section, plan, state) {
   const text = section.join("\n");
   assert.ok(text.includes(plan.planId), "the plan: " + text);
-  assert.match(text, new RegExp("(State|État) : ?" + state), "the state: " + text);
+  assert.match(text, new RegExp("(State|État) ?: ?" + state), "the state: " + text);
   assert.match(text, /another version reached|une autre version a atteint/, "the reason: " + text);
   assert.ok(text.includes(hash(plan.agent)) && text.includes(String(Buffer.byteLength(plan.agent))), "the kept copy: " + text);
   assert.match(text, new RegExp("node reader\\.cjs get \".+\" " + hash(plan.agent)), "the restore command: " + text);
