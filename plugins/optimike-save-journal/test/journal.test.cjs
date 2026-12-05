@@ -1326,6 +1326,162 @@ test("confirming a deletion from the recovery view goes through the worker", asy
   }
 });
 
+// Surface of the 05/12 (S1-S3): a publication to verify is an uncertainty, not a loss. The review
+// shows it in its own section with the plan, its state, the reason, the kept copy and the status
+// action; it is never listed or counted among the losses.
+const publicationCopy = "Octets publiés par l'agent\n";
+function publicationNotice(overrides = {}) {
+  const sha = hex(publicationCopy);
+  return { kind: "verification-impossible", reasonCode: "publication-unverified", author: "agent", planId: "plan-surface",
+    state: "diverged", copy: "intact", seq: 0, triggerSeq: -2_000_000_000_001, path: "Agents/Surface.md",
+    origin: "external", event: "create", savedAt: new Date(start).toISOString(), sha256: sha, size: Buffer.byteLength(publicationCopy),
+    notifiedAt: null, reason: "Publication to verify (plan plan-surface): another version reached Agents/Surface.md before any server " +
+      "confirmed it. Its exact bytes are kept in this journal (SHA-256 " + sha + ", " + Buffer.byteLength(publicationCopy) +
+      " bytes): node reader.cjs get \"C:\\journal\" " + sha + ". Ask the server for obsidian_note_create_status on this plan; it never writes again.",
+    ...overrides };
+}
+
+test("D1: the review shows publications to verify in their own section, apart from the losses, with the five elements", async t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const sent = [];
+  plugin.send = message => sent.push(message);
+  plugin.directory = "C:\\journal";
+  const savedAt = new Date(start).toISOString();
+  const loss = { seq: 4, triggerSeq: 7, path: "Lost.md", savedAt, event: "modify", sha256: "a".repeat(64),
+    details: { missing: ["Saved line"], revived: [] } };
+  const open = publicationNotice({ abandonedAt: savedAt });
+  const closed = publicationNotice({ planId: "plan-closed", triggerSeq: -2_000_000_000_002, path: "Agents/Closed.md",
+    resolvedAt: savedAt, resolution: "ignored" });
+  for (const french of [true, false]) {
+    plugin.french = () => french;
+    sent.length = 0;
+    await plugin.reviewLosses([loss], undefined, [closed], [], [open]);
+    const view = plugin.lossReview;
+    const all = texts(view);
+    const heading = french ? "Publications à vérifier" : "Publications to verify";
+    const at = all.indexOf(heading);
+    assert.ok(at > 0, "a section of its own: " + JSON.stringify(all));
+    const before = all.slice(0, at);
+    assert.ok(before.some(text => text.startsWith("Lost.md · ")), "the loss stays in the loss list");
+    assert.ok(!before.some(text => text.includes("Agents/Surface.md") || text.includes("plan-surface")),
+      "the publication is not listed among the losses");
+    const section = all.slice(at).join("\n");
+    assert.match(section, /plan-surface/, "the plan");
+    assert.match(section, french ? /État : diverged/ : /State: diverged/, "the state");
+    assert.match(section, french ? /abandonn/ : /abandoned/, "an abandonment is named");
+    assert.match(section, french ? /une autre version a atteint Agents\/Surface\.md/ : /another version reached Agents\/Surface\.md/, "the reason");
+    assert.ok(section.includes(open.sha256) && section.includes(String(open.size)), "the kept copy's digest and size");
+    assert.ok(section.includes("node reader.cjs get \"C:\\journal\" " + open.sha256), "the store's restore command");
+    assert.match(section, /obsidian_note_create_status/, "the status action");
+    assert.ok(all.includes(french ? "Alertes closes" : "Closed alerts"));
+    assert.ok(all.slice(all.indexOf(french ? "Alertes closes" : "Closed alerts")).some(text => text.includes("plan-closed")),
+      "a handled publication stays as history with its plan");
+    const labels = buttons(view).map(button => button.text);
+    const download = french ? "Télécharger la copie gardée" : "Download kept copy";
+    const handled = french ? "Marquer comme traitée" : "Mark as handled";
+    assert.ok(labels.includes(download) && labels.includes(handled), JSON.stringify(labels));
+    buttons(view).find(button => button.text === handled).click();
+    plugin.downloads.clear();
+    buttons(view).find(button => button.text === download).click();
+    assert.deepEqual(sent.map(({ id, ...message }) => message), [
+      { type: "resolve-disappearance", seq: 0, triggerSeq: open.triggerSeq, reason: "ignored" },
+      { type: "restore-disappearance", seq: 0, triggerSeq: open.triggerSeq },
+    ]);
+  }
+});
+
+test("D1: the worker publishes open publications to verify; one notice each, apart from the losses, handled into history", async t => {
+  const config = fixture(t);
+  const other = "Autre version arrivée avant toute confirmation\n";
+  {
+    const journal = openJournal(config);
+    try {
+      const bytes = Buffer.from(publicationCopy);
+      journal.preparePublication({ planId: "plan-worker", vaultId: vaultIdFor(config.vault), path: "Agents/Worker.md",
+        bytes, sha256: hex(publicationCopy), baseSha256: null, observedMs: Date.now() });
+      fs.mkdirSync(path.join(config.vault, "Agents"));
+      fs.writeFileSync(path.join(config.vault, "Agents/Worker.md"), other);
+      journal.append({ path: "Agents/Worker.md", event: "create", origin: "external", observedMs: Date.now(), bytes: Buffer.from(other) });
+      assert.equal(journal.publicationsToVerify()[0]?.state, "diverged");
+    } finally { journal.close(); }
+  }
+  const { create, window } = pluginFixture(config);
+  class Element {
+    constructor(tag, text = "") { Object.assign(this, { tag, text, children: [], listeners: [] }); }
+    createEl(tag, { text } = {}) { const child = new Element(tag, text); this.children.push(child); return child; }
+    addEventListener(type, listener) { if (type === "click") this.listeners.push(listener); }
+    click() { for (const listener of this.listeners) listener({ stopPropagation() {} }); }
+  }
+  window.document = { createDocumentFragment: () => new Element("fragment") };
+  const plugin = create();
+  const messages = [];
+  const received = [];
+  const onWorkerMessage = plugin.onWorkerMessage;
+  plugin.onWorkerMessage = function (message) {
+    messages.push(message);
+    if (message.type === "restored-disappearance") { received.push(message); return; }
+    return onWorkerMessage.call(this, message);
+  };
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  plugin.onload();
+  try {
+    await until(() => plugin.directory, "the journal did not start");
+    await until(() => messages.some(message => message.type === "open-disappearances"), "no startup alerts");
+    const startup = messages.find(message => message.type === "open-disappearances");
+    assert.deepEqual(startup.findings, [], "the publication is not a loss alert");
+    const [notice, ...more] = startup.publications ?? [];
+    assert.deepEqual(more, []);
+    assert.equal(notice?.planId, "plan-worker", "the worker publishes the open publication to verify");
+    assert.equal(notice.state, "diverged");
+    await until(() => messages.some(message => message.type === "disappearances-notified"), "the notice was not marked shown");
+    assert.equal(plugin.lossNotices.size, 0, "no loss notice");
+    assert.equal(plugin.publicationNotices?.size, 1, "one notice for the publication");
+    const shown = [...plugin.publicationNotices.values()][0].noticeEl.textContent;
+    assert.ok(shown.children.some(child => /Agents\/Worker\.md/.test(child.text)), "the notice names the note");
+    // Shown once: the next listing carries notifiedAt and adds no notice.
+    plugin.send({ type: "open-disappearances" });
+    await until(() => plugin.lossReview, "the review did not open");
+    const listing = messages.findLast(message => message.type === "open-disappearances" && message.list);
+    assert.ok(listing.publications[0].notifiedAt);
+    assert.equal(plugin.publicationNotices.size, 1);
+    assert.ok(texts(plugin.lossReview).includes("Publications to verify"));
+    // The kept copy comes back through the same means as a lost version.
+    plugin.requestRecovery(notice);
+    await until(() => received.length, "no recovery bytes");
+    assert.equal(Buffer.from(received[0].bytes).toString(), publicationCopy);
+    plugin.downloads.clear();
+    const first = plugin.lossReview;
+    plugin.send({ type: "resolve-disappearance", seq: notice.seq, triggerSeq: notice.triggerSeq, reason: "restored" });
+    await until(() => plugin.lossReview && plugin.lossReview !== first, "the review was not refreshed");
+    const after = messages.findLast(message => message.type === "open-disappearances" && message.list);
+    assert.deepEqual(after.publications, [], "handled, the notice closes");
+    const history = after.history.find(finding => finding.planId === "plan-worker");
+    assert.equal(history?.resolution, "restored", "and stays in the closed alerts with its resolution");
+    assert.equal(texts(plugin.lossReview).includes("Publications to verify"), false);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+  // Handling settles nothing and writes nothing in the vault.
+  const journal = openJournal(config);
+  try {
+    const kept = journal.preparedStatus("plan-worker");
+    assert.equal(kept.publishedSeq, undefined, "never a confirmation");
+    assert.equal(kept.abandonedAt, undefined, "never an abandonment");
+    assert.equal(kept.copy, "intact");
+    assert.equal(fs.readFileSync(path.join(config.vault, "Agents/Worker.md"), "utf8"), other);
+  } finally { journal.close(); }
+});
+
 test("plugin persists real bytes outside the vault without launching any executable", async t => {
   const config = fixture(t);
   const sentinel = path.join(config.vault, "Note.md");
