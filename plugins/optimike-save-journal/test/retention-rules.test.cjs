@@ -1722,6 +1722,41 @@ test("N2: a refused capture keeps the journal saturated until there is room for 
   } finally { db.close(); journal.close(); }
 });
 
+// A refusal neither the limit nor the disk explains ('error') lasts until a capture at least as
+// large is recorded. An older, larger receipt replayed under its captureId records nothing: it
+// used to end that cause, and agent writes resumed with no capture recorded since the refusal.
+test("an older receipt replayed under its captureId does not end an 'error' refusal", t => {
+  const { clock, open } = clockedJournal(t, { retentionDays: 30 });
+  const journal = open();
+  const older = { origin: "editor-save", event: "create", captureId: "cap-older" };
+  try {
+    const first = write(journal, "Older.md", Buffer.alloc(2000, 1), { ...older, observedMs: clock.wall });
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (sql === "BEGIN IMMEDIATE") {
+        DatabaseSync.prototype.exec = exec;
+        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      }
+      return exec.call(this, sql);
+    };
+    try {
+      assert.throws(() => write(journal, "Refused.md", Buffer.alloc(1000, 2), { origin: "editor-save", event: "create", observedMs: clock.wall }),
+        { code: "JOURNAL_CAPACITY" });
+    } finally { DatabaseSync.prototype.exec = exec; }
+    assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "neither the limit nor the disk");
+    journal.resolveDisappearances(journal.openDisappearances().map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored");
+    assert.equal(journal.capacityStatus().saturated, true, "handling ends the alert, not its cause");
+    const receipt = write(journal, "Older.md", Buffer.alloc(2000, 1), { ...older, observedMs: clock.wall });
+    assert.equal(receipt.seq, first.seq, "the older receipt comes back");
+    assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "an old receipt records nothing");
+    assert.equal(journal.capacityStatus().saturated, true);
+    write(journal, "Small.md", Buffer.alloc(10, 3), { origin: "editor-save", event: "create", observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, true, "a smaller capture does not end it");
+    write(journal, "Fits.md", Buffer.alloc(1000, 4), { origin: "editor-save", event: "create", observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, false, "a capture as large, recorded now, ends it");
+  } finally { journal.close(); }
+});
+
 // N4 (second R3 review, D1-BUG-2): a counted report is bounded in UTF-8 bytes, so the marker row
 // keeps fitting its page. A long path made of escaped characters used to overflow it and roll back
 // the count and the refusal together, silently.
