@@ -2100,26 +2100,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
     // written: the bytes this capture wrote in blobs, not the entry's recorded size (a deletion or a
     // rename keeps the previous version's size; bytes already stored are not written again).
-    // Earlier rule (contre-revue B1), kept only until the existing witnesses that assert it are revised
-    // (see the report of 2026-12-05, « règles »): bytes at least as large, newly written, end the 'error'
-    // causes of captures and preparations refused before this write started, whatever was refused. The
-    // contract of 2026-12-05 says no: a separate patch removes this function's effect.
-    function accepted(entry, observedGeneration, written, observedCause = 0) {
-      if (!entry) return entry;
-      const size = written ?? 0;
-      // A stale connection cannot clear a newer/larger cause: this predicate is checked under
-      // the write lock against the current row, not against a copy read when the connection opened.
-      if (errorRow && errorRow.forget && observedGeneration !== null) {
-        try { transaction(db, () => errorRow.forget.run(size, observedGeneration)); }
-        catch (error) { if (error.errcode !== 13) throw error; return entry; }
-      }
-      if (size > 0 && observedCause > 0) {
-        try {
-          transaction(db, () => db.prepare(`UPDATE refusal_causes SET liftedMs = ?, liftedBy = 'size', proof = 'bytes-as-large'
-            WHERE liftedMs IS NULL AND kind IN ('capture', 'preparation') AND size <= ? AND id <= ?`).run(now(), size, observedCause));
-        } catch (error) { if (error.errcode !== 13) throw error; return entry; }
-      }
-      if (size > 0) pendingCauses = pendingCauses.filter(cause => cause.size > size);
+    // Règles du 05/12 (rule 1, strict form): what a capture or a preparation writes ends no 'error'
+    // cause by its size. Only a proof tied to what was refused ends one (refusal_causes), or a person's
+    // decision on a cause the recovery found unattested (resolveRefusalCause), including a size an
+    // earlier build kept without identity in refused_error.
+    function accepted(entry) {
       return entry;
     }
     // The refused capture, while its cause lasts: 'limit' or 'disk' (no room for the pages it

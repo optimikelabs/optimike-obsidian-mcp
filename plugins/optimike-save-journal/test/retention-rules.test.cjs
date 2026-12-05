@@ -1799,8 +1799,8 @@ test("N2: a refused capture keeps the journal saturated until there is room for 
   } finally { db.close(); journal.close(); }
 });
 
-// A refusal neither the limit nor the disk explains ('error') lasts until a capture at least as
-// large is recorded. An older, larger receipt replayed under its captureId records nothing: it
+// A refusal neither the limit nor the disk explains ('error') lasts until the refused version is
+// recorded (règles du 05/12; earlier: until a capture at least as large is recorded). An older, larger receipt replayed under its captureId records nothing: it
 // used to end that cause, and agent writes resumed with no capture recorded since the refusal.
 test("an older receipt replayed under its captureId does not end an 'error' refusal", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
@@ -1829,8 +1829,13 @@ test("an older receipt replayed under its captureId does not end an 'error' refu
     assert.equal(journal.capacityStatus().saturated, true);
     write(journal, "Small.md", Buffer.alloc(10, 3), { origin: "editor-save", event: "create", observedMs: clock.wall });
     assert.equal(journal.capacityStatus().saturated, true, "a smaller capture does not end it");
+    // Règles du 05/12 (rule 1), revised from Mike's contract. Earlier expectation: « write(journal,
+    // "Fits.md", Buffer.alloc(1000, 4), …); assert.equal(journal.capacityStatus().saturated, false, "a
+    // capture as large, recorded now, ends it"); ». An unrelated capture is no proof; the refused version is.
     write(journal, "Fits.md", Buffer.alloc(1000, 4), { origin: "editor-save", event: "create", observedMs: clock.wall });
-    assert.equal(journal.capacityStatus().saturated, false, "a capture as large, recorded now, ends it");
+    assert.equal(journal.capacityStatus().saturated, true, "an unrelated capture as large is no proof");
+    write(journal, "Refused.md", Buffer.alloc(1000, 2), { origin: "editor-save", event: "create", observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, false, "the refused version, recorded now, ends it");
   } finally { journal.close(); }
 });
 

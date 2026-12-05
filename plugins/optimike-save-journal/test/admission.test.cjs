@@ -410,9 +410,14 @@ test("an unexplained refusal of a preparation ends once the recovery keeps that 
 
 // A2 (arbitrage, refus par défaut): a capture refused for a storage error the limit and the disk do
 // not explain stopped saturating the journal after a restart, once its alert was handled, so agent
-// writes resumed while the guarantee was unknown. The cause now lasts until a capture as large is
+// writes resumed while the guarantee was unknown. The cause now lasts until the refused version is
 // recorded, across restarts.
-test("an unexplained storage refusal lasts across a restart until a capture as large is recorded", t => {
+// Règles du 05/12 (rule 1), revised from Mike's contract. Earlier title: « an unexplained storage refusal
+// lasts across a restart until a capture as large is recorded ». Earlier expectation: « s.put(journal,
+// "y".repeat(60_000), { path: "Large.md", origin: "editor-save" }); assert.equal(
+// journal.capacityStatus().saturated, false, "a capture as large ends it"); ». Another version of the
+// note, as large, is no proof; the refused version itself is.
+test("an unexplained storage refusal lasts across a restart until the refused version is recorded", t => {
   const s = setup(t);
   let journal = s.open();
   const restore = failNextTransaction();
@@ -428,7 +433,9 @@ test("an unexplained storage refusal lasts across a restart until a capture as l
   journal = s.reopen();
   assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "a smaller capture does not end it, before or after a restart");
   s.put(journal, "y".repeat(60_000), { path: "Large.md", origin: "editor-save" });
-  assert.equal(journal.capacityStatus().saturated, false, "a capture as large ends it");
+  assert.equal(journal.capacityStatus().saturated, true, "another version of the note, as large, is no proof");
+  s.put(journal, "x".repeat(60_000), { path: "Large.md", origin: "editor-save" });
+  assert.equal(journal.capacityStatus().saturated, false, "the refused version, recorded, ends it");
   journal = s.reopen();
   assert.equal(journal.capacityStatus().saturated, false, "and it stays ended after a restart");
 });
@@ -528,7 +535,7 @@ const handleRefusals = journal => journal.resolveDisappearances(journal.openDisa
   .filter(f => f.reasonCode === "journal-capacity").map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored");
 const latestAt = (s, name) => s.query("SELECT sha256 FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1", name)[0]?.sha256;
 
-test("W1: an unrelated capture writing as many new bytes does not end an unexplained refusal of another note", { todo: "rule 1, strict form: it contradicts four existing witnesses outside the planned revisions (see regles/rapport.md); the patch regle1-stricte.patch makes it pass" }, t => {
+test("W1: an unrelated capture writing as many new bytes does not end an unexplained refusal of another note", t => {
   const s = setup(t);
   let journal = s.open();
   refuseNote(s, journal, "A.md", LARGE_A);
@@ -566,7 +573,7 @@ test("W2: the controlled recovery records the exact refused version and ends its
   assert.deepEqual(journal.refusalCauses(), [], "no cause is active");
 });
 
-test("W3: a note changed before the recovery keeps its refusal unattested until a person decides; all of it survives a restart", { todo: "rule 1, strict form: it contradicts four existing witnesses outside the planned revisions (see regles/rapport.md); the patch regle1-stricte.patch makes it pass" }, t => {
+test("W3: a note changed before the recovery keeps its refusal unattested until a person decides; all of it survives a restart", t => {
   const s = setup(t);
   let journal = s.open();
   refuseNote(s, journal, "A.md", LARGE_A);
@@ -595,7 +602,7 @@ test("W3: a note changed before the recovery keeps its refusal unattested until 
   assert.equal(journal.capacityStatus().saturated, false, "the decision survives a restart");
 });
 
-test("W4: an unexplained refusal of a preparation ends only by the recovery of that plan's exact bytes, with no receipt", { todo: "rule 1, strict form: it contradicts four existing witnesses outside the planned revisions (see regles/rapport.md); the patch regle1-stricte.patch makes it pass" }, t => {
+test("W4: an unexplained refusal of a preparation ends only by the recovery of that plan's exact bytes, with no receipt", t => {
   const s = setup(t);
   let journal = s.open();
   const request = { ...plan(s, "plan-w", "w".repeat(60_000)), path: "W.md" };
