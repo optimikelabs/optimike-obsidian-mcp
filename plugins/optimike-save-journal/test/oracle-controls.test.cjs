@@ -155,3 +155,54 @@ test("oracle control: ordinary journal use reports nothing", t => {
   } finally { journal.close(); }
   assert.deepEqual(globalThis.__saveJournalOracle.violations, []);
 });
+
+// A loss the oracle saw fails its file even when the test that saw it swallowed it and ends as
+// TODO, as the tests waiting for a release do. Under node --test such a file used to pass: a TODO
+// failure hid the exit code the oracle sets. A TODO test without a loss still passes.
+test("oracle control: a loss swallowed in a TODO test still fails its file under node --test", t => {
+  const { dir } = fixture(t);
+  const write = (name, alter) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, `"use strict";
+require(${JSON.stringify(path.join(__dirname, "monotonic-oracle.cjs"))});
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+const { test } = require("node:test");
+const { openJournal, DB_NAME } = require(${JSON.stringify(path.join(__dirname, "..", "store.cjs"))});
+test("waits for something", { todo: "control" }, () => {
+  const dir = ${JSON.stringify(path.join(dir, name + ".d"))};
+  require("node:fs").mkdirSync(path.join(dir, "vault"), { recursive: true });
+  const journal = openJournal({ root: path.join(dir, "local"), vault: path.join(dir, "vault"), syncRoots: [], now: () => ${start}, monotonicNow: () => 0 });
+  try {
+    journal.append({ path: "A.md", event: "create", origin: "external", observedMs: ${start}, bytes: Buffer.from("one\\n") });
+    journal.append({ path: "A.md", event: "modify", origin: "external", observedMs: ${start + 1}, bytes: Buffer.from("two\\n") });
+    if (${alter}) {
+      const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+      try { db.exec("PRAGMA foreign_keys = OFF; DELETE FROM entries WHERE seq = (SELECT min(seq) FROM entries)"); } finally { db.close(); }
+      try { journal.append({ path: "B.md", event: "create", origin: "external", observedMs: ${start + 2}, bytes: Buffer.from("b\\n") }); } catch { /* swallowed */ }
+    }
+  } finally {
+    try { journal.close(); } catch { /* swallowed too */ }
+  }
+  console.log("reached the end");
+  throw new Error("not there yet");
+});
+`);
+    return file;
+  };
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = file => {
+    try {
+      const out = execFileSync(process.execPath, ["--test", "--test-reporter=tap", file], { env, stdio: "pipe", encoding: "utf8" });
+      assert.match(out, /reached the end/, "the control ran its journal to the end");
+      return 0;
+    } catch (error) {
+      if (error.code === "ERR_ASSERTION") throw error;
+      assert.match(String(error.stdout), /reached the end/, "the control ran its journal to the end");
+      return error.status;
+    }
+  };
+  assert.equal(run(write("healthy.test.cjs", false)), 0, "a TODO test without a loss passes");
+  assert.equal(run(write("swallowed.test.cjs", true)), 1, "a loss swallowed in a TODO test fails the file");
+});
