@@ -16,6 +16,7 @@ import {
   persistSectionCache,
 } from "./semanticCacheWorkerStorage.js";
 import { loadSmartEnv } from "./smartEnv.js";
+import { rowsOf } from "./sqliteRows.js";
 
 type SemanticVectorRow = {
   note_path: string;
@@ -79,15 +80,15 @@ function readCache(
       manifest?.source_signature !== job.signature
     )
       return null;
-    const rows = db
-      .prepare(
+    const rows = rowsOf<SemanticVectorRow>(
+      db.prepare(
         `
       SELECT note_path, title, tags_json, model, dim, vec_json, source_id, read_hash, encoded_at, vector_file, model_fingerprint
       FROM semantic_vectors
       ORDER BY note_path ASC
     `,
-      )
-      .iterate() as unknown as Iterable<SemanticVectorRow>;
+      ),
+    );
     const items = Array.from(
       rows,
       (row): PackedVector => ({
