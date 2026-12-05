@@ -277,7 +277,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const clearRefused = db.prepare("UPDATE retention_clock SET refusedMs = NULL, refusedPages = NULL WHERE slot = 1 AND refusedMs IS NOT NULL");
     const markFull = db.prepare("UPDATE retention_clock SET fullMs = ? WHERE slot = 1");
     const clearFull = db.prepare("UPDATE retention_clock SET fullMs = NULL WHERE slot = 1 AND fullMs IS NOT NULL");
-    const anyCheck = db.prepare("SELECT 1 AS queued FROM disappearance_checks LIMIT 1");
+    // A queued check that the last pass did not leave waiting for a plan.
+    const anyCheck = db.prepare(`SELECT 1 AS queued FROM disappearance_checks
+      WHERE seq NOT IN (SELECT value FROM json_each(?)) LIMIT 1`);
     const pagesInUse = () => db.prepare("PRAGMA page_count").get().page_count - db.prepare("PRAGMA freelist_count").get().freelist_count;
     // Pages a capture of this size needs: its blob (overflow pages) and the rows and index pages it
     // can split. An over-estimate only keeps the journal saturated a little longer.
@@ -520,21 +522,32 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // A version a server published under a sealed plan (admission exacte below) is watched like a
     // save once the server confirmed it (publishedSeq). Only the plan marks it, never the origin of
     // the write, and the alert names the agent (publication). Identical bytes alone are never a
-    // publication: a check they could change waits for the plan to be settled (waitingPlan).
+    // publication: a check they could change waits for the plan to be settled (unsettledPlans).
     const publicationMatch = "(p.publishedSeq = e.seq)";
     const publicationPlan = `(SELECT p.planId FROM prepared_versions p WHERE ${publicationMatch}
       ORDER BY p.planId LIMIT 1)`;
-    // The plan an unsettled observation at this path, up to this entry, may belong to: the first
+    // The plans an unsettled observation at this path, up to this entry, may belong to: the first
     // entry after the preparation holds the plan's bytes, is linked to no plan, and the plan is
-    // neither confirmed, abandoned nor older than PUBLICATION_WAIT_MS.
-    let waitingPlanAt;
-    const waitingPlan = (name, seq) => hasPrepared.get() ? (waitingPlanAt ??= db.prepare(`SELECT p.planId,
-      p.preparedMs + ${PUBLICATION_WAIT_MS} AS untilMs FROM prepared_versions p
+    // neither confirmed nor abandoned. untilMs ends its wait: PUBLICATION_WAIT_MS after the
+    // preparation, never later than that after the journal observed the bytes (preparedMs comes
+    // from the server's clock). Past untilMs a check runs without the plan, and is held for it
+    // (held_checks): a confirmation that comes later still has it judged with the plan.
+    let unsettledAt;
+    const unsettledPlans = (name, seq) => hasPrepared.get() ? (unsettledAt ??= db.prepare(`SELECT p.planId,
+      MIN(p.preparedMs, e.capturedMs) + ${PUBLICATION_WAIT_MS} AS untilMs FROM prepared_versions p
       JOIN entries e ON e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq)
-      WHERE p.path = ?1 AND p.publishedSeq IS NULL AND p.abandonedMs IS NULL AND p.preparedMs + ${PUBLICATION_WAIT_MS} > ?3
+      WHERE p.path = ?1 AND p.publishedSeq IS NULL AND ${abandonedOf("p.")} IS NULL
         AND e.seq <= ?2 AND e.sha256 = p.sha256 AND e.event IN ('create', 'modify')
         AND NOT EXISTS (SELECT 1 FROM prepared_versions q WHERE q.publishedSeq = e.seq)
-      ORDER BY untilMs DESC LIMIT 1`)).get(name, seq, now()) : undefined;
+      ORDER BY untilMs DESC, p.planId`)).all(name, seq) : [];
+    const hasHeld = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'held_checks'");
+    // Inside a transaction: remember a check that ran without these unsettled plans, past their wait.
+    function holdCheck(trigger, planIds) {
+      db.exec(`CREATE TABLE IF NOT EXISTS held_checks (seq INTEGER NOT NULL REFERENCES entries(seq) ON DELETE CASCADE,
+        planId TEXT NOT NULL, orderOnly INTEGER NOT NULL, contentOnly INTEGER NOT NULL, PRIMARY KEY (planId, seq))`);
+      const hold = db.prepare("INSERT OR IGNORE INTO held_checks VALUES (?, ?, ?, ?)");
+      for (const planId of planIds) hold.run(trigger.seq, planId, trigger.orderOnly, trigger.contentOnly);
+    }
     // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
     const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
@@ -738,13 +751,25 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // Later observations at that path are ordinary entries. integrity traces failed and repaired
     // rereads of the copy.
     const hasPrepared = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prepared_versions'");
-    // A table kept before plans could be abandoned gains the column (no row changes).
-    if (hasPrepared.get() && !db.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'abandonedMs'").get()) {
-      transaction(db, () => db.exec("ALTER TABLE prepared_versions ADD COLUMN abandonedMs INTEGER"));
+    const abandonedOf = alias => abandonable ? alias + "abandonedMs" : "NULL";
+    // A table kept before plans could be abandoned gains the column (no row changes). A storage that
+    // refuses it does not keep the journal closed: until the column exists no plan reads as
+    // abandoned, and abandonPublication adds it or is refused as capacity (JOURNAL_CAPACITY).
+    const addAbandoned = () => db.exec("ALTER TABLE prepared_versions ADD COLUMN abandonedMs INTEGER");
+    let abandonable = !hasPrepared.get() ||
+      Boolean(db.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'abandonedMs'").get());
+    if (!abandonable) {
+      try {
+        transaction(db, addAbandoned);
+        abandonable = true;
+      } catch (error) {
+        if (error.errcode !== 13) throw error;
+      }
     }
     const readPrepared = planId => hasPrepared.get() ? db.prepare(`SELECT planId, vaultId, path, sha256, size,
-      preparedMs, afterSeq, publishedSeq, integrity, baseSha256, abandonedMs FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
-    const firstAfter = db.prepare("SELECT seq, event, sha256 FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
+      preparedMs, afterSeq, publishedSeq, integrity, baseSha256, ${abandonedOf("")} AS abandonedMs
+      FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
+    const firstAfter = db.prepare("SELECT seq, event, sha256, capturedMs FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
     const markCopy = (planId, outcome) => db.prepare(`UPDATE prepared_versions SET integrity = json_set(coalesce(integrity, '{}'),
       '$.' || ?2 || 'Ms', ?3, '$.' || ?2 || 's', coalesce(json_extract(integrity, '$.' || ?2 || 's'), 0) + 1)
       WHERE planId = ?1`).run(planId, outcome, now());
@@ -836,16 +861,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const stored = storedBlob.get(row.sha256)?.bytes;
       const copy = stored != null && sha256(stored) === row.sha256 ? "intact" : "failed";
       let state = "published";
+      let waitFromMs = row.preparedMs;
       if (row.publishedSeq === null) {
         const first = firstAfter.get(row.path, row.afterSeq);
         state = !first ? "prepared" : (first.event === "create" || first.event === "modify") && first.sha256 === row.sha256 &&
           !db.prepare("SELECT 1 FROM prepared_versions WHERE publishedSeq = ?").get(first.seq) ? "observed" : "diverged";
+        if (state === "observed") waitFromMs = Math.min(waitFromMs, first.capturedMs);
       }
       // Settled: confirmed (published) or abandoned. Otherwise the checks it could change wait until waitUntil.
       const settled = row.publishedSeq !== null || row.abandonedMs !== null;
       return { ...preparedReceipt(row), state, copy, ...(row.publishedSeq !== null ? { publishedSeq: row.publishedSeq } : {}),
         ...(row.abandonedMs !== null ? { abandonedAt: new Date(row.abandonedMs).toISOString() } : {}),
-        ...(settled ? {} : { waitUntil: new Date(row.preparedMs + PUBLICATION_WAIT_MS).toISOString() }),
+        ...(settled ? {} : { waitUntil: new Date(waitFromMs + PUBLICATION_WAIT_MS).toISOString() }),
         ...(row.integrity ? { integrity: JSON.parse(row.integrity) } : {}) };
     }
     function publicationOf(seq) {
@@ -877,13 +904,21 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             db.prepare("UPDATE prepared_versions SET publishedSeq = ? WHERE planId = ? AND publishedSeq IS NULL")
               .run(firstAfter.get(current.path, current.afterSeq).seq, planId);
           }
+          // Confirmed whenever it comes: the checks that ran without the plan past its wait are queued
+          // again, in this transaction, and judged with it by the next pass (even after a restart).
+          if (readPrepared(planId).publishedSeq !== null && hasHeld.get()) {
+            db.prepare(`INSERT OR IGNORE INTO disappearance_checks (seq, orderOnly, contentOnly)
+              SELECT seq, orderOnly, contentOnly FROM held_checks WHERE planId = ?`).run(planId);
+            db.prepare("DELETE FROM held_checks WHERE planId = ?").run(planId);
+          }
           return {};
         });
       } catch (error) {
         if (error.errcode === 13) {
           // The link could not be recorded: refused like a capture of one page, so the journal does
           // not report agent writes as accepted right after. An error neither the limit nor the disk
-          // explains lasts until the next recorded capture. The server confirms again; nothing is lost.
+          // explains lasts until the next recorded capture. The server confirms again; nothing is lost:
+          // whenever it succeeds, the checks the plan held are judged with it.
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
           if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
@@ -906,9 +941,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         transaction(db, () => {
           clock.observe();
           settleRefusal();
+          if (!abandonable) addAbandoned();
           db.prepare("UPDATE prepared_versions SET abandonedMs = ? WHERE planId = ? AND abandonedMs IS NULL AND publishedSeq IS NULL")
             .run(now(), planId);
+          // The checks it held already ran without it: that verdict stands.
+          if (hasHeld.get()) db.prepare("DELETE FROM held_checks WHERE planId = ?").run(planId);
         });
+        if (!abandonable) {
+          abandonable = true;
+          unsettledAt = publishedPaths = undefined;
+        }
       } catch (error) {
         if (error.errcode === 13) {
           // Refused like a confirmation: the plan keeps holding its checks back until it expires.
@@ -1039,21 +1081,27 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     let waitingChecks = [];
     function* checkSteps(reportError = () => {}) {
       let stopped = false;
+      let recorded = 0;
       const waiting = [];
+      let held;
+      // A plan still in its wait holds the check back; one past it is only remembered (held).
       const waitOn = (trigger, names) => {
+        const at = now();
+        let wait;
         for (const name of names) {
-          const plan = waitingPlan(name, trigger.seq);
-          if (plan) {
-            waiting.push({ seq: trigger.seq, path: trigger.path, planId: plan.planId,
-              waitUntil: new Date(plan.untilMs).toISOString() });
-            return true;
+          for (const plan of unsettledPlans(name, trigger.seq)) {
+            if (plan.untilMs > at) wait = wait && wait.untilMs >= plan.untilMs ? wait : plan;
+            else held.add(plan.planId);
           }
         }
-        return false;
+        if (wait) waiting.push({ seq: trigger.seq, path: trigger.path, planId: wait.planId,
+          waitUntil: new Date(wait.untilMs).toISOString() });
+        return Boolean(wait);
       };
       for (const trigger of checks.all()) {
         if (failedChecks.has(trigger.seq)) continue;
         yield;
+        held = new Set();
         const findings = [];
         let entries = [];
         let failure;
@@ -1156,8 +1204,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               const recovered = copy ? { recoveredAt: copy.savedAt, recoveredSeq: copy.seq } : {};
               record.run(finding.seq, trigger.seq, JSON.stringify({ ...finding, checkedAt, triggerSeq: trigger.seq, ...recovered }));
             }
-            if (!failure) finishCheck.run(trigger.seq);
+            if (!failure) {
+              if (held.size) holdCheck(trigger, held);
+              finishCheck.run(trigger.seq);
+            }
           });
+          recorded++;
           if (failure) {
             failedChecks.add(trigger.seq);
             reportError({ path: trigger.path, message: failure.message, persisted: findings.length > 0 });
@@ -1170,9 +1222,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       waitingChecks = waiting;
       // Every check this pass tried was recorded: no check stays stopped by the storage. This is the
-      // only end of a stopped check (a capture or a handled alert records no check). A waiting check
-      // was not tried, so it ends nothing either.
-      if (!stopped && !waiting.length) {
+      // only end of a stopped check (a capture or a handled alert records no check). A check waiting
+      // for a plan is no cause of saturation, so it does not keep the marker either; but a pass that
+      // tried nothing while checks wait proved nothing about the storage (the stopped check may be
+      // one of them), so the marker stays until a check is recorded. It blocks nothing meanwhile:
+      // capacityStatus counts only checks that do not wait.
+      if (!stopped && (recorded > 0 || !waiting.length)) {
         try {
           clearFull.run();
           checksStopped = null;
@@ -1304,11 +1359,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
       }
-      // Confirmed publications, and the paths of plans still being settled.
+      // Confirmed publications, and the paths of plans not settled yet, even past their wait: a
+      // late confirmation judges the changes made there since.
       if (hasPrepared.get()) {
         for (const row of (publishedPaths ??= db.prepare(`SELECT e.path FROM prepared_versions p
           JOIN entries e ON ${publicationMatch} UNION SELECT path FROM prepared_versions
-          WHERE publishedSeq IS NULL AND abandonedMs IS NULL AND preparedMs + ${PUBLICATION_WAIT_MS} > ?`)).iterate(now())) {
+          WHERE publishedSeq IS NULL AND ${abandonedOf("")} IS NULL`)).iterate()) {
           if (isNote(row.path)) paths.add(row.path);
         }
       }
@@ -1550,7 +1606,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const refusedBy = refusalCause(m.refusedPages);
       const refused = refusedBy !== null;
       const unrecorded = m.unrecorded - m.unrecordedHandled;
-      const checksQueued = Boolean(anyCheck.get());
+      const checksQueued = Boolean(anyCheck.get(JSON.stringify(waitingChecks.map(check => check.seq))));
       const checksBlocked = checksQueued && (checksStopped !== null || m.fullMs !== null);
       const checksBy = checksBlocked ? checksStopped ?? shortOf(1) ?? "error" : null;
       const full = checksBlocked || clockStopped !== null;
@@ -1721,10 +1777,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&
             ((localWrite && !input.intentionalLocal) || uncertainEditor);
-          // Bytes of a plan still being settled may be the agent's publication: their check is queued
-          // so that it can wait for the plan.
+          // Bytes of a plan not settled yet may be the agent's publication: their check is queued so
+          // that it can wait for the plan, or, past the wait, be held for a late confirmation.
           const watchSave = (scan || orderOnly || contentOnly) && [name, fromPath].some(target =>
-            target && (localHistory().get(seq, target, target) || waitingPlan(target, seq)));
+            target && (localHistory().get(seq, target, target) || unsettledPlans(target, seq).length));
           const queued = !matchedRelocation && (overwritesPreimage || watchSave);
           if (queued) {
             queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)), Number(Boolean(contentOnly && watchSave)));
