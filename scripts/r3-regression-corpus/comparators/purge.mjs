@@ -144,7 +144,6 @@ export async function runPurge(mod, witness, workRoot) {
   const eventProblems = [];
   const flagged = new Set();
   const coverage = [];
-  const raised = () => [...journal.openDisappearances(), ...journal.closedDisappearances()];
   const short = h => String(h ?? "∅").slice(0, 12);
   const describe = it => `${it.write ?? it.event} ${it.path}${it.at !== undefined ? ` à ${it.at}` : ""}`;
   function flag(key, message) {
@@ -176,7 +175,9 @@ export async function runPurge(mod, witness, workRoot) {
     try {
       const entry = journal.append({ ...input, captureId: it.captureId });
       it.raw = { ok: true, seq: entry?.seq ?? null, sha256: entry?.sha256 ?? null, path: entry?.path ?? null };
-      if (!entry && bytes) flag(`${it.n}:null`, `capture n°${it.n} (${describe(it)}) ni enregistrée ni refusée : le magasin n'a rendu aucun reçu`);
+      // A capture with bytes, or the deletion of a note the pilot had on disk, is due a receipt, and a receipt its seq.
+      if (!entry && (bytes || meta.existed)) flag(`${it.n}:null`, `capture n°${it.n} (${describe(it)}) ni enregistrée ni refusée : le magasin n'a rendu aucun reçu`);
+      else if (entry && (entry.seq === null || entry.seq === undefined)) flag(`${it.n}:seq`, `capture n°${it.n} (${describe(it)}) : reçu sans seq, événement accepté invérifiable`);
       return entry;
     } catch (err) {
       it.raw = { ok: false, code: err?.code ?? null, message: String(err?.message ?? err).split("\n")[0] };
@@ -224,6 +225,15 @@ export async function runPurge(mod, witness, workRoot) {
         if (row.path !== undefined && row.path !== it.path) {
           flag(`${it.n}:path`, `${label} : événement n°${it.n} (${describe(it)}) enregistré au chemin ${JSON.stringify(row.path)}`);
         }
+        // A local write is stored as external with localWrite; a rename onto its own path is a modify.
+        const origin = it.origin === "local" ? "external" : it.origin;
+        if (row.origin !== undefined && (row.origin !== origin || Boolean(row.localWrite) !== (it.origin === "local"))) {
+          flag(`${it.n}:origin`, `${label} : événement n°${it.n} (${describe(it)}, origine ${it.origin}) enregistré avec l'origine ${row.origin}${row.localWrite ? " (localWrite)" : ""}`);
+        }
+        const kind = it.event === "rename" && it.fromPath === it.path ? "modify" : it.event;
+        if (row.event !== undefined && row.event !== kind) {
+          flag(`${it.n}:event`, `${label} : événement n°${it.n} (${describe(it)}) enregistré comme ${row.event} au lieu de ${kind}`);
+        }
         if (it.sha256) {
           let bytes = null;
           let why = "aucun octet rendu";
@@ -239,8 +249,9 @@ export async function runPurge(mod, witness, workRoot) {
   }
   function refused(label, at, name) {
     verify(`après refus (${at}, ${name})`);
-    if (!raised().some(a => a.reasonCode === "journal-capacity")) {
-      flag(`refusal:${at}:${name}`, `refus JOURNAL_CAPACITY (${at}, ${name}) non signalé : aucune alerte journal-capacity, ouverte ou close (${label})`);
+    // Each refusal is signalled when it happens: an alert an earlier episode left closed does not cover a new refusal.
+    if (!journal.openDisappearances().some(a => a.reasonCode === "journal-capacity")) {
+      flag(`refusal:${at}:${name}`, `refus JOURNAL_CAPACITY (${at}, ${name}) non signalé : aucune alerte journal-capacity ouverte après ce refus (${label})`);
     }
   }
 
@@ -287,7 +298,7 @@ export async function runPurge(mod, witness, workRoot) {
     for (const [index, event] of witness.events.entries()) {
       try {
         const advance = T0 + event.at - clock;
-        if (advance > 0) { clock += advance; elapsed += advance; settle(null); check(); }
+        if (advance > 0) { clock += advance; elapsed += advance; settle(null); check(); verify(`après contrôle (${event.at})`); }
         if (event.device !== undefined && event.device !== device) continue;
         if (event.clockJump) { clockOffset += event.clockJump; log.push(`${event.at} clock-jump ${event.clockJump}`); }
         if (event.skipCheck) checksPaused = true;
@@ -308,7 +319,7 @@ export async function runPurge(mod, witness, workRoot) {
           }
           putDisk(name, value);
           input.bytes = value === null ? null : Buffer.from(value, "utf8");
-          const meta = { logicalId: `${witness.id}#${index}`, at: event.at, by: event.by, write: event.write };
+          const meta = { logicalId: `${witness.id}#${index}`, at: event.at, by: event.by, write: event.write, existed: previous !== null };
           let entry = null;
           let sent = null;
           try {
@@ -356,6 +367,7 @@ export async function runPurge(mod, witness, workRoot) {
         } else if (event.purge) {
           journal.prune(event.unverified ?? []);
           log.push(`${event.at} prune`);
+          verify(`après purge (${event.at})`);
         } else if (event.restart) {
           journal.close();
           if (event.closedMs) clock += event.closedMs;
@@ -366,12 +378,15 @@ export async function runPurge(mod, witness, workRoot) {
         } else if (event.resolve) {
           for (const f of journal.openDisappearances()) journal.resolveDisappearance(f.seq, f.triggerSeq, event.resolve);
           log.push(`${event.at} resolve ${event.resolve}`);
+          verify(`après résolution (${event.at})`);
         } else if (event.confirmDeletion) {
           for (const d of journal.unconfirmedDeletions?.() ?? []) journal.confirmDeletion(d.seq);
           log.push(`${event.at} confirm-deletion`);
+          verify(`après confirmation de suppression (${event.at})`);
         } else if (event.unreadable) {
           journal.rememberUnreadable?.(event.unreadable);
           log.push(`${event.at} unreadable ${event.unreadable}`);
+          verify(`après illisible (${event.at})`);
         }
       } catch (err) {
         if (stopOnLoss(err)) break;
@@ -439,17 +454,24 @@ export function judgePurge(witness, result) {
   if (result?.unsupported) return { status: "non couvert", problems: [], notes: [result.unsupported], untested: [] };
   const e = witness.expect;
   const release = releaseReport(witness, result);
+  const raised = result.open.concat(result.closed);
+  const refusals = (result.capacityRefusals ?? []).length + (result.releaseRefusals ?? []).length;
+  // Conservation, whatever the witness expects or awaits (pendingDecision included): every accepted event kept with its
+  // bytes, every refusal signalled. The launcher counts these against the verdict for every witness.
+  const conservation = [...(result.eventProblems ?? []), ...(result.oracle?.losses ?? []).map(loss => `oracle de monotonie : perte ${loss}`)];
+  if (refusals && !raised.some(a => a.reason === "journal-capacity")) {
+    conservation.push(`refus de capacité non signalé : ${refusals} refus JOURNAL_CAPACITY, aucune alerte journal-capacity ouverte ou close`);
+  }
   if (!("alert" in e) && !e.recoverable && !e.purgeable && !("closed" in e)
     && !("capacityRefusal" in e) && !("recovered" in e) && !e.alertKind && !e.alertReason) {
-    return { status: "non couvert", problems: [], notes: ["rien dans expect que ce comparateur sache juger"], untested: [], ...(release ? { release } : {}) };
+    return { status: conservation.length ? "échec" : "non couvert", problems: conservation, conservation,
+      notes: ["rien dans expect que ce comparateur sache juger"], untested: [], ...(release ? { release } : {}) };
   }
   const problems = [];
   const notes = [];
   const untested = [];
   const alerts = result.open;
-  const raised = alerts.concat(result.closed);
   const lostSeqs = (e.lost ?? []).flatMap(id => result.saves[id] ?? []);
-  const refusals = (result.capacityRefusals ?? []).length + (result.releaseRefusals ?? []).length;
   // A capture refused while it waits for room was never accepted: its recovery belongs to the release contract.
   const awaiting = new Set((result.releaseRefusals ?? []).map(r => r.write));
   if (witness.purge?.faultyJudge && !(result.faultyJudgeCalls >= 1)) {
@@ -471,9 +493,6 @@ export function judgePurge(witness, result) {
     const strayClosed = result.closed.filter(unexpected);
     if (strayOpen.length) problems.push(`fausse alerte ouverte : ${JSON.stringify(strayOpen.map(a => ({ seq: a.seq, reason: a.reason })))}`);
     if (strayClosed.length) problems.push(`fausse alerte close : ${JSON.stringify(strayClosed.map(a => ({ seq: a.seq, reason: a.reason, resolution: a.resolution })))}`);
-  }
-  if (refusals && !raised.some(a => a.reason === "journal-capacity")) {
-    problems.push(`refus de capacité non signalé : ${refusals} refus JOURNAL_CAPACITY, aucune alerte journal-capacity ouverte ou close`);
   }
   if (e.alertKind && !raised.some(a => a.kind === e.alertKind)) {
     problems.push(`aucune alerte de type ${JSON.stringify(e.alertKind)} (observé : ${JSON.stringify(raised.map(a => a.kind))})`);
@@ -503,8 +522,7 @@ export function judgePurge(witness, result) {
     if (distinct !== e.alertsTotal) problems.push(`${distinct} alerte(s) distincte(s) au lieu de ${e.alertsTotal}`);
   }
   // Every accepted event, bound to its intention (purgeable versions included: nothing is released today).
-  problems.push(...(result.eventProblems ?? []));
-  for (const loss of result.oracle?.losses ?? []) problems.push(`oracle de monotonie : perte ${loss}`);
+  problems.push(...conservation);
   const writes = (witness.events ?? []).some(ev => "write" in ev);
   if (writes && !Array.isArray(result.intentions)) untested.push("registre des intentions absent : événements acceptés non vérifiés");
   if (writes && result.oracle && !result.oracle.present) untested.push("oracle de monotonie absent de cette tête");
@@ -518,7 +536,7 @@ export function judgePurge(witness, result) {
   if (uncovered.length) notes.push(...uncovered.map(u => `couverture absente : ${u}`));
   // The registry as written by the pilot (the vault is named, not located: it is a scratch directory).
   const registry = Array.isArray(result.intentions) ? result.intentions.map(it => ({ ...it, vault: "vault" })) : undefined;
-  return { status, problems, notes, untested, ...(release ? { release } : {}), ...(registry ? { registry } : {}) };
+  return { status, problems, conservation, notes, untested, ...(release ? { release } : {}), ...(registry ? { registry } : {}) };
 }
 
 // Contract (b): what the witness expects from a future release, never qualified here.

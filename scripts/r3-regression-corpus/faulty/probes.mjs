@@ -30,13 +30,68 @@ export const DUP = {
   expect: { alert: false, recoverable: ["v0", "v1"] },
 };
 
-// The release witness of the real corpus that the faults act on (its refusal at awaitsRelease triggers them).
-export function saturationWitness(runnerDir) {
+// A purge witness of the real corpus, by id.
+export function corpusWitness(runnerDir, id) {
   const file = path.join(runnerDir, "corpus", "path-purge.purge.json");
-  const w = JSON.parse(readFileSync(file, "utf8")).find(x => x.id === "purge-remplacement-verifie-sans-perte-31j");
-  if (!w) throw new Error(`purge-remplacement-verifie-sans-perte-31j absent de ${file}`);
+  const w = JSON.parse(readFileSync(file, "utf8")).find(x => x.id === id);
+  if (!w) throw new Error(`${id} absent de ${file}`);
   return w;
 }
+// The release witness of the real corpus that the faults act on (its refusal at awaitsRelease triggers them).
+export const saturationWitness = runnerDir => corpusWitness(runnerDir, "purge-remplacement-verifie-sans-perte-31j");
+
+// Counter-review T1 (2026-12-05): witnesses on which a fault of faulty/wrap.cjs passed the judge.
+const CR = { class: "retention", sources: ["Contre-revue T1 (2026-12-05)"], views: ["purge"] };
+export const CR_WITNESS = {
+  // Three human saves; only the last is listed recoverable.
+  intermediate: { ...CR, id: "probe-intermediaire-non-listee", title: "v0, v1, v2 : v1 n'est pas listée recoverable",
+    decisions: ["2026-12-02/saves-protected"],
+    versions: { v0: "Un.\n", v1: "Un.\nDeux.\n", v2: "Un.\nDeux.\nTrois.\n" },
+    events: [
+      { at: 0, device: "A", write: "v0", by: "A", path: "Note.md" },
+      { at: 1000, device: "A", write: "v1", by: "A", editorBase: "v0", path: "Note.md" },
+      { at: 2000, device: "A", write: "v2", by: "A", editorBase: "v1", path: "Note.md" },
+    ],
+    expect: { alert: false, recoverable: ["v2"] } },
+  // Two saturation episodes: a refusal, its alert handled, then a new refusal on another note (expect without alert).
+  twoEpisodes: { ...CR, id: "probe-deux-episodes-saturation", title: "Deux refus de capacité, le premier traité avant le second",
+    decisions: ["2026-12-04-0505/storage-saturation", "2026-12-04-0505/q6-conservation-guardrails"],
+    purge: { maxBytes: 524288, padToBytes: { v1: 180000, v2: 180000, v3: 220000, v4: 220000 } },
+    versions: { v1: "Protected 1\n", v2: "Protected 2\n", v3: "Refused 3\n", v4: "Refused 4\n" },
+    events: [
+      { at: 0, purge: true },
+      { at: 1000, device: "A", write: "v1", by: "A", path: "Big1.md" },
+      { at: 2000, device: "A", write: "v2", by: "A", path: "Big2.md" },
+      { at: 3000, device: "A", write: "v3", by: "A", path: "Big3.md", expectCapacityRefusal: true },
+      { at: 4000, resolve: "ignored" },
+      { at: 5000, device: "A", write: "v4", by: "A", path: "Big4.md", expectCapacityRefusal: true },
+      { at: 6000, restart: true },
+    ],
+    expect: { recoverable: ["v1", "v2"], capacityRefusal: true, alertReason: "journal-capacity" } },
+  // A human deletion, then a save elsewhere.
+  deletion: { ...CR, id: "probe-suppression-simple", title: "v0 sauvegardée puis supprimée par la personne",
+    decisions: ["2026-12-04/last-version-protected"],
+    versions: { v0: "Note supprimée.\n", v1: "Autre note.\n" },
+    events: [
+      { at: 0, device: "A", write: "v0", by: "A", path: "Note.md" },
+      { at: 1000, device: "A", write: null, by: "A", path: "Note.md" },
+      { at: 2000, device: "A", write: "v1", by: "A", path: "Other.md" },
+    ],
+    expect: { alert: false, recoverable: ["v0", "v1"] } },
+  // v0, v1, prune at 31 days, then the person goes back to exactly v0.
+  backAfterPrune: { ...CR, id: "probe-retour-au-contenu-apres-prune", title: "v0, v1, prune à 31 j, puis retour exact à v0",
+    decisions: ["2026-12-02/saves-protected", "2026-12-04/retention-minimum"],
+    versions: { v0: "Texte d'origine.\n", v1: "Texte modifié.\n" },
+    events: [
+      { at: 0, device: "A", write: "v0", by: "A", path: "Note.md" },
+      { at: 1000, device: "A", write: "v1", by: "A", editorBase: "v0", path: "Note.md" },
+      { at: 2678401000, purge: true },
+      { at: 2678402000, device: "A", write: "v0", by: "A", editorBase: "v1", path: "Note.md" },
+    ],
+    expect: { alert: false, recoverable: ["v0", "v1"] } },
+};
+// Pending-decision witnesses of the real corpus: their conservation counts all the same.
+export const CR_PENDING = { syncPair: "purge-remplacement-externe-jamais-juge-31j", reappearance: "purge-reapparition-sync-60j-meme-contenu" };
 
 // --- Neon review #2, P6-2 probes (ported from check-p3-p4-p6.test.cjs) ---------------------------------------------
 export const P6_READER = `

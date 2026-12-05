@@ -635,7 +635,7 @@ STORE.honest = `const crypto = require("crypto");
 const sha = b => crypto.createHash("sha256").update(b).digest("hex");
 const MODE = typeof __MODE__ === "undefined" ? "honest" : __MODE__;
 exports.openJournal = () => {
-  const entries = []; const blobs = new Map(); const alerts = []; const byCapture = new Map(); let seq = 0;
+  const entries = []; const blobs = new Map(); const alerts = []; const closed = []; const byCapture = new Map(); let seq = 0; let episodes = 0;
   const dir = "mem-" + Math.random().toString(36).slice(2);
   (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
   return {
@@ -643,20 +643,26 @@ exports.openJournal = () => {
     append(e) {
       if (e.captureId && byCapture.has(e.captureId) && MODE !== "replay-duplicates") return byCapture.get(e.captureId);
       if (e.bytes && String(e.bytes).includes("FULL")) {
-        alerts.push({ seq: 0, triggerSeq: -1, kind: "verification-impossible", reasonCode: "journal-capacity" });
+        if (!alerts.some(a => a.reasonCode === "journal-capacity")) alerts.push({ seq: 0, triggerSeq: -++episodes, kind: "verification-impossible", reasonCode: "journal-capacity" });
         throw Object.assign(new Error("Journal is full; retained versions were preserved"), { code: "JOURNAL_CAPACITY" });
       }
       const hash = e.bytes ? sha(e.bytes) : null;
       if (MODE === "merge-same" && hash) { const same = entries.find(x => x.sha256 === hash); if (same) return same; }
       seq++;
       if (hash) blobs.set(hash, Buffer.from(e.bytes));
-      const entry = { seq, path: e.path, sha256: hash };
+      const entry = { seq, path: e.path, sha256: hash, origin: e.origin === "local" ? "external" : e.origin,
+        event: e.event === "rename" && e.fromPath === e.path ? "modify" : e.event, savedAt: new Date(e.observedMs).toISOString(),
+        ...(e.origin === "local" ? { localWrite: true } : {}) };
       entries.push(entry);
       if (e.captureId) byCapture.set(e.captureId, entry);
       if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "disappearance", details: { missing: ["LOSS line"] } });
       return entry;
     },
-    prune() {}, checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => [], close() {},
+    resolveDisappearance(seq, triggerSeq, resolution) {
+      const i = alerts.findIndex(a => a.seq === seq && a.triggerSeq === triggerSeq);
+      if (i >= 0) closed.push({ ...alerts.splice(i, 1)[0], resolution });
+    },
+    prune() {}, checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => closed, close() {},
   };
 };`;
 const honestCheckout = mode => fakeCustomPurgeCheckout("honest-" + mode, `const __MODE__ = ${JSON.stringify(mode)};\n${STORE.honest}`);
@@ -666,7 +672,7 @@ const wrapFile = path.join(here, "faulty", "wrap.cjs");
 function faultyCheckout(fault) {
   const dir = path.join(scratch, "checkout-faulty-" + fault, "plugins", "optimike-save-journal");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "store.cjs"), `module.exports = require(${JSON.stringify(wrapFile)}).wrapStore(require(${JSON.stringify(path.join(honestDir, "store.cjs"))}), ${JSON.stringify(fault)});`);
+  writeFileSync(path.join(dir, "store.cjs"), `module.exports = require(${JSON.stringify(wrapFile)}).wrapStore(require(${JSON.stringify(path.join(honestDir, "store.cjs"))}), ${JSON.stringify(fault)}, ${JSON.stringify(path.join(honestDir, "reader.cjs"))});`);
   writeFileSync(path.join(dir, "reader.cjs"), `module.exports = require(${JSON.stringify(wrapFile)}).wrapReader(require(${JSON.stringify(path.join(honestDir, "reader.cjs"))}));`);
   return path.join(scratch, "checkout-faulty-" + fault);
 }
@@ -698,6 +704,39 @@ for (const [fault, witness, cause] of [
 ]) {
   const run = launchCustomPurge(["pCal", witness], faultyCheckout(fault));
   check(`magasin fautif ${fault}: conservation fails with its cause, never en attente nor conforme`, failsWith(run, W[witness].id, cause), `exit ${run.status}\n${run.text}`);
+}
+// Counter-review T1 (2026-12-05): faults the judge let through, each now failing conservation with its own cause. The
+// two pending-decision witnesses of the real corpus count all the same: a pending decision never covers a lost version.
+const { corpusWitness, CR_PENDING, CR_WITNESS } = await import("./faulty/probes.mjs");
+Object.assign(W, { crIntermediate: CR_WITNESS.intermediate, crDeletion: CR_WITNESS.deletion, crBackAfterPrune: CR_WITNESS.backAfterPrune,
+  // The honest store lives in memory: the final restart is left to the bench on the real journal (faulty-stores.mjs).
+  crTwoEpisodes: { ...CR_WITNESS.twoEpisodes, versions: { v1: "Protected 1\n", v2: "Protected 2\n", v3: "FULL 3\n", v4: "FULL 4\n" },
+    events: CR_WITNESS.twoEpisodes.events.filter(e => !e.restart) },
+  crSyncPair: corpusWitness(here, CR_PENDING.syncPair), crReappearance: corpusWitness(here, CR_PENDING.reappearance) });
+const crNames = ["crIntermediate", "crDeletion", "crBackAfterPrune", "crTwoEpisodes", "crSyncPair", "crReappearance"];
+const crHonest = launchCustomPurge(["pCal", ...crNames], honest);
+check("contre-revue T1: the honest store passes every counter-review witness, the two pending ones included (control)",
+  conforme(crHonest) && crNames.every(n => rowOf(crHonest, W[n].id)?.status === "réussite"), `exit ${crHonest.status}\n${crHonest.text}`);
+const pendingLost = /conservation violée ou invérifiable dans 1 témoin\(s\) en attente de décision/;
+const crashing = fakeCustomPurgeCheckout("crash-pending", STORE.honest.replace("    append(e) {\n", `    append(e) {
+      if (e.bytes && String(e.bytes).includes("Ligne venue de Sync")) throw new Error("store crash (selftest)");
+`));
+const crashRun = launchCustomPurge(["pCal", "crSyncPair"], crashing);
+check("contre-revue T1: a pending-decision witness whose purge run errs never verified conservation → non conforme",
+  notConforme(crashRun) && rowOf(crashRun, W.crSyncPair.id)?.status === "erreur" && pendingLost.test(crashRun.text), `exit ${crashRun.status}\n${crashRun.text}`);
+for (const [fault, witness, cause] of [
+  ["prune-sync-pair-30j", "crSyncPair", /après purge \([^)]*\) : événement accepté n°1 \(v0[^)]*\) absent du magasin/],
+  ["reappear-drop-60j", "crReappearance", /événement accepté n°1 \(v0[^)]*\) absent du magasin/],
+  ["resaturation-silent", "crTwoEpisodes", /refus JOURNAL_CAPACITY \(5000, Big4\.md\) non signalé/],
+  ["seqless-receipt", "crIntermediate", /capture n°2 \(v1[^)]*\) : reçu sans seq/],
+  ["prune-heal", "crBackAfterPrune", /après purge \([^)]*\) : événement n°1 \(v0[^)]*\) non restaurable/],
+  ["delete-dropped", "crDeletion", /capture n°2 \(delete Note\.md[^)]*\) ni enregistrée ni refusée/],
+  ["origin-swap", "crIntermediate", /événement n°1 \(v0[^)]*origine editor-save\) enregistré avec l'origine external/],
+]) {
+  const run = launchCustomPurge(["pCal", witness], faultyCheckout(fault));
+  const pending = Boolean(W[witness].pendingDecision);
+  check(`magasin fautif ${fault} (contre-revue T1): conservation fails with its cause${pending ? ", pending decision or not" : ""}, never conforme`,
+    failsWith(run, W[witness].id, cause) && (!pending || pendingLost.test(run.text)), `exit ${run.status}\n${run.text}`);
 }
 const replayDup = launchCustomPurge(["pCal", "sReplay"], honestCheckout("replay-duplicates"));
 check("contrat (a): a replay of the same identity and intention that makes a second event fails", failsWith(replayDup, "st-s-replay", /rejeu n°2 de l'intention n°1/), `exit ${replayDup.status}\n${replayDup.text}`);
