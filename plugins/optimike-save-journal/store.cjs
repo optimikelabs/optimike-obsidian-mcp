@@ -907,7 +907,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
           if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
-          try { transaction(db, () => markRefused.run(now(), 1)); } catch { /* kept in memory above */ }
+          try { transaction(db, () => markCause(now(), 1)); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the plan could not be abandoned", error), { shortOf: cause });
         }
         throw error;

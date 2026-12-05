@@ -423,6 +423,22 @@ test("an unexplained storage refusal lasts across a restart until a capture as l
   assert.equal(journal.capacityStatus().saturated, false, "and it stays ended after a restart");
 });
 
+test("an abandonment refused by the storage keeps its unexplained cause across a restart", t => {
+  const s = setup(t);
+  let journal = s.open();
+  journal.preparePublication(plan(s, "plan-abandoned", "Sealed bytes\n"));
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => journal.abandonPublication({ planId: "plan-abandoned" }), { code: "JOURNAL_CAPACITY" });
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  journal = s.reopen();
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "the restart keeps the cause");
+  assert.equal(journal.capacityStatus().saturated, true, "agent writes stay refused while the guarantee is unknown");
+  s.put(journal, "Recorded\n", { path: "Other.md", origin: "editor-save" });
+  assert.equal(journal.capacityStatus().saturated, false, "a recorded capture ends it");
+});
+
 // B: a replay of a plan already kept was reported as « not kept », and saturated the journal.
 test("a replay of a kept plan refused by the storage says the version is kept and refuses nothing", t => {
   const s = setup(t);
