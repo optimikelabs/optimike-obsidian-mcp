@@ -273,7 +273,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     //     'preserved'          the version that replaced it holds each of its lines whole and in
     //                          order (linesKept), and the judge found no loss (preservationSteps).
     //                          It shows lines kept, not meaning kept: an added line can reverse
-    //                          the sense. It never authorizes a release on its own;
+    //                          the sense. It never authorizes a release on its own. It is not
+    //                          computed while no release rule is qualified (see checkSteps);
     //     'deletion-confirmed' a person confirmed the deletion that detached it.
     //   Nothing else is a proof: not the origin of either write (editor, plugin, link update,
     //   rename, Sync), an attestation alone, an identical content elsewhere, a check that found no
@@ -623,6 +624,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       WHERE e.replacedBySeq IS NOT NULL AND e.retentionProof IS NULL ORDER BY e.seq`);
     const settleProof = db.prepare(`UPDATE entries SET retentionProof = ?
       WHERE seq = ? AND replacedBySeq = ? AND retentionProof IS NULL`);
+    // Kept for a future, separately qualified release rule; not called today (see checkSteps).
     function* preservationVerdicts(reportError) {
       // Verdicts depend only on immutable bytes: they are stored in batches, never across a yield.
       let batch = [];
@@ -760,7 +762,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           reportError({ path: trigger.path, message: error.message });
         }
       }
-      yield* preservationVerdicts(reportError);
+      // preservationVerdicts is not run while no release rule is qualified: a 'preserved' or 'none'
+      // proof serves only a future release, and storing its batch cleared the saturation marker
+      // (clearFull) right after a check above had been stopped by the limit. retentionProof stays
+      // unknown (NULL) until a separately qualified release needs it.
       return [...unannounced.all().map(row => withDeletion(JSON.parse(row.report))),
         ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
         ...unrecordedAlerts().filter(alert => !alert.notifiedAt),

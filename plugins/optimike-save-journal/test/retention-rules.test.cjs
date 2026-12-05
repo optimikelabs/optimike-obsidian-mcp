@@ -534,7 +534,9 @@ for (const [kind, judge] of [
 // M1-v4, M2-v4, I2-v4: 'preserved' claims every line kept. A replacement that reorders lines,
 // drops a YAML comment or an unused link definition, or merges two lines of different sections
 // into one keeps no line-for-line copy: no proof. A replacement that only adds lines keeps one.
-test("a replaced version is preserved only when each of its lines stays whole and in order", t => {
+// The proof is not computed while no release rule is qualified (preservationVerdicts is not run):
+// retentionProof stays unknown, and the earlier expectation waits for a release rule.
+test("a replaced version is preserved only when each of its lines stays whole and in order", awaitingRelease(t => {
   const { clock, open } = clockedJournal(t);
   const journal = open();
   const proof = seq => {
@@ -556,11 +558,14 @@ test("a replaced version is preserved only when each of its lines stays whole an
       inserted: replace("Inserted.md", "Line A.\nLine C.\n", "Line A.\nLine B.\nLine C.\n"),
     };
     journal.checkDisappearances();
-    assert.deepEqual(Object.fromEntries(Object.entries(cases).map(([label, seq]) => [label, proof(seq)])), {
+    const proofs = () => Object.fromEntries(Object.entries(cases).map(([label, seq]) => [label, proof(seq)]));
+    assert.deepEqual(proofs(), { reordered: null, comment: null, reference: null, merged: null, added: null, inserted: null });
+    // Earlier expectation, kept: the proof computed at each check.
+    expectsRelease(() => assert.deepEqual(proofs(), {
       reordered: "none", comment: "none", reference: "none", merged: "none", added: "preserved", inserted: "preserved",
-    });
+    }));
   } finally { journal.close(); }
-});
+}));
 
 // Guard, not a fix: nothing is released while no release rule is qualified. It pins that a version
 // whose only proof is 'preserved' stays, whatever the verified time, even when the added line
@@ -573,8 +578,13 @@ test("a preserved proof alone never releases a version, even when an added line 
     const saved = write(journal, "Decision.md", "Approved.\n", { event: "create", observedMs: clock.wall });
     write(journal, "Decision.md", "Not:\nApproved.\n", { observedMs: clock.wall });
     journal.checkDisappearances();
-    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    // Earlier version: the check computed the proof, and this read "preserved". The proof is no
+    // longer computed while no release rule is qualified; it is written here, as a journal from an
+    // earlier build (or a future rule) holds it, so the guard still covers a 'preserved' version.
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
     try {
+      assert.equal(db.prepare("SELECT retentionProof FROM entries WHERE seq = ?").get(saved.seq).retentionProof, null);
+      db.prepare("UPDATE entries SET retentionProof = 'preserved' WHERE seq = ?").run(saved.seq);
       assert.equal(db.prepare("SELECT retentionProof FROM entries WHERE seq = ?").get(saved.seq).retentionProof, "preserved");
     } finally { db.close(); }
     for (const days of [31, 400]) {
@@ -587,33 +597,36 @@ test("a preserved proof alone never releases a version, even when an added line 
   } finally { reader.close(); journal.close(); }
 });
 
-test("a full journal while recording a verdict counts as saturated until a later write fits", t => {
+// Earlier version: "a full journal while recording a verdict counts as saturated until a later
+// write fits". It stopped the verdict transaction (preservationVerdicts), then expected the next
+// check to record the proof ("preserved") and end the saturation. The verdict is no longer computed
+// while no release rule is qualified, so the limit stops a check here. A later check that records
+// it no longer ends the saturation (owner rule: a full journal stays identifiable); an accepted
+// capture does.
+test("a full journal while recording a check counts as saturated until a later capture fits", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
   const journal = open();
   const exec = DatabaseSync.prototype.exec;
-  const proof = seq => {
-    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
-    try { return db.prepare("SELECT retentionProof FROM entries WHERE seq = ?").get(seq).retentionProof; } finally { db.close(); }
-  };
   try {
-    const first = write(journal, "Note.md", "Line A.\n", { event: "create", observedMs: clock.wall });
+    write(journal, "Note.md", "Line A.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
     write(journal, "Note.md", "Line A.\nLine B.\n", { observedMs: clock.wall });
     assert.equal(journal.capacityStatus().saturated, false);
     const failures = [];
     DatabaseSync.prototype.exec = function (sql) {
-      if (sql === "BEGIN IMMEDIATE" && /preservationVerdicts/.test(new Error().stack)) {
+      if (sql === "BEGIN IMMEDIATE" && /checkSteps/.test(new Error().stack)) {
         throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
       }
       return exec.call(this, sql);
     };
     try { journal.checkDisappearances(failure => failures.push(failure)); } finally { DatabaseSync.prototype.exec = exec; }
-    assert.equal(failures.length, 1, "the failed verdict is reported");
-    assert.equal(proof(first.seq), null, "no proof is recorded");
+    assert.ok(failures.length >= 1, "the failed check is reported");
     assert.equal(journal.capacityStatus().storageFull, true);
-    assert.equal(journal.capacityStatus().saturated, true, "a verdict the limit stopped means captures are not guaranteed");
-    // The next check records the verdict: the journal is no longer saturated.
+    assert.equal(journal.capacityStatus().saturated, true, "a check the limit stopped means captures are not guaranteed");
+    // The next check is recorded; the journal stays saturated (earlier expectation: not saturated).
     journal.checkDisappearances();
-    assert.equal(proof(first.seq), "preserved");
+    assert.equal(journal.capacityStatus().saturated, true);
+    // A capture that fits ends it.
+    write(journal, "Other.md", "Fits.\n", { event: "create", observedMs: clock.wall });
     assert.equal(journal.capacityStatus().saturated, false);
   } finally { DatabaseSync.prototype.exec = exec; journal.close(); }
 });
@@ -1625,19 +1638,25 @@ test("NEON-2: a refusal an exhausted reserve cannot hold keeps the journal satur
   } finally { journal.close(); }
 });
 
-test("NEON-2 (no recorded refusal): a verdict the limit stopped keeps the journal saturated after a restart", t => {
+// Earlier version: "a verdict the limit stopped" (the injection hit preservationVerdicts) and "a
+// later write that fits ends it" by a check (checkDisappearances, then saturated false). The
+// verdict is no longer computed, so the limit stops a check; a later check no longer ends the
+// saturation, an accepted capture does.
+test("NEON-2 (no recorded refusal): a check the limit stopped keeps the journal saturated after a restart", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
   let journal = open();
-  write(journal, "Note.md", "Line A.\n", { event: "create", observedMs: clock.wall });
+  write(journal, "Note.md", "Line A.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
   write(journal, "Note.md", "Line A.\nLine B.\n", { observedMs: clock.wall });
   const exec = DatabaseSync.prototype.exec;
+  const failures = [];
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === "BEGIN IMMEDIATE" && /preservationVerdicts/.test(new Error().stack)) {
+    if (sql === "BEGIN IMMEDIATE" && /checkSteps/.test(new Error().stack)) {
       throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
     }
     return exec.call(this, sql);
   };
-  try { journal.checkDisappearances(() => {}); } finally { DatabaseSync.prototype.exec = exec; }
+  try { journal.checkDisappearances(failure => failures.push(failure)); } finally { DatabaseSync.prototype.exec = exec; }
+  assert.ok(failures.length >= 1, "the limit stopped a check");
   assert.deepEqual(capacityAlerts(journal.openDisappearances()), [], "no refusal was ever recorded");
   assert.equal(journal.capacityStatus().saturated, true);
   journal.close();
@@ -1645,10 +1664,59 @@ test("NEON-2 (no recorded refusal): a verdict the limit stopped keeps the journa
   try {
     assert.equal(journal.capacityStatus().storageFull, true, "the restart keeps it");
     assert.equal(journal.capacityStatus().saturated, true);
-    // A later write that fits ends it.
+    // A later check does not end it (earlier expectation: not saturated); a capture that fits does.
     journal.checkDisappearances();
+    assert.equal(journal.capacityStatus().saturated, true);
+    write(journal, "Other.md", "Fits.\n", { event: "create", observedMs: clock.wall });
     assert.equal(journal.capacityStatus().saturated, false);
   } finally { journal.close(); }
+});
+
+// N1 (second R3 review, D1-BUG-1): in one checkDisappearances call, the limit stops five of eight
+// disappearance checks (three alerts fit). Storing a retention verdict right after cleared the
+// saturation marker, so the journal reported saturated = false, before and after a restart, while
+// five checks stayed blocked. The verdict is not computed any more: it stays saturated. This does
+// not make the five alerts recordable; it keeps their blocking visible.
+test("N1: a check the limit stopped keeps the journal saturated in the same pass and after a restart", t => {
+  const { clock, open } = clockedJournal(t, { retentionDays: 30, maxBytes: 256 * 1024 });
+  let journal = open();
+  const tick = () => (clock.wall += 1000);
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+  const queued = () => db.prepare("SELECT COUNT(*) AS n FROM disappearance_checks").get().n;
+  try {
+    const maxPages = Math.floor((256 * 1024) / db.prepare("PRAGMA page_size").get().page_size);
+    const line = "Ligne critique qui va disparaitre et doit absolument etre signalee : " + "X".repeat(120);
+    const content = Array.from({ length: 12 }, (_, i) => `${i}: ${line}`).join("\n") + "\n";
+    for (let n = 0; n < 8; n++) write(journal, `Watch-${n}.md`, `Note ${n}\n${content}`, { origin: "editor-save", event: "create", observedMs: tick() });
+    write(journal, "Replaced.md", "Line one.\n", { event: "create", observedMs: tick() });
+    write(journal, "Replaced.md", "Line one.\nLine two.\n", { observedMs: tick() });
+    for (let n = 0; n < 8; n++) write(journal, `Watch-${n}.md`, `Wiped ${n}.\n`, { observedMs: tick() });
+    for (let k = 0; db.prepare("PRAGMA page_count").get().page_count < maxPages; k++) {
+      const left = maxPages - db.prepare("PRAGMA page_count").get().page_count;
+      try {
+        journal.append({ path: `Pad-${k}.md`, bytes: Buffer.alloc(Math.max(400, Math.min(3400, left * 3400)), (k % 200) + 1),
+          origin: "external", event: "create", observedMs: tick() });
+      } catch (error) {
+        if (error.code === "JOURNAL_CAPACITY") break;
+        throw error;
+      }
+    }
+    assert.equal(journal.capacityStatus().saturated, false);
+    const failures = [];
+    journal.checkDisappearances(failure => failures.push(failure));
+    assert.ok(failures.length > 0, "the limit stopped checks");
+    assert.ok(queued() > 0, "the stopped checks stay queued");
+    const blocked = queued();
+    const alerts = journal.openDisappearances().length;
+    assert.ok(alerts > 0 && alerts < 8, "some alerts fit, not all");
+    assert.equal(journal.capacityStatus().saturated, true, "saturated in the same pass");
+    assert.equal(journal.capacityStatus().storageFull, true);
+    journal.close();
+    journal = open();
+    assert.equal(journal.capacityStatus().saturated, true, "saturated after a restart");
+    assert.equal(journal.openDisappearances().length, alerts);
+    assert.equal(queued(), blocked);
+  } finally { db.close(); journal.close(); }
 });
 
 test("B3: an integrity failure the full journal cannot record in its table is counted, alerts and survives a restart", t => {
