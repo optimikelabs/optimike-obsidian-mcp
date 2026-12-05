@@ -1625,16 +1625,201 @@ async function publicationAfterRestart({ evaluate, vault, local, mark }) {
   assert.ok(!open.join("\n").includes(a.planId), "the handled notice is not open again");
   const closed = sectionOf(rows, /Closed alerts|Alertes closes/);
   assert.ok(closed?.join("\n").includes(a.planId), "the handled notice stays in history: " + JSON.stringify(rows));
-  // Shown once: B was marked shown in the first session, so no second notice appears.
-  publicationDom.noticesAfterRestart = await evaluate(() => [...document.querySelectorAll(".notice")].map(el => el.textContent));
-  assert.ok(!publicationDom.noticesAfterRestart.some(text => /Publication (to verify|à vérifier)/.test(text)),
-    "a notice already shown is not announced again");
+  // Administration of the 05/12 (E3, brief A4): an open notice is announced again at every startup while
+  // it stays open, as the loss alerts are; a handled one is not. Earlier expectation, word for word:
+  // « // Shown once: B was marked shown in the first session, so no second notice appears.
+  //   assert.ok(!publicationDom.noticesAfterRestart.some(text => /Publication (to verify|à vérifier)/.test(text)),
+  //     "a notice already shown is not announced again"); »
+  publicationDom.noticesAfterRestart = await rendererWait(evaluate, () => {
+    const texts = [...document.querySelectorAll(".notice")].map(el => el.textContent);
+    return texts.some(text => /Publication (to verify|à vérifier)/.test(text)) && texts;
+  }, undefined, "After the restart, no reminder for the open notice");
+  const reminders = publicationDom.noticesAfterRestart.filter(text => /Publication (to verify|à vérifier)/.test(text));
+  assert.equal(reminders.length, 1, "one reminder: " + JSON.stringify(reminders));
+  assert.ok(reminders[0].includes(b.path) && reminders[0].includes(b.planId), "the open notice is announced again");
+  assert.ok(!reminders[0].includes(a.planId), "the handled notice is not");
   const journal = serverJournal(vault, local);
   try {
     assert.deepEqual(journal.publicationsToVerify().map(notice => notice.planId), [b.planId]);
     assert.deepEqual(journal.publicationsToVerify({ closed: true }).map(notice => notice.planId), [a.planId]);
     assert.deepEqual(journal.openDisappearances(), [], "still no loss alert");
   } finally { journal.close(); }
+}
+
+// Administration of the 05/12 (E2): a cause the controlled recovery cannot attest (the version a
+// storage refused, then the note changed) is shown by a notice and by its own section of the alert
+// review; only it offers the decision, which asks for a confirmation, lifts it with liftedBy person and
+// stays in the history after a restart. The refusal alert stays open. No byte of the vault changes
+// beyond what the test writes. A second connection to the journal plays the refused writer.
+const suspensionOnly = process.env.SAVE_JOURNAL_SUSPENSION_ONLY === "1";
+const suspension = { path: "Suspendue.md", refused: "Version refusée par le stockage\n", now: "Version écrite après le refus\n",
+  trigger: "Déclencheur.md" };
+const suspensionDom = {};
+const suspensionHeading = /^(Agent writes suspended|Écritures d’agents suspendues)$/;
+const suspensionHistory = /^(Suspension history|Historique des suspensions)$/;
+
+function failNextBegin() {
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql === "BEGIN IMMEDIATE") {
+      DatabaseSync.prototype.exec = exec;
+      throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+    }
+    return exec.call(this, sql);
+  };
+  return () => { DatabaseSync.prototype.exec = exec; };
+}
+
+async function notesOf(vault) {
+  const { readdir } = await import("node:fs/promises");
+  const names = (await readdir(vault)).filter(name => name.endsWith(".md")).sort();
+  return Object.fromEntries(await Promise.all(names.map(async name => [name, hash(await readFile(join(vault, name)))])));
+}
+
+async function suspensionFirstSession(session) {
+  const { evaluate, vault, local, mark } = session;
+  const state = await ready(evaluate);
+  assert.match(state.status, /: active$/, state.detail);
+  await installReview(evaluate);
+  const s = suspension;
+
+  mark("suspension: the note is captured, then its refused version is recorded as refused");
+  await writeFile(join(vault, s.path), s.now);
+  {
+    const deadline = performance.now() + 30_000;
+    for (;;) {
+      const journal = serverJournal(vault, local);
+      let head;
+      try { head = journal.reconciliationHead(s.path)?.sha256; } finally { journal.close(); }
+      if (head === hash(s.now)) break;
+      if (performance.now() > deadline) throw new Error("The note was not captured");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  {
+    const journal = serverJournal(vault, local);
+    try {
+      const restore = failNextBegin();
+      try {
+        assert.throws(() => journal.append({ path: s.path, event: "modify", origin: "external", observedMs: Date.now(),
+          bytes: Buffer.from(s.refused) }), { code: "JOURNAL_CAPACITY" });
+      } finally { restore(); }
+      const [cause] = journal.refusalCauses();
+      assert.equal(cause?.sha256, hash(s.refused));
+      assert.equal(cause.attestation, null);
+    } finally { journal.close(); }
+  }
+  // A human write elsewhere runs a check pass: the recovery runs by itself.
+  await writeFile(join(vault, s.trigger), "Une sauvegarde humaine\n");
+  const notes = await notesOf(vault);
+  suspensionDom.notesBefore = notes;
+
+  mark("suspension: the notice");
+  suspensionDom.notice = await rendererWait(evaluate, () => [...document.querySelectorAll(".notice")].map(el => el.textContent)
+    .find(text => /Agent writes suspended|Écritures d’agents suspendues/.test(text) && /not attested|non attestée/.test(text)),
+  undefined, "No suspension notice with an unattested cause");
+  {
+    const journal = serverJournal(vault, local);
+    try {
+      const [cause] = journal.refusalCauses();
+      assert.equal(cause.attestation, "unattested", "the recovery could not attest the refused version");
+      assert.equal(cause.currentSha256, hash(s.now));
+    } finally { journal.close(); }
+  }
+
+  mark("suspension: the review section");
+  await evaluate(() => {
+    const notice = [...document.querySelectorAll(".notice")].find(el => /Agent writes suspended|Écritures d’agents suspendues/.test(el.textContent));
+    notice.querySelector("button").click();
+  });
+  const rows = await rendererWait(evaluate, () => {
+    const rows = window.publicationReview();
+    return rows?.some(row => /^(Agent writes suspended|Écritures d’agents suspendues)$/.test(row.text)) && rows;
+  }, undefined, "The review has no suspension section");
+  suspensionDom.review = rows;
+  const section = sectionOf(rows, suspensionHeading);
+  const text = section.join("\n");
+  assert.ok(text.includes(s.path), "the path: " + text);
+  assert.ok(text.includes(hash(s.refused)) && text.includes(String(Buffer.byteLength(s.refused))), "the refused digest and size: " + text);
+  assert.match(text, /(Refusals|Refus) ?: 1/, "the count: " + text);
+  assert.match(text, /not attested|non attestée/, "the attestation: " + text);
+  assert.equal(sectionOf(rows, /Publications (to verify|à vérifier)/), null, "not a publication to verify");
+  const lossList = rows.slice(0, rows.findIndex(row => row.tag === "h2")).map(row => row.text).join("\n");
+  assert.ok(!lossList.includes(hash(s.refused)), "not listed among the losses");
+
+  mark("suspension: the decision and its confirmation");
+  suspensionDom.buttons = await evaluate(() => [...app.plugins.plugins["optimike-save-journal"].lossReview.contentEl.querySelectorAll("button")].map(el => el.textContent));
+  assert.equal(suspensionDom.buttons.filter(label => /^(Lift the suspension \(decision\)|Lever la suspension \(décision\))$/.test(label)).length, 1);
+  await evaluate(() => {
+    const plugin = app.plugins.plugins["optimike-save-journal"];
+    window.firstReview = plugin.lossReview;
+    [...plugin.lossReview.contentEl.querySelectorAll("button")]
+      .find(el => /^(Lift the suspension \(decision\)|Lever la suspension \(décision\))$/.test(el.textContent)).click();
+  });
+  suspensionDom.confirmation = await rendererWait(evaluate, () => {
+    const modal = app.plugins.plugins["optimike-save-journal"].suspensionConfirm?.contentEl;
+    return modal?.isConnected && [...modal.children].map(el => el.textContent);
+  }, undefined, "No confirmation");
+  assert.match(suspensionDom.confirmation.join("\n"), /not attested|n’est pas attestée/);
+  assert.match(suspensionDom.confirmation.join("\n"), /without this proof|sans cette preuve/);
+  {
+    const journal = serverJournal(vault, local);
+    try { assert.equal(journal.refusalCauses()[0]?.liftedAt, undefined, "nothing is decided before the confirmation"); }
+    finally { journal.close(); }
+  }
+  await evaluate(() => [...app.plugins.plugins["optimike-save-journal"].suspensionConfirm.contentEl.querySelectorAll("button")]
+    .find(el => /^(Confirm the lift|Confirmer la levée)$/.test(el.textContent)).click());
+  const lifted = await rendererWait(evaluate, () => {
+    const plugin = app.plugins.plugins["optimike-save-journal"];
+    if (!plugin.lossReview || plugin.lossReview === window.firstReview) return null;
+    const rows = window.publicationReview();
+    return rows?.some(row => /^(Suspension history|Historique des suspensions)$/.test(row.text)) && rows;
+  }, undefined, "The review was not refreshed after the decision");
+  suspensionDom.lifted = lifted;
+  const history = sectionOf(lifted, suspensionHistory);
+  assert.match(history.join("\n"), /a person’s decision|décision d’une personne/, "lifted by a person: " + history.join("\n"));
+  assert.match(history.join("\n"), /accepted-unattested/);
+  assert.equal(sectionOf(lifted, suspensionHeading)?.some(row => row.includes(s.path)) ?? false, false, "no longer active");
+  {
+    const journal = serverJournal(vault, local);
+    try {
+      const [cause] = journal.refusalCauses({ history: true });
+      assert.equal(cause.liftedBy, "person");
+      assert.equal(cause.resolution, "accepted-unattested");
+      assert.ok(journal.openDisappearances().some(finding => finding.reasonCode === "journal-capacity" && finding.path === s.path),
+        "the refusal alert stays open until its own handling");
+    } finally { journal.close(); }
+  }
+  assert.deepEqual(await notesOf(vault), notes, "no byte of the vault changed beyond the test's writes");
+  await evaluate(() => app.plugins.plugins["optimike-save-journal"].lossReview?.close());
+}
+
+async function suspensionAfterRestart({ evaluate, vault, local, mark }) {
+  const state = await ready(evaluate);
+  assert.match(state.status, /: active$/, state.detail);
+  await installReview(evaluate);
+  mark("suspension after the restart: the history");
+  await evaluate(id => app.commands.executeCommandById(id + ":open-disappearances"), id);
+  const rows = await rendererWait(evaluate, () => {
+    const rows = window.publicationReview();
+    return rows?.some(row => /^(Suspension history|Historique des suspensions)$/.test(row.text)) && rows;
+  }, undefined, "After the restart, the review has no suspension history");
+  suspensionDom.afterRestart = rows;
+  const history = sectionOf(rows, suspensionHistory).join("\n");
+  assert.ok(history.includes(suspension.path) && history.includes(hash(suspension.refused)), history);
+  assert.match(history, /a person’s decision|décision d’une personne/);
+  assert.equal(sectionOf(rows, suspensionHeading), null, "no active cause");
+  suspensionDom.noticesAfterRestart = await evaluate(() => [...document.querySelectorAll(".notice")].map(el => el.textContent));
+  assert.ok(!suspensionDom.noticesAfterRestart.some(text => /Agent writes suspended|Écritures d’agents suspendues/.test(text)),
+    "no suspension notice once no cause is active");
+  assert.deepEqual(await notesOf(vault), suspensionDom.notesBefore, "no byte of the vault changed");
+}
+
+if (suspensionOnly) {
+  await desktop(exe, suspensionFirstSession, { ...options, settings: { actorId: "fixture-author" },
+    reopen: suspensionAfterRestart });
+  console.log(JSON.stringify({ desktop: "suspension administration", dom: suspensionDom }, null, 2));
+  process.exit(0);
 }
 
 if (publicationOnly) {

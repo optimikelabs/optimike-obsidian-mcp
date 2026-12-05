@@ -1482,6 +1482,230 @@ test("D1: the worker publishes open publications to verify; one notice each, apa
   } finally { journal.close(); }
 });
 
+// Administration of the 05/12 (E1, E3). The controlled recovery and the person's decision on a cause
+// the recovery could not attest are reachable from Obsidian: the worker runs the recovery of refused
+// captures by itself after each check pass, the alert review shows the suspension in its own section,
+// and only a cause found unattested offers a decision, after an explicit confirmation.
+function failNextBegin() {
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql === "BEGIN IMMEDIATE") {
+      DatabaseSync.prototype.exec = exec;
+      throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+    }
+    return exec.call(this, sql);
+  };
+  return () => { DatabaseSync.prototype.exec = exec; };
+}
+class FragmentElement {
+  constructor(tag, text = "") { Object.assign(this, { tag, text, children: [], listeners: [] }); }
+  createEl(tag, { text } = {}) { const child = new FragmentElement(tag, text); this.children.push(child); return child; }
+  addEventListener(type, listener) { if (type === "click") this.listeners.push(listener); }
+  click() { for (const listener of this.listeners) listener({ stopPropagation() {} }); }
+}
+const vaultTree = vault => fs.readdirSync(vault, { recursive: true }).sort()
+  .map(name => [name, fs.statSync(path.join(vault, name)).isFile() ? fs.readFileSync(path.join(vault, name)).toString("hex") : null]);
+// Rows of a review section, from its heading to the next h2.
+function reviewSection(modal, heading) {
+  const rows = modal.contentEl.children;
+  const at = rows.findIndex(row => row.tag === "h2" && row.text === heading);
+  if (at < 0) return null;
+  const end = rows.findIndex((row, index) => index > at && row.tag === "h2");
+  return rows.slice(at, end < 0 ? undefined : end);
+}
+// The blocks of a section: each h3 with the rows and buttons that follow it.
+const reviewBlocks = rows => rows.reduce((blocks, row) => {
+  if (row.tag === "h3") blocks.push({ heading: row.text, rows: [], buttons: [] });
+  else if (blocks.length) blocks.at(-1)[row.tag === "button" ? "buttons" : "rows"].push(row);
+  return blocks;
+}, []);
+async function pluginUntil(done, label) {
+  const deadline = performance.now() + 20_000;
+  while (!done()) {
+    if (performance.now() > deadline) assert.fail(label);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test("E1: the recovery runs by itself; an unattested capture is lifted only by a confirmed decision; a preparation is not marked by the automatic pass", async t => {
+  const config = fixture(t);
+  const versionA = "Version refusée de A, inchangée depuis\n";
+  const versionB = "Version refusée de B\n";
+  const changedB = "B modifiée après le refus\n";
+  const planBytes = Buffer.from("Octets du plan refusé\n");
+  fs.writeFileSync(path.join(config.vault, "A.md"), versionA);
+  fs.writeFileSync(path.join(config.vault, "B.md"), versionB);
+  {
+    // Another connection to the same journal is refused by its storage, as in W1 to W4.
+    const journal = openJournal(config);
+    try {
+      for (const [name, text] of [["A.md", versionA], ["B.md", versionB]]) {
+        const restore = failNextBegin();
+        try {
+          assert.throws(() => journal.append({ path: name, event: "create", origin: "editor-save", observedMs: Date.now(),
+            bytes: Buffer.from(text) }), { code: "JOURNAL_CAPACITY" });
+        } finally { restore(); }
+      }
+      const restore = failNextBegin();
+      try {
+        assert.throws(() => journal.preparePublication({ planId: "plan-e1", vaultId: vaultIdFor(config.vault), path: "Agents/E1.md",
+          bytes: planBytes, sha256: sha256(planBytes), baseSha256: null, observedMs: Date.now() }), { code: "JOURNAL_CAPACITY" });
+      } finally { restore(); }
+      assert.deepEqual(journal.refusalCauses().map(cause => [cause.kind, cause.path, cause.attestation]),
+        [["capture", "A.md", null], ["capture", "B.md", null], ["preparation", "Agents/E1.md", null]]);
+    } finally { journal.close(); }
+  }
+  // The note B changes after its refusal: the refused version can no longer be attested.
+  fs.writeFileSync(path.join(config.vault, "B.md"), changedB);
+  const vaultBefore = vaultTree(config.vault);
+
+  const { create, window, notices } = pluginFixture(config);
+  window.document = { createDocumentFragment: () => new FragmentElement("fragment") };
+  const plugin = create();
+  const causeMessages = [];
+  const onWorkerMessage = plugin.onWorkerMessage;
+  plugin.onWorkerMessage = function (message) {
+    if (Array.isArray(message.causes)) causeMessages.push(message.causes);
+    return onWorkerMessage.call(this, message);
+  };
+  const causes = () => causeMessages.at(-1) ?? [];
+  const causeOf = name => causes().find(cause => cause.path === name);
+  const keepAlive = setTimeout(() => {}, 30_000);
+  plugin.onload();
+  try {
+    await pluginUntil(() => plugin.directory, "the journal did not start");
+    await pluginUntil(() => causeOf("A.md")?.liftedAt && causeOf("B.md")?.attestation === "unattested",
+      "the automatic recovery did not run: " + JSON.stringify(causes()));
+    assert.equal(causeOf("A.md").liftedBy, "proof");
+    assert.equal(causeOf("A.md").proof, "exact-version", "the unchanged note proves its refused version");
+    assert.equal(causeOf("B.md").liftedAt, undefined, "a changed note proves nothing");
+    assert.equal(causeOf("B.md").currentSha256, hex(changedB));
+    assert.equal(causeOf("Agents/E1.md").attestation, null, "the automatic pass cannot ask for plan bytes: it does not mark the plan");
+    assert.deepEqual(vaultTree(config.vault), vaultBefore, "the recovery never writes in the vault");
+    // A notice while a cause is active, as for the loss alerts.
+    await plugin.alertDisplay;
+    const notice = plugin.suspensionNotice?.noticeEl.textContent;
+    assert.ok(notice, "a notice for the suspension: " + notices.length);
+    assert.match(notice.children[0].text, /^Agent writes suspended · 2 causes$/);
+
+    plugin.send({ type: "open-disappearances" });
+    await pluginUntil(() => plugin.lossReview && reviewSection(plugin.lossReview, "Agent writes suspended"), "no suspension section");
+    let view = plugin.lossReview;
+    const section = reviewSection(view, "Agent writes suspended");
+    assert.equal(reviewSection(view, "Publications to verify"), null, "neither a publication to verify");
+    const blocks = reviewBlocks(section);
+    const blockB = blocks.find(block => block.heading === "Refused capture · B.md");
+    const blockPlan = blocks.find(block => block.heading === "Refused preparation · Agents/E1.md");
+    assert.ok(blockB && blockPlan, JSON.stringify(blocks.map(block => block.heading)));
+    const textB = blockB.rows.map(row => row.text).join("\n");
+    assert.match(textB, new RegExp("Refused version: SHA-256 " + hex(versionB) + ", " + Buffer.byteLength(versionB) + " bytes"));
+    assert.match(textB, /Refused at .+ · Refusals: 1/);
+    assert.match(textB, /Attestation: not attested/);
+    assert.match(textB, new RegExp(hex(changedB)), "what the note holds now");
+    const textPlan = blockPlan.rows.map(row => row.text).join("\n");
+    assert.match(textPlan, /Plan: plan-e1/);
+    assert.match(textPlan, new RegExp("SHA-256 " + sha256(planBytes) + ", " + planBytes.byteLength + " bytes"));
+    assert.match(textPlan, /Attestation: awaiting the controlled recovery/);
+    const decision = "Lift the suspension (decision)";
+    const recovery = "Run the controlled recovery again";
+    assert.deepEqual(blockB.buttons.map(button => button.text), [recovery, decision]);
+    assert.deepEqual(blockPlan.buttons.map(button => button.text), [recovery], "no decision on a cause awaiting its recovery");
+    assert.equal(blocks.flatMap(block => block.buttons).filter(button => button.text === decision).length, 1);
+    const history = reviewBlocks(reviewSection(view, "Suspension history") ?? []);
+    const liftedA = history.find(block => /^Lifted · Refused capture · A\.md · /.test(block.heading));
+    assert.ok(liftedA, "the lifted cause is in the history: " + JSON.stringify(history.map(block => block.heading)));
+    assert.match(liftedA.rows.map(row => row.text).join("\n"), /Lifted by the proof: the exact refused version was recorded/);
+
+    // The decision asks first what the person decides; nothing is sent before the confirmation.
+    const sent = [];
+    const send = plugin.send;
+    plugin.send = message => { sent.push(message); return send.call(plugin, message); };
+    blockB.buttons.find(button => button.text === decision).click();
+    const confirm = plugin.suspensionConfirm;
+    assert.ok(confirm?.opened, "a confirmation opens");
+    const confirmText = confirm.contentEl.children.map(row => row.text).join("\n");
+    assert.match(confirmText, /is not attested/);
+    assert.match(confirmText, /Agent writes will resume without this proof/);
+    assert.deepEqual(sent, [], "nothing is decided before the confirmation");
+    confirm.contentEl.children.find(row => row.tag === "button" && row.text === "Confirm the lift").click();
+    assert.deepEqual(sent, [{ type: "resolve-refusal-cause", id: causeOf("B.md").id, resolution: "accepted-unattested" }]);
+    await pluginUntil(() => causeOf("B.md")?.liftedAt, "the decision did not lift the cause");
+    await pluginUntil(() => plugin.lossReview !== view && reviewSection(plugin.lossReview, "Suspension history"), "the review was not refreshed");
+    view = plugin.lossReview;
+    const liftedB = reviewBlocks(reviewSection(view, "Suspension history")).find(block => /^Lifted · Refused capture · B\.md · /.test(block.heading));
+    assert.match(liftedB.rows.map(row => row.text).join("\n"), /Lifted by a person’s decision: the refused version was never attested\. Resolution: accepted-unattested/);
+
+    // The preparation: the recovery from the review declares its bytes unavailable, after a confirmation.
+    sent.length = 0;
+    const planBlock = reviewBlocks(reviewSection(view, "Agent writes suspended")).find(block => block.heading === "Refused preparation · Agents/E1.md");
+    planBlock.buttons.find(button => button.text === recovery).click();
+    assert.deepEqual(sent, [], "declaring the plan bytes unavailable asks first");
+    plugin.suspensionConfirm.contentEl.children.find(row => row.tag === "button" && row.text === "Declare unavailable and run the recovery").click();
+    assert.deepEqual(sent, [{ type: "recover-refusals", plansUnavailable: true }]);
+    await pluginUntil(() => causeOf("Agents/E1.md")?.attestation === "unattested", "the plan did not become unattested");
+    assert.equal(causeOf("Agents/E1.md").liftedAt, undefined, "unattested, it stays active");
+    assert.deepEqual(vaultTree(config.vault), vaultBefore, "nothing was written in the vault");
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+  const journal = openJournal(config);
+  try {
+    const all = journal.refusalCauses({ history: true });
+    const b = all.find(cause => cause.path === "B.md");
+    assert.equal(b.liftedBy, "person");
+    assert.equal(b.proof, "unattested");
+    assert.equal(b.resolution, "accepted-unattested");
+    assert.equal(all.find(cause => cause.path === "A.md").proof, "exact-version");
+    // W2: lifting a cause never handles its refusal alert.
+    const refusals = journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
+    assert.ok(refusals.some(finding => finding.path === "B.md"), "the refusal alert of B stays open: " + JSON.stringify(refusals.map(f => f.path)));
+    assert.equal(journal.capacityStatus().saturated, true, "the open alerts and the plan still suspend agent writes");
+  } finally { journal.close(); }
+});
+
+test("E3: an open publication to verify, already shown, is announced again at startup; a handled one is not", async t => {
+  const config = fixture(t);
+  {
+    const journal = openJournal(config);
+    try {
+      fs.mkdirSync(path.join(config.vault, "Agents"));
+      for (const planId of ["plan-open", "plan-handled"]) {
+        const name = "Agents/" + planId + ".md";
+        const bytes = Buffer.from(publicationCopy + planId);
+        journal.preparePublication({ planId, vaultId: vaultIdFor(config.vault), path: name, bytes, sha256: sha256(bytes),
+          baseSha256: null, observedMs: Date.now() });
+        fs.writeFileSync(path.join(config.vault, name), "Autre version\n");
+        journal.append({ path: name, event: "create", origin: "external", observedMs: Date.now(), bytes: Buffer.from("Autre version\n") });
+      }
+      const all = journal.publicationsToVerify();
+      journal.markNotified(all.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })));
+      const handled = all.find(notice => notice.planId === "plan-handled");
+      journal.resolveDisappearances([{ seq: handled.seq, triggerSeq: handled.triggerSeq }], "ignored");
+      assert.deepEqual(journal.publicationsToVerify().map(notice => [notice.planId, Boolean(notice.notifiedAt)]), [["plan-open", true]]);
+    } finally { journal.close(); }
+  }
+  const { create, window } = pluginFixture(config);
+  window.document = { createDocumentFragment: () => new FragmentElement("fragment") };
+  const plugin = create();
+  const messages = [];
+  const onWorkerMessage = plugin.onWorkerMessage;
+  plugin.onWorkerMessage = function (message) { messages.push(message); return onWorkerMessage.call(this, message); };
+  const keepAlive = setTimeout(() => {}, 30_000);
+  plugin.onload();
+  try {
+    await pluginUntil(() => messages.some(message => message.type === "open-disappearances"), "no startup alerts");
+    await plugin.alertDisplay;
+    const shown = [...plugin.publicationNotices.values()].map(notice => notice.noticeEl.textContent.children[0].text);
+    assert.deepEqual(shown, ["Publication to verify · Agents/plan-open.md"], "a reminder at startup for the open notice only");
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
 test("plugin persists real bytes outside the vault without launching any executable", async t => {
   const config = fixture(t);
   const sentinel = path.join(config.vault, "Note.md");
