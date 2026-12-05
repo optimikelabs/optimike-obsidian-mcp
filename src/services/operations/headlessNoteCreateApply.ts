@@ -1,5 +1,6 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { prepareTrialPublication, confirmTrialPublication, abandonTrialPublication } from "./publicationJournalTrial.js";
 import { SYNC_RUNNING_RETRY, VERDICT } from "./headlessNoteCreate.js";
 import type { OperationProof } from "./contract.js";
 import type { NoteCreationResult } from "./headlessWriteAuthority.js";
@@ -27,15 +28,19 @@ function move(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan
 }
 
 /** Record the worker's verdict in the plan journal. Only `committed` is success. */
-function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, result: NoteCreationResult) {
+async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, result: NoteCreationResult) {
   if (result.state === "pending") return move(journal, plan, "outcome_unknown", result.reason ?? "publication_unverified");
   if (result.state === "absent") return plan;
   const reason = result.reason ?? "publication_not_started";
   if (result.verdict === VERDICT.committed) {
+    if (!await confirmTrialPublication(plan)) return move(journal, plan, "outcome_unknown", "save_journal_publication_pending");
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed } }));
   }
-  if (result.verdict === VERDICT.notPublished) return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  if (result.verdict === VERDICT.notPublished) {
+    try { abandonTrialPublication(plan); } catch { return move(journal, plan, "outcome_unknown", "save_journal_publication_pending"); }
+    return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
   // What was left behind: the private file's name, its vault path if any, and its SHA-256.
   const left = result.privateFile && { kind: HEADLESS_NOTE_CREATE_PRIVATE_FILE, digest: result.privateFile.sha256,
     details: { name: result.privateFile.name, path: result.privateFile.path } };
@@ -51,6 +56,7 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
+  if (!prepareTrialPublication(plan)) return move(journal, plan, "rejected", "save_journal_prepare_refused");
   let applying: ObsidianNoteReplacePlan;
   try { applying = journal.transition(plan.operationId, ["planned"], "applying"); } catch (error) {
     if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;

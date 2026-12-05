@@ -1,0 +1,56 @@
+/* Isolated integration experiment. Activation exists only under NODE_ENV=test.
+ * No production configuration or capability claim is added by this prototype. */
+import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+
+type Status = { state: string; copy: string; publishedSeq?: number };
+type Journal = {
+  preparePublication(request: {planId:string; path:string; bytes:Buffer; sha256:string; baseSha256:null}): unknown;
+  confirmPublication(request: {planId:string; bytes:Buffer|null}): Status;
+  abandonPublication(request: {planId:string}): unknown;
+  close(): void;
+};
+const require = createRequire(import.meta.url);
+function trial(): Journal | undefined {
+  const modulePath = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
+  if (!modulePath) return undefined;
+  const root = process.env.OPTIMIKE_TEST_R3_ROOT;
+  const vault = process.env.OBSIDIAN_VAULT;
+  if (!root || !vault) throw new Error("The isolated R3 trial needs explicit vault and journal paths");
+  return (require(modulePath) as {openJournal(config:{root:string;vault:string;syncRoots:string[]}): Journal})
+    .openJournal({root,vault,syncRoots:[]});
+}
+function crash(point: string) {
+  if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_R3_CRASH === point) process.kill(process.pid, "SIGKILL");
+}
+export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): boolean {
+  const journal = trial();
+  if (!journal) return true;
+  try {
+    journal.preparePublication({planId:plan.operationId,path:plan.path,bytes:Buffer.from(plan.nextContent,"utf8"),sha256:plan.afterSha256,baseSha256:null});
+  } catch { return false; }
+  finally { journal.close(); }
+  crash("after_prepare");
+  return true;
+}
+export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Promise<boolean> {
+  const journal = trial();
+  if (!journal) return true;
+  try {
+    crash("after_publication");
+    // R2 has attested its effect; current file bytes are only the R3 reconciliation input.
+    const bytes = await readFile(path.join(process.env.OBSIDIAN_VAULT!, ...plan.path.split("/")))
+      .catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
+    const status = journal.confirmPublication({planId:plan.operationId,bytes});
+    return status.state === "published" && status.copy === "intact";
+  } catch { return false; }
+  finally { journal.close(); }
+}
+export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
+  const journal = trial();
+  if (!journal) return;
+  try { journal.abandonPublication({planId:plan.operationId}); }
+  finally { journal.close(); }
+}

@@ -347,6 +347,127 @@ try {
   await writeFile(path.join(vault, "Allowed/Existing.md"), "Existing.\n");
   await freshReceipt();
 
+  if (wanted("r3-integration")) {
+    const r3Plugin = fileURLToPath(new URL("../plugins/optimike-save-journal/", import.meta.url));
+    const { createRequire } = await import("node:module");
+    const localRequire = createRequire(import.meta.url);
+    const { openJournal } = localRequire(path.join(r3Plugin, "store.cjs"));
+    const { openReader } = localRequire(path.join(r3Plugin, "reader.cjs"));
+    const r3Root = path.join(scratch, "r3");
+    await mkdir(r3Root, {recursive:true});
+    const settings = { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs"), OPTIMIKE_TEST_R3_ROOT:r3Root };
+    const operationId = planned => planned.planRef.split(":").at(-1);
+    const r3State = planned => {
+      const j = openJournal({root:r3Root,vault,syncRoots:[]});
+      try {
+        const state = j.preparedStatus(operationId(planned));
+        const reader = openReader(j.directory);
+        try { return { ...state, restoredSha256: sha(reader.restore(state.sha256)) }; }
+        finally { reader.close(); }
+      } finally { j.close(); }
+    };
+    const linksFor = relative => readFileSync(auditLog,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse)
+      .filter(row=>row.op==="link" && row.args[1]===path.join(vault,relative)).length;
+    const clockFile = path.join(scratch,"advance-clock.mjs");
+    await writeFile(clockFile,"const before=Date.now.bind(Date);Date.now=()=>before()+60000;\n");
+    const recovered = () => server({...settings,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href});
+    let copyPlan;
+    await check("R3 actual MCP: durable prepared copy exists before any vault effect", async()=>{
+      await freshReceipt();
+      const instance = await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_prepare"});
+      const id=key("r3-before"), relative="Allowed/R3-before.md";
+      try {
+        copyPlan=(await plan(instance,relative,id,"Prepared before any effect.\n")).body;
+        assert.ok(copyPlan.planRef,JSON.stringify(copyPlan));
+        await assert.rejects(apply(instance,copyPlan,id));
+      } finally { await instance.close(); }
+      assert.equal(await bytes(relative),undefined);
+      const saved=r3State(copyPlan);
+      assert.equal(saved.state,"prepared");assert.equal(saved.copy,"intact");
+      assert.equal(saved.restoredSha256,copyPlan.expectedContentSha256);
+      assert.equal(linksFor(relative),0);
+      const resumed=await server(settings);
+      try {
+        const answer=(await apply(resumed,copyPlan,id)).body;
+        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+        assert.equal(r3State(copyPlan).state,"published");
+        assert.equal(linksFor(relative),1);
+      } finally { await resumed.close(); }
+    });
+    await check("R3 actual MCP: full journal refuses preparation with no vault effect",async()=>{
+      const fullRoot=path.join(scratch,"r3-full");await mkdir(fullRoot);
+      await writeFile(path.join(fullRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
+      const fill=openJournal({root:fullRoot,vault,syncRoots:[]});
+      let refused=false;
+      try {
+        for(let i=0;i<100;i++) {
+          try { fill.append({path:`Filler/${i}.md`,event:"create",origin:"editor-save",bytes:Buffer.from(("capacity filler "+i+"\n").repeat(1000)),observedMs:Date.now()}); }
+          catch(error) { assert.equal(error.code,"JOURNAL_CAPACITY"); refused=true; break; }
+        }
+        assert.equal(refused,true,"the real SQLite page ceiling was reached");
+        assert.equal(fill.capacityStatus().saturated,true);
+      } finally { fill.close(); }
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      const relative="Allowed/R3-full.md",id=key("r3-full");
+      try {
+        const planned=(await plan(instance,relative,id,"Normal small note, journal full.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+      } finally { await instance.close(); }
+    });
+    await check("R3 actual MCP: crash after publication recovers the same plan without another vault effect",async()=>{
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
+      const relative="Allowed/R3-after.md",id=key("r3-after");let planned;
+      try {
+        planned=(await plan(instance,relative,id,"Published but not confirmed.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await assert.rejects(apply(instance,planned,id));
+      } finally { await instance.close(); }
+      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      assert.equal(r3State(planned).state,"prepared");assert.equal(linksFor(relative),1);
+      const fresh=await recovered();
+      try {
+        const answer=(await status(fresh,planned)).body;
+        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+        assert.equal(r3State(planned).state,"published");
+        assert.equal((await apply(fresh,planned,id)).body.outcome,"committed");
+        assert.equal(linksFor(relative),1,"status and replay made no new link");
+      } finally { await fresh.close(); }
+    });
+    await check("R3 actual MCP: Sync before recovery exposes the unclosed publication-observation gap",async()=>{
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
+      const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
+      try {
+        planned=(await plan(instance,relative,id,"Agent original durable body.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await assert.rejects(apply(instance,planned,id));
+      } finally { await instance.close(); }
+      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      // Controlled external writer, after actual server termination, before recovery.
+      await writeFile(path.join(vault,relative),"External replacement before confirmation.\n");
+      const fresh=await recovered();
+      try {
+        const first=(await status(fresh,planned)).body;
+        const second=(await status(fresh,planned)).body;
+        assert.equal(first.outcome,"outcome_unknown",JSON.stringify(first));
+        assert.equal(second.outcome,"outcome_unknown",JSON.stringify(second));
+        const saved=r3State(planned);
+        assert.equal(saved.copy,"intact");assert.equal(saved.restoredSha256,planned.expectedContentSha256);
+        const j=openJournal({root:r3Root,vault,syncRoots:[]});
+        try {
+          j.reconcile(relative,await bytes(relative));j.checkDisappearances();
+          assert.equal(j.openDisappearances().filter(f=>f.planId===operationId(planned)).length,0);
+        } finally { j.close(); }
+        assert.equal(linksFor(relative),1);
+        console.log('LIMIT '+JSON.stringify({case:'publication-overtaken-before-confirmation',outcome:first.outcome,copy:saved.copy,restorable:true,agentAlert:false,secondPublication:false}));
+      } finally { await fresh.close(); }
+    });
+  }
+
+
   if (wanted("audit-control")) await check("the audit sees promise, callback and synchronous calls on vault paths", async () => {
     const canary = path.join(vault, "Outside/Canary.md");
     await writeFile(canary, "canary\n");
