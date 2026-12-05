@@ -795,6 +795,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const checkedAt = new Date(now()).toISOString();
           transaction(db, () => {
             clock.observe();
+            settleRefusal();
             for (const finding of findings) {
               const copy = !finding.kind && finding.sha256 && laterCopy.get(finding.path, trigger.seq, finding.sha256);
               const recovered = copy ? { recoveredAt: copy.savedAt, recoveredSeq: copy.seq } : {};
@@ -857,6 +858,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const refused = [];
       transaction(db, () => {
         clock.observe();
+        settleRefusal();
         for (const item of items) {
           const seq = item.seq ?? item;
           const triggerSeq = item.triggerSeq ?? null;
@@ -882,6 +884,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const at = now();
       transaction(db, () => {
         const { ageMs } = clock.observe();
+        settleRefusal();
         // Neither resolution replaces the saved version: it keeps its own retention.
         for (const { seq, triggerSeq } of findings) {
           if (triggerSeq === UNRECORDED_ALERT) resolveUnrecorded.run(at, reason);
@@ -912,6 +915,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!Number.isSafeInteger(deletionSeq) || deletionSeq <= 0) throw new Error("Unknown deletion");
       return transaction(db, () => {
         const { ageMs } = clock.observe();
+        settleRefusal();
         const at = now();
         db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2,
             replacedBySeq = ?3, retentionProof = 'deletion-confirmed'
@@ -1140,9 +1144,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
     // A refused capture ends when the journal and the disk have room for the pages it needed, as
-    // read before a capture or a clock sample writes anything; a smaller capture that fits, a
-    // handled alert or a restart does not end it. Once ended, a journal that fills again is
-    // saturated by its own refusals, not by that one.
+    // read at the start of any write (capture, check, alert handling, clock sample) before it
+    // writes anything; a smaller capture that fits, a handled alert or a restart does not end it.
+    // Once ended, a journal that fills again is saturated by its own refusals, not by that one.
     function settleRefusal() {
       const stored = marker.get().refusedPages;
       if (stored !== null && !shortOf(stored)) clearRefused.run();
