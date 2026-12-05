@@ -280,6 +280,15 @@ if (!state.installed) {
   try {
     const nodeTest = require("node:test");
     const wrap = original => function (name, ...rest) {
+      // A loss the oracle saw fails the file, even when the test that saw it swallowed it or ends
+      // as TODO: under node --test, a TODO failure hides the exit code set at exit (measured). The
+      // hook is added when the file declares its first test, so on the file's root.
+      if (!state.afterAdded && typeof nodeTest.after === "function") {
+        state.afterAdded = true;
+        nodeTest.after(() => {
+          if (state.violations.length) throw new OracleViolation(state.violations);
+        });
+      }
       const fn = rest.at(-1);
       if (typeof fn === "function") {
         const named = function (...args) {
