@@ -1,0 +1,142 @@
+[
+  {
+    "id": "identity-persistent-loss",
+    "class": "alert-identity",
+    "title": "One lost server line stays one alert while the server keeps writing other lines and the server restarts",
+    "sources": [
+      "PR #331 description, review of 06c7992, stable identity (D3)",
+      "PR #346 third review D3/D5",
+      "#331/#346 recheck witness process-save/process-load"
+    ],
+    "decisions": [
+      "2026-12-03/unique-alert-id"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/Identity.md",
+    "alerts": {
+      "horizonMs": 2400000
+    },
+    "versions": {
+      "v1": "Intro.\nKeep.\n",
+      "v2": "Intro.\nKeep.\nServer line.\n",
+      "v3": "Intro.\nKeep.\nPhone line.\n",
+      "v4": "Intro.\nKeep.\nPhone line.\nLater 0.\n",
+      "v5": "Intro.\nKeep.\nPhone line.\nLater 0.\nLater 1.\n",
+      "v6": "Intro.\nKeep.\nPhone line.\nLater 0.\nLater 1.\nLater 2.\n",
+      "v7": "Intro.\nKeep.\nPhone line.\nLater 0.\nLater 1.\nLater 2.\nAfter restart.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Identity.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "B",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 180000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "path": "Notes/Identity.md",
+        "author": "B"
+      },
+      {
+        "at": 480000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "path": "Notes/Identity.md"
+        }
+      },
+      {
+        "at": 480000,
+        "upload": "v4",
+        "device": "server",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 780000,
+        "serverWrite": {
+          "before": "v4",
+          "after": "v5",
+          "path": "Notes/Identity.md"
+        }
+      },
+      {
+        "at": 780000,
+        "upload": "v5",
+        "device": "server",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 1080000,
+        "serverWrite": {
+          "before": "v5",
+          "after": "v6",
+          "path": "Notes/Identity.md"
+        }
+      },
+      {
+        "at": 1080000,
+        "upload": "v6",
+        "device": "server",
+        "path": "Notes/Identity.md"
+      },
+      {
+        "at": 1380000,
+        "restart": true
+      },
+      {
+        "at": 1680000,
+        "serverWrite": {
+          "before": "v6",
+          "after": "v7",
+          "path": "Notes/Identity.md"
+        }
+      },
+      {
+        "at": 1680000,
+        "upload": "v7",
+        "device": "server",
+        "path": "Notes/Identity.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Server line."
+      ],
+      "alertsTotal": 1
+    }
+  }
+]

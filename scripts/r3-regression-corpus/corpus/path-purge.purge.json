@@ -1,0 +1,1370 @@
+[
+  {
+    "id": "255-N2-bak-chemin-repris",
+    "class": "path-purge",
+    "title": "A failed write keeps the only copy of the prior image (.bak); the note disappears and another note takes its path",
+    "sources": [
+      "review contre-verif-255/REVIEW.md « New findings » N2",
+      "probes/probe.mjs (cas Replaced.md) ; corrigé dans PR #255 (description, point non-committed .bak)"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Le .bak et la ligne doivent rester : le contenu au chemin n'a rien à voir avec l'opération (durcir : hash de la note dans keptHashes ou égal à before/after). Observé sur 1df567c : listé pour suppression (contrôle d'existence seulement).",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Le .bak et la ligne doivent rester : le contenu au chemin n'a rien à voir avec l'opération (durcir : hash de la note dans keptHashes ou égal à before/after). Observé sur 1df567c : listé pour suppression (contrôle d'existence seulement)."
+    }
+  },
+  {
+    "id": "255-F3-bak-garde-note-absente",
+    "class": "path-purge",
+    "title": "Uncommitted .bak files: note missing, renamed after a conflict, or an outcome_unknown divergence",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 3 (tableau)",
+      "probes/probe.mjs"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Note manquante, renommée, ou divergence note manquante : .bak et ligne gardés (backup_is_only_vault_copy). Divergence réglée note présente : .bak et ligne supprimés.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Note manquante, renommée, ou divergence note manquante : .bak et ligne gardés (backup_is_only_vault_copy). Divergence réglée note présente : .bak et ligne supprimés."
+    }
+  },
+  {
+    "id": "255-F3-committed-note-absente-supprime",
+    "class": "path-purge",
+    "title": "A committed write whose note later disappeared: the sweep deletes the .bak and the row after 30 days",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 3, ligne « committed, note missing »"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days",
+      "2026-12-04/last-version-protected",
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04-0505/choice-D-governed-writes",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": ".bak et ligne supprimés, comme prévu par le code.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "La dernière version (l'image après l'écriture gouvernée validée) reste récupérable sans limite tant que la suppression n'est pas confirmée (choix G) ; le .bak (image avant d'une écriture validée au registre, choix D) est une version ordinaire soumise à la règle des 30 jours minimum une fois la réconciliation vérifiée (retention-minimum, no-purge-of-evidence)."
+    }
+  },
+  {
+    "id": "255-F1-purge-auto-temoins",
+    "class": "path-purge",
+    "title": "Automatic 30-day purge of filesystem rows: a row without disk witness goes, a row with a .removed copy stays",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 1",
+      "probes/probe.mjs (F1 purge …)"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Gone.md purgée ; Removed only.md gardée ; planned, applying et outcome_unknown non réglé (ou displacedEditRecoverable) jamais purgés.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Gone.md purgée ; Removed only.md gardée ; planned, applying et outcome_unknown non réglé (ou displacedEditRecoverable) jamais purgés."
+    }
+  },
+  {
+    "id": "255-N4-autre-identite-coffre",
+    "class": "retention",
+    "title": "After a vault move with the same journal, rows of the old vault identity are never purged nor listed",
+    "sources": [
+      "review contre-verif-255/REVIEW.md N4",
+      "probes « other binding never purged/listed »"
+    ],
+    "decisions": [
+      "2026-12-04/retention-minimum",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Conservation jugée prudente (témoins invérifiables) ; à documenter ou renvoyer vers maintenance:foreign-journals.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Conservation conforme : 30 jours est une durée minimale, garder plus longtemps les lignes d'une ancienne identité de coffre est permis."
+    }
+  },
+  {
+    "id": "255-revert-source-purgee",
+    "class": "retention",
+    "title": "The source of a restore is purged while the restore is planned but not applied",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 1, « Revert/restore »"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "R refuse (« no longer eligible ») : échec sûr, rien n'est perdu.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "R refuse (« no longer eligible ») : échec sûr, rien n'est perdu."
+    }
+  },
+  {
+    "id": "purge-comparaison-incomplete-31j-60j-12m",
+    "class": "retention",
+    "title": "Une comparaison restée incomplète protège la version remplacée au-delà de 30 jours (31 j, 60 j, 12 mois).",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/test-ageing-faulty-detector",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nPhrase sauvegardée.\n",
+      "v2": "Base.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external",
+        "skipCheck": true
+      },
+      {
+        "at": 2678402000,
+        "purge": true
+      },
+      {
+        "at": 5184002000,
+        "purge": true
+      },
+      {
+        "at": 31536002000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-panne-juge-31j-60j-12m",
+    "class": "retention",
+    "title": "Une panne du juge pendant la comparaison signale l'impossibilité de vérifier et garde la version à 31 j, 60 j et 12 mois.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/test-ageing-faulty-detector",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "purge": {
+      "faultyJudge": "throw"
+    },
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nPhrase sauvegardée.\n",
+      "v2": "Base.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 2678402000,
+        "purge": true
+      },
+      {
+        "at": 5184002000,
+        "purge": true
+      },
+      {
+        "at": 31536002000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "recoverable": [
+        "v1"
+      ],
+      "alertKind": "verification-impossible"
+    }
+  },
+  {
+    "id": "purge-absence-alerte-detecteur-muet-31j-60j-12m",
+    "class": "retention",
+    "title": "Détecteur silencieusement défaillant : l'absence d'alerte seule ne vaut jamais vérification, v1 doit rester gardée à 31 j, 60 j et 12 mois.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/test-ageing-faulty-detector",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "purge": {
+      "faultyJudge": "silent"
+    },
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nPhrase perdue non détectée.\n",
+      "v2": "Base.\n",
+      "v3": "Base.\nSuite.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 2678403000,
+        "purge": true
+      },
+      {
+        "at": 5184003000,
+        "purge": true
+      },
+      {
+        "at": 31536003000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v1"
+      ],
+      "alert": true,
+      "alertKind": "verification-impossible"
+    }
+  },
+  {
+    "id": "purge-ambiguite-non-resolue-31j-60j-12m",
+    "class": "retention",
+    "title": "Une ambiguïté d'ordre non résolue garde la version sauvegardée au-delà de 30 jours (31 j, 60 j, 12 mois).",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge, Q3)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nB\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 2678402000,
+        "purge": true
+      },
+      {
+        "at": 5184002000,
+        "purge": true
+      },
+      {
+        "at": 31536002000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-alerte-ignoree-31j-60j-12m",
+    "class": "retention",
+    "title": "Une alerte ignorée ne vaut pas remplacement : la version perdue reste gardée à 31 j, 60 j et 12 mois.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge, Q6)"
+    ],
+    "decisions": [
+      "2026-12-04/last-version-protected",
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/test-ageing-faulty-detector"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nLigne perdue.\n",
+      "v2": "Base.\n",
+      "v3": "Base.\nAutre ajout.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 4000,
+        "resolve": "ignored"
+      },
+      {
+        "at": 2678404000,
+        "purge": true
+      },
+      {
+        "at": 5184004000,
+        "purge": true
+      },
+      {
+        "at": 31536004000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-remplacement-verifie-sans-perte-31j",
+    "class": "retention",
+    "pendingRelease": "en attente : règle de libération non qualifiée",
+    "title": "Magasin saturé après 30 jours vérifiés : une version remplacée volontairement et jugée complètement sans perte (v0) est libérée pour accepter la nouvelle sauvegarde.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge, Q1)"
+    ],
+    "decisions": [
+      "2026-12-04/retention-minimum",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Version initiale.\n",
+      "v1": "Version initiale.\nComplément 1.\n",
+      "v2": "Version initiale.\nComplément 1.\nComplément 2.\n",
+      "v3": "Nouvelle sauvegarde acceptée après purge de v0.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "purge": true
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0",
+        "path": "Note.md"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "editorBase": "v1",
+        "path": "Note.md"
+      },
+      {
+        "at": 2678403000,
+        "awaitsRelease": true,
+        "device": "A",
+        "write": "v3",
+        "by": "A",
+        "path": "Note2.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "purgeable": [
+        "v0"
+      ],
+      "recoverable": [
+        "v2",
+        "v3"
+      ]
+    },
+    "purge": {
+      "maxBytes": 524288,
+      "padToBytes": {
+        "v0": 180000,
+        "v1": 20000,
+        "v2": 180000,
+        "v3": 180000
+      }
+    }
+  },
+  {
+    "id": "purge-suppression-externe-sans-confirmation-12m",
+    "class": "path-purge",
+    "title": "Suppression faite ailleurs (Sync), alerte ignorée et chemin réutilisé : la dernière version reste gardée sans limite (31 j, 60 j, 12 mois).",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q6, choix G)"
+    ],
+    "decisions": [
+      "2026-12-04/last-version-protected",
+      "2026-12-04-0505/q6-conservation-guardrails",
+      "2026-12-04-0505/choice-G-deletion-elsewhere"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note originale.\nContenu précieux.\n",
+      "v1": "Nouvelle note au même chemin.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 300000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 301000,
+        "resolve": "ignored"
+      },
+      {
+        "at": 2678701000,
+        "purge": true
+      },
+      {
+        "at": 5184301000,
+        "purge": true
+      },
+      {
+        "at": 31536301000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-suppression-extension-obsidian-sans-confirmation",
+    "class": "path-purge",
+    "title": "Suppression dans Obsidian par une extension (sans geste attesté de la personne) : la dernière version reste gardée au-delà de 30 j même après « Ignorer ».",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q1, choix H)"
+    ],
+    "decisions": [
+      "2026-12-04/last-version-protected",
+      "2026-12-04-0505/choice-H-deletion-in-obsidian",
+      "2026-12-04-0505/choice-G-deletion-elsewhere"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note supprimée par une extension.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "extension:nettoyeur"
+      },
+      {
+        "at": 2000,
+        "resolve": "ignored"
+      },
+      {
+        "at": 2678402000,
+        "purge": true
+      },
+      {
+        "at": 5184002000,
+        "purge": true
+      },
+      {
+        "at": 31536002000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-suppression-obsidian-attestee-personne-31j",
+    "class": "retention",
+    "title": "Suppression dans Obsidian déclenchée par la personne (geste attesté) : vaut confirmation et la version devient purgeable après 30 jours vérifiés.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q1, choix H)"
+    ],
+    "decisions": [
+      "2026-12-04/retention-minimum",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-H-deletion-in-obsidian",
+      "2026-12-04-0505/choice-G-deletion-elsewhere"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note supprimée volontairement dans Obsidian.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678401000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "statement": "Si une preuve de geste atteste que la personne a déclenché la suppression dans Obsidian (Q1, choix H), la suppression vaut confirmation et la fenêtre de 30 jours minimum démarre ; sans cette preuve, le choix G s'applique et la dernière version reste protégée sans limite jusqu'à confirmation explicite."
+    },
+    "documentary": "aucune capture n'atteste qu'une suppression dans Obsidian vient de la personne plutôt que d'une extension (fileManager.trashFile ne distingue pas les deux)"
+  },
+  {
+    "id": "cal-purge-saturation-refusal",
+    "class": "retention",
+    "title": "Calibration: storage saturation keeps all protected versions, raises a persistent alert across restart, and leaves the human's disk save intact",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Saturation du stockage, Q6)",
+      "Calibration written for the purge comparator"
+    ],
+    "decisions": [
+      "2026-12-04-0505/storage-saturation",
+      "2026-12-04-0505/q6-conservation-guardrails",
+      "2026-12-04/last-version-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "calibration": true,
+    "purge": {
+      "maxBytes": 524288,
+      "padToBytes": {
+        "v1": 180000,
+        "v2": 180000,
+        "v3": 220000
+      }
+    },
+    "versions": {
+      "v1": "Protected note 1\n",
+      "v2": "Protected note 2\n",
+      "v3": "Human save during saturation\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "purge": true
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "path": "Big1.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "path": "Big2.md"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A",
+        "path": "Big3.md",
+        "expectCapacityRefusal": true
+      },
+      {
+        "at": 4000,
+        "restart": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "recoverable": [
+        "v1",
+        "v2"
+      ],
+      "humanSaveIntact": true,
+      "capacityRefusal": true,
+      "alertKind": "verification-impossible",
+      "alertReason": "journal-capacity"
+    }
+  },
+  {
+    "id": "saturation-suspension-ecritures-agentiques",
+    "class": "retention",
+    "title": "En cas de saturation du stockage, les écritures agentiques qui perdent leurs garanties sont suspendues tandis que les sauvegardes humaines natives ne sont pas perturbées.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Saturation du stockage)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/storage-saturation",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge",
+      "alerts"
+    ],
+    "documentary": "requires wiring the MCP governed-write gate to the store's saturation state to verify suspension of agentic writes while native human saves continue undisturbed",
+    "versions": {
+      "v1": "Note existante protégée.\n",
+      "v2": "Modification humaine native.\n",
+      "v3": "Modification agentique à suspendre.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "statement": "Stockage saturé : alerte persistante, versions existantes protégées, écritures agentiques suspendues tant que les garanties de conservation ne peuvent plus être assurées, sauvegardes humaines natives non perturbées."
+    }
+  },
+  {
+    "id": "purge-juge-aveugle-perte-non-detectee-31j",
+    "class": "retention",
+    "title": "Un juge « aveugle » rend un verdict complet sans voir la perte : la règle actuelle libère la version au 31e jour.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Conservation et purge)",
+      "Contre-vérification v3.2 (point 4, correction 15)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/test-ageing-faulty-detector",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "pendingDecision": "Un détecteur qui rend un verdict complet sans voir une perte laisse purger la version au 31e jour : une fois le coût réel de stockage mesuré, faut-il conserver les versions ordinaires plus longtemps ?",
+    "pendingTheme": "retention-purge",
+    "purge": {
+      "faultyJudge": "blind"
+    },
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nPhrase perdue non détectée.\n",
+      "v2": "Base.\n",
+      "v3": "Base.\nSuite.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 2678403000,
+        "purge": true
+      },
+      {
+        "at": 5184003000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-horloge-avancee-sans-temps-ecoule",
+    "class": "retention",
+    "title": "L'horloge murale avance de 40 jours sans temps réel écoulé : l'horloge de rétention vérifiée empêche la purge de v0.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q6)",
+      "Contre-vérification v3.2 (point 5, correction 19)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/q6-conservation-guardrails",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Version initiale.\n",
+      "v1": "Version initiale.\nComplément 1.\n",
+      "v2": "Version initiale.\nComplément 1.\nComplément 2.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "editorBase": "v1"
+      },
+      {
+        "at": 3000,
+        "clockJump": 3456000000
+      },
+      {
+        "at": 4000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-remplacement-externe-jamais-juge-31j",
+    "class": "retention",
+    "title": "Une version venue de l'extérieur puis remplacée par une autre écriture externe, sans historique local, n'est jamais jugée et devient purgeable à 30 jours.",
+    "sources": [
+      "Contre-vérification v3.2 (point 5, correction 21)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/absence-of-alert-not-verification",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "pendingDecision": "Une version venue de l'extérieur (Sync) remplacée par une autre écriture externe, jamais jugée localement, devient purgeable après 30 jours : faut-il la conserver sans limite ou garder la limite connue actuelle ?",
+    "pendingTheme": "retention-purge",
+    "versions": {
+      "v0": "Base.\nLigne venue de Sync.\n",
+      "v1": "Base.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 2678401000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-suppression-obsidian-sans-preuve-garde-31j-60j-12m",
+    "class": "retention",
+    "title": "Suppression dans Obsidian sans preuve de geste : l'origine seule ne vaut pas confirmation, v0 reste protégée à 31 j, 60 j et 12 mois.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Q1, choix G, choix H)",
+      "Contre-vérification v3.2 (point 7, correction 26)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-H-deletion-in-obsidian",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04/last-version-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note supprimée dans Obsidian sans preuve de geste.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678401000,
+        "purge": true
+      },
+      {
+        "at": 5184001000,
+        "purge": true
+      },
+      {
+        "at": 31536001000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-confirmer-suppression-fenetre-depuis-confirmation",
+    "class": "retention",
+    "title": "Suppression confirmée à J10 puis purge à J35 (25 jours après confirmation) : la fenêtre de 30 jours part de la confirmation, v0 reste protégée.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (choix G)",
+      "Contre-vérification v3.2 (point 7, correction 26)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04/retention-minimum"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Note supprimée puis confirmée à J10.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 864000000,
+        "confirmDeletion": true
+      },
+      {
+        "at": 3024000000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-confirmer-suppression-purgeable-31j-apres",
+    "class": "retention",
+    "pendingRelease": "en attente : règle de libération non qualifiée",
+    "title": "Suppression confirmée à J10 puis magasin saturé à J41 (31 jours après confirmation) : v0 est libérée pour accepter de nouvelles sauvegardes.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (choix G, Q6)",
+      "Contre-vérification v3.2 (point 7, correction 26)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-G-deletion-elsewhere",
+      "2026-12-04/retention-minimum",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "purge": {
+      "maxBytes": 524288,
+      "padToBytes": {
+        "v0": 220000,
+        "v1": 200000,
+        "v2": 180000
+      }
+    },
+    "versions": {
+      "v0": "Note supprimée puis confirmée à J10.\n",
+      "v1": "Nouvelle note 1 après expiration.\n",
+      "v2": "Nouvelle note 2 après expiration.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "purge": true
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 864002000,
+        "confirmDeletion": true
+      },
+      {
+        "at": 3542402000,
+        "awaitsRelease": true,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "path": "New1.md"
+      },
+      {
+        "at": 3542403000,
+        "awaitsRelease": true,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "path": "New2.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "purgeable": [
+        "v0"
+      ],
+      "recoverable": [
+        "v1",
+        "v2"
+      ]
+    }
+  },
+  {
+    "id": "purge-reapparition-sync-60j-autre-contenu",
+    "class": "reappearance",
+    "title": "Suppression dans Obsidian non confirmée, purge à 31 j, puis Sync crée un autre contenu au même chemin à 60 j : nouvelle identité, aucune alerte de perte, v0 et v1 récupérables.",
+    "sources": [
+      "Contre-vérification v3.2 (point 8, correction 27)"
+    ],
+    "decisions": [
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04/reappearance-right-note",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Ancienne note.\nContenu.\n",
+      "v1": "Nouvelle note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678400000,
+        "purge": true
+      },
+      {
+        "at": 5184000000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-reapparition-sync-60j-meme-contenu",
+    "class": "reappearance",
+    "title": "Suppression dans Obsidian non confirmée, purge à 31 j, puis Sync ramène le même contenu au même chemin à 60 j.",
+    "sources": [
+      "Contre-vérification v3.2 (point 8, correction 28)"
+    ],
+    "decisions": [
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04/reappearance-right-note",
+      "2026-12-04-0505/q6-conservation-guardrails"
+    ],
+    "views": [
+      "purge"
+    ],
+    "pendingDecision": "Après une suppression dans Obsidian non confirmée et une purge à 31 j, Sync ramène le même contenu au même chemin à 60 j : faut-il signaler une ambiguïté regroupée (« note supprimée revenue ») ou rester silencieux ? (Jamais une perte avérée.)",
+    "pendingTheme": "reappearance-identity",
+    "versions": {
+      "v0": "Ancienne note.\nContenu.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "A"
+      },
+      {
+        "at": 2678400000,
+        "purge": true
+      },
+      {
+        "at": 5184000000,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "purge-deux-sauvegardes-meme-contenu",
+    "class": "retention",
+    "title": "Deux sauvegardes distinctes du même contenu (v0, v1, puis v0 de nouveau) restent deux événements, chacun avec son entrée et ses octets",
+    "sources": [
+      "Contrat de conservation sans purge (consultation de convergence du 05/12/2026, §5) : chaque sauvegarde acceptée reste son propre événement"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-04/last-version-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Même contenu.\n",
+      "v1": "Autre contenu.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "editorBase": "v1",
+        "path": "Note.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-rejeu-meme-capture",
+    "class": "retention",
+    "title": "Le rejeu d'une même capture (même identité, même intention) reste un seul événement ; une sauvegarde distincte du même contenu en reste un autre",
+    "sources": [
+      "Contrat de conservation sans purge (consultation de convergence du 05/12/2026, §5) : chaque sauvegarde acceptée reste son propre événement"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Capture rejouée.\n",
+      "v1": "Suite.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 500,
+        "replay": true
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Copie.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
+  }
+]
