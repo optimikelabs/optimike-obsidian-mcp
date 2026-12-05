@@ -15,6 +15,7 @@ import {
   smartBlockVectorFile,
   type SmartBlockRef,
 } from "./smartEnvV3.js";
+import { rowsOf } from "./sqliteRows.js";
 
 type WriteJob = Extract<
   SemanticWorkerJob,
@@ -114,9 +115,9 @@ function copyLegacyTable(
     `INSERT INTO ${table} (${columns}) VALUES (${placeholders})`,
   );
   target.exec(`DELETE FROM ${table}`);
-  for (const row of source
-    .prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`)
-    .iterate()) {
+  for (const row of rowsOf<Record<string, SQLInputValue>>(
+    source.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`),
+  )) {
     if (Date.now() >= deadlineAt) return false;
     insert.run(...(Object.values(row) as SQLInputValue[]));
   }

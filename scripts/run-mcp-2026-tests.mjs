@@ -74,6 +74,8 @@ for (const job of jobs) {
   const logfile = await open(path.join(output, job.label + ".log"), "w");
   const args = [
     ...(job.file === "test-vnext-retrieval.mjs" ? ["--test"] : []),
+    // The SQLite statement lifetime test collects garbage inside its worker.
+    ...(job.file === "test-semantic-vector-encoding.mjs" ? ["--expose-gc"] : []),
     "scripts/" + job.file,
     ...(job.args ?? []),
   ];
