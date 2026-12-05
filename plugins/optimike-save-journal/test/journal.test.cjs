@@ -1029,6 +1029,32 @@ test("editor capacity refusal stays visible with localized recovery steps", t =>
     /Save journal is full.*Obsidian saved this change, but it has no copy in the journal.*1\..*maxBytes in settings\.json.*free disk space.*2\. Reload the plugin.*3\. Save the note again/);
 });
 
+// Label of 05/12: a capture the storage refused for an error neither the limit nor the disk explains
+// is not "full": the notice and the alert say the real reason and the action that fits, in French too.
+test("a capture refused for a storage error names that reason and its action, in French when the interface is French", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  plugin.indicator = plugin.addStatusBarItem();
+  plugin.unconfirmedLosses = 0;
+  plugin.gaps = 0;
+  const entry = { path: "Saved.md", origin: "editor-save", event: "modify" };
+  plugin.french = () => true;
+  plugin.capacityRefused(entry, "error");
+  const text = plugin.capacityNotice.noticeEl.textContent;
+  assert.doesNotMatch(text, /plein|maxBytes/);
+  assert.match(text, /stockage du journal a refusé/);
+  assert.match(text, /reprise contrôlée/);
+  const finding = { kind: "verification-impossible", reasonCode: "journal-capacity", refusalCause: "error", path: "Saved.md",
+    reason: "Save journal storage refused 1 version for an error neither the size limit nor the disk explains." };
+  const shown = plugin.lossText(finding);
+  assert.doesNotMatch(shown, /Save journal|plein|maxBytes/);
+  assert.match(shown, /stockage du journal a refusé/);
+  plugin.french = () => false;
+  plugin.capacityRefused(entry, "error");
+  assert.doesNotMatch(plugin.capacityNotice.noticeEl.textContent, /is full|maxBytes/);
+  assert.match(plugin.capacityNotice.noticeEl.textContent, /storage refused/);
+});
+
 // The native save hook calls capture.submit, which is plugin.submit, right after Obsidian's
 // own write. A full journal must not throw there nor hold the save.
 test("a full journal never blocks, delays or fails a human save in Obsidian", async t => {
