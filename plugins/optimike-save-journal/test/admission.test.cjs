@@ -439,6 +439,59 @@ test("an abandonment refused by the storage keeps its unexplained cause across a
   assert.equal(journal.capacityStatus().saturated, false, "a recorded capture ends it");
 });
 
+// Contre-revue du 05/12 (B1, B2, B3). Witnesses T1, T1b, T2, T4: an unexplained storage error lasts
+// until bytes as large are written, and a saturated journal gives no receipt to a new plan.
+function refuseLarge(s, journal) {
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => s.put(journal, "y".repeat(60_000), { path: "Big.md", origin: "editor-save" }), { code: "JOURNAL_CAPACITY" });
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+}
+
+test("T1: deleting a large note writes no bytes and does not end an unexplained storage error", t => {
+  const s = setup(t);
+  const journal = s.open();
+  s.put(journal, "x".repeat(60_000), { path: "Large.md", origin: "editor-save" });
+  refuseLarge(s, journal);
+  s.put(journal, null, { path: "Large.md", event: "delete", origin: "external" });
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error",
+    "a deletion writes no bytes: it does not show that the storage takes 60 000 bytes");
+});
+
+test("T1b: a copy whose bytes are already stored does not end an unexplained storage error", t => {
+  const s = setup(t);
+  const journal = s.open();
+  s.put(journal, "x".repeat(60_000), { path: "Large.md", origin: "editor-save" });
+  refuseLarge(s, journal);
+  s.put(journal, "x".repeat(60_000), { path: "Copie.md", origin: "external" });
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error",
+    "an entry without new stored bytes does not show that the storage takes 60 000 bytes");
+});
+
+test("T2: a small unrelated capture does not end the cause of a refused abandonment", t => {
+  const s = setup(t);
+  const journal = s.open();
+  journal.preparePublication(plan(s, "plan-a", "Sealed bytes\n"));
+  const restore = failNextTransaction();
+  try { assert.throws(() => journal.abandonPublication({ planId: "plan-a" }), { code: "JOURNAL_CAPACITY" }); }
+  finally { restore(); }
+  assert.equal(journal.capacityStatus().saturated, true);
+  s.put(journal, "a\n", { path: "Autre.md", origin: "editor-save" });
+  assert.equal(journal.capacityStatus().saturated, true, "a 2-byte capture unrelated to the plan does not end it");
+});
+
+test("T4: a journal saturated by an unexplained storage error refuses to prepare a new publication", t => {
+  const s = setup(t);
+  let journal = s.open();
+  refuseLarge(s, journal);
+  // A fresh connection, as the server's trial opens one for each call.
+  journal = s.reopen();
+  assert.equal(journal.capacityStatus().saturated, true, "the cause is shared");
+  assert.throws(() => journal.preparePublication(plan(s, "plan-sat", "Small note\n")),
+    "a saturated journal gives no receipt: no agent write may start");
+});
+
 // B: a replay of a plan already kept was reported as « not kept », and saturated the journal.
 test("a replay of a kept plan refused by the storage says the version is kept and refuses nothing", t => {
   const s = setup(t);

@@ -79,6 +79,9 @@ const write = (to, text) => spawnSync(process.execPath, ["-e", "require('fs').wr
 const dir = process.env.FAULT_DIR;
 const take = name => { try { const value = read(path.join(dir, name), "utf8"); remove(path.join(dir, name)); return value; } catch { return undefined; } };
 const peek = name => { try { return read(path.join(dir, name), "utf8"); } catch { return undefined; } };
+// The write worker (forked by the server): faults that stand for another process acting between the
+// server's admission and the worker's own checks.
+const worker = /headlessWriteAuthorityWorker\.js$/.test(process.argv[1] ?? "");
 if (dir) {
   const link = fs.promises.link;
   fs.promises.link = async (from, to) => {
@@ -108,6 +111,11 @@ if (dir) {
     if (enoent && path.resolve(String(directory)) === path.resolve(enoent)) {
       take("readdir-enoent");
       throw Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
+    }
+    const competitor = worker && peek("readdir-competitor");
+    if (competitor) {
+      const spec = JSON.parse(competitor);
+      if (path.resolve(String(directory)) === path.resolve(spec.dir)) { take("readdir-competitor"); write(spec.to, spec.text); }
     }
     const blocked = peek("readdir-error");
     if (blocked && path.resolve(String(directory)) === path.resolve(blocked)) throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
@@ -347,7 +355,7 @@ try {
   await writeFile(path.join(vault, "Allowed/Existing.md"), "Existing.\n");
   await freshReceipt();
 
-  if (wanted("r3-integration")) {
+  if (wanted("r3-integration") || wanted("r3-refusal")) {
     const r3Plugin = fileURLToPath(new URL("../plugins/optimike-save-journal/", import.meta.url));
     const { createRequire } = await import("node:module");
     const localRequire = createRequire(import.meta.url);
@@ -372,7 +380,7 @@ try {
     await writeFile(clockFile,"const before=Date.now.bind(Date);Date.now=()=>before()+60000;\n");
     const recovered = () => server({...settings,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href});
     let copyPlan;
-    await check("R3 actual MCP: durable prepared copy exists before any vault effect", async()=>{
+    if (wanted("r3-integration")) await check("R3 actual MCP: durable prepared copy exists before any vault effect", async()=>{
       await freshReceipt();
       const instance = await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_prepare"});
       const id=key("r3-before"), relative="Allowed/R3-before.md";
@@ -394,7 +402,7 @@ try {
         assert.equal(linksFor(relative),1);
       } finally { await resumed.close(); }
     });
-    await check("R3 actual MCP: full journal refuses preparation with no vault effect",async()=>{
+    if (wanted("r3-integration")) await check("R3 actual MCP: full journal refuses preparation with no vault effect",async()=>{
       const fullRoot=path.join(scratch,"r3-full");await mkdir(fullRoot);
       await writeFile(path.join(fullRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
       const fill=openJournal({root:fullRoot,vault,syncRoots:[]});
@@ -418,7 +426,7 @@ try {
         assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
       } finally { await instance.close(); }
     });
-    await check("R3 actual MCP: crash after publication recovers the same plan without another vault effect",async()=>{
+    if (wanted("r3-integration")) await check("R3 actual MCP: crash after publication recovers the same plan without another vault effect",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-after.md",id=key("r3-after");let planned;
       try {
@@ -437,7 +445,7 @@ try {
         assert.equal(linksFor(relative),1,"status and replay made no new link");
       } finally { await fresh.close(); }
     });
-    await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
+    if (wanted("r3-integration")) await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
       try {
@@ -519,6 +527,27 @@ try {
       try { assert.equal(reopened.publicationsToVerify().filter(f=>f.planId===planId).length,1,"still open after a restart"); }
       finally { reopened.close(); }
       console.log('GUARANTEE '+JSON.stringify({case:'publication-overtaken-before-confirmation',outcome:'outcome_unknown',state:'diverged',copy:'intact',notice:'publication-unverified',secondPublication:false}));
+    });
+    // Contre-revue du 05/12 (I2): the worker refuses with proof of no effect (the target appeared after the
+    // server's admission, before the worker's check); the server answers conflict. Its prepared plan must
+    // be settled (abandoned), or the save journal shows a publication to verify that never happened.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a refusal proven without effect abandons the prepared plan",async()=>{
+      await freshReceipt();const instance=await server(settings);
+      const relative="Allowed/R3-refused.md",id=key("r3-refused"),fault=path.join(faults,"readdir-competitor");
+      try {
+        const planned=(await plan(instance,relative,id,"Refused after admission.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await writeFile(fault,JSON.stringify({dir:path.join(vault,"Allowed"),to:path.join(vault,relative),text:"Competitor.\n"}));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(fault),false,"the fault ran in the worker");
+        assert.equal(answer.outcome,"conflict",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"headless_create_target_exists");
+        assert.equal((await bytes(relative)).toString(),"Competitor.\n","the competitor's note is untouched");
+        assert.equal(linksFor(relative),0);
+        const kept=r3State(planned);
+        assert.equal(kept.copy,"intact");assert.equal(kept.publishedSeq,undefined);
+        assert.ok(kept.abandonedAt,"no effect is proven: the prepared plan is abandoned, so it never becomes a publication to verify: "+JSON.stringify(kept));
+      } finally { await rm(fault,{force:true}); await instance.close(); }
     });
   }
 

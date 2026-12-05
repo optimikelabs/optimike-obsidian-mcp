@@ -372,3 +372,23 @@ test("wait: a plan its server never settled becomes a publication to verify past
   assert.equal(kept.copy, "intact");
   assert.equal(j.restoreDisappearance(closed.seq, closed.triggerSeq).toString(), AGENT);
 });
+
+// Contre-revue du 05/12 (I1), witness T3: a server abandoning a plan whose notice a person was shown,
+// after another version replaced the note, must not make that notice vanish without anyone handling it.
+test("T3: a server abandonment does not make a notice already shown disappear without a trace", t => {
+  const s = setup(t);
+  const j = s.open();
+  j.preparePublication(request(s, "plan-d", "Octets de l'agent\n", null, "Agents/D.md"));
+  s.advance(1000);
+  s.put(j, "Autre version\n", { path: "Agents/D.md" });
+  s.advance(WAIT + 1000);
+  const [notice] = j.publicationsToVerify();
+  assert.equal(notice?.state, "diverged");
+  j.markNotified([notice]);
+  assert.ok(j.publicationsToVerify()[0].notifiedAt);
+  j.abandonPublication({ planId: "plan-d" });
+  const open = j.publicationsToVerify();
+  const closed = j.publicationsToVerify({ closed: true });
+  assert.ok(open.length + closed.length > 0,
+    "the notice shown appears nowhere (neither open nor closed); no person handled it");
+});
