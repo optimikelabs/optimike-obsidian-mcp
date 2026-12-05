@@ -713,6 +713,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         result = transaction(db, () => {
           clock.observe();
+          settleRefusal();
           db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
             path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
             preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
@@ -734,7 +735,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           return { refused: refused ?? (intact ? null : mismatch()) };
         });
       } catch (error) {
-        if (error.errcode === 13) throw capacityError("Journal is full; the prepared version was not kept", error);
+        if (error.errcode === 13) {
+          // Refused like a capture: the cause lasts until there is room for these pages (or, for an
+          // error neither the limit nor the disk explains, until a capture as large is recorded), so
+          // the journal does not report agent writes as accepted right after refusing one. No
+          // refusal alert: nothing a person saved was lost, and no effect starts without a receipt.
+          const need = pagesFor(bytes.byteLength);
+          const cause = shortOf(need);
+          refusedPages = Math.max(refusedPages ?? 0, need);
+          if (!cause) refusedError = Math.max(refusedError ?? 0, bytes.byteLength);
+          try { transaction(db, () => markRefused.run(observedMs, need)); } catch { /* kept in memory above */ }
+          throw Object.assign(capacityError("Journal is full; the prepared version was not kept", error), { shortOf: cause });
+        }
         throw error;
       }
       if (result.refused) throw result.refused;
@@ -769,6 +781,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (row.publishedSeq === null && matching && !firstAfter.get(row.path, row.afterSeq)) reconcile(row.path, matching);
       const result = transaction(db, () => {
         clock.observe();
+        settleRefusal();
         const current = readPrepared(planId);
         const refused = checkPrepared(current, matching);
         if (refused) return { refused };

@@ -330,3 +330,39 @@ for (const flag of ["skipIfSame", "gapOnly"]) {
     assert.deepEqual(s.restore(kept.sha256), Buffer.from("Kept\n"));
   });
 }
+
+// A preparation refused for capacity is a refused agent write: the journal keeps its cause, before
+// and after a restart, until there is room for it. Earlier: JOURNAL_CAPACITY, then saturated false
+// with every cause null, so the journal reported agent writes as accepted right after refusing one.
+test("a preparation refused for capacity keeps the journal saturated until there is room for it", t => {
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(parent, "save-journal-admission-"));
+  const vault = path.join(dir, "vault");
+  fs.mkdirSync(vault);
+  let clock = start;
+  const open = pages => openJournal({ root: path.join(dir, "local"), vault, syncRoots: [], now: () => clock,
+    monotonicNow: () => clock - start, settings: { retentionDays: 30, maxBytes: pages * 4096 } });
+  let journal = open(48);
+  t.after(() => { journal.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const used = () => {
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try { return db.prepare("PRAGMA page_count").get().page_count - db.prepare("PRAGMA freelist_count").get().freelist_count; }
+    finally { db.close(); }
+  };
+  for (let k = 0; used() < 40; k++) {
+    journal.append({ path: `Pad-${k}.md`, event: "create", origin: "external", observedMs: ++clock, bytes: Buffer.alloc(3000, 1 + k) });
+  }
+  assert.equal(journal.capacityStatus().saturated, false);
+  assert.throws(() => journal.preparePublication({ planId: "plan-big", path: "Big.md", bytes: Buffer.alloc(80_000, 7), observedMs: ++clock }),
+    { code: "JOURNAL_CAPACITY" });
+  assert.equal(journal.capacityStatus().saturated, true, "a refused agent write is not followed by an accepted state");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "limit");
+  assert.equal(journal.capacityStatus().causes.openRefusals, 0, "no refusal alert: nothing a person saved was lost");
+  journal.close();
+  journal = open(48);
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "limit", "the restart keeps the cause");
+  journal.close();
+  journal = open(120);
+  assert.equal(journal.capacityStatus().saturated, false, "a limit with room for it ends it");
+  assert.equal(journal.preparePublication({ planId: "plan-big", path: "Big.md", bytes: Buffer.alloc(80_000, 7), observedMs: ++clock }).planId, "plan-big");
+});
