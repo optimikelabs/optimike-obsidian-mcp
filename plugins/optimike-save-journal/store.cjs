@@ -370,14 +370,24 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     };
     // Only errors not yet persisted belong to this connection. Persistent facts are read live.
     let refusedError = null;
+    // Plans whose confirmation or abandonment the storage refused for an error neither the limit nor
+    // the disk explains, not yet persisted (refused_settlements). Such a cause has no size: it lasts
+    // until that same plan is settled (confirmation or abandonment recorded), never by a capture.
+    const refusedSettlements = new Set();
     // A refusal is marked with its pages, and with the error's size while that cause lasts.
     function markCause(ms, need) {
       markRefused.run(ms, need);
       if (refusedError !== null && errorRow) errorRow.keep.run(refusedError);
+      if (refusedSettlements.size) {
+        db.exec("CREATE TABLE IF NOT EXISTS refused_settlements (planId TEXT PRIMARY KEY)");
+        const keepPlan = db.prepare("INSERT OR IGNORE INTO refused_settlements (planId) VALUES (?)");
+        for (const planId of refusedSettlements) keepPlan.run(planId);
+      }
     }
     function persistCause(ms, need) {
       transaction(db, () => markCause(ms, need));
       if (errorRow) refusedError = null;
+      refusedSettlements.clear();
     }
     function activeError() {
       const stored = errorRow ? errorRow.read.get()?.bytes ?? null : null;
@@ -542,8 +552,22 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
     // Some supported Node SQLite builds bind a zero-length byte view as
     // NULL. A missing capture never reaches these statements (no digest).
-    const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, coalesce(?, X''))");
-    const repairBlob = db.prepare("UPDATE blobs SET bytes = coalesce(?, X'') WHERE sha256 = ?");
+    const insertBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, coalesce(?, X''))");
+    const updateBlob = db.prepare("UPDATE blobs SET bytes = coalesce(?, X'') WHERE sha256 = ?");
+    // Bytes this connection wrote in blobs since the start of the current capture's transaction (an
+    // entry that reuses stored bytes, a deletion or a rename without bytes writes none). Only these
+    // show that the storage takes that much (accepted).
+    let blobBytesWritten = 0;
+    const writeBlob = { run: (hash, bytes) => {
+      const result = insertBlob.run(hash, bytes);
+      if (result.changes) blobBytesWritten += bytes?.byteLength ?? 0;
+      return result;
+    } };
+    const repairBlob = { run: (bytes, hash) => {
+      const result = updateBlob.run(bytes, hash);
+      if (result.changes) blobBytesWritten += bytes?.byteLength ?? 0;
+      return result;
+    } };
     const addEntry = db.prepare(`INSERT INTO entries
       (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256,
         origin, event, actorId, captureId, contentSource, localWrite, unattestedEditor, editorBaseSha256, knowingProof)
@@ -935,6 +959,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         result = transaction(db, () => {
           observedErrorGeneration = errorRow ? errorRow.read.get()?.generation ?? null : null;
+          blobBytesWritten = 0;
           const { ageMs } = clock.observe();
           settleRefusal();
           db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
@@ -959,7 +984,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             if (aged) db.prepare("UPDATE prepared_versions SET preparedAgeMs = ? WHERE planId = ?").run(ageMs, planId);
           }
           const refused = checkPrepared(readPrepared(planId), intact ? bytes : null);
-          return { refused: refused ?? (intact ? null : mismatch()), kept: !row };
+          return { refused: refused ?? (intact ? null : mismatch()), kept: !row, written: blobBytesWritten };
         });
       } catch (error) {
         if (error.errcode === 13) {
@@ -988,8 +1013,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (result.refused) throw result.refused;
       // The receipt is given only once the copy is read back with the plan's digest.
       verifiedBytes(storedBlob.get(wanted)?.bytes, wanted);
-      // Bytes newly kept count like a recorded capture of that size (a replay records nothing).
-      if (result.kept) accepted({ size: bytes.byteLength }, observedErrorGeneration);
+      // Bytes newly written count like a recorded capture that wrote them (a replay records nothing;
+      // bytes already stored write nothing).
+      if (result.kept) accepted({ size: bytes.byteLength }, observedErrorGeneration, result.written);
       return preparedReceipt(readPrepared(planId));
     }
     function preparedStatus(planId) {
@@ -1121,11 +1147,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (error.errcode === 13) {
           // The link could not be recorded: refused like a capture of one page, so the journal does
           // not report agent writes as accepted right after. An error neither the limit nor the disk
-          // explains lasts until the next recorded capture. The server confirms again; nothing is lost:
-          // whenever it succeeds, the checks the plan held are judged with it.
+          // explains lasts until this plan is settled (its confirmation or abandonment recorded), never
+          // by a capture. The server confirms again; nothing is lost: whenever it succeeds, the checks
+          // the plan held are judged with it.
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
-          if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
+          if (!cause) refusedSettlements.add(planId);
           try { persistCause(now(), 1); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the publication could not be linked", error), { shortOf: cause });
         }
@@ -1157,10 +1184,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         }
       } catch (error) {
         if (error.errcode === 13) {
-          // Refused like a confirmation: the plan keeps holding its checks back until it expires.
+          // Refused like a confirmation: the plan keeps holding its checks back until it expires, and an
+          // error neither the limit nor the disk explains lasts until this plan is settled.
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
-          if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
+          if (!cause) refusedSettlements.add(planId);
           try { persistCause(now(), 1); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the plan could not be abandoned", error), { shortOf: cause });
         }
@@ -1789,6 +1817,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
         }))) {
           if (errorRow) refusedError = null;
+          refusedSettlements.clear();
           return true;
         }
       } catch { /* counted in the marker below */ }
@@ -1801,6 +1830,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             savedAt: new Date(input.observedMs).toISOString() }));
         });
         if (errorRow) refusedError = null;
+        refusedSettlements.clear();
       } catch {
         try { persistCause(input.observedMs, need); } catch { /* kept in memory below */ }
       }
@@ -1832,9 +1862,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (stored !== null && !shortOf(stored)) clearRefused.run();
       if (refusedPages !== null && !shortOf(refusedPages)) refusedPages = null;
     }
-    function accepted(entry, observedGeneration) {
+    // written: the bytes this capture wrote in blobs, not the entry's recorded size (a deletion or a
+    // rename keeps the previous version's size; bytes already stored are not written again).
+    function accepted(entry, observedGeneration, written) {
       if (!entry) return entry;
-      const size = entry.size ?? 0;
+      const size = written ?? 0;
       // A stale connection cannot clear a newer/larger cause: this predicate is checked under
       // the write lock against the current row, not against a copy read when the connection opened.
       if (errorRow) {
@@ -1849,7 +1881,19 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // needs), 'error' (a storage error neither explains, until a capture as large fits), else null.
     function refusalCause(stored) {
       const need = Math.max(refusedPages ?? 0, stored ?? 0);
-      return (need && shortOf(need)) || (activeError() !== null ? "error" : null);
+      return (need && shortOf(need)) || (activeError() !== null || settlementRefused() ? "error" : null);
+    }
+    // A confirmation or abandonment the storage refused for an unexplained error: its cause lasts while
+    // that plan is neither confirmed nor abandoned, read live (another connection may settle it).
+    function settlementRefused() {
+      const unsettled = planId => {
+        const row = readPrepared(planId);
+        return Boolean(row) && row.publishedSeq === null && row.abandonedMs === null;
+      };
+      for (const planId of refusedSettlements) if (unsettled(planId)) return true;
+      if (!hasPrepared.get() || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'refused_settlements'").get()) return false;
+      return Boolean(db.prepare(`SELECT 1 FROM refused_settlements r JOIN prepared_versions p ON p.planId = r.planId
+        WHERE p.publishedSeq IS NULL AND ${abandonedOf("p.")} IS NULL LIMIT 1`).get());
     }
 
     // Saturated while a refusal or a counted alert is unhandled (handling ends the alert, not its
@@ -1900,6 +1944,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         const result = transaction(db, () => {
           observedErrorGeneration = errorRow ? errorRow.read.get()?.generation ?? null : null;
+          blobBytesWritten = 0;
           const { ageMs } = clock.observe();
           settleRefusal();
           // A worker can die after COMMIT but before sending its receipt. The receipt goes back only
@@ -2064,7 +2109,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         // An old receipt records nothing now, so it cannot end a refusal that lasts until a capture
         // at least as large is recorded.
         if (result?.replayed) return result.replayed;
-        return accepted(result, observedErrorGeneration);
+        // Read right after the commit: only this capture's transaction wrote since it was reset.
+        return accepted(result, observedErrorGeneration, blobBytesWritten);
       } catch (error) {
         if (error.errcode === 13) {
           // A replay of a capture already recorded needs no new pages: its version is there, only

@@ -436,7 +436,11 @@ test("an abandonment refused by the storage keeps its unexplained cause across a
   assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "the restart keeps the cause");
   assert.equal(journal.capacityStatus().saturated, true, "agent writes stay refused while the guarantee is unknown");
   s.put(journal, "Recorded\n", { path: "Other.md", origin: "editor-save" });
-  assert.equal(journal.capacityStatus().saturated, false, "a recorded capture ends it");
+  // Contre-revue du 05/12 (B2). Earlier expectation: « a recorded capture ends it ». The cause of a
+  // refused settlement now lasts until that plan is settled.
+  assert.equal(journal.capacityStatus().saturated, true, "an unrelated recorded capture does not end it");
+  journal.abandonPublication({ planId: "plan-abandoned" });
+  assert.equal(journal.capacityStatus().saturated, false, "the abandonment recorded ends it");
 });
 
 // Contre-revue du 05/12 (B1, B2, B3). Witnesses T1, T1b, T2, T4: an unexplained storage error lasts
@@ -560,8 +564,11 @@ test("a confirmation refused by the storage is a capacity refusal until a captur
   assert.equal(journal.capacityStatus().saturated, true, "a refused link is not followed by an accepted state");
   assert.equal(journal.preparedStatus("plan-link").state, "observed", "nothing was linked");
   s.put(journal, "Other\n", { path: "Other.md", origin: "editor-save" });
-  assert.equal(journal.capacityStatus().saturated, false, "the next recorded capture ends it");
+  // Contre-revue du 05/12 (B2). Earlier expectation: « the next recorded capture ends it ». The cause
+  // of a refused settlement now lasts until that plan is settled.
+  assert.equal(journal.capacityStatus().saturated, true, "an unrelated recorded capture does not end it");
   assert.equal(journal.confirmPublication({ planId: "plan-link", bytes: request.bytes }).state, "published");
+  assert.equal(journal.capacityStatus().saturated, false, "the confirmation recorded ends it");
 });
 // Création d'agent surveillée. A version the server published under a sealed plan is protected like
 // a person's save: if Sync later replaces it with other bytes, the journal alerts. The alert names
