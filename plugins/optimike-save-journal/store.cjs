@@ -13,6 +13,8 @@ const MAX_ACTIVE_DRIFT_MS = 5 * 60_000;
 
 const RELOCATION_WINDOW_MS = 120_000;
 const LIVE_DELETION_WAIT_MS = 120_000;
+// How long after its preparation an unconfirmed write of a plan's bytes still counts as its publication.
+const PUBLICATION_SEEN_MS = 120_000;
 // Pages above maxBytes that only a capture refusal may use, so the refusal itself is durable.
 // Not a capacity margin: when it is exhausted, the saturation marker below still records the refusal.
 const REFUSAL_RESERVE_PAGES = 8;
@@ -517,10 +519,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // A version a server published under a sealed plan (admission exacte below) is watched like a
     // save: linked by publishedSeq, or the observed creation confirmPublication will link. Only the
     // plan marks it, never the origin of the write, and the alert names the agent (publication).
+    // A server writes right after it prepares: an unconfirmed observation counts only within
+    // PUBLICATION_SEEN_MS of the preparation, and never once another plan's publication is linked to
+    // it. Later, identical bytes are a coincidence until the server confirms them.
     const publicationMatch = `(p.publishedSeq = e.seq OR (p.publishedSeq IS NULL AND p.path = e.path AND
-      p.sha256 = e.sha256 AND e.event IN ('create', 'modify') AND
-      e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq)))`;
-    const publicationPlan = `(SELECT p.planId FROM prepared_versions p WHERE ${publicationMatch} LIMIT 1)`;
+      p.sha256 = e.sha256 AND e.event IN ('create', 'modify') AND e.capturedMs <= p.preparedMs + ${PUBLICATION_SEEN_MS} AND
+      e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq) AND
+      NOT EXISTS (SELECT 1 FROM prepared_versions q WHERE q.publishedSeq = e.seq)))`;
+    const publicationPlan = `(SELECT p.planId FROM prepared_versions p WHERE ${publicationMatch}
+      ORDER BY p.publishedSeq IS NULL, p.preparedMs DESC, p.planId LIMIT 1)`;
     // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
     const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
@@ -698,7 +705,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // rereads of the copy.
     const hasPrepared = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prepared_versions'");
     const readPrepared = planId => hasPrepared.get() ? db.prepare(`SELECT planId, vaultId, path, sha256, size,
-      preparedMs, afterSeq, publishedSeq, integrity FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
+      preparedMs, afterSeq, publishedSeq, integrity, baseSha256 FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
     const firstAfter = db.prepare("SELECT seq, event, sha256 FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
     const markCopy = (planId, outcome) => db.prepare(`UPDATE prepared_versions SET integrity = json_set(coalesce(integrity, '{}'),
       '$.' || ?2 || 'Ms', ?3, '$.' || ?2 || 's', coalesce(json_extract(integrity, '$.' || ?2 || 's'), 0) + 1)
@@ -715,8 +722,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     function preparedReceipt({ planId, vaultId: id, path: name, sha256: hash, size, preparedMs }) {
       return { planId, vaultId: id, path: name, sha256: hash, size, preparedAt: new Date(preparedMs).toISOString() };
     }
-    function preparePublication({ planId, vaultId: planVault = vaultId, path: requested, bytes, sha256: expected, observedMs = now() }) {
+    // baseSha256: the digest of the version the plan read and will replace (null: the plan read no
+    // file). Only the publications that version already held are excused when the plan rewrites them.
+    function preparePublication({ planId, vaultId: planVault = vaultId, path: requested, bytes, sha256: expected,
+      baseSha256 = null, observedMs = now() }) {
       if (typeof planId !== "string" || !planId) throw new Error("A prepared version names its plan");
+      if (baseSha256 !== null && !/^[0-9a-f]{64}$/.test(baseSha256)) throw new Error("A plan's base is the SHA-256 of the version it read");
       const inputPath = notePath(requested);
       if (!isNote(inputPath) || bytes == null) throw new Error("Capture does not contain Markdown bytes");
       const digest = sha256(bytes);
@@ -730,19 +741,21 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
             path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
             preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
-            integrity TEXT)`);
+            integrity TEXT, baseSha256 TEXT);
+            CREATE INDEX IF NOT EXISTS prepared_published ON prepared_versions(publishedSeq);
+            CREATE INDEX IF NOT EXISTS prepared_bytes ON prepared_versions(path, sha256)`);
           const name = journalPath(inputPath, true);
           const row = readPrepared(planId);
-          if (planVault !== vaultId || (row && (row.path !== name || row.sha256 !== wanted))) {
+          if (planVault !== vaultId || (row && (row.path !== name || row.sha256 !== wanted || row.baseSha256 !== baseSha256))) {
             throw conflictError("Plan " + planId + " already names another request; nothing was written");
           }
           const intact = digest === wanted;
           if (!row) {
             if (!intact) throw mismatch();
             writeBlob.run(wanted, bytes);
-            db.prepare(`INSERT INTO prepared_versions (planId, vaultId, path, sha256, size, preparedMs, afterSeq)
-              VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(MAX(seq), 0) FROM entries))`)
-              .run(planId, vaultId, name, wanted, bytes.byteLength, observedMs);
+            db.prepare(`INSERT INTO prepared_versions (planId, vaultId, path, sha256, size, preparedMs, afterSeq, baseSha256)
+              VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(MAX(seq), 0) FROM entries), ?)`)
+              .run(planId, vaultId, name, wanted, bytes.byteLength, observedMs, baseSha256);
           }
           const refused = checkPrepared(readPrepared(planId), intact ? bytes : null);
           return { refused: refused ?? (intact ? null : mismatch()) };
@@ -956,10 +969,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             }
             entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
             // A governed write (its plan and its observed application at the registry) is a deliberate
-            // change of the agent's own earlier publications that its plan could see.
-            const governed = hasPrepared.get() && (governedWrite ??= db.prepare(`SELECT p.afterSeq FROM entries e
-              JOIN prepared_versions p ON ${publicationMatch} WHERE e.seq = ? ORDER BY p.afterSeq DESC LIMIT 1`)).get(trigger.seq);
-            if (governed) for (const entry of entries) if (entry.publication && entry.seq <= governed.afterSeq) entry.publication = null;
+            // change of the agent's own earlier publications that its plan read: those up to the last
+            // entry, journaled before the preparation, that holds the plan's base. Without a base, none.
+            const governed = hasPrepared.get() && (governedWrite ??= db.prepare(`SELECT
+              (SELECT MAX(b.seq) FROM entries b WHERE b.path = p.path AND b.sha256 = p.baseSha256
+                AND b.event <> 'delete' AND b.seq <= p.afterSeq) AS baseSeq
+              FROM entries e JOIN prepared_versions p ON ${publicationMatch} WHERE e.seq = ?
+              ORDER BY p.publishedSeq IS NULL, p.preparedMs DESC, p.planId LIMIT 1`)).get(trigger.seq);
+            if (governed?.baseSeq != null) {
+              for (const entry of entries) if (entry.publication && entry.seq <= governed.baseSeq) entry.publication = null;
+            }
             const heads = new Map();
             const beforeHeads = new Map();
             function hashAt(name, seq) {

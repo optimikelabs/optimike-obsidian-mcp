@@ -336,8 +336,8 @@ for (const flag of ["skipIfSame", "gapOnly"]) {
 // the agent, never the person. Only a plan at the registry marks a version: a local write is not one.
 const NOTE = "Agents/K2.md";
 const AGENT = "Z2 version serveur\nLigne écrite par l'agent\n";
-function publish(s, journal, planId, content) {
-  const request = { ...plan(s, planId, content), path: NOTE };
+function publish(s, journal, planId, content, extra = {}) {
+  const request = { ...plan(s, planId, content), path: NOTE, ...extra };
   journal.preparePublication(request);
   s.advance(1000);
   const status = journal.confirmPublication({ planId, bytes: request.bytes });
@@ -396,7 +396,15 @@ for (const [name, change] of [
       { origin: "editor-save", editorBaseSha256: hex(AGENT) });
   }],
   ["the agent publishes a new governed version of the note", (s, journal) => {
-    publish(s, journal, "plan-k2-bis", "Z2 version serveur, revue\n");
+    publish(s, journal, "plan-k2-bis", "Z2 version serveur, revue\n", { baseSha256: hex(AGENT) });
+  }],
+  ["the watcher records the agent's new governed version before the server confirms it", (s, journal) => {
+    const request = { ...plan(s, "plan-k2-bis", "Z2 version serveur, revue\n"), path: NOTE, baseSha256: hex(AGENT) };
+    journal.preparePublication(request);
+    s.advance(1000);
+    sync(s, journal, "Z2 version serveur, revue\n");
+    assert.deepEqual(ofNote(journal.checkDisappearances()), [], "no alert while the confirmation is on its way");
+    assert.equal(journal.confirmPublication({ planId: "plan-k2-bis", bytes: request.bytes }).state, "published");
   }],
   ["Sync brings back the same bytes", (s, journal) => sync(s, journal, AGENT)],
   ["a Sync merge keeps every line", (s, journal) => sync(s, journal, AGENT + "Ligne d'un autre appareil\n")],
@@ -429,4 +437,57 @@ test("suivi: a local write without a published plan stays outside the watch; not
   sync(s, journal, "K2 version C\n");
   journal = s.reopen();
   assert.deepEqual(ofNote([...journal.checkDisappearances(), ...journal.openDisappearances()]), []);
+});
+
+// Relecture T6, défaut 1: identical bytes are not an application. A plan prepared, then abandoned,
+// must not excuse what Sync removes later by bringing the same bytes.
+test("suivi: a plan never applied does not excuse a later Sync write that brings its bytes", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const { publishedSeq } = publish(s, journal, "plan-k2", AGENT);
+  journal.preparePublication({ ...plan(s, "plan-x", "Z2 version serveur\n"), path: NOTE, baseSha256: hex(AGENT) });
+  s.advance(3_600_000);
+  sync(s, journal, "Z2 version serveur\n");
+  assert.deepEqual(ofNote(journal.checkDisappearances()).map(f => [f.seq, f.author, f.planId, f.missing]),
+    [[publishedSeq, "agent", "plan-k2", ["Ligne écrite par l'agent"]]]);
+});
+
+// Relecture T6, défaut 2: a plan excuses only what the version it read already held. Plan A read
+// the agent's version before plan B added a line, and is prepared only after B's publication.
+test("suivi: a governed write does not excuse a publication its plan never read", t => {
+  const s = setup(t);
+  const journal = s.open();
+  publish(s, journal, "plan-k2", AGENT);
+  s.advance(60_000);
+  const { publishedSeq: seqB } = publish(s, journal, "plan-b", AGENT + "Ajout B\n", { baseSha256: hex(AGENT) });
+  assert.deepEqual(ofNote(journal.checkDisappearances()), []);
+  s.advance(60_000);
+  publish(s, journal, "plan-a", AGENT + "Ajout A\n", { baseSha256: hex(AGENT) });
+  assert.deepEqual(ofNote(journal.checkDisappearances()).map(f => [f.seq, f.author, f.planId, f.missing]),
+    [[seqB, "agent", "plan-b", ["Ajout B"]]]);
+});
+
+// Relecture T6, défaut 6: an observation linked to one plan is not another plan's publication.
+test("suivi: with two plans of the same bytes, the alert names the plan the server confirmed", t => {
+  const s = setup(t);
+  const journal = s.open();
+  journal.preparePublication({ ...plan(s, "plan-b", AGENT), path: NOTE });
+  const request = { ...plan(s, "plan-a", AGENT), path: NOTE };
+  journal.preparePublication(request);
+  s.advance(1000);
+  const { publishedSeq } = journal.confirmPublication({ planId: "plan-a", bytes: request.bytes });
+  s.advance(60_000);
+  sync(s, journal, "K2 version B\n");
+  assert.deepEqual(ofNote(journal.checkDisappearances()).map(f => [f.seq, f.planId]), [[publishedSeq, "plan-a"]]);
+});
+
+// Relecture T6, défaut 3: finding the publications of a note must not scan every prepared version
+// for every entry of its history.
+test("suivi: prepared versions are indexed by publication and by path and bytes", t => {
+  const s = setup(t);
+  const journal = s.open();
+  publish(s, journal, "plan-k2", AGENT);
+  const columns = name => s.query("SELECT name FROM pragma_index_info(?) ORDER BY seqno", name).map(row => row.name).join(",");
+  const indexes = s.query("SELECT name FROM pragma_index_list('prepared_versions') WHERE origin = 'c'").map(row => columns(row.name));
+  assert.deepEqual(indexes.sort(), ["path,sha256", "publishedSeq"]);
 });
