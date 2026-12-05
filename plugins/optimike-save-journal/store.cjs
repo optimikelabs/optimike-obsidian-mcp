@@ -732,10 +732,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               .run(planId, vaultId, name, wanted, bytes.byteLength, observedMs);
           }
           const refused = checkPrepared(readPrepared(planId), intact ? bytes : null);
-          return { refused: refused ?? (intact ? null : mismatch()) };
+          return { refused: refused ?? (intact ? null : mismatch()), kept: !row };
         });
       } catch (error) {
         if (error.errcode === 13) {
+          // A replay of a plan already kept needs no new pages: its copy is there, only this reread
+          // could not be recorded. Nothing was refused, so no cause is set.
+          const kept = readPrepared(planId);
+          if (kept && kept.path === journalPath(inputPath) && kept.sha256 === wanted) {
+            throw capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error);
+          }
           // Refused like a capture: the cause lasts until there is room for these pages (or, for an
           // error neither the limit nor the disk explains, until a capture as large is recorded), so
           // the journal does not report agent writes as accepted right after refusing one. No
@@ -752,6 +758,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (result.refused) throw result.refused;
       // The receipt is given only once the copy is read back with the plan's digest.
       verifiedBytes(storedBlob.get(wanted)?.bytes, wanted);
+      // Bytes newly kept count like a recorded capture of that size (a replay records nothing).
+      if (result.kept) accepted({ size: bytes.byteLength });
       return preparedReceipt(readPrepared(planId));
     }
     function preparedStatus(planId) {

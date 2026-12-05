@@ -366,3 +366,49 @@ test("a preparation refused for capacity keeps the journal saturated until there
   assert.equal(journal.capacityStatus().saturated, false, "a limit with room for it ends it");
   assert.equal(journal.preparePublication({ planId: "plan-big", path: "Big.md", bytes: Buffer.alloc(80_000, 7), observedMs: ++clock }).planId, "plan-big");
 });
+
+// Relecture des correctifs de 06:00 (A1, B). An error the limit and the disk do not explain is
+// injected once at the start of the preparation's transaction.
+function failNextTransaction() {
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql === "BEGIN IMMEDIATE") {
+      DatabaseSync.prototype.exec = exec;
+      throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+    }
+    return exec.call(this, sql);
+  };
+  return () => { DatabaseSync.prototype.exec = exec; };
+}
+
+// A1: a successful preparation never went through accepted(), so the 'error' cause of a refused one
+// lasted the whole session, and the extension kept refusing agent writes.
+test("an unexplained refusal of a preparation ends once a version as large is kept", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const request = { ...plan(s, "plan-large", "x".repeat(60_000)), path: "Large.md" };
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => journal.preparePublication(request), { code: "JOURNAL_CAPACITY" });
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  s.put(journal, "Small\n", { path: "Small.md", origin: "editor-save" });
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "a smaller capture does not end it");
+  journal.preparePublication(request);
+  assert.equal(journal.capacityStatus().saturated, false, "the version kept now ends it");
+});
+
+// B: a replay of a plan already kept was reported as « not kept », and saturated the journal.
+test("a replay of a kept plan refused by the storage says the version is kept and refuses nothing", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const request = plan(s, "plan-kept", "Sealed bytes\n");
+  const receipt = journal.preparePublication(request);
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => journal.preparePublication(request),
+      error => error.code === "JOURNAL_CAPACITY" && /is kept/.test(error.message));
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().saturated, false);
+  assert.deepEqual(journal.preparePublication(request), receipt);
+});
