@@ -146,6 +146,7 @@ function start() {
         if (step.done) {
           scan = undefined;
           reportCapacity();
+          scheduleWaitingScan();
           if (step.value.length) postFindings({ type: "disappearances", findings: step.value });
           if (scanAgain) enqueueScan();
           else if (initialized && pruneRequested && !checkingDisk) {
@@ -167,6 +168,18 @@ function start() {
       scan = undefined;
       error(failure);
     }
+  }
+
+  // A check waiting for a plan runs again when the plan's wait ends, even if nothing is captured.
+  let waitTimer;
+  function scheduleWaitingScan() {
+    clearTimeout(waitTimer);
+    waitTimer = undefined;
+    if (closing) return;
+    const ends = journal.waitingChecks().map(check => Date.parse(check.waitUntil));
+    if (!ends.length) return;
+    waitTimer = setTimeout(enqueueScan, Math.max(1_000, Math.min(...ends) - Date.now() + 1_000));
+    waitTimer.unref?.();
   }
 
   // The plugin refuses agent writes while captures are not guaranteed. Publish every change of the
@@ -361,6 +374,7 @@ function start() {
       if (request.type === "close") {
         closing = true;
         clearTimeout(moveTimer);
+        clearTimeout(waitTimer);
         clearInterval(diskTimer);
         for (const done of fences.values()) done(false);
         try { journal.close(); } finally { parentPort.close(); }
