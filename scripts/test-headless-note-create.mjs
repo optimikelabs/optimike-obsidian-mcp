@@ -549,6 +549,35 @@ try {
         assert.ok(kept.abandonedAt,"no effect is proven: the prepared plan is abandoned, so it never becomes a publication to verify: "+JSON.stringify(kept));
       } finally { await rm(fault,{force:true}); await instance.close(); }
     });
+    // Contre-revue du 05/12 (B3): an unexplained storage error, persisted by another connection (the
+    // plugin's), saturates the save journal; the server's trial, which opens a fresh connection, must
+    // then refuse to prepare, so no agent write starts.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a journal saturated by an unexplained storage error refuses preparation with no vault effect",async()=>{
+      const satRoot=path.join(scratch,"r3-saturated");await mkdir(satRoot,{recursive:true});
+      const plugin=openJournal({root:satRoot,vault,syncRoots:[]});
+      try {
+        const exec=DatabaseSync.prototype.exec;
+        DatabaseSync.prototype.exec=function(sql){
+          if(sql==="BEGIN IMMEDIATE"){DatabaseSync.prototype.exec=exec;throw Object.assign(new Error("database or disk is full"),{errcode:13});}
+          return exec.call(this,sql);
+        };
+        try { assert.throws(()=>plugin.append({path:"Big.md",event:"create",origin:"editor-save",bytes:Buffer.from("y".repeat(60_000)),observedMs:Date.now()}),{code:"JOURNAL_CAPACITY"}); }
+        finally { DatabaseSync.prototype.exec=exec; }
+        assert.equal(plugin.capacityStatus().causes.refusedCapture,"error");
+      } finally { plugin.close(); }
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:satRoot});
+      const relative="Allowed/R3-saturated.md",id=key("r3-saturated");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, journal saturated."+"\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:satRoot,vault,syncRoots:[]});
+        try { assert.equal(j.preparedStatus(operationId(planned)),null,"no receipt was given"); } finally { j.close(); }
+      } finally { await instance.close(); }
+    });
   }
 
 
