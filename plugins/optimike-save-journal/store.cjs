@@ -32,6 +32,8 @@ const EARLIER_DEVICE = /^device(?:-format-\d+)?\.sqlite$/;
 const EARLIER_ALERT = -1_000_000_000_000;
 // Synthetic identity of the alerts a full journal could only count in its saturation marker.
 const UNRECORDED_ALERT = -999_999_999_999;
+// Synthetic identity of a publication to verify: seq 0, triggerSeq PUBLICATION_ALERT - the plan's rowid.
+const PUBLICATION_ALERT = -2_000_000_000_000;
 
 // The README supports Node 22.13 and later, and the plugin runs on the Node of the Obsidian
 // installer. Two node:sqlite defects of that range are measured (Docker images, minimal repros):
@@ -1015,6 +1017,72 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const row = hasPrepared.get() && db.prepare("SELECT planId FROM prepared_versions WHERE publishedSeq = ?").get(seq);
       return row ? preparedStatus(row.planId) : null;
     }
+    // Publication to verify. A plan neither confirmed nor abandoned is a publication no server attested.
+    // Once the journal observed other bytes first at its path (diverged), it can never be confirmed;
+    // past its wait, its server has not settled it. Its copy is then the only record of what the agent
+    // published: the plan is a notice until a person handles it, whatever later bytes hold (identical
+    // bytes excuse nothing). It is derived from the plan's row, so it lasts as long as the journal,
+    // after the operations journal forgot the plan. Handling it closes the notice only (kept as
+    // history): the plan stays unsettled, its copy stays, nothing is written in the vault. Only a
+    // server's confirmation or abandonment, which settles the plan, ends an unhandled notice.
+    // It is read on its own (publicationsToVerify), not in the loss alerts: those keep their contract
+    // that a plan never observed, or past its wait, adds no alert of its own. It is shown and handled
+    // like an alert (markNotified, resolveDisappearances, restoreDisappearance), by its synthetic identity.
+    const hasPublicationNotices = () => Boolean(db.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'publication_notices'").get());
+    function publicationNotices(which) {
+      refreshPreparedShape();
+      if (!hasPrepared.get()) return [];
+      const table = hasPublicationNotices();
+      const handled = table ? "n.notifiedAt, n.resolvedMs, n.resolution" : "NULL AS notifiedAt, NULL AS resolvedMs, NULL AS resolution";
+      const rows = which === "closed"
+        ? (table ? db.prepare(`SELECT p.rowid AS id, p.planId, ${handled} FROM publication_notices n
+          JOIN prepared_versions p ON p.planId = n.planId WHERE n.resolvedMs IS NOT NULL ORDER BY n.resolvedMs DESC, p.rowid`).all() : [])
+        : db.prepare(`SELECT p.rowid AS id, p.planId, ${handled} FROM prepared_versions p
+          ${table ? "LEFT JOIN publication_notices n ON n.planId = p.planId" : ""}
+          WHERE p.publishedSeq IS NULL AND ${abandonedOf("p.")} IS NULL ${table ? "AND n.resolvedMs IS NULL" : ""}
+          ORDER BY p.rowid`).all();
+      const notices = [];
+      let age;
+      for (const handling of rows) {
+        const row = readPrepared(handling.planId);
+        const status = preparedStatus(handling.planId);
+        if (which !== "closed" && status.state !== "diverged") {
+          const first = status.state === "observed" ? firstAfter.get(row.path, row.afterSeq) : null;
+          age ??= clock.peek();
+          if (waitLeft({ ageMs: row.preparedAgeMs, untilMs: Math.min(row.preparedMs, first?.capturedMs ?? Infinity) +
+            PUBLICATION_WAIT_MS }, age) > 0) continue;
+        }
+        const what = status.state === "diverged" ? "another version reached " + row.path + " before any server confirmed it"
+          : status.state === "observed" ? "its bytes reached " + row.path + ", but no server confirmed or abandoned it"
+            : "no version of it was observed, and no server confirmed or abandoned it";
+        notices.push({ kind: "verification-impossible", reasonCode: "publication-unverified", author: "agent",
+          planId: row.planId, state: status.state, copy: status.copy,
+          reason: "Publication to verify (plan " + row.planId + "): " + what + ". Its exact bytes are kept in this journal (SHA-256 " +
+            row.sha256 + ", " + row.size + " bytes): node reader.cjs get \"" + directory + "\" " + row.sha256 +
+            ". Ask the server for obsidian_note_create_status on this plan; it never writes again.",
+          seq: 0, triggerSeq: PUBLICATION_ALERT - handling.id, path: row.path, origin: "external",
+          event: row.baseSha256 === null ? "create" : "modify", savedAt: status.preparedAt, sha256: row.sha256, size: row.size,
+          notifiedAt: handling.notifiedAt ?? null,
+          ...(which === "closed" ? { resolvedAt: new Date(handling.resolvedMs).toISOString(), resolution: handling.resolution } : {}) });
+      }
+      return notices;
+    }
+    // Inside a transaction: record that a person was shown (notifiedAt) or handled (resolution) a publication to verify.
+    function handlePublicationNotice(triggerSeq, at, resolution) {
+      const plan = hasPrepared.get() && db.prepare("SELECT planId FROM prepared_versions WHERE rowid = ?").get(PUBLICATION_ALERT - triggerSeq);
+      if (!plan) return;
+      db.exec(`CREATE TABLE IF NOT EXISTS publication_notices (planId TEXT PRIMARY KEY REFERENCES prepared_versions(planId),
+        notifiedAt TEXT, resolvedMs INTEGER, resolution TEXT)`);
+      db.prepare("INSERT OR IGNORE INTO publication_notices (planId) VALUES (?)").run(plan.planId);
+      if (resolution === undefined) {
+        db.prepare("UPDATE publication_notices SET notifiedAt = ? WHERE planId = ? AND notifiedAt IS NULL")
+          .run(new Date(at).toISOString(), plan.planId);
+      } else {
+        db.prepare("UPDATE publication_notices SET resolvedMs = ?, resolution = ? WHERE planId = ? AND resolvedMs IS NULL")
+          .run(at, resolution, plan.planId);
+      }
+    }
     const unknownPlan = planId => Object.assign(new Error("No prepared version for plan " + planId + ": no effect may start"),
       { code: "PREPARED_UNKNOWN" });
     // A server confirms only a plan it applied: the confirmation is its word that it wrote these
@@ -1452,6 +1520,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const seq = item.seq ?? item;
           const triggerSeq = item.triggerSeq ?? null;
           if (triggerSeq === UNRECORDED_ALERT) acknowledgeUnrecorded.run(notifiedAt);
+          else if (triggerSeq !== null && triggerSeq <= PUBLICATION_ALERT) handlePublicationNotice(triggerSeq, Date.parse(notifiedAt));
           else if (triggerSeq !== null && triggerSeq <= EARLIER_ALERT) earlierNotices.acknowledge(notifiedAt, triggerSeq);
           else if (triggerSeq !== null && triggerSeq < 0) refused.push(-triggerSeq);
           else acknowledge.run(notifiedAt, seq, triggerSeq, triggerSeq);
@@ -1477,6 +1546,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         // Neither resolution replaces the saved version: it keeps its own retention.
         for (const { seq, triggerSeq } of findings) {
           if (triggerSeq === UNRECORDED_ALERT) resolveUnrecorded.run(at, reason);
+          else if (triggerSeq <= PUBLICATION_ALERT) handlePublicationNotice(triggerSeq, at, reason);
           else if (triggerSeq <= EARLIER_ALERT) earlierNotices.resolve(at, reason, triggerSeq);
           else if (triggerSeq < 0) handled.push(-triggerSeq);
           else resolve.run(at, ageMs, reason, seq, triggerSeq);
@@ -1518,6 +1588,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     function restoreDisappearance(seq, triggerSeq = null) {
+      // A publication to verify gives back its plan's kept copy.
+      if (triggerSeq !== null && triggerSeq <= PUBLICATION_ALERT) {
+        return restore(hasPrepared.get() ? db.prepare("SELECT sha256 FROM prepared_versions WHERE rowid = ?")
+          .get(PUBLICATION_ALERT - triggerSeq)?.sha256 : null);
+      }
       return restore(lostBlob.get(seq, triggerSeq, triggerSeq)?.sha256);
     }
 
@@ -2013,6 +2088,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
+      publicationsToVerify: ({ closed = false } = {}) => publicationNotices(closed ? "closed" : "open"),
       waitingChecks: () => waitingChecks.map(check => ({ ...check })),
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,

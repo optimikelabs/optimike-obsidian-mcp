@@ -472,8 +472,10 @@ try {
         assert.equal(kept.state,"diverged");assert.equal(kept.copy,"intact");
         assert.equal(kept.publishedSeq,undefined);assert.equal(kept.abandonedAt,undefined);
         assert.equal(linksFor(relative),1);
-        // The check pass announces it on the other connection, and waits on nothing.
-        const announced=watcher.checkDisappearances().filter(f=>f.planId===planId);
+        // On the other connection: the loss checks invent no alert and wait on nothing; the plan is read
+        // as a publication to verify.
+        assert.equal(watcher.checkDisappearances().filter(f=>f.planId===planId).length,0);
+        const announced=watcher.publicationsToVerify().filter(f=>f.planId===planId);
         assert.equal(announced.length,1,JSON.stringify(announced));
         const notice=announced[0];
         assert.equal(notice.reasonCode,"publication-unverified");assert.equal(notice.author,"agent");
@@ -496,8 +498,7 @@ try {
         assert.equal(got.status,0,String(got.stderr));assert.equal(sha(got.stdout),expected);
         // Shown once acknowledged, kept open: no automatic closure.
         watcher.markNotified([notice]);
-        assert.equal(watcher.checkDisappearances().filter(f=>f.planId===planId).length,0,"announced once");
-        const open=watcher.openDisappearances().filter(f=>f.planId===planId);
+        const open=watcher.publicationsToVerify().filter(f=>f.planId===planId);
         assert.equal(open.length,1);assert.ok(open[0].notifiedAt);
         // Retention releases nothing while it is open.
         assert.equal(watcher.prune().purged,0);
@@ -515,7 +516,7 @@ try {
       const got=spawnSync(process.execPath,[readerCli,"get",alone,expected]);
       assert.equal(sha(got.stdout),expected);
       const reopened=openJournal({root:r3Root,vault,syncRoots:[]});
-      try { assert.equal(reopened.openDisappearances().filter(f=>f.planId===planId).length,1,"still open after a restart"); }
+      try { assert.equal(reopened.publicationsToVerify().filter(f=>f.planId===planId).length,1,"still open after a restart"); }
       finally { reopened.close(); }
       console.log('GUARANTEE '+JSON.stringify({case:'publication-overtaken-before-confirmation',outcome:'outcome_unknown',state:'diverged',copy:'intact',notice:'publication-unverified',secondPublication:false}));
     });

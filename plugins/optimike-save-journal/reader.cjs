@@ -64,6 +64,32 @@ function openReader(directory, { file = DB_NAME } = {}) {
     }
   }
 
+  // Plans a server prepared and neither confirmed nor abandoned (publications to verify, or still in
+  // their wait): state as the journal observed it, the copy's check, and whether a person was shown or
+  // handled the notice. Read-only: the reader decides nothing about the wait.
+  const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name));
+  function* publications() {
+    if (!hasTable("prepared_versions")) return;
+    const abandoned = db.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'abandonedMs'").get()
+      ? "p.abandonedMs IS NULL" : "1";
+    const notices = hasTable("publication_notices");
+    const firstAfter = db.prepare("SELECT seq, event, sha256 FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
+    const linked = db.prepare("SELECT 1 FROM prepared_versions WHERE publishedSeq = ?");
+    for (const row of db.prepare(`SELECT p.planId, p.path, p.sha256, p.size, p.preparedMs, p.afterSeq,
+        ${notices ? "n.notifiedAt, n.resolvedMs, n.resolution" : "NULL AS notifiedAt, NULL AS resolvedMs, NULL AS resolution"}
+        FROM prepared_versions p ${notices ? "LEFT JOIN publication_notices n ON n.planId = p.planId" : ""}
+        WHERE p.publishedSeq IS NULL AND ${abandoned} ORDER BY p.rowid`).all()) {
+      const first = firstAfter.get(row.path, row.afterSeq);
+      const state = !first ? "prepared" : (first.event === "create" || first.event === "modify") && first.sha256 === row.sha256 &&
+        !linked.get(first.seq) ? "observed" : "diverged";
+      let copy = "intact";
+      try { if (!verifiedBytes(get.get(row.sha256)?.bytes, row.sha256)) copy = "failed"; } catch { copy = "failed"; }
+      yield { planId: row.planId, path: row.path, sha256: row.sha256, size: row.size,
+        preparedAt: new Date(row.preparedMs).toISOString(), state, copy, notifiedAt: row.notifiedAt,
+        ...(row.resolvedMs !== null ? { resolution: row.resolution, resolvedAt: new Date(row.resolvedMs).toISOString() } : {}) };
+    }
+  }
+
   const get = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
   function restore(hash) {
     if (!/^[\da-f]{64}$/.test(hash)) throw new Error("Expected a lowercase SHA-256");
@@ -91,7 +117,7 @@ function openReader(directory, { file = DB_NAME } = {}) {
     }
   }
 
-  return { entries, restore, exportDevice, disappearances, close: () => db.close() };
+  return { entries, restore, exportDevice, disappearances, publications, close: () => db.close() };
 }
 
 module.exports = { openReader };
@@ -105,8 +131,8 @@ if (require.main === module) {
     const at = argv.indexOf("--file");
     const file = at < 0 ? undefined : argv[at + 1];
     const [command, directory, ...args] = at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
-    if (!directory || !["list", "get", "export", "disappearances"].includes(command) || (at >= 0 && !file)) {
-      throw new Error("Usage: node reader.cjs list|get|export|disappearances <journal-dir> [path/since/until, sha256 or deviceId] [--file <journal file>]");
+    if (!directory || !["list", "get", "export", "disappearances", "publications"].includes(command) || (at >= 0 && !file)) {
+      throw new Error("Usage: node reader.cjs list|get|export|disappearances|publications <journal-dir> [path/since/until, sha256 or deviceId] [--file <journal file>]");
     }
     const reader = openReader(directory, file === undefined ? {} : { file });
     try {
@@ -118,7 +144,7 @@ if (require.main === module) {
         const records = command === "list"
           ? reader.entries({ path: args[0] || undefined, since: args[1] || undefined, until: args[2] || undefined })
           : command === "disappearances" ? reader.disappearances({ deviceId: args[0] || undefined })
-            : reader.exportDevice(args[0]);
+            : command === "publications" ? reader.publications() : reader.exportDevice(args[0]);
         for (const record of records) await write(JSON.stringify(record) + "\n");
       }
     } finally {

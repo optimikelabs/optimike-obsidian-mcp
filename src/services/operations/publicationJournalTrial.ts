@@ -5,7 +5,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
-type Status = { state: string; copy: string; publishedSeq?: number };
+type Status = { planId: string; sha256: string; size: number; preparedAt: string; state: string; copy: string; publishedSeq?: number };
+/** The save journal's answer to a confirmation: confirmed, or the copy it keeps for the plan (if it could be read). */
+export type TrialConfirmation = { confirmed: boolean; kept?: Status };
 type Journal = {
   preparePublication(request: {planId:string; path:string; bytes:Buffer; sha256:string; baseSha256:null}): unknown;
   confirmPublication(request: {planId:string; bytes:Buffer|null}): Status;
@@ -35,17 +37,17 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): boolean 
   crash("after_prepare");
   return true;
 }
-export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Promise<boolean> {
+export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Promise<TrialConfirmation> {
   const journal = trial();
-  if (!journal) return true;
+  if (!journal) return { confirmed: true };
   try {
     crash("after_publication");
     // R2 has attested its effect; current file bytes are only the R3 reconciliation input.
     const bytes = await readFile(path.join(process.env.OBSIDIAN_VAULT!, ...plan.path.split("/")))
       .catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
     const status = journal.confirmPublication({planId:plan.operationId,bytes});
-    return status.state === "published" && status.copy === "intact";
-  } catch { return false; }
+    return { confirmed: status.state === "published" && status.copy === "intact", kept: status };
+  } catch { return { confirmed: false }; }
   finally { journal.close(); }
 }
 export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {

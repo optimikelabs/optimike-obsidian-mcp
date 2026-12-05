@@ -10,6 +10,8 @@ import {
 
 export const HEADLESS_NOTE_CREATE_PROOF = "headless-note-create";
 export const HEADLESS_NOTE_CREATE_PRIVATE_FILE = "headless-note-create-private-file";
+/** The save journal's copy of an unconfirmed publication: plan, exact bytes' SHA-256, and the journal's state. */
+export const SAVE_JOURNAL_PREPARED_COPY = "save-journal-prepared-copy";
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
   "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
 
@@ -33,7 +35,13 @@ async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteRep
   if (result.state === "absent") return plan;
   const reason = result.reason ?? "publication_not_started";
   if (result.verdict === VERDICT.committed) {
-    if (!await confirmTrialPublication(plan)) return move(journal, plan, "outcome_unknown", "save_journal_publication_pending");
+    const confirmation = await confirmTrialPublication(plan);
+    if (!confirmation.confirmed) {
+      // Neither published nor abandoned: the save journal keeps the exact bytes, and status names them.
+      const kept = confirmation.kept;
+      return move(journal, plan, "outcome_unknown", "save_journal_publication_pending", kept && { kind: SAVE_JOURNAL_PREPARED_COPY,
+        digest: kept.sha256, details: { planId: kept.planId, size: kept.size, preparedAt: kept.preparedAt, state: kept.state, copy: kept.copy } });
+    }
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed } }));
   }
@@ -104,6 +112,7 @@ const MESSAGES: Record<string, string> = {
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not created. The plan stays valid: send the same apply again in a moment.",
   publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
   publication_unverified: "The creation was interrupted. Request status: it settles the creation from the journal without writing again.",
+  save_journal_publication_pending: "The save journal could not confirm this creation: another version may have replaced the note before confirmation, or the journal could not be read. Nothing was written again. The exact bytes of this creation stay in the save journal, which lists the plan as a publication to verify; effectProof, when present, gives the plan and their SHA-256. Compare the note with that copy, and request status again.",
   publication_moved_after_create: "Published, then moved: the note left its sealed path after creation. Its new location was not searched.",
   publication_directory_moved: "Published, then moved: a directory of the note was moved or replaced after creation. The new location was not searched.",
   publication_modified_before_verification: "Published, then changed by another writer before it could be verified. The note was not removed.",

@@ -333,3 +333,42 @@ test("wait: a journal without the abandonment column opens on a full disk; aband
   assert.deepEqual(found(j), []);
   assert.deepEqual(j.waitingChecks(), [], "abandoned: nothing waits once the pass runs");
 });
+
+test("wait: a plan its server never settled becomes a publication to verify past its wait; handled, it stays unsettled and kept", t => {
+  const s = setup(t);
+  let j = s.open();
+  j.preparePublication(request(s, "plan-left", AGENT));
+  s.advance(1000);
+  // The journal observes the agent's bytes; no server confirms or abandons the plan.
+  s.put(j, AGENT);
+  assert.deepEqual(j.publicationsToVerify(), [], "within its wait, nothing to verify yet");
+  j = s.reopen();
+  s.advance(WAIT);
+  const [notice, ...more] = j.publicationsToVerify();
+  assert.deepEqual(more, []);
+  assert.equal(notice.planId, "plan-left");
+  assert.equal(notice.reasonCode, "publication-unverified");
+  assert.equal(notice.author, "agent");
+  assert.equal(notice.state, "observed");
+  assert.equal(notice.sha256, hex(AGENT));
+  assert.equal(notice.notifiedAt, null);
+  assert.deepEqual(found(j), [], "no loss alert is invented");
+  assert.equal(j.restoreDisappearance(notice.seq, notice.triggerSeq).toString(), AGENT);
+  j.markNotified([notice]);
+  j = s.reopen();
+  assert.ok(j.publicationsToVerify()[0].notifiedAt, "shown, and still open after a restart");
+  // Identical bytes written again excuse nothing, and retention releases nothing.
+  s.put(j, AGENT);
+  assert.equal(j.publicationsToVerify().length, 1);
+  assert.equal(j.prune().purged, 0);
+  j.resolveDisappearances([notice], "ignored");
+  assert.deepEqual(j.publicationsToVerify(), []);
+  const [closed] = j.publicationsToVerify({ closed: true });
+  assert.equal(closed.planId, "plan-left");
+  assert.equal(closed.resolution, "ignored");
+  const kept = j.preparedStatus("plan-left");
+  assert.equal(kept.publishedSeq, undefined, "never a confirmation");
+  assert.equal(kept.abandonedAt, undefined, "never an abandonment");
+  assert.equal(kept.copy, "intact");
+  assert.equal(j.restoreDisappearance(closed.seq, closed.triggerSeq).toString(), AGENT);
+});
