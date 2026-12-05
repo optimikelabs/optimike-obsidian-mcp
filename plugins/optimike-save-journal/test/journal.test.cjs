@@ -11,7 +11,7 @@ const { on, once, EventEmitter } = require("node:events");
 const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
-const { openJournal, DB_NAME, DEVICE_NAME, preparePortable } = require("../store.cjs");
+const { openJournal, DB_NAME, DEVICE_NAME, preparePortable, preparePortably } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
 const { sha256, vaultIdFor } = require("../paths.cjs");
 
@@ -4293,6 +4293,28 @@ test("numbered parameters are bound in order on a node:sqlite that only binds an
   try {
     const real = preparePortable(sql => db.prepare(sql), "SELECT ?2 - ?1 AS v, ?3 || ?3 AS w");
     assert.deepEqual({ ...real.get(10, 3, "x") }, { v: -7, w: "xx" });
+  } finally {
+    db.close();
+  }
+});
+
+// node:sqlite from Node 22.13 to 22.15 finalizes a statement that the garbage collector reclaims
+// while its iterator still runs. Prepared through preparePortably, the statement stays alive. A
+// fixed Node passes either way; the CI job on Node 22.13.1 checks the real defect.
+test("an iterated statement survives a garbage collection in the middle of its rows", () => {
+  require("node:v8").setFlagsFromString("--expose-gc");
+  const gc = require("node:vm").runInNewContext("gc");
+  const db = preparePortably(new DatabaseSync(":memory:"));
+  try {
+    db.exec("CREATE TABLE t(b BLOB)");
+    const insert = db.prepare("INSERT INTO t(b) VALUES (?)");
+    for (let i = 0; i < 50; i++) insert.run(Buffer.alloc(1024, i));
+    let rows = 0;
+    for (const row of db.prepare("SELECT b FROM t").iterate()) {
+      assert.equal(row.b.length, 1024);
+      if (++rows % 5 === 0) gc();
+    }
+    assert.equal(rows, 50);
   } finally {
     db.close();
   }
