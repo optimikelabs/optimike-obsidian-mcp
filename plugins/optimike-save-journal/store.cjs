@@ -321,7 +321,26 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // The pages a refused capture needs, kept in memory too, in case the marker cannot be written;
     // and an error the limit and the disk do not explain (see append).
     let refusedPages = null;
-    let refusedError = null;
+    // That error outlives a restart: its size is kept in a one-row table, created when the journal
+    // opens and later updated in place, so recording it needs no new page. A journal whose storage
+    // refuses even that keeps it in memory only, as before.
+    try {
+      transaction(db, () => db.exec(`CREATE TABLE IF NOT EXISTS refused_error (slot INTEGER PRIMARY KEY CHECK (slot = 1),
+        bytes INTEGER); INSERT OR IGNORE INTO refused_error (slot, bytes) VALUES (1, NULL)`));
+    } catch (error) {
+      if (error.errcode !== 13) throw error;
+    }
+    const errorRow = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'refused_error'").get() && {
+      read: db.prepare("SELECT bytes FROM refused_error WHERE slot = 1"),
+      keep: db.prepare("UPDATE refused_error SET bytes = MAX(?, coalesce(bytes, 0)) WHERE slot = 1"),
+      forget: db.prepare("UPDATE refused_error SET bytes = NULL WHERE slot = 1 AND bytes IS NOT NULL"),
+    };
+    let refusedError = errorRow ? errorRow.read.get()?.bytes ?? null : null;
+    // A refusal is marked with its pages, and with the error's size while that cause lasts.
+    function markCause(ms, need) {
+      markRefused.run(ms, need);
+      if (refusedError !== null && errorRow) errorRow.keep.run(refusedError);
+    }
     const noteCheckStopped = error => {
       if (error?.errcode !== 13 && error?.code !== "JOURNAL_CAPACITY") return false;
       checksStopped = shortOf(1) ?? "error";
@@ -780,7 +799,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const cause = shortOf(need);
           refusedPages = Math.max(refusedPages ?? 0, need);
           if (!cause) refusedError = Math.max(refusedError ?? 0, bytes.byteLength);
-          try { transaction(db, () => markRefused.run(observedMs, need)); } catch { /* kept in memory above */ }
+          try { transaction(db, () => markCause(observedMs, need)); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the prepared version was not kept", error), { shortOf: cause });
         }
         throw error;
@@ -839,7 +858,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
           if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
-          try { transaction(db, () => markRefused.run(now(), 1)); } catch { /* kept in memory above */ }
+          try { transaction(db, () => markCause(now(), 1)); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the publication could not be linked", error), { shortOf: cause });
         }
         throw error;
@@ -1369,7 +1388,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         if (inReserve(() => transaction(db, () => {
           refusalTable();
-          markRefused.run(input.observedMs, need);
+          markCause(input.observedMs, need);
           // A refusal after a handled one opens a new alert; the handled one stays as history.
           if (!db.prepare(`UPDATE capture_refusals SET origin = ?, event = ?, lastMs = ?, count = count + 1,
             notifiedAt = NULL WHERE path = ? AND resolvedMs IS NULL`).run(origin, input.event, input.observedMs, name).changes) {
@@ -1382,12 +1401,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       // the count still fail, the refused capture is recorded alone.
       try {
         transaction(db, () => {
-          markRefused.run(input.observedMs, need);
+          markCause(input.observedMs, need);
           countUnrecorded.run("refusal", countedReport({ path: name, origin, event: input.event,
             savedAt: new Date(input.observedMs).toISOString() }));
         });
       } catch {
-        try { transaction(db, () => markRefused.run(input.observedMs, need)); } catch { /* kept in memory below */ }
+        try { transaction(db, () => markCause(input.observedMs, need)); } catch { /* kept in memory below */ }
       }
       return false;
     }
@@ -1418,7 +1437,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (refusedPages !== null && !shortOf(refusedPages)) refusedPages = null;
     }
     function accepted(entry) {
-      if (entry && refusedError !== null && (entry.size ?? 0) >= refusedError) refusedError = null;
+      if (entry && refusedError !== null && (entry.size ?? 0) >= refusedError) {
+        refusedError = null;
+        // Should the storage refuse this, the cause comes back at the next start: refused by default.
+        if (errorRow) {
+          try { transaction(db, () => errorRow.forget.run()); } catch (error) { if (error.errcode !== 13) throw error; }
+        }
+      }
       return entry;
     }
     // The refused capture, while its cause lasts: 'limit' or 'disk' (no room for the pages it
