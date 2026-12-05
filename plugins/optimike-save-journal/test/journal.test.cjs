@@ -4319,3 +4319,24 @@ test("an iterated statement survives a garbage collection in the middle of its r
     db.close();
   }
 });
+
+// Fault injection replaces prepare on the prototype after the journal is open; the portable
+// preparation must not have kept the original one.
+test("a prepare replaced on the prototype after opening still applies", () => {
+  const db = preparePortably(new DatabaseSync(":memory:"));
+  const prepare = DatabaseSync.prototype.prepare;
+  try {
+    db.exec("CREATE TABLE t(a)");
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (!/^INSERT INTO t/.test(sql)) return prepare.call(this, sql);
+      return { run: () => { throw Object.assign(new Error("database or disk is full"), { errcode: 13 }); } };
+    };
+    assert.throws(() => db.prepare("INSERT INTO t(a) VALUES (?1)").run(1), /database or disk is full/);
+    DatabaseSync.prototype.prepare = prepare;
+    db.prepare("INSERT INTO t(a) VALUES (?1)").run(1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM t").get().n, 1);
+  } finally {
+    DatabaseSync.prototype.prepare = prepare;
+    db.close();
+  }
+});

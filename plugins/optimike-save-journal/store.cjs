@@ -61,7 +61,9 @@ function preparePortable(prepare, sql) {
 }
 
 function preparePortably(db) {
-  const prepare = db.prepare.bind(db);
+  // The prototype's prepare is read at each call, not once at opening: a prepare replaced on the
+  // prototype later, as the tests do to inject a full journal, still applies.
+  const prepare = sql => Object.getPrototypeOf(db).prepare.call(db, sql);
   db.prepare = sql => preparePortable(prepare, sql);
   return db;
 }
