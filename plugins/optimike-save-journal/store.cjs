@@ -1399,7 +1399,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         return appendOnce(input);
       } catch (error) {
-        if (error.code !== "JOURNAL_CAPACITY") throw error;
+        if (error.code !== "JOURNAL_CAPACITY" || error.recorded) throw error;
         const need = Math.max(pagesFor(input.bytes?.byteLength), error.shortOf === "limit"
           ? maxPages - pagesInUse() + 1 : 0);
         refusedPages = Math.max(refusedPages ?? 0, need);
@@ -1628,6 +1628,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         return accepted(result);
       } catch (error) {
         if (error.errcode === 13) {
+          // A replay of a capture already recorded needs no new pages: its version is there, only
+          // this reread could not be recorded. It refuses nothing, so it opens no refusal alert.
+          const prior = captureId && captured.get(captureId);
+          if (prior) {
+            if (!sameRequest(prior, { inputPath, inputSource, inputEvent, origin, localWrite, digest })) {
+              throw conflictError("Capture " + captureId + " already names another request; nothing was written");
+            }
+            throw Object.assign(capacityError("Journal is full; this capture is recorded, but this replay could not be checked", error),
+              { recorded: true });
+          }
           throw Object.assign(capacityError("Journal is full; retained versions were preserved", error),
             { shortOf: shortOf(pagesFor(bytes?.byteLength)) });
         }

@@ -413,6 +413,27 @@ test("a replay of a kept plan refused by the storage says the version is kept an
   assert.deepEqual(journal.preparePublication(request), receipt);
 });
 
+// C (relecture des correctifs de 06:00): refused by the storage, a replay of a capture already
+// recorded opened a refusal alert for a version that is in the journal.
+test("a replay of a recorded capture refused by the storage opens no refusal alert", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const receipt = s.put(journal, "Saved\n", { origin: "editor-save", path: "Saved.md", captureId: "cap-1" });
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => s.put(journal, "Saved\n", { origin: "editor-save", path: "Saved.md", captureId: "cap-1" }),
+      error => error.code === "JOURNAL_CAPACITY" && /is recorded/.test(error.message));
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().causes.openRefusals, 0, "nothing a person saved was refused");
+  assert.equal(journal.capacityStatus().saturated, false);
+  assert.deepEqual(s.put(journal, "Saved\n", { origin: "editor-save", path: "Saved.md", captureId: "cap-1" }), receipt);
+  const other = failNextTransaction();
+  try {
+    assert.throws(() => s.put(journal, "Other\n", { origin: "editor-save", path: "Saved.md", captureId: "cap-1" }),
+      { code: "CAPTURE_CONFLICT" }, "another request under the same identity is a conflict, room or not");
+  } finally { other(); }
+});
+
 // Relecture des correctifs de 06:40 (nit): refused by the storage, a replay that names another base
 // was reported as a version not kept, and saturated the journal, instead of the conflict it gets
 // when the storage has room.
