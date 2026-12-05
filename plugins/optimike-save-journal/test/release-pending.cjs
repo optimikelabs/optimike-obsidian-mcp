@@ -70,6 +70,29 @@ function awaitingRelease(fn) {
   return wrapped;
 }
 
+// In a loop over cases, collects the cases that expect a release so the protective cases still run.
+// settle() then reports the test as waiting for a release if any case expected one.
+function releaseCollector() {
+  const awaited = [];
+  return {
+    expect(expectation, kind) {
+      try {
+        expectsRelease(expectation, kind);
+      } catch (error) {
+        if (!(error instanceof ReleaseAwaited)) throw error;
+        awaited.push(error);
+      }
+    },
+    get count() { return awaited.length; },
+    settle() {
+      if (awaited.length) {
+        throw new ReleaseAwaited(new Error(awaited.length + " case(s) wait for a release, first: " +
+          String(awaited[0].cause?.message ?? "").split("\n")[0]));
+      }
+    },
+  };
+}
+
 process.on("exit", () => {
   if (pending.length) {
     process.stderr.write(`[${RELEASE_PENDING}] ${pending.length} test(s) en attente, jamais comptés comme réussis :\n` +
@@ -77,4 +100,4 @@ process.on("exit", () => {
   }
 });
 
-module.exports = { RELEASE_PENDING, awaitingRelease, expectsRelease, ReleaseAwaited, pendingReleases: () => [...pending] };
+module.exports = { RELEASE_PENDING, awaitingRelease, expectsRelease, releaseCollector, ReleaseAwaited, pendingReleases: () => [...pending] };

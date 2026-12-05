@@ -195,14 +195,14 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - uses: ./.github/actions/npm-ci
-      - run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
+      - run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/retention-rules.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
       # This exact node:sqlite version binds an empty binary value as NULL.
       - name: Set up Node 22.13.1 for the journal regression
         uses: actions/setup-node@v4
         with:
           node-version: '22.13.1'
       - name: Test the save journal on Node 22.13.1
-        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/retention-rules.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
 
   bridge-privacy:
     needs: changes

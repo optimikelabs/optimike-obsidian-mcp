@@ -802,6 +802,8 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         savedExcerpt: excerpt(saved ?? bytes(entry.sha256)) },
     };
   }
+  // The explicit end of a complete judgment. A judgment without it never counts as a verification.
+  return { complete: true };
 }
 
 function verifiedBytes(bytes, hash) {

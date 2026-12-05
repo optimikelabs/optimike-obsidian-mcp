@@ -128,7 +128,7 @@ test("exact binary bytes, rename lineage and read-only export survive restart", 
   }
 });
 
-test("data remains available when referenced by a recent save; expiry never reuses a sequence", awaitingRelease(t => {
+test("only replaced versions expire, the last one stays; expiry never reuses a sequence", awaitingRelease(t => {
   const config = fixture(t);
   let now = start;
   const settings = { retentionDays: 2, maxBytes: 512 * 1024 };
@@ -158,17 +158,22 @@ test("data remains available when referenced by a recent save; expiry never reus
   journal.prune();
   const reader = openReader(journal.directory);
   try {
-    expectsRelease(() => assert.deepEqual([...reader.entries()].map(entry => entry.seq), [c.seq, repeat.seq]));
+    // Replaced one day ago: not yet expired, whatever its capture date.
+    assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, c.seq, repeat.seq]);
     assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
     now = start + 3 * DAY;
+    // The judge compares each replaced version with its replacement before it may age.
+    journal.checkDisappearances();
     journal.prune();
-    assert.deepEqual([...reader.entries()], []);
-    assert.equal(reader.restore(a.sha256), null);
-    assert.equal(reader.restore(c.sha256), null);
+    // "Second" lost the line "First" held, with no other proof: "First" stays. The identical
+    // repeat keeps every line of "Second", which ages.
+    expectsRelease(() => assert.deepEqual([...reader.entries()].map(entry => entry.seq), [a.seq, repeat.seq], "the last version stays"));
+    assert.deepEqual(reader.restore(a.sha256), Buffer.from("First"));
+    assert.deepEqual(reader.restore(c.sha256), Buffer.from("Second"));
     const expired = append(journal, null, { event: "delete", observedMs: now });
     assert.equal(expired.previousSha256, c.sha256);
-    assert.equal(expired.sha256, null);
-    assert.equal(expired.contentSource, "unavailable-unretained");
+    assert.equal(expired.sha256, c.sha256);
+    assert.equal(expired.contentSource, "last-journaled");
     const later = append(journal, "Third", { observedMs: now });
     assert.ok(later.seq > repeat.seq);
   } finally {
@@ -219,7 +224,7 @@ for (const [scenario, closedGap, ageAtClose, warning] of retentionCases) {
   });
 }
 
-test("the last save survives expiry through a rename and expires only after a replacement", awaitingRelease(t => {
+test("the last save survives expiry through a rename, and its ignored alert keeps it after a replacement", t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -245,14 +250,15 @@ test("the last save survives expiry through a rename and expires only after a re
     assert.deepEqual(reader.restore(saved.sha256), bytes);
     wall++;
     journal.prune();
-    expectsRelease(() => assert.equal(reader.restore(saved.sha256), null));
+    // Ignoring the alert released nothing: it still cites the save.
+    assert.deepEqual(reader.restore(saved.sha256), bytes);
     assert.ok(reader.restore(replacement.sha256));
     assert.deepEqual(journal.reconciliationHead("Renamed.md")?.sha256, replacement.sha256);
     assert.notEqual(baseline.sha256, saved.sha256);
   } finally { reader.close(); journal.close(); }
-}));
+});
 
-test("an Obsidian deletion starts the 30-day replacement window", awaitingRelease(t => {
+test("an Obsidian deletion starts the 30-day replacement window only once confirmed", awaitingRelease(t => {
   const config = fixture(t);
   let wall = start;
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
@@ -261,11 +267,15 @@ test("an Obsidian deletion starts the 30-day replacement window", awaitingReleas
   const reader = openReader(journal.directory);
   try {
     wall += 29 * DAY;
-    append(journal, null, { origin: "editor-save", event: "delete", observedMs: wall });
-    wall += DAY;
+    const deletion = append(journal, null, { origin: "editor-save", event: "delete", observedMs: wall });
+    wall += 60 * DAY;
+    journal.prune();
+    assert.deepEqual(reader.restore(saved.sha256), kept, "no capture attests that a person deleted it");
+    journal.confirmDeletion(deletion.seq);
+    wall += 30 * DAY - 1;
     journal.prune();
     assert.deepEqual(reader.restore(saved.sha256), kept);
-    wall += 29 * DAY;
+    wall += 1;
     journal.prune();
     expectsRelease(() => assert.equal(journal.watchedPaths().has(saved.path), false));
     assert.equal(reader.restore(saved.sha256), null);
@@ -281,9 +291,9 @@ test("a 45-day clock jump cannot expire replaced editor saves", awaitingRelease(
   let journal = open();
   const first = append(journal, "A1\n", { origin: "editor-save", observedMs: wall });
   advance(DAY);
-  const second = append(journal, "A2\n", { origin: "editor-save", observedMs: wall });
+  const second = append(journal, "A2\n", { origin: "editor-save", editorBaseSha256: first.sha256, observedMs: wall });
   advance(DAY);
-  const latest = append(journal, "A3\n", { origin: "editor-save", observedMs: wall });
+  const latest = append(journal, "A3\n", { origin: "editor-save", editorBaseSha256: second.sha256, observedMs: wall });
   const reader = openReader(journal.directory);
   try {
     journal.close();
@@ -312,7 +322,7 @@ test("a 45-day clock jump cannot expire replaced editor saves", awaitingRelease(
   } finally { reader.close(); journal.close(); }
 }));
 
-test("ignoring external removals releases the last editor saves after 30 verified days", awaitingRelease(t => {
+test("ignoring external removals never releases the last editor saves", t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
@@ -346,14 +356,11 @@ test("ignoring external removals releases the last editor saves after 30 verifie
     for (const { entry } of saved) assert.ok(reader.restore(entry.sha256));
     advance(1);
     journal.prune();
-    // A closed alert stays visible until an expiry rule is qualified (owner decision of 04/12).
-    // Earlier expectation, now waiting for that rule: closedDisappearances() is [].
-    assert.equal(journal.closedDisappearances().length, saved.length, "closed alerts stay as history");
-    expectsRelease(() => assert.deepEqual(journal.closedDisappearances(), []));
-    expectsRelease(() => assert.deepEqual(journal.watchedPaths(), new Set()));
-    for (const { entry } of saved) assert.equal(reader.restore(entry.sha256), null);
+    assert.equal(journal.closedDisappearances().length, saved.length, "ignored losses stay as history");
+    assert.equal(journal.watchedPaths().size, saved.length);
+    for (const { entry, text } of saved) assert.deepEqual(reader.restore(entry.sha256), Buffer.from(text));
   } finally { reader.close(); journal.close(); }
-}));
+});
 
 test("ignoring a deletion does not release a save if the note is already back", t => {
   const config = fixture(t);
@@ -362,31 +369,31 @@ test("ignoring a deletion does not release a save if the note is already back", 
   const saved = append(journal, "Recovered before review\n", { origin: "editor-save" });
   const trigger = append(journal, null, { event: "delete" });
   journal.checkDisappearances();
-  append(journal, "Recovered before review\n", { event: "create" });
+  const back = append(journal, "Recovered before review\n", { event: "create" });
   journal.resolveDisappearance(saved.seq, trigger.seq, "ignored");
   const reader = openReader(journal.directory);
   try {
     wall += 31 * DAY;
     journal.prune();
-    // A closed alert stays visible as history (owner decision of 04/12).
-    // Earlier expectation: assert.deepEqual(journal.closedDisappearances(), []);
-    assert.deepEqual(journal.closedDisappearances().map(f => f.resolution), ["ignored"]);
+    assert.deepEqual(journal.closedDisappearances().map(f => [f.resolution, f.recoveredSeq]), [["ignored", back.seq]]);
     assert.ok(journal.watchedPaths().has(saved.path));
     assert.ok(reader.restore(saved.sha256));
   } finally { reader.close(); journal.close(); }
 });
 
-test("a 45-day clock jump cannot expire the resolved alert for a replaced save", awaitingRelease(t => {
+// Alerts a person ignored or marked restored stay as history. A confirmed deletion's alert
+// still ages on the verified clock, with the version it cites.
+test("a 45-day clock jump cannot expire the resolved alert for a confirmed deletion", awaitingRelease(t => {
   const config = fixture(t);
   let wall = start;
   let elapsed = 0;
   const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
   let journal = open();
   const saved = append(journal, "A\n", { origin: "editor-save" });
-  const trigger = append(journal, "External overwrite\n");
+  const trigger = append(journal, null, { event: "delete" });
   journal.checkDisappearances();
-  journal.resolveDisappearance(saved.seq, trigger.seq, "ignored");
-  const replacement = append(journal, "B\n", { origin: "editor-save" });
+  journal.confirmDeletion(trigger.seq);
+  const replacement = append(journal, "B\n", { origin: "editor-save", event: "create" });
   const history = append(journal, "Unrelated old receipt\n", { path: "Other.md" });
   const directory = journal.directory;
   journal.close();
@@ -396,14 +403,14 @@ test("a 45-day clock jump cannot expire the resolved alert for a replaced save",
   try {
     journal.prune();
     assert.equal(journal.takeClockWarning(), false);
-    expectsRelease(() => assert.equal(reader.restore(history.sha256), null, "unrelated history expires despite the clock gap"));
+    assert.ok(reader.restore(history.sha256), "the last version of an unrelated note stays");
     assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from("A\n"));
     assert.ok(reader.restore(replacement.sha256));
-    assert.equal(journal.closedDisappearances()[0].resolution, "ignored");
+    assert.equal(journal.closedDisappearances()[0].resolution, "deletion-confirmed");
     wall += 30 * DAY;
     elapsed += 30 * DAY;
     journal.prune();
-    assert.equal(journal.restoreDisappearance(saved.seq), null);
+    expectsRelease(() => assert.equal(journal.restoreDisappearance(saved.seq), null));
     assert.equal(reader.restore(saved.sha256), null);
   } finally { reader.close(); journal.close(); }
 }));
@@ -418,10 +425,9 @@ for (const gap of [6 * DAY, 7 * DAY, 7 * DAY + 1, 8 * DAY]) {
     const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
     let journal = open();
     const saved = append(journal, "Kept editor save\n", { origin: "editor-save" });
-    const trigger = append(journal, "External overwrite\n");
+    const trigger = append(journal, null, { event: "delete" });
     journal.checkDisappearances();
-    journal.resolveDisappearance(saved.seq, trigger.seq, "restored");
-    append(journal, "Replacement editor save\n", { origin: "editor-save" });
+    journal.confirmDeletion(trigger.seq);
     wall += 24 * DAY;
     elapsed += 24 * DAY;
     journal.close();
@@ -445,7 +451,7 @@ test("a corrected future clock warns once and sparse use and sleep do not block 
   const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
   let journal = open();
   const old = append(journal, "Earlier\n", { origin: "editor-save" });
-  append(journal, "Current\n", { origin: "editor-save" });
+  append(journal, "Current\n", { origin: "editor-save", editorBaseSha256: old.sha256 });
   const reader = openReader(journal.directory);
   try {
     wall += 8 * 60 * 60_000;
@@ -481,8 +487,9 @@ test("startup compares retained saves before expiring other receipts after a lon
   const outside = base + "Remote replacement\n";
   const filename = path.join(config.vault, "Note.md");
   const old = new Date(Date.UTC(2025, 0, 10, 12));
-  append(journal, base);
-  const saved = append(journal, text, { origin: "editor-save" });
+  const replaced = append(journal, base);
+  // The editor displayed the version it replaced: only that proof lets it age (owner decision 6).
+  const saved = append(journal, text, { origin: "editor-save", editorBaseSha256: hex(base) });
   const spare = append(journal, "Unwatched receipt\n", { path: "Spare.md" });
   fs.writeFileSync(filename, text);
   fs.utimesSync(filename, old, old);
@@ -517,7 +524,9 @@ test("startup compares retained saves before expiring other receipts after a lon
           assert.equal(message.reason, null);
           assert.ok(signaled, "the comparison must publish before the purge");
           assert.deepEqual(reader.restore(saved.sha256), Buffer.from(text));
-          assert.equal(reader.restore(spare.sha256), null);
+          const retained = [...reader.entries()].map(entry => entry.seq);
+          assert.ok(!retained.includes(replaced.seq), "a version replaced 31 verified days ago expires");
+          assert.ok(retained.includes(spare.seq), "the last version of an unwatched note stays");
           return;
         }
       }
@@ -619,9 +628,10 @@ test("one unreadable note keeps its own history while healthy notes prune", awai
   const savedBad = append(journal, "Bad history\n", { path: bad, origin: "editor-save" });
   const savedGood = append(journal, "Good history\n", { path: good, origin: "editor-save" });
   for (const name of [bad, good]) {
-    append(journal, (name === bad ? "Bad history\n" : "Good history\n") + "Intermediate " + name,
-      { path: name, origin: "local" });
-    append(journal, name, { path: name, origin: "editor-save" });
+    const intermediate = (name === bad ? "Bad history\n" : "Good history\n") + "Intermediate " + name;
+    append(journal, intermediate, { path: name, origin: "local" });
+    // The editor displayed the plugin's version: without that proof it would stay (owner decision 6).
+    append(journal, name, { path: name, origin: "editor-save", editorBaseSha256: hex(intermediate) });
   }
   fs.mkdirSync(path.join(config.vault, bad));
   fs.writeFileSync(path.join(config.vault, good), good);
@@ -685,7 +695,25 @@ test("capacity refusal preserves retained saves and exposes an unavailable delet
     assert.deepEqual([...reader.entries()], [kept, missing]);
     assert.deepEqual(reader.restore(kept.sha256), Buffer.from("kept"));
     assert.equal(reader.restore(hex(Buffer.alloc(250_000, 23))), null);
-    assert.ok(fs.statSync(path.join(journal.directory, DB_NAME)).size <= 128 * 1024);
+    assert.deepEqual(journal.openDisappearances().map(finding => [finding.path, finding.reasonCode, finding.sha256]),
+      [["Note.md", "journal-capacity", null]]);
+    // Only refusal records may use the reserve of eight pages above the limit, however many
+    // notes are refused. Once it is exhausted, a recorded refusal is announced again.
+    const refusedName = index => "Refused/" + "long name ".repeat(18) + index + ".md";
+    let unrecorded;
+    for (let index = 0; index < 200; index++) {
+      assert.throws(() => append(journal, Buffer.alloc(250_000, 23), { path: refusedName(index) }), error => {
+        if (error.persisted === false) unrecorded ??= index;
+        return error.code === "JOURNAL_CAPACITY";
+      });
+      if (unrecorded === undefined) {
+        journal.markNotified(journal.checkDisappearances());
+        assert.deepEqual(journal.checkDisappearances(), []);
+      }
+    }
+    assert.ok(unrecorded > 0, "the reserve holds some refusals, then runs out");
+    assert.ok(journal.checkDisappearances().some(finding => finding.reasonCode === "journal-capacity"));
+    assert.ok(fs.statSync(path.join(journal.directory, DB_NAME)).size <= 128 * 1024 + 8 * 4096);
   } finally {
     reader.close();
     journal.close();
@@ -844,6 +872,19 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker, {
     setMessage(message) { this.noticeEl.textContent = message; }
     hide() { this.noticeEl.isConnected = false; }
   }
+  // Enough of an element for the recovery view: text, children and click listeners.
+  class Element {
+    constructor(tag, text = "") { Object.assign(this, { tag, text, children: [], listeners: [] }); }
+    createEl(tag, { text } = {}) { const child = new Element(tag, text); this.children.push(child); return child; }
+    addEventListener(type, listener) { if (type === "click") this.listeners.push(listener); }
+    click() { for (const listener of this.listeners) listener({ stopPropagation() {} }); }
+  }
+  class Modal {
+    contentEl = new Element("div");
+    setTitle(title) { this.title = title; }
+    open() { this.opened = true; }
+    close() { this.onClose?.(); }
+  }
   const ipcRenderer = new EventEmitter();
   const owner = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
@@ -871,7 +912,7 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker, {
     getCurrentWebContents: () => owner,
   } };
   const pluginRequire = name => name === "obsidian"
-    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {}, Modal: class {}, ButtonComponent: class {} }
+    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {}, Modal, ButtonComponent: class {} }
     : require(name);
   const window = {
     require(name) {
@@ -986,6 +1027,303 @@ test("editor capacity refusal stays visible with localized recovery steps", t =>
   assert.equal(plugin.capacityNotice, notice);
   assert.match(notice.noticeEl.textContent,
     /Save journal is full.*Obsidian saved this change, but it has no copy in the journal.*1\..*maxBytes in settings\.json.*free disk space.*2\. Reload the plugin.*3\. Save the note again/);
+});
+
+// The native save hook calls capture.submit, which is plugin.submit, right after Obsidian's
+// own write. A full journal must not throw there nor hold the save.
+test("a full journal never blocks, delays or fails a human save in Obsidian", async t => {
+  const config = fixture(t);
+  fs.mkdirSync(config.root, { recursive: true });
+  fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ maxBytes: 128 * 1024 }));
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const settled = () => plugin.pending.size === 0;
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  plugin.onload();
+  try {
+    await until(() => plugin.directory, "the journal did not start");
+    const save = (name, size) => {
+      const started = performance.now();
+      const id = plugin.submit({ path: name, event: "modify", origin: "editor-save", observedMs: Date.now() },
+        Buffer.alloc(size, 65));
+      assert.ok(performance.now() - started < 50, "a save waits on the journal");
+      return id;
+    };
+    for (let i = 0; i < 8; i++) assert.ok(save("Large " + i + ".md", 40_000));
+    await until(() => settled() && plugin.capacityNotice, "no refusal reached the interface");
+    assert.match(plugin.capacityNotice.noticeEl.textContent, /Save journal is full/);
+    // Saves made while the journal is full keep the same path: accepted at once, refused later.
+    for (let i = 0; i < 20; i++) assert.ok(save("While full " + i + ".md", 40_000));
+    await until(settled, "saves stayed queued behind a full journal");
+    assert.ok(plugin.unconfirmedLosses > 0);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
+// I5-v4: agents write through the Local REST API and the bridges. While the journal cannot
+// guarantee its captures, those writes to notes are refused with the reason; a person's save, Obsidian
+// itself and other plugins are never blocked.
+test("agent writes to notes are refused while captures are not guaranteed, never a human save or another writer", async t => {
+  const { installAgentGate, AGENT_WRITES_SUSPENDED } = require("../capture.cjs");
+  const settings = ".obsidian/plugins/obsidian-local-rest-api/data.json";
+  const disk = new Map([["Note.md", "Saved.\n"], ["Folder/Child.md", "Child.\n"], [settings, "{}"]]);
+  const adapter = {
+    files: { "Note.md": { type: "file" }, Folder: { type: "folder" }, "Folder/Child.md": { type: "file" } },
+    async write(name, data) { disk.set(name, data); },
+    async rename(from, to) { disk.set(to, disk.get(from)); disk.delete(from); },
+    async remove(name) { for (const key of [...disk.keys()]) if (key === name || key.startsWith(name + "/")) disk.delete(key); },
+  };
+  const vault = {
+    adapter, configDir: ".obsidian",
+    modify(file, data) { return adapter.write(file.path, data); },
+    create(name, data) { return adapter.write(name, data); },
+    rename(file, to) { return adapter.rename(file.path, to); },
+  };
+  let reason = "the save journal is full: a capture or a check could not be recorded";
+  const refused = [];
+  const gate = installAgentGate(vault, undefined, { suspended: () => reason, onRefused: refusal => refused.push(refusal) });
+  t.after(() => gate.uninstall());
+  const file = { path: "Note.md" };
+  const as = (caller, source) =>
+    new Function("vault", "adapter", "file", source + "\n//# sourceURL=" + caller)(vault, adapter, file);
+  const agent = source => as("plugin:obsidian-local-rest-api", source);
+  const suspended = error => error.code === AGENT_WRITES_SUSPENDED && error.message.includes(reason) &&
+    /Human saves in Obsidian continue/.test(error.message);
+
+  await assert.rejects(agent('return vault.modify(file, "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return adapter.write("Note.md", "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return vault.create("New.md", "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return vault.rename(file, "Moved.md");'), suspended);
+  await assert.rejects(agent('return adapter.remove("Folder");'), suspended);
+  await assert.rejects(as("plugin:optimike-operon-bridge", 'return vault.modify(file, "Bridge.\\n");'), suspended);
+  assert.deepEqual([...disk], [["Note.md", "Saved.\n"], ["Folder/Child.md", "Child.\n"], [settings, "{}"]], "nothing reached the disk");
+  assert.deepEqual(refused.map(refusal => [refusal.agent, refusal.method, refusal.path]), [
+    ["obsidian-local-rest-api", "modify", "Note.md"], ["obsidian-local-rest-api", "write", "Note.md"],
+    ["obsidian-local-rest-api", "create", "New.md"], ["obsidian-local-rest-api", "rename", "Note.md"],
+    ["obsidian-local-rest-api", "remove", "Folder"], ["optimike-operon-bridge", "modify", "Note.md"],
+  ]);
+  assert.ok(refused.every(refusal => refusal.reason === reason));
+
+  // A person's save, Obsidian itself and another plugin go through while agents are suspended.
+  await as("app.js", 'return vault.modify(file, "Human.\\n");');
+  assert.equal(disk.get("Note.md"), "Human.\n");
+  await as("plugin:templater-obsidian", 'return vault.modify(file, "Template.\\n");');
+  assert.equal(disk.get("Note.md"), "Template.\n");
+  // An agent plugin's own settings are not a note.
+  await agent('return adapter.write("' + settings + '", "{\\"port\\":1}");');
+  assert.equal(disk.get(settings), '{"port":1}');
+
+  // Agent writes resume as soon as the journal guarantees captures again.
+  reason = null;
+  await agent('return vault.modify(file, "Agent.\\n");');
+  assert.equal(disk.get("Note.md"), "Agent.\n");
+
+  // A plugin that replaces a gated method bypasses the gate until the periodic repair wraps it again.
+  reason = "the save journal is not ready";
+  vault.modify = function replaced(target, data) { disk.set(target.path, data); return Promise.resolve(); };
+  await agent('return vault.modify(file, "Bypass.\\n");');
+  assert.equal(disk.get("Note.md"), "Bypass.\n");
+  assert.equal(gate.repair(), true);
+  await assert.rejects(agent('return vault.modify(file, "Agent.\\n");'), suspended);
+  assert.equal(disk.get("Note.md"), "Bypass.\n");
+  assert.equal(gate.repair(), false, "nothing left to repair");
+});
+
+test("each lost capture guarantee suspends agent writes with its own reason", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const healthy = () => Object.assign(plugin, {
+    closing: false, unavailable: false, directory: "journal", nativeCapture: {}, gapActive: false,
+    capacity: { saturated: false, refusals: 0, upgradeBlocked: false, storageFull: false, unreadable: false },
+    pending: new Map(), queuedBytes: 0, queueLimit: 64 * 1024 * 1024,
+  });
+  healthy();
+  assert.equal(plugin.agentWriteSuspension(), null);
+  const cases = [
+    [() => { plugin.closing = true; }, /stopping/],
+    [() => { plugin.unavailable = true; }, /cannot be read or written/],
+    [() => { plugin.directory = undefined; }, /not ready/],
+    [() => { plugin.nativeCapture = null; }, /native write capture is inactive/],
+    [() => { plugin.capacity = null; }, /has not reported its capacity/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, unreadable: true, reason: "SQLITE_CORRUPT" }; }, /cannot read its database \(SQLITE_CORRUPT\)/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, refusals: 1 }; }, /journal is full/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, storageFull: true }; }, /journal is full/],
+    [() => { plugin.capacity = { ...plugin.capacity, saturated: true, upgradeBlocked: true }; }, /journal is full/],
+    [() => { plugin.gapActive = true; plugin.lastGap = "Journal worker unavailable"; }, /capture could not be confirmed: Journal worker unavailable/],
+    [() => { for (let i = 0; i < 256; i++) plugin.pending.set(i, {}); }, /capture queue is full/],
+    [() => { plugin.queuedBytes = plugin.queueLimit; }, /capture queue is full/],
+  ];
+  for (const [lose, reason] of cases) {
+    healthy();
+    lose();
+    assert.match(plugin.agentWriteSuspension() ?? "", reason);
+  }
+  healthy();
+  plugin.french = () => true;
+  plugin.capacity = { ...plugin.capacity, saturated: true };
+  assert.match(plugin.agentWriteSuspension(), /journal de sauvegarde est plein/);
+});
+
+test("a full journal suspends agent writes with a visible reason, keeps human saves and resumes once handled", async t => {
+  const config = fixture(t);
+  fs.mkdirSync(config.root, { recursive: true });
+  const setLimit = maxBytes => fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ maxBytes }));
+  setLimit(128 * 1024);
+  // Native capture is simulated as active; the gate, the worker and the journal are real.
+  const { create } = pluginFixture(config, undefined, {
+    installCapture: () => ({ uninstall() {}, repair: () => false, duringEvent() {} }),
+  });
+  const keepAlive = setTimeout(() => {}, 60_000);
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  const disk = new Map();
+  const start = () => {
+    const plugin = create();
+    const vault = plugin.app.vault;
+    Object.assign(vault.adapter, { files: {}, async write(name, data) { disk.set(name, data); } });
+    vault.configDir = ".obsidian";
+    vault.modify = (file, data) => vault.adapter.write(file.path, data);
+    // This fixture has no DOM to display alerts; a display failure would itself suspend agents.
+    plugin.showDisappearances = async () => {};
+    const seen = [];
+    const onWorkerMessage = plugin.onWorkerMessage;
+    plugin.onWorkerMessage = function (message) {
+      if (message.type === "open-disappearances") seen.push(...message.findings);
+      return onWorkerMessage.call(this, message);
+    };
+    plugin.onload();
+    return { plugin, seen };
+  };
+  const as = (plugin, caller, text) => new Function("vault", "file", "text",
+    "return vault.modify(file, text);\n//# sourceURL=" + caller)(plugin.app.vault, { path: "Note.md" }, text);
+  const agent = (plugin, text) => as(plugin, "plugin:obsidian-local-rest-api", text);
+  const human = (plugin, text) => as(plugin, "app.js", text);
+  const code = "SAVE_JOURNAL_AGENT_WRITES_SUSPENDED";
+  let { plugin, seen } = start();
+  try {
+    // Before the journal is ready, agents wait and a person's save goes through.
+    await assert.rejects(agent(plugin, "Early agent.\n"), { code, message: /not ready/ });
+    await human(plugin, "Early human.\n");
+    assert.equal(disk.get("Note.md"), "Early human.\n");
+    await until(() => plugin.directory && plugin.capacity, "the journal did not start");
+    await agent(plugin, "Agent.\n");
+    assert.equal(disk.get("Note.md"), "Agent.\n");
+
+    const save = (name, size) => plugin.submit({ path: name, event: "modify", origin: "editor-save", observedMs: Date.now() },
+      Buffer.alloc(size, 65));
+    for (let i = 0; i < 8; i++) assert.ok(save("Large " + i + ".md", 40_000));
+    await until(() => plugin.pending.size === 0 && plugin.capacity.saturated, "the journal never reported it was full");
+    await assert.rejects(agent(plugin, "Agent while full.\n"), { code, message: /journal is full/ });
+    assert.equal(disk.get("Note.md"), "Agent.\n", "the refused agent write never reached the note");
+    assert.equal(plugin.agentRefusals, 2, "the early refusal and this one");
+    assert.deepEqual([plugin.lastAgentRefusal.agent, plugin.lastAgentRefusal.method, plugin.lastAgentRefusal.path],
+      ["obsidian-local-rest-api", "modify", "Note.md"]);
+    assert.match(plugin.agentNotice.noticeEl.textContent,
+      /agent writes suspended \(obsidian-local-rest-api, Note\.md\)\. Reason: the save journal is full/);
+    assert.match(plugin.capacityNotice.noticeEl.textContent, /Save journal is full/);
+    // A person's save is never blocked by a full journal.
+    await human(plugin, "Human while full.\n");
+    assert.equal(disk.get("Note.md"), "Human while full.\n");
+
+    // Recovery as documented: raise maxBytes, reload, mark the refusals handled.
+    plugin.onunload();
+    await plugin.stopped;
+    setLimit(4 * 1024 * 1024);
+    ({ plugin, seen } = start());
+    await until(() => plugin.directory && plugin.capacity, "the journal did not restart");
+    assert.equal(plugin.capacity.saturated, true, "an unhandled refusal outlives the reload");
+    await assert.rejects(agent(plugin, "Agent after reload.\n"), { code, message: /journal is full/ });
+    await until(() => seen.some(finding => finding.reasonCode === "journal-capacity"), "the refusals are listed for the person");
+    const refusals = seen.filter(finding => finding.reasonCode === "journal-capacity");
+    plugin.send({ type: "resolve-disappearances", findings: refusals.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), reason: "ignored" });
+    await until(() => plugin.capacity && !plugin.capacity.saturated, "handling the refusals did not restore the guarantees");
+    await agent(plugin, "Agent resumed.\n");
+    assert.equal(disk.get("Note.md"), "Agent resumed.\n");
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
+const buttons = modal => modal.contentEl.children.filter(element => element.tag === "button");
+const texts = modal => modal.contentEl.children.map(element => element.text);
+
+test("the recovery view offers Confirm deletion apart from Ignore, and shows a recovery", async t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const sent = [];
+  plugin.send = message => sent.push(message);
+  plugin.french = () => true;
+  const savedAt = new Date(start).toISOString();
+  const deleted = { seq: 4, triggerSeq: 7, path: "Gone.md", savedAt, event: "modify", sha256: "a".repeat(64),
+    details: { missing: ["Saved line"], revived: [] }, confirmableDeletion: 7 };
+  const recovered = { seq: 5, triggerSeq: 8, path: "Back.md", savedAt, event: "modify", sha256: "b".repeat(64),
+    details: { missing: ["Saved line"], revived: [] }, recoveredAt: savedAt, recoveredSeq: 9 };
+  // The view renders in short turns: wait until it is complete.
+  await plugin.reviewLosses([deleted, recovered], undefined, [], [{ seq: 11, path: "Phone.md", deletedAt: savedAt, versions: 1 }]);
+  const view = plugin.lossReview;
+  assert.deepEqual(buttons(view).map(button => button.text), [
+    "Télécharger la version sauvegardée", "Marquer comme restaurée", "Ignorer l’alerte", "Confirmer la suppression",
+    "Télécharger la version sauvegardée", "Marquer comme restaurée", "Ignorer l’alerte",
+    "Confirmer la suppression",
+  ]);
+  assert.ok(texts(view).some(text => /^Récupérée : la note contient de nouveau la version sauvegardée/.test(text)));
+  assert.ok(texts(view).includes("Suppressions non confirmées"));
+  const confirms = buttons(view).filter(button => button.text === "Confirmer la suppression");
+  for (const button of confirms) button.click();
+  buttons(view).find(button => button.text === "Ignorer l’alerte").click();
+  assert.deepEqual(sent, [{ type: "confirm-deletion", seq: 7 }, { type: "confirm-deletion", seq: 11 },
+    { type: "resolve-disappearance", seq: 4, triggerSeq: 7, reason: "ignored" }]);
+});
+
+test("confirming a deletion from the recovery view goes through the worker", async t => {
+  const config = fixture(t);
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  plugin.french = () => true;
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const until = async (done, label) => {
+    const deadline = performance.now() + 20_000;
+    while (!done()) {
+      if (performance.now() > deadline) assert.fail(label);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  plugin.onload();
+  try {
+    await until(() => plugin.directory, "the journal did not start");
+    plugin.submit({ path: "Phone.md", event: "create", origin: "external", observedMs: Date.now() }, "Phone note\n");
+    plugin.submit({ path: "Phone.md", event: "delete", origin: "external", observedMs: Date.now() }, null);
+    await until(() => plugin.pending.size === 0, "captures stayed queued");
+    plugin.send({ type: "open-disappearances" });
+    await until(() => plugin.lossReview, "the recovery view did not open");
+    const first = plugin.lossReview;
+    assert.ok(texts(first).includes("Suppressions non confirmées"));
+    assert.ok(texts(first).some(text => text.startsWith("Phone.md · ")));
+    buttons(first).find(button => button.text === "Confirmer la suppression").click();
+    await until(() => plugin.lossReview && plugin.lossReview !== first, "the recovery view was not refreshed");
+    assert.equal(texts(plugin.lossReview).includes("Suppressions non confirmées"), false);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
 });
 
 test("plugin persists real bytes outside the vault without launching any executable", async t => {
@@ -1509,6 +1847,7 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   let disk = "";
   let next = 0;
   let latest;
+  let submitted;
   const snapshots = new WeakMap();
   const adapter = {
     files: { [file.path]: { type: "file" } },
@@ -1566,7 +1905,10 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
       const base = evidence?.editorBase?.text;
       const row = put(journal, bytes, { ...entry, captureId: "native-" + ++next,
         ...(base === undefined ? {} : { editorBaseSha256: hex(base) }) });
-      if (!entry.gapOnly) latest = row;
+      if (!entry.gapOnly) {
+        latest = row;
+        submitted = entry;
+      }
       return "native-" + next;
     },
   }, undefined, undefined, { recovery, modalPrototype: Modal.prototype, buttonPrototype: Button.prototype,
@@ -1607,6 +1949,9 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   const native = source => new Function("vault", "file", "text", source + "\n//# sourceURL=app.js")(vault, file, disk);
   await native('return (function updateInternalLinks() { return vault.process(file, s => s.replace("Ancien", "Nouveau")); })();');
   assert.equal(latest.localWrite, true);
+  // A link update is intentional, but nobody chose the version it replaced: no person's action.
+  assert.equal(submitted.intentionalLocal, true);
+  assert.equal(submitted.personAction, undefined);
   assert.deepEqual(journal.checkDisappearances(), []);
   await save("Paragraphe sauvegardé\n");
   await native('return (function selectSuggestion() { return vault.modify(file, "Paragraphe sauvegardé ^bloc1\\n"); })();');
@@ -1617,6 +1962,8 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   // A person's click: the browser marks it trusted.
   await restore({ isTrusted: true });
   assert.equal(latest.localWrite, true);
+  // Only the restore a person clicked in File Recovery records that person's action.
+  assert.equal(submitted.personAction, "restore");
   assert.deepEqual(journal.checkDisappearances(), []);
 });
 
@@ -2282,7 +2629,7 @@ test("a resurrected rename source gets evidence, while a resurrected deletion lo
   assert.equal(findings[0].headSha256, renamed.sha256, "the destination can still have exact bytes");
 });
 
-test("notification evidence survives interruption, deduplicates replay and follows retention", awaitingRelease(t => {
+test("notification evidence survives interruption, deduplicates replay and follows retention", t => {
   const { open, put, save, advance, read } = disappearanceFixture(t);
   let journal = open();
   const original = save(journal, "heading\noriginal\n");
@@ -2314,9 +2661,10 @@ test("notification evidence survives interruption, deduplicates replay and follo
   assert.deepEqual(journal.restoreDisappearance(original.seq), Buffer.from("heading\noriginal\n"));
   advance(30 * DAY + 1);
   journal.prune();
-  expectsRelease(() => assert.deepEqual([...reader.disappearances()], []));
-  assert.equal(journal.restoreDisappearance(original.seq), null);
-}));
+  // An ignored loss stays as history and keeps citing its version.
+  assert.deepEqual([...reader.disappearances()].map(finding => finding.seq), [original.seq]);
+  assert.deepEqual(journal.restoreDisappearance(original.seq), Buffer.from("heading\noriginal\n"));
+});
 
 test("a multi-MiB Markdown note keeps line multiplicity and bounds alert excerpts", t => {
   const { open, put, save } = disappearanceFixture(t);

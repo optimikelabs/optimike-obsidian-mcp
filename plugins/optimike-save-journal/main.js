@@ -68,6 +68,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.unconfirmedLosses = 0;
     this.restartAttempts = 0;
     this.gaps = 0;
+    // Reported by the worker; unknown until it is ready, which suspends agent writes.
+    this.capacity = null;
+    this.agentRefusals = 0;
 
     const vault = this.app.vault;
     const adapter = vault.adapter;
@@ -79,8 +82,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     try {
       const pluginDir = adapter.getFullPath(this.manifest.dir);
       const { localRoot } = window.require(path.join(pluginDir, "paths.cjs"));
-      const { installNativeCapture, observeVault, MAX_CAPTURE_BYTES } =
+      const { installNativeCapture, observeVault, installAgentGate, MAX_CAPTURE_BYTES } =
         window.require(path.join(pluginDir, "capture.cjs"));
+      // Agent writes are refused from the start, until the journal reports that captures are guaranteed.
+      this.agentGate = installAgentGate?.(vault, this.app.fileManager, {
+        suspended: () => this.agentWriteSuspension(),
+        onRefused: refusal => this.agentWriteRefused(refusal),
+      }) ?? null;
       this.queueLimit = MAX_CAPTURE_BYTES;
 
       const capture = {
@@ -153,7 +161,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.launch = (onMessage, onExit, onConnected) => connectWorker(remote, ipcRenderer, path.join(pluginDir, "worker.cjs"),
         { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true }, onMessage, onExit, onConnected);
       this.startWorker();
-      this.registerInterval(window.setInterval(() => this.checkCaptureHooks(), HOOK_CHECK_MS));
+      this.registerInterval(window.setInterval(() => {
+        this.agentGate?.repair();
+        this.checkCaptureHooks();
+      }, HOOK_CHECK_MS));
       this.registerInterval(window.setInterval(() => {
         if (this.directory) this.send({ type: "prune" });
       }, 60 * 60 * 1000));
@@ -274,6 +285,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.generation = null;
     this.worker = null;
     this.directory = undefined;
+    this.capacity = null;
     this.releaseInitialCheck();
     if (this.downloads.size && !this.closing) new Notice("Save journal could not finish the recovery download.");
     this.downloads.clear();
@@ -335,6 +347,45 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.lastLoss = "Unconfirmed captures discarded: " + this.unconfirmedLosses + ". " + reason +
       ": " + [...new Set(paths)].join(", ") + ".";
     this.failed(this.lastLoss, true, visible);
+  }
+
+  // Why agent writes cannot be accepted now, or null. Each condition means a version an agent writes
+  // might not be captured: the journal is not running or cannot use its database, native capture is
+  // off (after-the-fact events can miss versions), the journal is full or could not record a check,
+  // a capture could not be confirmed, or the capture queue is full. Human saves never wait on this.
+  agentWriteSuspension() {
+    const french = this.french();
+    if (this.closing) return french ? "le journal de sauvegarde s’arrête" : "the save journal is stopping";
+    if (this.unavailable) return french ? "le journal de sauvegarde est indisponible (base illisible ou non inscriptible)"
+      : "the save journal is unavailable (its database cannot be read or written)";
+    if (!this.directory) return french ? "le journal de sauvegarde n’est pas prêt" : "the save journal is not ready";
+    if (!this.nativeCapture) return french ? "la capture native est inactive : des versions peuvent échapper au journal"
+      : "native write capture is inactive, so versions can escape the journal";
+    const capacity = this.capacity;
+    if (!capacity) return french ? "le journal n’a pas encore indiqué sa capacité" : "the save journal has not reported its capacity yet";
+    if (capacity.unreadable) return (french ? "le journal ne peut pas lire sa base" : "the save journal cannot read its database") +
+      (capacity.reason ? " (" + capacity.reason + ")" : "");
+    if (capacity.saturated) return french ? "le journal de sauvegarde est plein : une capture ou une vérification n’a pas pu être enregistrée"
+      : "the save journal is full: a capture or a check could not be recorded";
+    if (this.gapActive) return (french ? "une capture n’a pas pu être confirmée : " : "a capture could not be confirmed: ") + this.lastGap;
+    if (this.pending.size >= 256 || this.queuedBytes >= this.queueLimit) {
+      return french ? "la file de capture est pleine" : "the capture queue is full";
+    }
+    return null;
+  }
+
+  agentWriteRefused({ agent, method, path: name, reason }) {
+    this.agentRefusals++;
+    this.lastAgentRefusal = { agent, method, path: name, reason, at: new Date().toISOString() };
+    this.receipts.dispatchEvent(new CustomEvent("agent-write-refused", { detail: this.lastAgentRefusal }));
+    if (this.closing) return;
+    const message = (this.french()
+      ? "Journal de sauvegarde : écritures des agents suspendues (" + agent + ", " + name + "). Motif : " + reason +
+        ". Vos sauvegardes dans Obsidian continuent."
+      : "Save journal: agent writes suspended (" + agent + ", " + name + "). Reason: " + reason +
+        ". Your saves in Obsidian continue.") + (this.french() ? " Écritures refusées : " : " Refused writes: ") + this.agentRefusals + ".";
+    if (this.agentNotice?.noticeEl?.isConnected) this.agentNotice.setMessage(message);
+    else this.agentNotice = new Notice(message, 0);
   }
 
   capacityRefused(entry) {
@@ -559,6 +610,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       "A Markdown prose comparison exceeded its resource limit": "La comparaison du texte Markdown a atteint sa limite de ressources.",
       "A Markdown structure comparison exceeded its resource limit": "La comparaison de la structure Markdown a atteint sa limite de ressources.",
       "Journal blob failed its SHA-256 check": "La vérification SHA-256 d’une version enregistrée a échoué.",
+      "The loss judge ended without a complete verdict": "La comparaison s’est arrêtée sans verdict complet.",
     })[reason] ?? reason : reason;
     if (finding.kind === "verification-impossible") {
       if (finding.reasonCode === "preimage-unknown") {
@@ -718,7 +770,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (unannounced.length) this.send({ type: "notified", findings: unannounced });
   }
 
-  async reviewLosses(findings, name, history = []) {
+  async reviewLosses(findings, name, history = [], deletions = []) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
@@ -749,6 +801,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       const label = (name ? "" : finding.path + " · ") + format.format(new Date(finding.savedAt));
       modal.contentEl.createEl("h3", { text: label });
       modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
+      if (finding.recoveredAt) modal.contentEl.createEl("p", { text: this.recoveredText(finding) });
       if (finding.sha256) {
         const button = modal.contentEl.createEl("button", { text: french ? "Télécharger la version sauvegardée" : "Download saved version" });
         button.addEventListener("click", () => this.requestRecovery(finding));
@@ -760,6 +813,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
           this.send({ type: "resolve-disappearance", seq: finding.seq, triggerSeq: finding.triggerSeq, reason }));
       }
+      if (finding.confirmableDeletion) this.confirmDeletionButton(modal.contentEl, finding.confirmableDeletion);
     }
     for (const [path, incidents] of byNote) {
       if (turn.elapsed()) await turn.next();
@@ -786,10 +840,38 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         // Earlier journal rows used the more specific wording for the same check.
         const match = /^(?:identical content found in |renamed to )([\s\S]+)$/.exec(finding.resolution);
         const detail = match ? this.matchingContent(match[1]) : finding.resolution === "restored"
-          ? (french ? "Restaurée" : "Marked restored") : (french ? "Ignorée" : "Ignored");
+          ? (french ? "Restaurée" : "Marked restored") : finding.resolution === "deletion-confirmed"
+            ? (french ? "Suppression confirmée" : "Deletion confirmed") : (french ? "Ignorée" : "Ignored");
         modal.contentEl.createEl("p", { text: detail });
+        if (finding.recoveredAt) modal.contentEl.createEl("p", { text: this.recoveredText(finding) });
       }
     }
+    if (deletions.length) {
+      modal.contentEl.createEl("h2", { text: french ? "Suppressions non confirmées" : "Unconfirmed deletions" });
+      modal.contentEl.createEl("p", { text: french
+        ? "Le journal garde la dernière version de ces notes tant que leur suppression n’est pas confirmée. Confirmer lance 30 jours avant la purge ; ignorer une alerte ne le fait pas."
+        : "The journal keeps the last version of these notes until their deletion is confirmed. Confirming starts 30 days before purging; ignoring an alert does not." });
+      for (const deletion of deletions.slice(0, 100)) {
+        const when = deletion.deletedAt ? " · " + new Date(deletion.deletedAt).toLocaleString(french ? "fr" : "en") : "";
+        modal.contentEl.createEl("h3", { text: deletion.path + when });
+        this.confirmDeletionButton(modal.contentEl, deletion.seq);
+      }
+      if (deletions.length > 100) {
+        modal.contentEl.createEl("p", { text: (french ? "Et " : "And ") + (deletions.length - 100) + (french ? " autres." : " more.") });
+      }
+    }
+  }
+
+  // Confirming is distinct from ignoring: only it starts the 30 days of the deleted note's last version.
+  confirmDeletionButton(parent, seq) {
+    parent.createEl("button", { text: this.french() ? "Confirmer la suppression" : "Confirm deletion" })
+      .addEventListener("click", () => this.send({ type: "confirm-deletion", seq }));
+  }
+
+  recoveredText(finding) {
+    const when = new Date(finding.recoveredAt).toLocaleString(this.french() ? "fr" : "en");
+    return this.french() ? "Récupérée : la note contient de nouveau la version sauvegardée (" + when + ")."
+      : "Recovered: the note holds the saved version again (" + when + ").";
   }
 
   requestRecovery(finding) {
@@ -866,6 +948,12 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.watchWorker(generation, "Journal disk check did not progress");
       return;
     }
+    if (message.type === "capacity") {
+      this.capacity = message.status;
+      if (!this.capacity.saturated && !this.capacity.unreadable && !this.agentWriteSuspension()) this.agentNotice?.hide();
+      this.receipts.dispatchEvent(new CustomEvent("capacity", { detail: message.status }));
+      return;
+    }
     if (message.type === "ready") {
       this.startedOnce = true;
       this.releaseInitialCheck();
@@ -893,7 +981,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           if (message.list && (!message.refresh || this.lossReview)) {
             const name = message.refresh ? this.lossReviewName : undefined;
             const forNote = finding => !name || finding.path === name;
-            await this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote));
+            await this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote),
+              (message.deletions ?? []).filter(forNote));
           }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
@@ -972,6 +1061,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.releaseInitialCheck();
     window.clearTimeout(this.restartTimer);
     this.nativeCapture?.uninstall();
+    this.agentGate?.uninstall();
+    this.agentNotice?.hide();
     this.notice?.hide();
     this.retentionNotice?.hide();
     this.capacityNotice?.hide();

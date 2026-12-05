@@ -145,6 +145,7 @@ function start() {
         const step = scan.next();
         if (step.done) {
           scan = undefined;
+          reportCapacity();
           if (step.value.length) postFindings({ type: "disappearances", findings: step.value });
           if (scanAgain) enqueueScan();
           else if (initialized && pruneRequested && !checkingDisk) {
@@ -166,6 +167,25 @@ function start() {
       scan = undefined;
       error(failure);
     }
+  }
+
+  // The plugin refuses agent writes while captures are not guaranteed. Publish every change of the
+  // journal's capacity; a journal that cannot even report it counts as unreadable.
+  let lastCapacity;
+  function reportCapacity() {
+    if (closing) return;
+    let status;
+    try {
+      const { saturated, refusals, unrecorded, refused, overLimit, storageFull } = journal.capacityStatus();
+      status = { saturated, refusals, unrecorded, refused, overLimit, storageFull, unreadable: false };
+    } catch (failure) {
+      status = { saturated: true, refusals: 0, unrecorded: 0, refused: false, overLimit: false, storageFull: false,
+        unreadable: true, reason: failure.message };
+    }
+    const key = JSON.stringify(status);
+    if (key === lastCapacity) return;
+    lastCapacity = key;
+    parentPort.postMessage({ type: "capacity", status });
   }
 
   function reportRetention(purged) {
@@ -223,7 +243,7 @@ function start() {
       if (!closing) await operation();
     }).catch(error => {
       if (!closing) parentPort.postMessage({ type: "error", id, code: error.code, message: error.message });
-    });
+    }).finally(reportCapacity);
   }
 
   async function settleMove(deletion, candidate) {
@@ -376,12 +396,18 @@ function start() {
         const findings = grouped ? request.findings : [{ seq: request.seq, triggerSeq: request.triggerSeq }];
         journal.resolveDisappearances(findings, request.reason);
         postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), list: true, refresh: grouped });
+          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: grouped });
+        return;
+      }
+      if (request.type === "confirm-deletion") {
+        journal.confirmDeletion(request.seq);
+        postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
+          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: true });
         return;
       }
       if (request.type === "open-disappearances") {
         postFindings({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), list: true, refresh: request.refresh });
+          history: journal.closedDisappearances(), deletions: journal.unconfirmedDeletions(), list: true, refresh: request.refresh });
         return;
       }
       if (request.type === "restore-disappearance") {
@@ -442,6 +468,9 @@ function start() {
       } else {
         parentPort.postMessage({ type: "error", id: request.id, code: error.code, message: error.message });
       }
+    } finally {
+      // Handling a refusal, confirming a deletion or pruning can change the capacity; captures report it when they settle.
+      if (initialized && !String(request?.type).startsWith("append")) reportCapacity();
     }
   });
   async function startup() {
@@ -466,6 +495,7 @@ function start() {
     }
     initialized = true;
     reportRetention();
+    reportCapacity();
     parentPort.postMessage({ type: "ready", directory: journal.directory });
     postFindings({ type: "open-disappearances", findings: journal.openDisappearances() });
     scheduleMoves();
