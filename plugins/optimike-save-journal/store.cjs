@@ -1350,7 +1350,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // explain (refusedError) lasts until a capture at least that large is recorded.
     function append(input) {
       try {
-        return accepted(appendOnce(input));
+        return appendOnce(input);
       } catch (error) {
         if (error.code !== "JOURNAL_CAPACITY") throw error;
         const need = Math.max(pagesFor(input.bytes?.byteLength), error.shortOf === "limit"
@@ -1435,8 +1435,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             if (copy === "repaired") recordRepair(prior.sha256, prior.seq, new Date(now()).toISOString());
             const { fromPath, contentSource, localWrite, ...entry } = prior;
             if (localWrite) entry.actorId = "unknown";
-            return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
-              ...(contentSource !== null ? { contentSource } : {}) };
+            return { replayed: { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
+              ...(contentSource !== null ? { contentSource } : {}) } };
           }
           const source = inputSource === null ? null : journalPath(inputSource, true);
           const name = journalPath(inputPath, true);
@@ -1579,7 +1579,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             ...(contentSource !== null ? { contentSource } : {}) };
         });
         if (result?.refused) throw result.refused;
-        return result;
+        // An old receipt records nothing now, so it cannot end a refusal that lasts until a capture
+        // at least as large is recorded.
+        if (result?.replayed) return result.replayed;
+        return accepted(result);
       } catch (error) {
         if (error.errcode === 13) {
           throw Object.assign(capacityError("Journal is full; retained versions were preserved", error),
