@@ -131,11 +131,24 @@ function retentionClock(db, now, monotonicNow) {
     }
     return { ageMs, uncertain };
   }
+  // The age observe() would record now, without recording it: no write, no sample kept. A wall clock
+  // behind the last sample credits nothing (as observe), so a wait read from it can only last longer.
+  function peek() {
+    const previous = read.get();
+    if (!previous) return null;
+    const delta = now() - previous.lastWallMs;
+    const anchor = samples.get(previous.lastWallMs) ?? priorMono;
+    const elapsed = anchor === undefined ? null : Math.max(0, Math.floor(monotonicNow() - anchor));
+    if (delta >= 0 && delta <= (elapsed === null ? MAX_CLOSED_GAP_MS : elapsed + MAX_ACTIVE_DRIFT_MS)) {
+      return previous.ageMs + (elapsed === null ? delta : Math.min(delta, elapsed));
+    }
+    return previous.ageMs;
+  }
   function takeWarning() {
     return !!db.prepare("UPDATE retention_clock SET uncertain = 'backward-reported' WHERE uncertain = 'clock-backward'")
       .run().changes;
   }
-  return { observe, takeWarning, state: () => read.get() };
+  return { observe, peek, takeWarning, state: () => read.get() };
 }
 
 function capacityError(message, cause) {
@@ -532,14 +545,27 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // preparation, never later than that after the journal observed the bytes (preparedMs comes
     // from the server's clock). Past untilMs a check runs without the plan, and is held for it
     // (held_checks): a confirmation that comes later still has it judged with the plan.
+    // ageMs: the journal's clock when the plan was prepared. A plan that has it waits
+    // PUBLICATION_WAIT_MS of that clock instead (waitLeft): neither the server's clock nor a wall
+    // clock that steps back moves it, and the bytes are observed after the preparation.
     let unsettledAt;
     const unsettledPlans = (name, seq) => hasPrepared.get() ? (unsettledAt ??= db.prepare(`SELECT p.planId,
-      MIN(p.preparedMs, e.capturedMs) + ${PUBLICATION_WAIT_MS} AS untilMs FROM prepared_versions p
+      MIN(p.preparedMs, e.capturedMs) + ${PUBLICATION_WAIT_MS} AS untilMs, ${agedOf("p.")} AS ageMs FROM prepared_versions p
       JOIN entries e ON e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq)
       WHERE p.path = ?1 AND p.publishedSeq IS NULL AND ${abandonedOf("p.")} IS NULL
         AND e.seq <= ?2 AND e.sha256 = p.sha256 AND e.event IN ('create', 'modify')
         AND NOT EXISTS (SELECT 1 FROM prepared_versions q WHERE q.publishedSeq = e.seq)
       ORDER BY untilMs DESC, p.planId`)).all(name, seq) : [];
+    // Time left in a plan's wait, in milliseconds (zero or less: the wait is over).
+    const waitLeft = (plan, age) => plan.ageMs != null && age != null ? plan.ageMs + PUBLICATION_WAIT_MS - age
+      : plan.untilMs - now();
+    // A settlement sets publishedSeq or abandonedMs once, from NULL, and no plan is ever deleted: this
+    // count grows with every settlement, whichever connection makes it. A verdict is recorded only if
+    // it is unchanged since the verdict started (checkSteps), so no verdict outlives the state of the
+    // plans it read.
+    let settledAt;
+    const settlements = () => hasPrepared.get() ? (settledAt ??= db.prepare(`SELECT count(publishedSeq) +
+      count(${abandonedOf("")}) AS n FROM prepared_versions`)).get().n : 0;
     const hasHeld = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'held_checks'");
     // Inside a transaction: remember a check that ran without these unsettled plans, past their wait.
     function holdCheck(trigger, planIds) {
@@ -739,9 +765,25 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (error.errcode !== 13) throw error;
       }
     }
+    // The journal's clock at the preparation (preparedAgeMs), added the same way. A plan without it
+    // (prepared earlier, or the storage refused the column) keeps its wall-clock wait.
+    const addAged = () => db.exec("ALTER TABLE prepared_versions ADD COLUMN preparedAgeMs INTEGER");
+    let aged = !hasPrepared.get() ||
+      Boolean(db.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'preparedAgeMs'").get());
+    if (!aged) {
+      try {
+        transaction(db, addAged);
+        aged = true;
+      } catch (error) {
+        if (error.errcode !== 13) throw error;
+      }
+    }
+    function agedOf(alias) {
+      return aged ? alias + "preparedAgeMs" : "NULL";
+    }
     const readPrepared = planId => hasPrepared.get() ? db.prepare(`SELECT planId, vaultId, path, sha256, size,
-      preparedMs, afterSeq, publishedSeq, integrity, baseSha256, ${abandonedOf("")} AS abandonedMs
-      FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
+      preparedMs, afterSeq, publishedSeq, integrity, baseSha256, ${abandonedOf("")} AS abandonedMs,
+      ${agedOf("")} AS preparedAgeMs FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
     const firstAfter = db.prepare("SELECT seq, event, sha256, capturedMs FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
     const markCopy = (planId, outcome) => db.prepare(`UPDATE prepared_versions SET integrity = json_set(coalesce(integrity, '{}'),
       '$.' || ?2 || 'Ms', ?3, '$.' || ?2 || 's', coalesce(json_extract(integrity, '$.' || ?2 || 's'), 0) + 1)
@@ -773,12 +815,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       let result;
       try {
         result = transaction(db, () => {
-          clock.observe();
+          const { ageMs } = clock.observe();
           settleRefusal();
           db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
             path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
             preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
-            integrity TEXT, baseSha256 TEXT, abandonedMs INTEGER);
+            integrity TEXT, baseSha256 TEXT, abandonedMs INTEGER, preparedAgeMs INTEGER);
             CREATE INDEX IF NOT EXISTS prepared_published ON prepared_versions(publishedSeq);
             CREATE INDEX IF NOT EXISTS prepared_bytes ON prepared_versions(path, sha256)`);
           const name = journalPath(inputPath, true);
@@ -793,6 +835,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             db.prepare(`INSERT INTO prepared_versions (planId, vaultId, path, sha256, size, preparedMs, afterSeq, baseSha256)
               VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(MAX(seq), 0) FROM entries), ?)`)
               .run(planId, vaultId, name, wanted, bytes.byteLength, observedMs, baseSha256);
+            if (aged) db.prepare("UPDATE prepared_versions SET preparedAgeMs = ? WHERE planId = ?").run(ageMs, planId);
           }
           const refused = checkPrepared(readPrepared(planId), intact ? bytes : null);
           return { refused: refused ?? (intact ? null : mismatch()), kept: !row };
@@ -845,7 +888,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const settled = row.publishedSeq !== null || row.abandonedMs !== null;
       return { ...preparedReceipt(row), state, copy, ...(row.publishedSeq !== null ? { publishedSeq: row.publishedSeq } : {}),
         ...(row.abandonedMs !== null ? { abandonedAt: new Date(row.abandonedMs).toISOString() } : {}),
-        ...(settled ? {} : { waitUntil: new Date(waitFromMs + PUBLICATION_WAIT_MS).toISOString() }),
+        ...(settled ? {} : { waitUntil: new Date(now() + Math.max(0, waitLeft({ ageMs: row.preparedAgeMs,
+          untilMs: waitFromMs + PUBLICATION_WAIT_MS }, clock.peek()))).toISOString() }),
         ...(row.integrity ? { integrity: JSON.parse(row.integrity) } : {}) };
     }
     function publicationOf(seq) {
@@ -922,7 +966,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         });
         if (!abandonable) {
           abandonable = true;
-          unsettledAt = publishedPaths = undefined;
+          unsettledAt = publishedPaths = settledAt = undefined;
         }
       } catch (error) {
         if (error.errcode === 13) {
@@ -1059,22 +1103,33 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       let held;
       // A plan still in its wait holds the check back; one past it is only remembered (held).
       const waitOn = (trigger, names) => {
-        const at = now();
+        const age = clock.peek();
         let wait;
+        let longest = 0;
         for (const name of names) {
           for (const plan of unsettledPlans(name, trigger.seq)) {
-            if (plan.untilMs > at) wait = wait && wait.untilMs >= plan.untilMs ? wait : plan;
-            else held.add(plan.planId);
+            const left = waitLeft(plan, age);
+            if (left > 0) {
+              if (!wait || left > longest) [wait, longest] = [plan, left];
+            } else held.add(plan.planId);
           }
         }
         if (wait) waiting.push({ seq: trigger.seq, path: trigger.path, planId: wait.planId,
-          waitUntil: new Date(wait.untilMs).toISOString() });
+          waitUntil: new Date(now() + longest).toISOString() });
         return Boolean(wait);
       };
-      for (const trigger of checks.all()) {
+      // The journal's clock is sampled once per pass, so waits read from it advance (peek alone
+      // credits nothing until this session holds a sample). A refusal changes nothing: peek stays.
+      try { clock.observe(); } catch { /* the wait is read from the last sample */ }
+      const pending = checks.all();
+      for (let next = 0; next < pending.length; next++) {
+        const trigger = pending[next];
         if (failedChecks.has(trigger.seq)) continue;
         yield;
         held = new Set();
+        // Every read of a plan this verdict makes (wait, hold, publications, governed write) comes after this.
+        const settledBefore = settlements();
+        let stale = false;
         const findings = [];
         let entries = [];
         let failure;
@@ -1170,6 +1225,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         try {
           const checkedAt = new Date(now()).toISOString();
           transaction(db, () => {
+            // A plan was confirmed or abandoned while this verdict was made, here or by another
+            // connection (the write lock is held): it is not recorded, and the check stays queued and is
+            // judged again in this pass. Each new attempt follows a settlement, so they are bounded.
+            if (settlements() !== settledBefore) {
+              stale = true;
+              return;
+            }
             clock.observe();
             settleRefusal();
             for (const finding of findings) {
@@ -1182,6 +1244,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               finishCheck.run(trigger.seq);
             }
           });
+          if (stale) {
+            pending.push(trigger);
+            continue;
+          }
           recorded++;
           if (failure) {
             failedChecks.add(trigger.seq);
@@ -1575,8 +1641,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const checksBlocked = checksQueued && (checksStopped !== null || m.fullMs !== null);
       const checksBy = checksBlocked ? checksStopped ?? shortOf(1) ?? "error" : null;
       const full = checksBlocked || clockStopped !== null;
-      // Checks waiting for a plan to be settled are shown, never counted as saturation.
-      return { saturated: count > 0 || unrecorded > 0 || refused || full || overLimit, refusals: count, unrecorded,
+      // Checks waiting for a plan to be settled are shown, never counted as saturation; so are the
+      // plans not settled yet and the checks they hold for a late confirmation (they grow with the
+      // captures at those paths until each plan is confirmed or abandoned).
+      const heldChecks = hasHeld.get() ? db.prepare("SELECT count(*) AS n FROM held_checks").get().n : 0;
+      const unsettledPlanCount = hasPrepared.get() ? db.prepare(`SELECT count(*) AS n FROM prepared_versions
+        WHERE publishedSeq IS NULL AND ${abandonedOf("")} IS NULL`).get().n : 0;
+      return { heldChecks, unsettledPlans: unsettledPlanCount, saturated: count > 0 || unrecorded > 0 || refused || full || overLimit, refusals: count, unrecorded,
         refused, overLimit, storageFull: full, usedBytes: pages * pageSize, maxBytes, waitingChecks: waitingChecks.length,
         causes: { refusedCapture: refusedBy, stoppedChecks: checksBy, clockSample: clockStopped,
           openRefusals: count, unrecordedAlerts: unrecorded, overLimit } };
