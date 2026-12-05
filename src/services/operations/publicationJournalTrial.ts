@@ -12,6 +12,8 @@ type Journal = {
   preparePublication(request: {planId:string; path:string; bytes:Buffer; sha256:string; baseSha256:null}): unknown;
   confirmPublication(request: {planId:string; bytes:Buffer|null}): Status;
   abandonPublication(request: {planId:string}): unknown;
+  capacityStatus(): {saturated: boolean};
+  preparedStatus(planId: string): Status | null;
   close(): void;
 };
 const require = createRequire(import.meta.url);
@@ -31,6 +33,10 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): boolean 
   const journal = trial();
   if (!journal) return true;
   try {
+    // A saturated journal (any cause, including one another connection persisted) gives no receipt to a
+    // new plan, so no agent write starts. A replay of a plan already kept stays accepted: the journal
+    // itself refuses one that names another request.
+    if (journal.capacityStatus().saturated && !journal.preparedStatus(plan.operationId)) return false;
     journal.preparePublication({planId:plan.operationId,path:plan.path,bytes:Buffer.from(plan.nextContent,"utf8"),sha256:plan.afterSha256,baseSha256:null});
   } catch { return false; }
   finally { journal.close(); }
