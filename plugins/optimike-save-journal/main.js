@@ -391,8 +391,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     else this.agentNotice = new Notice(message, 0);
   }
 
-  capacityRefused(entry) {
+  capacityRefused(entry, refusedBy = null) {
     const french = this.french();
+    // The real reason (05/12): a storage error is not a full journal, and its action is the recovery.
+    if (refusedBy === "error") return this.storageRefused(entry);
     const editorSave = entry.origin === "editor-save" && ["create", "modify"].includes(entry.event);
     const outcome = editorSave
       ? (french ? "Obsidian a enregistré cette sauvegarde, mais elle n’a pas de copie dans le journal."
@@ -404,6 +406,28 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       : "1. Increase maxBytes in settings.json at the journal storage root, or free disk space if the disk is full. " +
         "2. Reload the plugin. 3. Save the note again if it still exists.";
     const title = french ? "Journal de sauvegarde plein." : "Save journal is full.";
+    this.lost([entry.path], title, false);
+    const message = title + " " + entry.path + ". " + outcome + " " + steps;
+    if (this.capacityNotice?.noticeEl?.isConnected) this.capacityNotice.setMessage(message);
+    else {
+      this.capacityNotice = new Notice(message, 0);
+      this.capacityNotice.noticeEl.addEventListener("click", event => event.stopImmediatePropagation(), true);
+    }
+  }
+
+  storageRefused(entry) {
+    const french = this.french();
+    const editorSave = entry.origin === "editor-save" && ["create", "modify"].includes(entry.event);
+    const title = french ? "Le stockage du journal a refusé une copie." : "The journal’s storage refused a copy.";
+    const outcome = (editorSave
+      ? (french ? "Obsidian a enregistré cette sauvegarde, mais elle n’a pas de copie dans le journal."
+        : "Obsidian saved this change, but it has no copy in the journal.")
+      : (french ? "Cette écriture n’a pas de copie dans le journal." : "This write has no copy in the journal.")) +
+      (french ? " Ce n’est ni la taille du journal ni le disque : une erreur du stockage."
+        : " Neither the journal’s size nor the disk: a storage error.");
+    const steps = french
+      ? "Les écritures des agents sont suspendues. Ouvrez la revue du journal et lancez « Relancer la reprise contrôlée » : elle relit la note sans écrire dans le coffre. Si l’erreur dure, vérifiez le disque et le dossier de stockage du journal."
+      : "Agent writes are suspended. Open the journal review and run “Run the controlled recovery again”: it rereads the note without writing in the vault. If the error lasts, check the disk and the journal storage folder.";
     this.lost([entry.path], title, false);
     const message = title + " " + entry.path + ". " + outcome + " " + steps;
     if (this.capacityNotice?.noticeEl?.isConnected) this.capacityNotice.setMessage(message);
@@ -634,6 +658,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         return "Could not verify the contents of " + finding.path +
           " before this save. An external edit may have been overwritten. " +
           (sync ? "Check Sync history or another copy of this note." : "Check your backups or another copy of this note.");
+      }
+      if (finding.reasonCode === "journal-capacity" && finding.refusalCause && french) {
+        return "Vérification impossible. " + (finding.refusalCause === "error"
+          ? "Le stockage du journal a refusé de copier cette version, pour une erreur que ni la limite de taille ni le disque n’expliquent : le journal a encore de la place. Les écritures des agents restent suspendues : ouvrez la revue et lancez la reprise contrôlée, qui n’écrit jamais dans le coffre. Si l’erreur dure, vérifiez le disque et le dossier de stockage du journal."
+          : finding.refusalCause === "disk"
+            ? "Le disque est plein : cette version n’a pas été copiée, et d’autres notes peuvent avoir des versions non copiées. Libérez de la place sur le disque, puis rechargez l’extension."
+            : "Le journal de sauvegarde est plein : cette version n’a pas été copiée, et d’autres notes peuvent avoir des versions non copiées. Augmentez maxBytes dans settings.json ou libérez de la place sur le disque, puis rechargez l’extension.");
       }
       return (french ? "Vérification impossible. " : "Verification impossible. ") + explain(finding.reason);
     }
@@ -919,9 +950,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           : " (the extension cannot ask a server for the plan’s bytes)") : "") + ".";
     }
     const when = cause.attestedAt ? format.format(new Date(cause.attestedAt)) : null;
+    // Why the recovery could not attest it (05/12): the path is absent, a folder, no longer a note, or unreadable.
+    const unreadable = /^unreadable:(.+)$/.exec(cause.attestationReason ?? "");
+    const pathState = cause.currentSha256
+      ? (french ? "la note contient maintenant SHA-256 " + cause.currentSha256 : "the note now holds SHA-256 " + cause.currentSha256)
+      : cause.attestationReason === "folder" ? (french ? "le chemin est devenu un dossier" : "the path is now a folder")
+        : cause.attestationReason === "not-markdown" ? (french ? "le chemin n’est plus une note Markdown (renommée)" : "the path is no longer a Markdown note (renamed)")
+          : unreadable ? (french ? "le fichier est illisible (" + unreadable[1] + ")" : "the file cannot be read (" + unreadable[1] + ")")
+            : (french ? "la note est absente" : "the note is absent");
     const detail = cause.kind === "capture"
-      ? (french ? "reprise du " + when + " ; " + (cause.currentSha256 ? "la note contient maintenant SHA-256 " + cause.currentSha256 : "la note est absente")
-        : "recovery of " + when + "; " + (cause.currentSha256 ? "the note now holds SHA-256 " + cause.currentSha256 : "the note is absent"))
+      ? (french ? "reprise du " + when + " ; " + pathState : "recovery of " + when + "; " + pathState)
       : cause.kind === "preparation"
         ? (french ? "octets du plan déclarés indisponibles le " + when : "the plan’s bytes were declared unavailable, " + when)
         : (french ? "aucune identité à vérifier" : "no identity to check");
@@ -1009,7 +1047,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       "You decide to lift this suspension without a proof.",
       "The refused version (" + what + ") is not attested: the journal could neither record it nor find it again.",
       "Agent writes will resume without this proof. The history keeps your decision (lifted by a person, resolution accepted-unattested). The refusal alert stays open until you handle it.",
-    ], french ? "Confirmer la levée" : "Confirm the lift", { type: "resolve-refusal-cause", id: cause.id, resolution: "accepted-unattested" });
+    ], french ? "Confirmer la levée" : "Confirm the lift", { type: "resolve-refusal-cause", id: cause.id, resolution: "accepted-unattested",
+      // What the person saw: the journal refuses the decision if the cause changed since (CR2).
+      expected: cause.id === 0 ? { size: cause.size } : { count: cause.count, refusedAt: cause.refusedAt, attestedAt: cause.attestedAt } });
   }
 
   recoverSuspension(cause, causes) {
@@ -1372,7 +1412,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     generation.inFlight = undefined;
     this.release(message.id);
     if (message.type === "error") {
-      if (message.code === "JOURNAL_CAPACITY") this.capacityRefused(entry);
+      if (message.code === "JOURNAL_CAPACITY") this.capacityRefused(entry, message.refusedBy);
       else this.lost([entry.path], message.message);
     }
     if (message.type === "receipt" && message.entry) {

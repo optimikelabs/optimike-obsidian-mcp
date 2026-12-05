@@ -361,7 +361,8 @@ function start() {
     appends = appends.then(async () => {
       if (!closing) await operation();
     }).catch(error => {
-      if (!closing) parentPort.postMessage({ type: "error", id, code: error.code, message: error.message });
+      if (!closing) parentPort.postMessage({ type: "error", id, code: error.code, message: error.message,
+        ...(error.refusedBy ? { refusedBy: error.refusedBy } : {}) });
     }).finally(reportCapacity);
   }
 
@@ -537,7 +538,7 @@ function start() {
       // It never handles the refusal alert, as handling the alert never lifts the cause.
       if (request.type === "resolve-refusal-cause") {
         try {
-          journal.resolveRefusalCause(request.id, request.resolution);
+          journal.resolveRefusalCause(request.id, request.resolution, request.expected ?? null);
         } catch (failure) {
           error({ path: "agent write suspension", message: failure.message });
         }

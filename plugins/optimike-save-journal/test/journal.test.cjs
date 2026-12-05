@@ -1654,7 +1654,10 @@ test("E1: the recovery runs by itself; an unattested capture is lifted only by a
     assert.match(confirmText, /Agent writes will resume without this proof/);
     assert.deepEqual(sent, [], "nothing is decided before the confirmation");
     confirm.contentEl.children.find(row => row.tag === "button" && row.text === "Confirm the lift").click();
-    assert.deepEqual(sent, [{ type: "resolve-refusal-cause", id: causeOf("B.md").id, resolution: "accepted-unattested" }]);
+    // CR2 (05/12): the decision carries what the person saw, so the journal refuses it if the cause changed since.
+    const shownB = causeOf("B.md");
+    assert.deepEqual(sent, [{ type: "resolve-refusal-cause", id: shownB.id, resolution: "accepted-unattested",
+      expected: { count: shownB.count, refusedAt: shownB.refusedAt, attestedAt: shownB.attestedAt } }]);
     await pluginUntil(() => causeOf("B.md")?.liftedAt, "the decision did not lift the cause");
     await pluginUntil(() => plugin.lossReview !== view && reviewSection(plugin.lossReview, "Suspension history"), "the review was not refreshed");
     view = plugin.lossReview;

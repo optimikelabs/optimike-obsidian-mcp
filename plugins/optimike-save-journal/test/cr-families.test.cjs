@@ -1,6 +1,7 @@
 // Families CR2, CR3, CR4 and CR5 of the counter-review of 05/12 (head a74de00d), one test per case
 // the correction must close. The CR1 family (earlier builds) needs the build of e7dc611e outside
 // the repository: it lives with the counter-review's witnesses (correction-cr\temoins).
+require("./monotonic-oracle.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -49,6 +50,7 @@ function setup(t) {
   });
   const s = {
     vault, root,
+    track: journal => { opened.push(journal); return journal; },
     tick: () => ++clock,
     advance: ms => { clock += ms; },
     open() {
@@ -104,6 +106,8 @@ test("CR3 family: one pass isolates each cause (absent, folder, non-Markdown, un
   } finally { restore(); }
   s.handle(journal);
   fs.rmSync(path.join(s.vault, "Absent.md"));
+  // Locked.md changes on the disk too, so that the default reader (second pass) cannot attest it either.
+  fs.writeFileSync(path.join(s.vault, "Locked.md"), "changed while locked\n");
   fs.rmSync(path.join(s.vault, "Folder.md"));
   fs.mkdirSync(path.join(s.vault, "Folder.md"));
   const before = s.vaultState();
@@ -263,8 +267,7 @@ test("CR4 family: after a forward wall-clock jump the MCP reader never announces
   const s = setup(t);
   let wall = start;
   let mono = 0;
-  const journal = openJournal({ root: s.root, vault: s.vault, syncRoots: [], now: () => wall, monotonicNow: () => mono });
-  t.after(() => journal.close());
+  const journal = s.track(openJournal({ root: s.root, vault: s.vault, syncRoots: [], now: () => wall, monotonicNow: () => mono }));
   const bytes = Buffer.from("Agent note\n");
   journal.preparePublication({ planId: "plan-clock", vaultId: vaultIdFor(s.vault), path: "Agent.md", bytes, sha256: sha256(bytes), observedMs: wall });
   const read = () => {

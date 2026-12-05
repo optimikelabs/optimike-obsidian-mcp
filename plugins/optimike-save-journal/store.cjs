@@ -25,6 +25,32 @@ const REFUSAL_RESERVE_PAGES = 8;
 // A new journal in this format starts beside it.
 const FORMAT = 4;
 const DB_NAME = "journal-format-" + FORMAT + ".sqlite";
+// Boundary of 05/12 (CR1). The file keeps its name and its bytes, but its schema version
+// (PRAGMA user_version) becomes SCHEMA: a build that knows only format 4 (refused_error, no
+// refusal_causes) refuses to open it ("not in format 4; it was left unchanged") and so cannot
+// misread an active cause as no saturation, give a receipt, or lift a cause by size. A build of that
+// kind that had opened the file before the migration keeps its connection: two triggers stop the
+// two things it would get wrong. A new plan needs WRITER_FUNCTION, which only a connection of this
+// schema defines (the insert fails, so no receipt); and the size an earlier build kept in
+// refused_error is never cleared by a write (RAISE(IGNORE)): this build records a person's lift of
+// it in refusal_causes instead. There is no downgrade: the journal stays as it is, and an earlier
+// build refuses it until this build (or a later one) is installed again.
+const SCHEMA = 5;
+const WRITER_FUNCTION = "optimike_save_journal_schema_" + SCHEMA;
+// The plan table is created with the first plan, as before (a journal near its limit keeps the same room
+// for captures: the migration adds no page); its trigger is created with it, in the same transaction.
+// Until then a placeholder view holds the name (no page): an earlier connection's CREATE TABLE IF NOT
+// EXISTS is then a no-op and its index or insert fails, so it cannot create a plan table without the
+// trigger. Every reader looks for a table of that name (type 'table'): the view is never read as plans.
+const PLAN_PLACEHOLDER = "CREATE VIEW IF NOT EXISTS prepared_versions AS SELECT NULL AS planId WHERE 0";
+const PREPARED_TABLE = `CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
+  path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
+  preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
+  integrity TEXT, baseSha256 TEXT, abandonedMs INTEGER, preparedAgeMs INTEGER);
+  CREATE INDEX IF NOT EXISTS prepared_published ON prepared_versions(publishedSeq);
+  CREATE INDEX IF NOT EXISTS prepared_bytes ON prepared_versions(path, sha256);
+  CREATE INDEX IF NOT EXISTS prepared_path_seq ON prepared_versions(path, afterSeq);
+  CREATE TRIGGER IF NOT EXISTS schema5_new_plan BEFORE INSERT ON prepared_versions BEGIN SELECT ${WRITER_FUNCTION}(); END`;
 const DEVICE_NAME = "device-format-1.sqlite";
 const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
 const EARLIER_DEVICE = /^device(?:-format-\d+)?\.sqlite$/;
@@ -161,6 +187,12 @@ function capacityError(message, cause) {
   return Object.assign(new Error(message, { cause }), { code: "JOURNAL_CAPACITY" });
 }
 // A new publication refused because the journal is saturated. Not a storage refusal: it sets no cause.
+// The exact replay of a plan a server abandoned: what the journal knows of it (its abandonment), and
+// no receipt. A server that receives it must not write.
+function abandonedError(row) {
+  return Object.assign(new Error("Plan " + row.planId + " was abandoned; its kept copy stays, and no new publication is admitted for it"),
+    { code: "PLAN_ABANDONED", planId: row.planId, abandonedAt: new Date(row.abandonedMs).toISOString() });
+}
 function saturatedError() {
   return Object.assign(new Error("Journal is saturated; no new publication is prepared, nothing was written"),
     { code: "JOURNAL_SATURATED" });
@@ -190,12 +222,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const nextSequence = device.prepare("UPDATE device SET seq = seq + 1 WHERE slot = 1 RETURNING id, seq");
 
     db = openDurable(safeFile(directory, DB_NAME));
+    db.function(WRITER_FUNCTION, () => 1);
     db.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA foreign_keys = ON;");
     // A new file gets the whole schema at once. A file at this name in another format is left as is.
+    // Format 4 (an earlier build's) is migrated in place below, by addition only (see SCHEMA).
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version !== FORMAT) {
+    if (version !== FORMAT && version !== SCHEMA) {
       if (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
-        throw new Error("Journal file is not in format " + FORMAT + "; it was left unchanged");
+        throw new Error("Journal file is not in format " + FORMAT + " (schema " + FORMAT + " or " + SCHEMA +
+          "); it was left unchanged");
       }
       // retention_clock has one row. Besides the retention clock it holds the saturation marker
       // (refused..., fullMs, unrecorded...), updated in place so that a full journal can still
@@ -402,6 +437,43 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     } catch (error) {
       if (error.errcode !== 13) throw error;
     }
+    // Columns added on 05/12, by addition: why the recovery could not attest a cause (reason), and the
+    // refused_error generation a person's lift of an earlier build's size covers (generation).
+    try {
+      transaction(db, () => {
+        db.exec(CAUSES_TABLE);
+        const have = new Set(db.prepare("PRAGMA table_info(refusal_causes)").all().map(column => column.name));
+        if (!have.has("reason")) db.exec("ALTER TABLE refusal_causes ADD COLUMN reason TEXT");
+        if (!have.has("generation")) db.exec("ALTER TABLE refusal_causes ADD COLUMN generation INTEGER");
+      });
+    } catch (error) {
+      if (error.errcode !== 13) throw error;
+    }
+    const causeColumns = () => new Set(db.prepare("PRAGMA table_info(refusal_causes)").all().map(column => column.name));
+    // The boundary (see SCHEMA): the triggers of the tables present, then the schema version, at once.
+    // A plan table created later gets its trigger with it (PREPARED_TABLE). A storage that refuses the
+    // migration leaves the file in format 4 for this session; the next open retries.
+    const present = name => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(name));
+    const isTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name));
+    const boundaryInstalled = () => (isTable("prepared_versions") ? present("schema5_new_plan") : present("prepared_versions")) &&
+      (!isTable("refused_error") || present("schema5_earlier_size"));
+    if (version === FORMAT || !boundaryInstalled() || db.prepare("PRAGMA user_version").get().user_version !== SCHEMA) {
+      try {
+        transaction(db, () => {
+          if (isTable("prepared_versions")) {
+            db.exec(`CREATE TRIGGER IF NOT EXISTS schema5_new_plan BEFORE INSERT ON prepared_versions
+              BEGIN SELECT ${WRITER_FUNCTION}(); END`);
+          } else db.exec(PLAN_PLACEHOLDER);
+          if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'refused_error'").get()) {
+            db.exec(`CREATE TRIGGER IF NOT EXISTS schema5_earlier_size BEFORE UPDATE OF bytes ON refused_error
+              WHEN NEW.bytes IS NULL AND OLD.bytes IS NOT NULL BEGIN SELECT RAISE(IGNORE); END`);
+          }
+          db.exec("PRAGMA user_version = " + SCHEMA);
+        });
+      } catch (error) {
+        if (error.errcode !== 13) throw error;
+      }
+    }
     const hasCauses = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'refusal_causes'").get());
     // Causes of this connection not persisted yet.
     let pendingCauses = [];
@@ -414,7 +486,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const same = db.prepare(`SELECT id FROM refusal_causes WHERE liftedMs IS NULL AND kind = ? AND path IS ?
         AND sha256 IS ? AND planId IS ?`).get(cause.kind, cause.path, cause.sha256, cause.planId);
       if (same) {
-        db.prepare("UPDATE refusal_causes SET count = count + 1, refusedMs = ?, size = MAX(size, ?) WHERE id = ?")
+        // CR2: an attestation belongs to the refusal the recovery examined. A new refusal of the same
+        // identity is a new generation: the recovery must try it before a person may decide on it.
+        db.prepare(`UPDATE refusal_causes SET count = count + 1, refusedMs = MAX(refusedMs, ?), size = MAX(size, ?),
+          attestation = NULL, attestedMs = NULL, currentSha256 = NULL
+          ${causeColumns().has("reason") ? ", reason = NULL" : ""} WHERE id = ?`)
           .run(cause.refusedMs, cause.size, same.id);
       } else {
         db.prepare("INSERT INTO refusal_causes (kind, path, sha256, size, planId, refusedMs) VALUES (?, ?, ?, ?, ?, ?)")
@@ -438,8 +514,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
     // An 'error' cause is active: a row not lifted, one kept in memory, or the size an earlier build
     // persisted in refused_error (no identity: the recovery cannot attest it, see resolveRefusalCause).
+    // A person's lift of that size is recorded in refusal_causes (kind 'legacy', with the generation
+    // it covers), never by clearing refused_error: an earlier build that keeps a new size raises the
+    // generation, which makes the cause active again.
     function legacyError() {
-      return errorRow ? errorRow.read.get()?.bytes ?? null : null;
+      const row = errorRow ? errorRow.read.get() : null;
+      if (row?.bytes == null) return null;
+      if (hasCauses() && causeColumns().has("generation") && db.prepare(`SELECT 1 FROM refusal_causes WHERE kind = 'legacy'
+        AND liftedMs IS NOT NULL AND generation IS ? AND size >= ? LIMIT 1`).get(row.generation, row.bytes)) return null;
+      return row.bytes;
     }
     function activeError() {
       if (pendingCauses.length) return true;
@@ -468,6 +551,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (error.errcode !== 13) throw error;
         clockStopped = shortOf(1) ?? "error";
       }
+    }
+    // CR4 (parity with the MCP reader, invariant 6). The age the store uses to list publications to
+    // verify is the one it records: sampled (observe, which credits a wall-clock jump only as far as
+    // the monotonic clock confirms it) and written, so a reader in another process, which can only
+    // credit the wall time since the last sample, reads the same age right after a listing and never
+    // an older sample with a jump on top. A storage that refuses the sample leaves the last one: the
+    // listing then uses peek, as before. Inside a write transaction the caller's sample stands.
+    function sampledAge() {
+      if (!activeTransactions.has(db)) {
+        try { transaction(db, () => clock.observe()); } catch (error) { if (error.errcode !== 13) throw error; }
+      }
+      return clock.peek();
     }
     // Retention facts, kept apart from how losses are judged (alerts). Nothing is released today;
     // these facts are what a future, separately qualified release rule would read:
@@ -1015,13 +1110,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           blobBytesWritten = 0;
           const { ageMs } = clock.observe();
           settleRefusal();
-          db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
-            path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
-            preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
-            integrity TEXT, baseSha256 TEXT, abandonedMs INTEGER, preparedAgeMs INTEGER);
-            CREATE INDEX IF NOT EXISTS prepared_published ON prepared_versions(publishedSeq);
-            CREATE INDEX IF NOT EXISTS prepared_bytes ON prepared_versions(path, sha256);
-            CREATE INDEX IF NOT EXISTS prepared_path_seq ON prepared_versions(path, afterSeq)`);
+          if (!hasPrepared.get()) db.exec("DROP VIEW IF EXISTS prepared_versions");
+          db.exec(PREPARED_TABLE);
           const name = journalPath(inputPath, true);
           const row = readPrepared(planId);
           if (planVault !== vaultId || (row && (row.path !== name || row.sha256 !== wanted || row.baseSha256 !== baseSha256))) {
@@ -1032,6 +1122,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           // connection keeps in memory; a server's earlier read of capacityStatus may be stale. A replay
           // of a plan already kept (same identity, checked above) stays accepted, with its copy checked.
           if (!row && capacityStatus().saturated) throw saturatedError();
+          // CR5: the exact replay of an abandoned plan is history, never an admission (saturated or not).
+          if (row && row.abandonedMs !== null && row.abandonedMs !== undefined) throw abandonedError(row);
           const intact = digest === wanted;
           if (!row) {
             if (!intact) throw mismatch();
@@ -1054,6 +1146,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             kept.baseSha256 !== baseSha256))) {
             throw conflictError("Plan " + planId + " already names another request; nothing was written");
           }
+          if (kept && kept.abandonedMs != null) throw abandonedError(kept);
           if (kept) throw capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error);
           // Refused like a capture: the cause lasts until there is room for these pages (or, for an
           // error neither the limit nor the disk explains, until the controlled recovery keeps this
@@ -1143,7 +1236,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         // An abandoned plan waits for nothing: its notice stays open from the abandonment on.
         if (which !== "closed" && status.state !== "diverged" && !status.abandonedAt) {
           const first = status.state === "observed" ? firstAfter.get(row.path, row.afterSeq) : null;
-          age ??= clock.peek();
+          age ??= sampledAge();
           if (waitLeft({ ageMs: row.preparedAgeMs, untilMs: Math.min(row.preparedMs, first?.capturedMs ?? Infinity) +
             PUBLICATION_WAIT_MS }, age) > 0) continue;
         }
@@ -1803,24 +1896,41 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // Its table is created by the first refusal, inside the reserve.
     // A person handling it closes the refusal (resolvedMs); the row stays as history.
     const hasRefusals = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'capture_refusals'");
+    const refusalCauseColumn = () => db.prepare("PRAGMA table_info(capture_refusals)").all().some(column => column.name === "cause")
+      ? "cause" : "NULL AS cause";
     const refusals = { all: () => hasRefusals.get()
-      ? db.prepare("SELECT id, path, origin, event, lastMs, count, notifiedAt FROM capture_refusals WHERE resolvedMs IS NULL ORDER BY id").all() : [] };
+      ? db.prepare(`SELECT id, path, origin, event, lastMs, count, notifiedAt, ${refusalCauseColumn()} FROM capture_refusals
+        WHERE resolvedMs IS NULL ORDER BY id`).all() : [] };
     const closedRefusals = () => hasRefusals.get()
-      ? db.prepare(`SELECT id, path, origin, event, lastMs, count, notifiedAt, resolvedMs, resolution FROM capture_refusals
+      ? db.prepare(`SELECT id, path, origin, event, lastMs, count, notifiedAt, resolvedMs, resolution, ${refusalCauseColumn()} FROM capture_refusals
         WHERE resolvedMs IS NOT NULL ORDER BY resolvedMs DESC, id`).all() : [];
     const acknowledgeRefusal = { run: (at, id) => hasRefusals.get() &&
       db.prepare("UPDATE capture_refusals SET notifiedAt = ? WHERE id = ? AND notifiedAt IS NULL").run(at, id) };
     function refusalTable() {
       db.exec(`CREATE TABLE IF NOT EXISTS capture_refusals (id INTEGER PRIMARY KEY, path TEXT NOT NULL,
         origin TEXT NOT NULL, event TEXT NOT NULL, lastMs INTEGER NOT NULL, count INTEGER NOT NULL, notifiedAt TEXT,
-        resolvedMs INTEGER, resolution TEXT)`);
+        resolvedMs INTEGER, resolution TEXT, cause TEXT)`);
+      if (!db.prepare("PRAGMA table_info(capture_refusals)").all().some(column => column.name === "cause")) {
+        db.exec("ALTER TABLE capture_refusals ADD COLUMN cause TEXT");
+      }
     }
-    function refusalFinding({ id, path, origin, event, lastMs, count, notifiedAt }) {
-      return { kind: "verification-impossible", reasonCode: "journal-capacity",
-        reason: "Save journal is full: " + count + (count === 1 ? " version was" : " versions were") +
-          " not copied, and other notes may also have uncopied versions." +
-          " Increase maxBytes in settings.json or free disk space, then reload the plugin.",
-        seq: 0, triggerSeq: -id, path, origin, event, savedAt: new Date(lastMs).toISOString(), sha256: null, notifiedAt };
+    // The real reason of a refused capture (05/12): 'limit' (maxBytes), 'disk' (no room on the disk), or
+    // 'error' (the storage refused for an error neither explains: the journal is not full, agent writes
+    // are suspended until the controlled recovery or a person's decision). A row from before has none.
+    function refusalFinding({ id, path, origin, event, lastMs, count, notifiedAt, cause = null }) {
+      const versions = count + (count === 1 ? " version was" : " versions were");
+      const reason = cause === "error"
+        ? "Save journal storage refused " + count + (count === 1 ? " version" : " versions") +
+          " for an error neither the size limit nor the disk explains; the journal has room." +
+          " Agent writes stay suspended: open the review and run the controlled recovery, which never writes in the vault." +
+          " If the error lasts, check the disk and the journal storage folder."
+        : cause === "disk"
+          ? "Save journal could not copy: the disk is full. " + versions + " not copied, and other notes may also have uncopied versions." +
+            " Free disk space, then reload the plugin."
+          : "Save journal is full: " + versions + " not copied, and other notes may also have uncopied versions." +
+            " Increase maxBytes in settings.json or free disk space, then reload the plugin.";
+      return { kind: "verification-impossible", reasonCode: "journal-capacity", ...(cause ? { refusalCause: cause } : {}),
+        reason, seq: 0, triggerSeq: -id, path, origin, event, savedAt: new Date(lastMs).toISOString(), sha256: null, notifiedAt };
     }
     // An alert the journal could not record in its own table, even in the reserve, is counted in the
     // saturation marker. It shows as one open alert until a person handles it, then stays as history
@@ -1880,7 +1990,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // A refusal is recorded in the reserve. When the reserve is exhausted (for instance by refusals
     // already handled, which stay as history), the marker counts it in place: a restart still finds
     // the journal saturated, with an open alert. Returns whether the refusal has its own row.
-    function recordRefusal(input, need) {
+    function recordRefusal(input, need, cause = null) {
       const name = journalPath(input.path);
       const origin = input.origin === "local" ? "external" : input.origin;
       try {
@@ -1889,9 +1999,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           markCause(input.observedMs, need);
           // A refusal after a handled one opens a new alert; the handled one stays as history.
           if (!db.prepare(`UPDATE capture_refusals SET origin = ?, event = ?, lastMs = ?, count = count + 1,
-            notifiedAt = NULL WHERE path = ? AND resolvedMs IS NULL`).run(origin, input.event, input.observedMs, name).changes) {
-            db.prepare("INSERT INTO capture_refusals (path, origin, event, lastMs, count) VALUES (?, ?, ?, ?, 1)")
-              .run(name, origin, input.event, input.observedMs);
+            notifiedAt = NULL, cause = ? WHERE path = ? AND resolvedMs IS NULL`).run(origin, input.event, input.observedMs, cause, name).changes) {
+            db.prepare("INSERT INTO capture_refusals (path, origin, event, lastMs, count, cause) VALUES (?, ?, ?, ?, 1, ?)")
+              .run(name, origin, input.event, input.observedMs, cause);
           }
         }))) {
           pendingCauses = [];
@@ -1926,11 +2036,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         const need = Math.max(pagesFor(input.bytes?.byteLength), error.shortOf === "limit"
           ? maxPages - pagesInUse() + 1 : 0);
         refusedPages = Math.max(refusedPages ?? 0, need);
-        if (!(error.shortOf ?? shortOf(need))) {
+        const refusedBy = error.shortOf ?? shortOf(need) ?? "error";
+        if (refusedBy === "error") {
           pendingCauses.push({ kind: "capture", planId: null, path: journalPath(input.path),
             sha256: input.bytes == null ? null : sha256(input.bytes), size: input.bytes?.byteLength ?? 0, refusedMs: input.observedMs });
         }
-        error.persisted = recordRefusal(input, need);
+        error.refusedBy = refusedBy;
+        error.persisted = recordRefusal(input, need, refusedBy);
         throw error;
       }
     }
@@ -1953,6 +2065,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       return { id: row.id, kind: row.kind, path: row.path, sha256: row.sha256, size: row.size, planId: row.planId,
         refusedAt: new Date(row.refusedMs).toISOString(), count: row.count, attestation: row.attestation ?? null,
         ...(row.attestedMs != null ? { attestedAt: new Date(row.attestedMs).toISOString(), currentSha256: row.currentSha256 } : {}),
+        ...(row.reason != null ? { attestationReason: row.reason } : {}),
         ...(row.liftedMs != null ? { liftedAt: new Date(row.liftedMs).toISOString(), liftedBy: row.liftedBy, proof: row.proof,
           ...(row.proofSeq != null ? { proofSeq: row.proofSeq } : {}), ...(row.resolution != null ? { resolution: row.resolution } : {}) } : {}),
         persisted: row.persisted ?? true };
@@ -1969,22 +2082,39 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           refusedMs: 0, count: 1, attestation: "unattested" })] : []),
         ...rows.map(causeOf)];
     }
+    // Reads a refused path in the vault, never writes it. Returns { bytes } (null bytes: no file there),
+    // or { reason } when the path cannot give the refused note back: a name that is not a note (renamed
+    // out of Markdown), a folder, or a file the system will not let us read (EACCES, EPERM, EBUSY…).
     function readVaultNote(name) {
       const base = path.resolve(vault);
       const file = path.resolve(base, ...notePath(name).split("/"));
       if (!file.startsWith(base + path.sep)) throw new Error("Invalid vault-relative path");
-      try { return fs.readFileSync(file); } catch (error) {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      return fs.readFileSync(file);
+    }
+    function readRefused(readNote, name) {
+      if (!name) return { bytes: null, reason: "no-path" };
+      if (!isNote(name)) return { bytes: null, reason: "not-markdown" };
+      try {
+        const bytes = readNote(name);
+        return { bytes: bytes ?? null, reason: bytes == null ? "absent" : null };
+      } catch (error) {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return { bytes: null, reason: "absent" };
+        if (error.code === "EISDIR") return { bytes: null, reason: "folder" };
+        if (typeof error.code === "string" && /^E[A-Z]+$/.test(error.code)) return { bytes: null, reason: "unreadable:" + error.code };
         throw error;
       }
     }
-    function markUnattested(cause, currentSha256, at) {
+    function markUnattested(cause, currentSha256, at, reason = null) {
       if (cause.id === null) {
-        Object.assign(cause.pending, { attestation: "unattested", attestedMs: at, currentSha256 });
-        return;
+        Object.assign(cause.pending, { attestation: "unattested", attestedMs: at, currentSha256, reason });
+        return true;
       }
-      transaction(db, () => db.prepare(`UPDATE refusal_causes SET attestation = 'unattested', attestedMs = ?, currentSha256 = ?
-        WHERE id = ? AND liftedMs IS NULL`).run(at, currentSha256, cause.id));
+      const withReason = causeColumns().has("reason");
+      // Only the generation the recovery examined: a refusal recorded since (refusedMs later than this
+      // pass began, or a count that changed) keeps the cause waiting for the next pass.
+      return transaction(db, () => db.prepare(`UPDATE refusal_causes SET attestation = 'unattested', attestedMs = ?, currentSha256 = ?
+        ${withReason ? ", reason = ?" : ""} WHERE id = ? AND liftedMs IS NULL AND count = ?`)
+        .run(...[at, currentSha256, ...(withReason ? [reason] : []), cause.id, cause.count]).changes > 0);
     }
     // Controlled recovery of the 'error' causes. It reads, never writes, the vault, and admits no agent
     // write: for a capture it rereads the refused path; bytes with the refused digest are recorded
@@ -1994,6 +2124,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // no receipt (the proof, plan-bytes); otherwise the cause stays unattested. Settlement causes end
     // with their plan's settlement, limit and disk causes with room: the recovery leaves them.
     // readNote(path) may replace the read of the vault (an extension reads through its own adapter).
+    // CR3: each cause is treated on its own. A path that cannot give the refused note back (absent, a
+    // folder, renamed out of Markdown, unreadable) makes that cause unattested with its reason, so a
+    // person can decide on it; the other causes are still treated. A write of the journal that fails
+    // (a persistence failure, not its capacity) leaves that cause as it was (never attested, never
+    // lifted) and, once every cause was tried, the pass throws RECOVERY_INCOMPLETE with its report.
     function recoverRefusals({ readNote = readVaultNote, planBytes = () => null, observedMs } = {}) {
       if (pendingCauses.length) {
         // Durable first, so the recovery and its outcome are history; kept in memory if refused.
@@ -2001,18 +2136,25 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         catch (error) { if (error.errcode !== 13) throw error; }
       }
       const at = observedMs ?? now();
-      const causes = [...pendingCauses.map(pending => ({ ...pending, id: null, pending })),
+      const causes = [...pendingCauses.map(pending => ({ ...pending, id: null, count: 1, pending })),
         ...(hasCauses() ? db.prepare("SELECT * FROM refusal_causes WHERE liftedMs IS NULL ORDER BY id").all() : [])];
       const report = [];
       const stillActive = cause => cause.id === null ? pendingCauses.includes(cause.pending)
         : Boolean(db.prepare("SELECT 1 FROM refusal_causes WHERE id = ? AND liftedMs IS NULL").get(cause.id));
       const outcome = (cause, result, extra = {}) => report.push({ id: cause.id, kind: cause.kind, path: cause.path,
         planId: cause.planId, sha256: cause.sha256, outcome: result, ...extra });
+      const failures = [];
+      const failed = (cause, error) => {
+        failures.push(error);
+        outcome(cause, "failed", { reason: error.message });
+      };
       for (const cause of causes) {
         if (cause.kind === "capture") {
-          const bytes = cause.path ? readNote(cause.path) : null;
+          let read;
+          try { read = readRefused(readNote, cause.path); } catch (error) { failed(cause, error); continue; }
+          const { bytes, reason } = read;
           const current = bytes == null ? null : sha256(bytes);
-          const event = head.get(cause.path) ? "modify" : "create";
+          const event = cause.path && head.get(cause.path) ? "modify" : "create";
           try {
             if (cause.sha256 && current === cause.sha256) {
               append({ path: cause.path, event, origin: "external", observedMs: at, bytes });
@@ -2021,13 +2163,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               append({ path: cause.path, event, origin: "external", observedMs: at, bytes, skipIfSame: true });
             }
           } catch (error) {
-            if (error.code !== "JOURNAL_CAPACITY") throw error;
-            outcome(cause, "refused", { reason: error.message });
+            if (error.code === "JOURNAL_CAPACITY") { outcome(cause, "refused", { reason: error.message }); continue; }
+            failed(cause, error);
             continue;
           }
-          markUnattested(cause, current, at);
-          outcome(cause, "unattested", { currentSha256: current });
+          let marked;
+          try { marked = markUnattested(cause, current, at, reason ?? (current === null ? "absent" : "changed")); }
+          catch (error) { failed(cause, error); continue; }
+          // Refused again meanwhile (another connection): the next pass examines that refusal.
+          if (!marked) { outcome(cause, "superseded"); continue; }
+          outcome(cause, "unattested", { currentSha256: current, ...(reason ? { attestationReason: reason } : {}) });
         } else if (cause.kind === "preparation") {
+          // A caller's planBytes may stop the pass on purpose (the extension asks no server): not a failure.
           const bytes = planBytes(cause.planId, { path: cause.path, sha256: cause.sha256, size: cause.size });
           if (bytes != null && sha256(bytes) === cause.sha256) {
             try {
@@ -2042,15 +2189,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               });
               verifiedBytes(storedBlob.get(cause.sha256)?.bytes, cause.sha256);
             } catch (error) {
-              if (error.errcode !== 13) throw error;
-              outcome(cause, "refused", { reason: error.message });
+              if (error.errcode === 13) { outcome(cause, "refused", { reason: error.message }); continue; }
+              failed(cause, error);
               continue;
             }
             if (cause.id === null) pendingCauses = pendingCauses.filter(pending => pending !== cause.pending);
             outcome(cause, "attested");
             continue;
           }
-          markUnattested(cause, null, at);
+          try { markUnattested(cause, null, at, "plan-bytes-unavailable"); } catch (error) { failed(cause, error); continue; }
           outcome(cause, "unattested");
         } else {
           outcome(cause, "unattested");
@@ -2058,32 +2205,52 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       const legacy = legacyError();
       if (legacy !== null) report.push({ id: 0, kind: "legacy", path: null, planId: null, sha256: null, size: legacy, outcome: "unattested" });
+      if (failures.length) {
+        throw Object.assign(new Error("Controlled recovery incomplete: " + failures.length +
+          (failures.length === 1 ? " cause" : " causes") + " could not be recorded (" + failures[0].message +
+          "); they stay suspended, the others were treated"), { code: "RECOVERY_INCOMPLETE", report, cause: failures[0] });
+      }
       return report;
     }
     // A person's explicit decision ends a cause the controlled recovery could not attest (attestation
     // 'unattested'), or one an earlier build kept without identity (id 0). Its history says so (liftedBy
     // 'person', proof 'unattested', the resolution and its time). Never automatic; never for a cause the
     // recovery has not tried, nor for a limit, disk or settlement cause.
-    function resolveRefusalCause(id, resolution) {
+    // CR2: checked when it is settled, in the write transaction: the attestation must belong to the
+    // current refusal (attested at or after it), and when the person's display is given (expected:
+    // count, refusedAt, attestedAt, or size for id 0), it must still be what the journal holds.
+    function resolveRefusalCause(id, resolution, expected = null) {
       if (typeof resolution !== "string" || !resolution) throw new Error("A person's decision names its resolution");
       const at = now();
+      const stale = () => Object.assign(new Error("Cause " + id + " changed since it was displayed (a new refusal or a new " +
+        "recovery): nothing was lifted; review it again"), { code: "CAUSE_STALE" });
       return transaction(db, () => {
         clock.observe();
         settleRefusal();
         if (id === 0) {
           const legacy = legacyError();
           if (legacy === null) throw new Error("No cause without identity is active");
-          db.exec(CAUSES_TABLE);
+          if (expected?.size != null && expected.size !== legacy) throw stale();
+          const generation = errorRow?.read.get()?.generation ?? null;
+          const withGeneration = causeColumns().has("generation");
           const { lastInsertRowid } = db.prepare(`INSERT INTO refusal_causes (kind, size, refusedMs, attestation, attestedMs,
-            liftedMs, liftedBy, proof, resolution) VALUES ('legacy', ?, ?, 'unattested', ?, ?, 'person', 'unattested', ?)`)
-            .run(legacy, at, at, at, resolution);
-          db.prepare("UPDATE refused_error SET bytes = NULL WHERE slot = 1").run();
+            liftedMs, liftedBy, proof, resolution${withGeneration ? ", generation" : ""})
+            VALUES ('legacy', ?, ?, 'unattested', ?, ?, 'person', 'unattested', ?${withGeneration ? ", ?" : ""})`)
+            .run(...[legacy, at, at, at, resolution, ...(withGeneration ? [generation] : [])]);
+          // Without the generation column (a storage that refused the addition), the size is cleared as before.
+          if (!withGeneration) db.prepare("UPDATE refused_error SET bytes = NULL WHERE slot = 1").run();
           return causeOf(db.prepare("SELECT * FROM refusal_causes WHERE id = ?").get(Number(lastInsertRowid)));
         }
         const row = hasCauses() && db.prepare("SELECT * FROM refusal_causes WHERE id = ?").get(id);
         if (!row || row.liftedMs !== null) throw new Error("No active cause " + id);
-        if (row.attestation !== "unattested") {
+        if (row.attestation !== "unattested" || row.attestedMs === null || row.attestedMs < row.refusedMs) {
           throw new Error("Cause " + id + " has not been found unattested: run the controlled recovery first");
+        }
+        if (expected) {
+          const iso = ms => ms == null ? undefined : new Date(ms).toISOString();
+          if ((expected.count !== undefined && expected.count !== row.count) ||
+            (expected.refusedAt !== undefined && expected.refusedAt !== iso(row.refusedMs)) ||
+            (expected.attestedAt !== undefined && expected.attestedAt !== iso(row.attestedMs))) throw stale();
         }
         db.prepare(`UPDATE refusal_causes SET liftedMs = ?, liftedBy = 'person', proof = 'unattested', resolution = ?
           WHERE id = ? AND liftedMs IS NULL`).run(at, resolution, id);
