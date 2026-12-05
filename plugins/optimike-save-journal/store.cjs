@@ -341,21 +341,42 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // opens and later updated in place, so recording it needs no new page. A journal whose storage
     // refuses even that keeps it in memory only, as before.
     try {
-      transaction(db, () => db.exec(`CREATE TABLE IF NOT EXISTS refused_error (slot INTEGER PRIMARY KEY CHECK (slot = 1),
-        bytes INTEGER); INSERT OR IGNORE INTO refused_error (slot, bytes) VALUES (1, NULL)`));
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS refused_error (slot INTEGER PRIMARY KEY CHECK (slot = 1),
+          bytes INTEGER, generation INTEGER NOT NULL DEFAULT 0);
+          INSERT OR IGNORE INTO refused_error (slot, bytes) VALUES (1, NULL)`);
+        if (!db.prepare("PRAGMA table_info(refused_error)").all().some(column => column.name === "generation")) {
+          db.exec("ALTER TABLE refused_error ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
+        }
+      });
     } catch (error) {
       if (error.errcode !== 13) throw error;
     }
+    const errorVersioned = db.prepare("PRAGMA table_info(refused_error)").all().some(column => column.name === "generation");
     const errorRow = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'refused_error'").get() && {
-      read: db.prepare("SELECT bytes FROM refused_error WHERE slot = 1"),
-      keep: db.prepare("UPDATE refused_error SET bytes = MAX(?, coalesce(bytes, 0)) WHERE slot = 1"),
-      forget: db.prepare("UPDATE refused_error SET bytes = NULL WHERE slot = 1 AND bytes IS NOT NULL"),
+      read: db.prepare(`SELECT bytes, ${errorVersioned ? "generation" : "NULL AS generation"} FROM refused_error WHERE slot = 1`),
+      keep: db.prepare(`UPDATE refused_error SET bytes = MAX(?, coalesce(bytes, 0))
+        ${errorVersioned ? ", generation = generation + 1" : ""} WHERE slot = 1`),
+      // If a full legacy journal cannot add the generation, its cause remains visible; no blind
+      // clear is available until the migration can complete on a later open.
+      forget: errorVersioned && db.prepare(`UPDATE refused_error SET bytes = NULL WHERE slot = 1
+        AND bytes IS NOT NULL AND bytes <= ? AND generation = ?`),
     };
-    let refusedError = errorRow ? errorRow.read.get()?.bytes ?? null : null;
+    // Only errors not yet persisted belong to this connection. Persistent facts are read live.
+    let refusedError = null;
     // A refusal is marked with its pages, and with the error's size while that cause lasts.
     function markCause(ms, need) {
       markRefused.run(ms, need);
       if (refusedError !== null && errorRow) errorRow.keep.run(refusedError);
+    }
+    function persistCause(ms, need) {
+      transaction(db, () => markCause(ms, need));
+      if (errorRow) refusedError = null;
+    }
+    function activeError() {
+      const stored = errorRow ? errorRow.read.get()?.bytes ?? null : null;
+      if (stored === null) return refusedError;
+      return refusedError === null ? stored : Math.max(stored, refusedError);
     }
     const noteCheckStopped = error => {
       if (error?.errcode !== 13 && error?.code !== "JOURNAL_CAPACITY") return false;
@@ -859,8 +880,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const mismatch = () => Object.assign(new Error("The bytes given do not match the plan's digest; nothing was kept"),
         { code: "PREPARED_BYTES_MISMATCH" });
       let result;
+      let observedErrorGeneration = null;
       try {
         result = transaction(db, () => {
+          observedErrorGeneration = errorRow ? errorRow.read.get()?.generation ?? null : null;
           const { ageMs } = clock.observe();
           settleRefusal();
           db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
@@ -905,7 +928,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const cause = shortOf(need);
           refusedPages = Math.max(refusedPages ?? 0, need);
           if (!cause) refusedError = Math.max(refusedError ?? 0, bytes.byteLength);
-          try { transaction(db, () => markCause(observedMs, need)); } catch { /* kept in memory above */ }
+          try { persistCause(observedMs, need); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the prepared version was not kept", error), { shortOf: cause });
         }
         throw error;
@@ -914,7 +937,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       // The receipt is given only once the copy is read back with the plan's digest.
       verifiedBytes(storedBlob.get(wanted)?.bytes, wanted);
       // Bytes newly kept count like a recorded capture of that size (a replay records nothing).
-      if (result.kept) accepted({ size: bytes.byteLength });
+      if (result.kept) accepted({ size: bytes.byteLength }, observedErrorGeneration);
       return preparedReceipt(readPrepared(planId));
     }
     function preparedStatus(planId) {
@@ -985,7 +1008,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
           if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
-          try { transaction(db, () => markCause(now(), 1)); } catch { /* kept in memory above */ }
+          try { persistCause(now(), 1); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the publication could not be linked", error), { shortOf: cause });
         }
         throw error;
@@ -1020,7 +1043,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const cause = shortOf(1);
           refusedPages = Math.max(refusedPages ?? 0, 1);
           if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
-          try { transaction(db, () => markCause(now(), 1)); } catch { /* kept in memory above */ }
+          try { persistCause(now(), 1); } catch { /* kept in memory above */ }
           throw Object.assign(capacityError("Journal is full; the plan could not be abandoned", error), { shortOf: cause });
         }
         throw error;
@@ -1634,7 +1657,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             db.prepare("INSERT INTO capture_refusals (path, origin, event, lastMs, count) VALUES (?, ?, ?, ?, 1)")
               .run(name, origin, input.event, input.observedMs);
           }
-        }))) return true;
+        }))) {
+          if (errorRow) refusedError = null;
+          return true;
+        }
       } catch { /* counted in the marker below */ }
       // Both updates rewrite the one marker row in place (the report is bounded in bytes). Should
       // the count still fail, the refused capture is recorded alone.
@@ -1644,8 +1670,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           countUnrecorded.run("refusal", countedReport({ path: name, origin, event: input.event,
             savedAt: new Date(input.observedMs).toISOString() }));
         });
+        if (errorRow) refusedError = null;
       } catch {
-        try { transaction(db, () => markCause(input.observedMs, need)); } catch { /* kept in memory below */ }
+        try { persistCause(input.observedMs, need); } catch { /* kept in memory below */ }
       }
       return false;
     }
@@ -1675,21 +1702,24 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (stored !== null && !shortOf(stored)) clearRefused.run();
       if (refusedPages !== null && !shortOf(refusedPages)) refusedPages = null;
     }
-    function accepted(entry) {
-      if (entry && refusedError !== null && (entry.size ?? 0) >= refusedError) {
-        refusedError = null;
-        // Should the storage refuse this, the cause comes back at the next start: refused by default.
-        if (errorRow) {
-          try { transaction(db, () => errorRow.forget.run()); } catch (error) { if (error.errcode !== 13) throw error; }
-        }
+    function accepted(entry, observedGeneration) {
+      if (!entry) return entry;
+      const size = entry.size ?? 0;
+      // A stale connection cannot clear a newer/larger cause: this predicate is checked under
+      // the write lock against the current row, not against a copy read when the connection opened.
+      if (errorRow) {
+        if (!errorRow.forget || observedGeneration === null) return entry;
+        try { transaction(db, () => errorRow.forget.run(size, observedGeneration)); }
+        catch (error) { if (error.errcode !== 13) throw error; return entry; }
       }
+      if (refusedError !== null && size >= refusedError) refusedError = null;
       return entry;
     }
     // The refused capture, while its cause lasts: 'limit' or 'disk' (no room for the pages it
     // needs), 'error' (a storage error neither explains, until a capture as large fits), else null.
     function refusalCause(stored) {
       const need = Math.max(refusedPages ?? 0, stored ?? 0);
-      return (need && shortOf(need)) || (refusedError !== null ? "error" : null);
+      return (need && shortOf(need)) || (activeError() !== null ? "error" : null);
     }
 
     // Saturated while a refusal or a counted alert is unhandled (handling ends the alert, not its
@@ -1735,8 +1765,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         throw new Error("Capture does not contain Markdown bytes");
       }
       const digest = bytes == null ? null : sha256(bytes);
+      let observedErrorGeneration = null;
       try {
         const result = transaction(db, () => {
+          observedErrorGeneration = errorRow ? errorRow.read.get()?.generation ?? null : null;
           const { ageMs } = clock.observe();
           settleRefusal();
           // A worker can die after COMMIT but before sending its receipt. The receipt goes back only
@@ -1901,7 +1933,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         // An old receipt records nothing now, so it cannot end a refusal that lasts until a capture
         // at least as large is recorded.
         if (result?.replayed) return result.replayed;
-        return accepted(result);
+        return accepted(result, observedErrorGeneration);
       } catch (error) {
         if (error.errcode === 13) {
           // A replay of a capture already recorded needs no new pages: its version is there, only
