@@ -93,6 +93,9 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     }
     try { await planner.reconcileNote(applying, true); }
     catch { return move(journal, applying, "outcome_unknown", "publication_unverified"); }
+    // Proven without effect: the prepared plan is settled, as for a verdict that nothing was published,
+    // so the save journal does not keep it as a publication to verify.
+    try { abandonTrialPublication(applying); } catch { return move(journal, applying, "outcome_unknown", "save_journal_publication_pending"); }
     return move(journal, applying, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
 }
