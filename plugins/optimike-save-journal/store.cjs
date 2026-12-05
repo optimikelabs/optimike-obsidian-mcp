@@ -1049,11 +1049,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // published: the plan is a notice until a person handles it, whatever later bytes hold (identical
     // bytes excuse nothing). It is derived from the plan's row, so it lasts as long as the journal,
     // after the operations journal forgot the plan. Handling it closes the notice only (kept as
-    // history): the plan stays unsettled, its copy stays, nothing is written in the vault. Only a
-    // server's confirmation or abandonment, which settles the plan, ends an unhandled notice.
+    // history): the plan stays unsettled, its copy stays, nothing is written in the vault. A server's
+    // confirmation ends an unhandled notice. Its abandonment ends one only for a plan of which nothing
+    // was observed and whose notice no person was shown: once its bytes or another version reached the
+    // path (observed, diverged), or once the notice was shown, the notice stays open until a person
+    // handles it, never closed automatically.
     // It is read on its own (publicationsToVerify), not in the loss alerts: those keep their contract
-    // that a plan never observed, or past its wait, adds no alert of its own. It is shown and handled
-    // like an alert (markNotified, resolveDisappearances, restoreDisappearance), by its synthetic identity.
+    // that a plan never observed, or past its wait, adds no alert of its own. The extension does not
+    // show it yet (the worker publishes only the loss alerts): an agent's status and node reader.cjs
+    // publications read it. It is handled with the alert functions (markNotified,
+    // resolveDisappearances, restoreDisappearance), by its synthetic identity.
     const hasPublicationNotices = () => Boolean(db.prepare(
       "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'publication_notices'").get());
     function publicationNotices(which) {
@@ -1066,24 +1071,29 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           JOIN prepared_versions p ON p.planId = n.planId WHERE n.resolvedMs IS NOT NULL ORDER BY n.resolvedMs DESC, p.rowid`).all() : [])
         : db.prepare(`SELECT p.rowid AS id, p.planId, ${handled} FROM prepared_versions p
           ${table ? "LEFT JOIN publication_notices n ON n.planId = p.planId" : ""}
-          WHERE p.publishedSeq IS NULL AND ${abandonedOf("p.")} IS NULL ${table ? "AND n.resolvedMs IS NULL" : ""}
+          WHERE p.publishedSeq IS NULL AND ${table ? `n.resolvedMs IS NULL AND (${abandonedOf("p.")} IS NULL OR n.planId IS NOT NULL)`
+            : `${abandonedOf("p.")} IS NULL`}
           ORDER BY p.rowid`).all();
       const notices = [];
       let age;
       for (const handling of rows) {
         const row = readPrepared(handling.planId);
         const status = preparedStatus(handling.planId);
-        if (which !== "closed" && status.state !== "diverged") {
+        // An abandoned plan waits for nothing: its notice stays open from the abandonment on.
+        if (which !== "closed" && status.state !== "diverged" && !status.abandonedAt) {
           const first = status.state === "observed" ? firstAfter.get(row.path, row.afterSeq) : null;
           age ??= clock.peek();
           if (waitLeft({ ageMs: row.preparedAgeMs, untilMs: Math.min(row.preparedMs, first?.capturedMs ?? Infinity) +
             PUBLICATION_WAIT_MS }, age) > 0) continue;
         }
-        const what = status.state === "diverged" ? "another version reached " + row.path + " before any server confirmed it"
-          : status.state === "observed" ? "its bytes reached " + row.path + ", but no server confirmed or abandoned it"
-            : "no version of it was observed, and no server confirmed or abandoned it";
+        const settledBy = status.abandonedAt ? "no server confirmed it, and a server then abandoned it" : "no server confirmed or abandoned it";
+        const what = status.state === "diverged" ? "another version reached " + row.path + " before any server confirmed it" +
+          (status.abandonedAt ? "; a server then abandoned it" : "")
+          : status.state === "observed" ? "its bytes reached " + row.path + ", but " + settledBy
+            : "no version of it was observed, and " + settledBy;
         notices.push({ kind: "verification-impossible", reasonCode: "publication-unverified", author: "agent",
           planId: row.planId, state: status.state, copy: status.copy,
+          ...(status.abandonedAt ? { abandonedAt: status.abandonedAt } : {}),
           reason: "Publication to verify (plan " + row.planId + "): " + what + ". Its exact bytes are kept in this journal (SHA-256 " +
             row.sha256 + ", " + row.size + " bytes): node reader.cjs get \"" + directory + "\" " + row.sha256 +
             ". Ask the server for obsidian_note_create_status on this plan; it never writes again.",
@@ -1163,7 +1173,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
     // The server did not apply this plan, or cannot tell whether it did. Nothing is released: the
     // copy stays. The checks the plan held back run without it, so identical bytes excuse nothing.
-    // A confirmed plan cannot be abandoned.
+    // A confirmed plan cannot be abandoned. A plan whose bytes or another version reached its path
+    // (observed, diverged), or whose notice a person was shown, keeps its notice open after the
+    // abandonment, until a person handles it (publicationNotices).
     function abandonPublication({ planId }) {
       const row = readPrepared(planId);
       if (!row) throw unknownPlan(planId);
@@ -1173,8 +1185,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           clock.observe();
           settleRefusal();
           if (!abandonable) addAbandoned();
-          db.prepare("UPDATE prepared_versions SET abandonedMs = ? WHERE planId = ? AND abandonedMs IS NULL AND publishedSeq IS NULL")
-            .run(now(), planId);
+          const seen = preparedStatus(planId).state !== "prepared";
+          if (db.prepare("UPDATE prepared_versions SET abandonedMs = ? WHERE planId = ? AND abandonedMs IS NULL AND publishedSeq IS NULL")
+            .run(now(), planId).changes && seen) {
+            db.exec(`CREATE TABLE IF NOT EXISTS publication_notices (planId TEXT PRIMARY KEY REFERENCES prepared_versions(planId),
+              notifiedAt TEXT, resolvedMs INTEGER, resolution TEXT)`);
+            db.prepare("INSERT OR IGNORE INTO publication_notices (planId) VALUES (?)").run(planId);
+          }
           // The checks it held already ran without it: that verdict stands.
           if (hasHeld.get()) db.prepare("DELETE FROM held_checks WHERE planId = ?").run(planId);
         });
