@@ -33,7 +33,7 @@ function setup(t) {
   const reopen = () => { journal.close(); return open(); };
   const put = (j, content, options = {}) => j.append({ path: NOTE, event: "modify", origin: "external",
     observedMs: ++clock, bytes: content == null ? null : Buffer.from(content), ...options });
-  return { open, reopen, put, vaultId: vaultIdFor(vault), advance: ms => { clock += ms; }, now: () => clock };
+  return { open, reopen, put, root, vaultId: vaultIdFor(vault), advance: ms => { clock += ms; }, now: () => clock };
 }
 
 const NOTE = "Agents/K2.md";
@@ -51,7 +51,7 @@ function publish(s, j, planId, content, base = null) {
   assert.equal(status.state, "published");
   return status;
 }
-const found = j => (j.checkDisappearances(), j.openDisappearances()).filter(f => f.path === NOTE || f.path === "Archive/K2.md")
+const found = (j, paths = [NOTE, "Archive/K2.md"]) => (j.checkDisappearances(), j.openDisappearances()).filter(f => paths.includes(f.path))
   .map(({ seq, planId, details }) => ({ seq, planId, missing: details?.missing }));
 function failNextTransaction() {
   const exec = DatabaseSync.prototype.exec;
@@ -174,4 +174,162 @@ test("wait: an abandonment refused by the storage keeps the wait, which then exp
   assert.deepEqual(found(j), [], "still waiting");
   s.advance(WAIT);
   assert.deepEqual(found(j).map(f => f.seq), [p1.publishedSeq]);
+});
+
+// A confirmation is the server's word whenever it comes: every check the plan could change, after
+// its publication, is judged with it, even one that already ran without it past the wait.
+const OTHER = "Agents/Autre.md";
+for (const refused of [true, false]) {
+  test(`wait: a confirmation after the wait (${refused ? "first refused by the storage" : "late"}) still alerts on Sync replacing the agent's version`, t => {
+    const s = setup(t);
+    const j = s.open();
+    const r = request(s, "plan-2", AGENT);
+    j.preparePublication(r);
+    s.advance(1000);
+    const written = s.put(j, AGENT, { event: "create" });
+    if (refused) {
+      const restore = failNextTransaction();
+      try { assert.throws(() => j.confirmPublication({ planId: "plan-2", bytes: r.bytes }), { code: "JOURNAL_CAPACITY" }); }
+      finally { restore(); }
+    }
+    s.advance(5000);
+    s.put(j, SHORT);
+    assert.deepEqual(found(j), []);
+    s.advance(WAIT);
+    assert.deepEqual(found(j), [], "past the wait, the unconfirmed write is not watched");
+    assert.equal(j.confirmPublication({ planId: "plan-2", bytes: r.bytes }).state, "published");
+    assert.deepEqual(found(j), [{ seq: written.seq, planId: "plan-2", missing: ["Ligne écrite par l'agent"] }]);
+    assert.equal(j.confirmPublication({ planId: "plan-2", bytes: r.bytes }).state, "published", "confirming again");
+    assert.equal(found(j).length, 1, "no second alert");
+  });
+}
+
+test("wait: Sync replaces after the wait, before a late confirmation; the confirmation still alerts", t => {
+  const s = setup(t);
+  let j = s.open();
+  const r = request(s, "plan-2", AGENT);
+  j.preparePublication(r);
+  s.advance(1000);
+  const written = s.put(j, AGENT, { event: "create" });
+  s.advance(WAIT);
+  s.put(j, SHORT);
+  assert.deepEqual(found(j), []);
+  assert.equal(j.confirmPublication({ planId: "plan-2", bytes: r.bytes }).state, "published");
+  j = s.reopen();
+  assert.deepEqual(found(j), [{ seq: written.seq, planId: "plan-2", missing: ["Ligne écrite par l'agent"] }],
+    "a restart between the confirmation and the pass keeps the checks to run");
+  s.advance(1000);
+  s.put(j, SHORT + "Ajout\n");
+  assert.equal(found(j).length, 1, "a later change that loses nothing more adds no alert");
+  s.put(j, "Autre version\n");
+  const alerts = found(j);
+  assert.deepEqual(alerts.map(f => f.seq), [written.seq, written.seq], "a later replacement judges the confirmed version too");
+  assert.deepEqual(alerts[1].missing, ["Z2 version serveur"]);
+});
+
+test("wait: a plan abandoned after the wait runs nothing again; Sync moving the note before a late confirmation alerts", t => {
+  const s = setup(t);
+  const j = s.open();
+  const a = request(s, "plan-a", AGENT);
+  j.preparePublication(a);
+  s.advance(1000);
+  s.put(j, AGENT, { event: "create" });
+  s.advance(WAIT);
+  s.put(j, SHORT);
+  assert.deepEqual(found(j), []);
+  j.abandonPublication({ planId: "plan-a" });
+  assert.deepEqual(found(j), [], "abandoned: the bytes are not the agent's publication");
+  assert.throws(() => j.confirmPublication({ planId: "plan-a", bytes: a.bytes }), { code: "CAPTURE_CONFLICT" });
+  // Same path, a second agent write, moved by Sync once the wait is over, then confirmed.
+  const SECOND = "Deuxième version\nLigne deux de l'agent\n";
+  const b = request(s, "plan-b", SECOND);
+  j.preparePublication(b);
+  s.advance(1000);
+  const written = s.put(j, SECOND);
+  s.advance(WAIT);
+  const moved = s.put(j, SECOND, { path: "Archive/K2.md", fromPath: NOTE, event: "rename" });
+  s.put(j, "Deuxième version\n", { path: "Archive/K2.md" });
+  assert.deepEqual(found(j), []);
+  assert.equal(j.confirmPublication({ planId: "plan-b", bytes: b.bytes }).state, "published");
+  const alerts = found(j);
+  assert.ok(alerts.length >= 1 && alerts.every(f => f.seq === written.seq && f.planId === "plan-b"),
+    `the confirmed version is judged across the move: ${JSON.stringify(alerts)}`);
+  assert.ok(moved.seq > written.seq);
+});
+
+// A check waiting for a plan is not a cause of saturation: a stopped check, recorded later, ends it.
+test("wait: a check waiting on another note does not keep a stopped check's saturation", t => {
+  const s = setup(t);
+  const j = s.open();
+  const o = request(s, "plan-o", AGENT, null, OTHER);
+  j.preparePublication(o);
+  s.advance(1000);
+  assert.equal(j.confirmPublication({ planId: "plan-o", bytes: o.bytes }).state, "published");
+  s.advance(1000);
+  s.put(j, SHORT, { path: OTHER });
+  const restore = failNextTransaction();
+  try { j.checkDisappearances(); } finally { restore(); }
+  assert.equal(j.capacityStatus().saturated, true, "a check stopped by the storage");
+  j.preparePublication(request(s, "plan-x", AGENT));
+  s.advance(1000);
+  s.put(j, AGENT, { event: "create" });
+  s.put(j, SHORT);
+  assert.equal(found(j, [OTHER]).length, 1, "the stopped check is recorded");
+  assert.ok(j.waitingChecks().length >= 1);
+  const status = j.capacityStatus();
+  assert.equal(status.saturated, false, JSON.stringify(status.causes));
+  s.put(j, "Autre\n", { path: OTHER });
+  assert.equal(j.capacityStatus().saturated, false, "a new queued check is no saturation either");
+});
+
+// The wait is bounded by the journal's clock, not by the time a server writes in its request.
+test("wait: a server time ahead of the journal does not stretch the wait", t => {
+  const s = setup(t);
+  const j = s.open();
+  const p1 = publish(s, j, "plan-1", AGENT);
+  s.advance(60_000);
+  const x = { ...request(s, "plan-x", SHORT, hex(AGENT)), observedMs: s.now() + 24 * 3600_000 };
+  const receipt = j.preparePublication(x);
+  assert.equal(receipt.preparedAt, new Date(x.observedMs).toISOString(), "the receipt keeps the server's time");
+  assert.deepEqual(j.preparePublication(x), receipt, "a replay gives the same receipt");
+  s.advance(1000);
+  s.put(j, SHORT);
+  assert.deepEqual(found(j), []);
+  assert.ok(Date.parse(j.waitingChecks()[0].waitUntil) <= s.now() + WAIT);
+  s.advance(WAIT + 1000);
+  assert.deepEqual(found(j).map(f => f.seq), [p1.publishedSeq]);
+});
+
+// A journal kept before plans could be abandoned opens even when the storage refuses its migration.
+test("wait: a journal without the abandonment column opens on a full disk; abandoning is then refused as capacity", t => {
+  const s = setup(t);
+  let j = s.open();
+  const a = request(s, "plan-a", AGENT);
+  j.preparePublication(a);
+  s.advance(1000);
+  s.put(j, AGENT, { event: "create" });
+  s.put(j, SHORT);
+  j.close();
+  const file = fs.readdirSync(s.root, { recursive: true }).map(f => path.join(s.root, f))
+    .find(f => /journal-format-\d+\.sqlite$/.test(f));
+  const raw = new DatabaseSync(file);
+  raw.exec("ALTER TABLE prepared_versions DROP COLUMN abandonedMs");
+  raw.close();
+  require("./monotonic-oracle.cjs").rebaseline();
+  const exec = DatabaseSync.prototype.exec;
+  const full = function (sql) {
+    if (/^ALTER TABLE prepared_versions/.test(sql)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+    return exec.call(this, sql);
+  };
+  DatabaseSync.prototype.exec = full;
+  try {
+    j = s.open();
+    assert.deepEqual(found(j), [], "the check still waits");
+    assert.equal(j.preparedStatus("plan-a").abandonedAt, undefined);
+    assert.throws(() => j.abandonPublication({ planId: "plan-a" }), { code: "JOURNAL_CAPACITY" });
+  } finally { DatabaseSync.prototype.exec = exec; }
+  assert.equal(j.abandonPublication({ planId: "plan-a" }).state, "observed", "with room, the abandonment is kept");
+  assert.ok(j.preparedStatus("plan-a").abandonedAt);
+  assert.deepEqual(found(j), []);
+  assert.deepEqual(j.waitingChecks(), [], "abandoned: nothing waits once the pass runs");
 });
