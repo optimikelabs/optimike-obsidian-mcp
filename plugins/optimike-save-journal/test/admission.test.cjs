@@ -137,3 +137,193 @@ test("replay over a corrupted copy without bytes to repair it: refused, with an 
     "no historical receipt for bytes the journal cannot give back");
   assert.deepEqual(journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity").map(f => f.seq), [created.seq]);
 });
+
+// T3-1 for a prepared version: the plan identity is bound to its vault, path and digest.
+function plan(s, planId, content, extra = {}) {
+  const bytes = Buffer.from(content);
+  return { planId, vaultId: s.vaultId, path: "Prepared.md", bytes, sha256: sha256(bytes), observedMs: s.now(), ...extra };
+}
+
+test("T3-1: a plan reused with another path, other bytes or another vault is a conflict; nothing is kept", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const receipt = journal.preparePublication(plan(s, "plan-A", "Sealed bytes\n"));
+  const tables = () => ({ rows: s.query("SELECT planId, path, sha256 FROM prepared_versions"),
+    blobs: s.query("SELECT sha256 FROM blobs ORDER BY sha256"), entries: s.query("SELECT seq FROM entries") });
+  const before = tables();
+  for (const change of [{ path: "Other.md" }, plan(s, "plan-A", "Other bytes\n"), { vaultId: "another-vault" },
+    { ...plan(s, "plan-A", "Other bytes\n"), path: "Other.md" }]) {
+    assert.throws(() => journal.preparePublication({ ...plan(s, "plan-A", "Sealed bytes\n"), ...change }),
+      error => error.code === "CAPTURE_CONFLICT");
+    assert.deepEqual(tables(), before, "no receipt and nothing written");
+  }
+  // A new plan whose bytes do not match its own digest keeps nothing.
+  assert.throws(() => journal.preparePublication({ ...plan(s, "plan-B", "Sealed bytes\n"), bytes: Buffer.from("Altered\n") }),
+    error => error.code === "PREPARED_BYTES_MISMATCH");
+  assert.deepEqual(tables(), before);
+  assert.equal(journal.preparedStatus("plan-B"), null);
+  assert.deepEqual(journal.preparePublication(plan(s, "plan-A", "Sealed bytes\n")), receipt, "the identical request finds its receipt");
+});
+
+test("T3-1: an identical replay over a corrupted prepared copy repairs it from intact bytes, traced", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-C", "Sealed bytes\n");
+  const receipt = journal.preparePublication(request);
+  s.corrupt(receipt.sha256, Buffer.from("Sealed bytez\n"));
+  journal = s.reopen();
+  assert.equal(journal.preparedStatus("plan-C").copy, "failed", "the status rereads the copy");
+  assert.deepEqual(journal.preparePublication(request), receipt);
+  assert.deepEqual(s.restore(receipt.sha256), request.bytes);
+  journal = s.reopen();
+  const status = journal.preparedStatus("plan-C");
+  assert.equal(status.copy, "intact");
+  assert.equal(status.integrity.repairs, 1, "the repair is traced with the version");
+  assert.equal(typeof status.integrity.repairMs, "number");
+});
+
+test("T3-1: a replay over a corrupted prepared copy without intact bytes is refused, and the failure is traced", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-D", "Sealed bytes\n");
+  const receipt = journal.preparePublication(request);
+  s.corrupt(receipt.sha256, Buffer.from("Sealed bytez\n"));
+  journal = s.reopen();
+  assert.throws(() => journal.preparePublication({ ...request, bytes: Buffer.from("Sealed bytez\n") }), /SHA-256/,
+    "no receipt for a copy the journal cannot give back");
+  journal = s.reopen();
+  const status = journal.preparedStatus("plan-D");
+  assert.equal(status.copy, "failed");
+  assert.equal(status.integrity.failures, 1, "the failed reread stays recorded");
+  // The same plan with its sealed bytes still repairs it.
+  assert.deepEqual(journal.preparePublication(request), receipt);
+  assert.equal(journal.preparedStatus("plan-D").copy, "intact");
+});
+
+// T3-2: the five states. Each is read back after the journal is closed and opened again.
+const eventsAt = (s, name) => s.query("SELECT seq, event FROM entries WHERE path = ? ORDER BY seq", name);
+
+test("state 1: before durable keeping, no row and no effect is allowed", t => {
+  const s = setup(t);
+  let journal = openJournal({ root: path.join(s.vault, "..", "local"), vault: s.vault, syncRoots: [],
+    settings: { retentionDays: 30, maxBytes: 192 * 1024, actorId: "server" }, now: s.now, monotonicNow: () => s.now() - start });
+  const large = plan(s, "plan-1", "Line of a large note.\n".repeat(20_000));
+  assert.throws(() => journal.preparePublication(large), error => error.code === "JOURNAL_CAPACITY");
+  journal.close();
+  journal = s.open();
+  assert.equal(journal.preparedStatus("plan-1"), null);
+  assert.throws(() => journal.confirmPublication({ planId: "plan-1", bytes: null }), error => error.code === "PREPARED_UNKNOWN");
+  assert.deepEqual(s.query("SELECT sha256 FROM blobs WHERE sha256 = ?", large.sha256), []);
+});
+
+test("state 2: kept, never published: no head, no event, no disappearance, even after reconciliation", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-2", "Sealed bytes\n");
+  journal.preparePublication(request);
+  journal = s.reopen();
+  journal.reconcile("Prepared.md", null);
+  assert.equal(journal.confirmPublication({ planId: "plan-2", bytes: null }).state, "prepared");
+  journal = s.reopen();
+  assert.equal(journal.preparedStatus("plan-2").state, "prepared");
+  assert.deepEqual(eventsAt(s, "Prepared.md"), []);
+  assert.equal(journal.knownHeadPaths().has("Prepared.md"), false);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual(journal.unconfirmedDeletions(), []);
+  assert.deepEqual(s.restore(request.sha256), request.bytes, "the copy is kept");
+});
+
+test("state 3: publication attempted, proof incomplete: the same plan is reconciled, never a second publication", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-3", "Sealed bytes\n");
+  const receipt = journal.preparePublication(request);
+  // The server crashed during its attempt: whether the file exists is not known to the journal.
+  journal = s.reopen();
+  assert.deepEqual(journal.preparePublication(request), receipt, "a replay finds the same intention");
+  assert.equal(s.query("SELECT count(*) AS n FROM prepared_versions")[0].n, 1);
+  assert.equal(journal.confirmPublication({ planId: "plan-3" }).state, "prepared", "unread vault: nothing is invented");
+  assert.deepEqual(eventsAt(s, "Prepared.md"), []);
+  // Reading the vault settles it: the file is there with the sealed bytes.
+  const status = journal.confirmPublication({ planId: "plan-3", bytes: request.bytes });
+  assert.equal(status.state, "published");
+  assert.deepEqual(eventsAt(s, "Prepared.md").map(row => row.event), ["create"]);
+  journal = s.reopen();
+  assert.deepEqual(journal.confirmPublication({ planId: "plan-3", bytes: request.bytes }), status);
+  assert.deepEqual(eventsAt(s, "Prepared.md").map(row => row.event), ["create"], "one creation, once");
+});
+
+test("state 4: file created, follow-up not confirmed: the observed creation is linked explicitly", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-4", "Sealed bytes\n");
+  journal.preparePublication(request);
+  // The watcher observed the creation, then the process stopped before the link was recorded.
+  const observed = s.put(journal, "Sealed bytes\n", { path: "Prepared.md" });
+  journal = s.reopen();
+  assert.equal(journal.preparedStatus("plan-4").state, "observed");
+  const status = journal.confirmPublication({ planId: "plan-4" });
+  assert.equal(status.state, "published");
+  assert.equal(status.publishedSeq, observed.seq, "linked to the event the journal observed");
+  // A creation of other bytes first is not this plan's publication.
+  journal.preparePublication({ ...plan(s, "plan-4b", "Other sealed\n"), path: "Second.md" });
+  s.put(journal, "Written by Sync\n", { path: "Second.md" });
+  journal = s.reopen();
+  assert.equal(journal.confirmPublication({ planId: "plan-4b", bytes: Buffer.from("Other sealed\n") }).state, "diverged");
+  assert.deepEqual(eventsAt(s, "Second.md").map(row => row.event), ["create"]);
+});
+
+test("state 5: publication and follow-up attested; later Sync observations stay separate", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-5", "Sealed bytes\n");
+  journal.preparePublication(request);
+  const published = journal.confirmPublication({ planId: "plan-5", bytes: request.bytes });
+  assert.equal(published.state, "published");
+  const [created] = eventsAt(s, "Prepared.md");
+  assert.equal(created.event, "create");
+  assert.equal(published.publishedSeq, created.seq);
+  assert.equal(s.query("SELECT sha256 FROM heads WHERE path = 'Prepared.md'")[0].sha256, request.sha256, "the version is the known origin");
+  const later = s.put(journal, "Sealed bytes\nEdited elsewhere\n", { path: "Prepared.md", event: "modify" });
+  journal = s.reopen();
+  assert.deepEqual(journal.preparedStatus("plan-5"), published, "a later observation does not change the attested fact");
+  assert.deepEqual(journal.confirmPublication({ planId: "plan-5", bytes: Buffer.from("Sealed bytes\nEdited elsewhere\n") }), published);
+  assert.deepEqual(eventsAt(s, "Prepared.md").map(row => row.seq), [created.seq, later.seq]);
+});
+
+// T3-3: the plan journal purges terminal operations after 30 days. The relation lives in R3.
+test("T3-3: after the plan journal forgot the operation, the version still names its plan and publication", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const planJournal = new Map([["plan-6", { state: "terminal", path: "Prepared.md" }]]);
+  const request = plan(s, "plan-6", "Sealed bytes\n");
+  journal.preparePublication(request);
+  const { publishedSeq } = journal.confirmPublication({ planId: "plan-6", bytes: request.bytes });
+  s.advance(31 * DAY);
+  planJournal.delete("plan-6");
+  journal.prune();
+  journal = s.reopen();
+  assert.equal(planJournal.size, 0);
+  const relation = journal.publicationOf(publishedSeq);
+  assert.equal(relation.planId, "plan-6");
+  assert.equal(relation.sha256, request.sha256);
+  assert.equal(relation.state, "published");
+  assert.deepEqual(s.restore(relation.sha256), request.bytes);
+  assert.deepEqual(s.query("SELECT planId, path, sha256, publishedSeq FROM prepared_versions"),
+    [{ planId: "plan-6", path: "Prepared.md", sha256: request.sha256, publishedSeq }], "readable from the file alone");
+});
+
+// Outside this experiment's scope (skipIfSame and gapOnly are treated elsewhere): a deduplicated
+// capture returns before rereading the copy, so intact identical bytes are dropped while the
+// stored copy stays corrupted. Kept as a witness only.
+for (const flag of ["skipIfSame", "gapOnly"]) {
+  test(`out of scope: a ${flag} capture identical to a corrupted head repairs it`, { todo: "branche dédupliquée traitée ailleurs" }, t => {
+    const s = setup(t);
+    let journal = s.open();
+    const kept = s.put(journal, "Kept\n");
+    s.corrupt(kept.sha256, Buffer.from("Kep!\n"));
+    journal = s.reopen();
+    s.put(journal, "Kept\n", { event: "modify", [flag]: true });
+    assert.deepEqual(s.restore(kept.sha256), Buffer.from("Kept\n"));
+  });
+}
