@@ -351,7 +351,7 @@ try {
     const r3Plugin = fileURLToPath(new URL("../plugins/optimike-save-journal/", import.meta.url));
     const { createRequire } = await import("node:module");
     const localRequire = createRequire(import.meta.url);
-    const { openJournal } = localRequire(path.join(r3Plugin, "store.cjs"));
+    const { openJournal, DB_NAME: r3DbName } = localRequire(path.join(r3Plugin, "store.cjs"));
     const { openReader } = localRequire(path.join(r3Plugin, "reader.cjs"));
     const r3Root = path.join(scratch, "r3");
     await mkdir(r3Root, {recursive:true});
@@ -437,7 +437,7 @@ try {
         assert.equal(linksFor(relative),1,"status and replay made no new link");
       } finally { await fresh.close(); }
     });
-    await check("R3 actual MCP: Sync before recovery exposes the unclosed publication-observation gap",async()=>{
+    await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
       try {
@@ -445,25 +445,79 @@ try {
         assert.ok(planned.planRef,JSON.stringify(planned));
         await assert.rejects(apply(instance,planned,id));
       } finally { await instance.close(); }
-      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      const planId=operationId(planned),expected=planned.expectedContentSha256;
+      assert.equal(sha(await bytes(relative)),expected);
       // Controlled external writer, after actual server termination, before recovery.
       await writeFile(path.join(vault,relative),"External replacement before confirmation.\n");
-      const fresh=await recovered();
+      // A second connection to the save journal (it stands for the plugin's worker) stays open during the
+      // recovery: it observes the external bytes before the recovered server reads the plan.
+      const watcher=openJournal({root:r3Root,vault,syncRoots:[]});
+      const journalDir=watcher.directory;
       try {
-        const first=(await status(fresh,planned)).body;
-        const second=(await status(fresh,planned)).body;
-        assert.equal(first.outcome,"outcome_unknown",JSON.stringify(first));
-        assert.equal(second.outcome,"outcome_unknown",JSON.stringify(second));
-        const saved=r3State(planned);
-        assert.equal(saved.copy,"intact");assert.equal(saved.restoredSha256,planned.expectedContentSha256);
-        const j=openJournal({root:r3Root,vault,syncRoots:[]});
+        watcher.reconcile(relative,await bytes(relative));
+        const fresh=await recovered();
         try {
-          j.reconcile(relative,await bytes(relative));j.checkDisappearances();
-          assert.equal(j.openDisappearances().filter(f=>f.planId===operationId(planned)).length,0);
-        } finally { j.close(); }
+          const first=(await status(fresh,planned)).body;
+          const second=(await status(fresh,planned)).body;
+          assert.equal(first.outcome,"outcome_unknown",JSON.stringify(first));
+          assert.equal(second.outcome,"outcome_unknown",JSON.stringify(second));
+          // The recovered server names the kept copy: plan, version digest, and the same status action.
+          const proof=[first.effectProof,first.refusal?.effectProof].flat().filter(Boolean).find(item=>item.kind==="save-journal-prepared-copy");
+          assert.ok(proof,"status names the kept copy: "+JSON.stringify(first));
+          assert.equal(proof.digest,expected);assert.equal(proof.details.planId,planId);
+          assert.equal(first.refusal?.reasonCode,"save_journal_publication_pending",JSON.stringify(first));
+        } finally { await fresh.close(); }
+        // Never a false "published" nor a false "never published", and no second write.
+        const kept=watcher.preparedStatus(planId);
+        assert.equal(kept.state,"diverged");assert.equal(kept.copy,"intact");
+        assert.equal(kept.publishedSeq,undefined);assert.equal(kept.abandonedAt,undefined);
         assert.equal(linksFor(relative),1);
-        console.log('LIMIT '+JSON.stringify({case:'publication-overtaken-before-confirmation',outcome:first.outcome,copy:saved.copy,restorable:true,agentAlert:false,secondPublication:false}));
-      } finally { await fresh.close(); }
+        // The check pass announces it on the other connection, and waits on nothing.
+        const announced=watcher.checkDisappearances().filter(f=>f.planId===planId);
+        assert.equal(announced.length,1,JSON.stringify(announced));
+        const notice=announced[0];
+        assert.equal(notice.reasonCode,"publication-unverified");assert.equal(notice.author,"agent");
+        assert.equal(notice.path,relative);assert.equal(notice.sha256,expected);assert.equal(notice.state,"diverged");
+        assert.match(notice.reason,/obsidian_note_create_status/);
+        const queued=new DatabaseSync(path.join(journalDir,r3DbName),{readOnly:true});
+        try { assert.equal(queued.prepare("SELECT count(*) AS n FROM disappearance_checks").get().n,0,"no check waits on the plan"); }
+        finally { queued.close(); }
+        // Restored through the existing alert path, exact bytes.
+        assert.equal(sha(watcher.restoreDisappearance(notice.seq,notice.triggerSeq)),expected);
+        // A reader in another process sees the same state, then gets the exact bytes.
+        const readerCli=path.join(r3Plugin,"reader.cjs");
+        const listed=spawnSync(process.execPath,[readerCli,"publications",journalDir],{encoding:"utf8"});
+        assert.equal(listed.status,0,listed.stderr);
+        const rows=listed.stdout.trim().split("\n").filter(Boolean).map(JSON.parse).filter(row=>row.planId===planId);
+        assert.equal(rows.length,1,listed.stdout);
+        assert.equal(rows[0].state,"diverged");assert.equal(rows[0].copy,"intact");assert.equal(rows[0].sha256,expected);
+        assert.equal(rows[0].notifiedAt,null);
+        const got=spawnSync(process.execPath,[readerCli,"get",journalDir,expected]);
+        assert.equal(got.status,0,String(got.stderr));assert.equal(sha(got.stdout),expected);
+        // Shown once acknowledged, kept open: no automatic closure.
+        watcher.markNotified([notice]);
+        assert.equal(watcher.checkDisappearances().filter(f=>f.planId===planId).length,0,"announced once");
+        const open=watcher.openDisappearances().filter(f=>f.planId===planId);
+        assert.equal(open.length,1);assert.ok(open[0].notifiedAt);
+        // Retention releases nothing while it is open.
+        assert.equal(watcher.prune().purged,0);
+        assert.equal(sha(watcher.restoreDisappearance(notice.seq,notice.triggerSeq)),expected);
+      } finally { watcher.close(); }
+      // The link does not depend on the operations journal: the save journal alone, copied where no
+      // operations journal exists, still names the plan and gives back its exact bytes.
+      const alone=path.join(scratch,"r3-alone");await mkdir(alone,{recursive:true});
+      for (const name of await readdir(journalDir)) await writeFile(path.join(alone,name),await readFile(path.join(journalDir,name)));
+      const readerCli=path.join(r3Plugin,"reader.cjs");
+      const listed=spawnSync(process.execPath,[readerCli,"publications",alone],{encoding:"utf8",env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot??""}});
+      assert.equal(listed.status,0,listed.stderr);
+      const row=listed.stdout.trim().split("\n").filter(Boolean).map(JSON.parse).find(item=>item.planId===planId);
+      assert.ok(row&&row.notifiedAt&&row.sha256===expected,listed.stdout);
+      const got=spawnSync(process.execPath,[readerCli,"get",alone,expected]);
+      assert.equal(sha(got.stdout),expected);
+      const reopened=openJournal({root:r3Root,vault,syncRoots:[]});
+      try { assert.equal(reopened.openDisappearances().filter(f=>f.planId===planId).length,1,"still open after a restart"); }
+      finally { reopened.close(); }
+      console.log('GUARANTEE '+JSON.stringify({case:'publication-overtaken-before-confirmation',outcome:'outcome_unknown',state:'diverged',copy:'intact',notice:'publication-unverified',secondPublication:false}));
     });
   }
 
