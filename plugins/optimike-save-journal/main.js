@@ -600,7 +600,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.pending.delete(id);
   }
 
+  // A version an agent published under a sealed plan is named as the agent's, never the person's.
   previewLoss(finding) {
+    if (finding.author !== "agent") return this.lossText(finding);
+    return (this.french() ? "Version publiée par un agent (plan " : "Version published by an agent (plan ") +
+      finding.planId + ")\n" + this.lossText(finding);
+  }
+
+  lossText(finding) {
     const french = this.french();
     const explain = reason => french ? ({
       "A comparison version is missing from the journal": "Une version nécessaire à la comparaison manque dans le journal.",

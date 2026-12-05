@@ -196,13 +196,42 @@ test("waits for something", { todo: "control" }, () => {
     try {
       const out = execFileSync(process.execPath, ["--test", "--test-reporter=tap", file], { env, stdio: "pipe", encoding: "utf8" });
       assert.match(out, /reached the end/, "the control ran its journal to the end");
-      return 0;
+      return { status: 0, out };
     } catch (error) {
       if (error.code === "ERR_ASSERTION") throw error;
       assert.match(String(error.stdout), /reached the end/, "the control ran its journal to the end");
-      return error.status;
+      return { status: error.status, out: String(error.stdout) };
     }
   };
-  assert.equal(run(write("healthy.test.cjs", false)), 0, "a TODO test without a loss passes");
-  assert.equal(run(write("swallowed.test.cjs", true)), 1, "a loss swallowed in a TODO test fails the file");
+  assert.equal(run(write("healthy.test.cjs", false)).status, 0, "a TODO test without a loss passes");
+  const swallowed = run(write("swallowed.test.cjs", true));
+  assert.equal(swallowed.status, 1, "a loss swallowed in a TODO test fails the file");
+  assert.match(swallowed.out, /SAVE_JOURNAL_ORACLE_LOSS/, "the file fails because of the oracle, not for another reason");
+});
+
+// The hook above is added when a file declares its first test through the oracle's wrapper. Other
+// forms escape it (independent review of 2026-12-05, measured): test.todo, test.skip, test.only and
+// their it. forms, the node:test module called directly, a describe or suite declared first, and a
+// root after hook declared after the first test. No test file may use them, and every test file
+// loads the oracle before node:test.
+test("oracle control: every test file loads the oracle and declares its tests in the forms it watches", () => {
+  const forbidden = [
+    [/\.(?:todo|skip|only)\s*\(/, "test.todo, test.skip or test.only"],
+    [/^\s*(?:describe|suite|it)\s*\(/m, "a describe, suite or it declaration"],
+    [/(?:const|let|var)\s+\w+\s*=\s*require\(\s*["']node:test["']\s*\)/, "the node:test module called directly"],
+    [/^(?:\w+\.)?(?:after|afterEach)\s*\(/m, "a root after hook"],
+  ];
+  const files = fs.readdirSync(__dirname).filter(name => /\.test\.c?js$/.test(name));
+  assert.ok(files.length >= 6, "the test files are found");
+  const found = [];
+  for (const name of files) {
+    const text = fs.readFileSync(path.join(__dirname, name), "utf8");
+    const oracle = text.search(/require\(\s*["']\.\/monotonic-oracle\.cjs["']\s*\)/);
+    const nodeTest = text.search(/require\(\s*["']node:test["']\s*\)/);
+    if (oracle < 0 || (nodeTest >= 0 && nodeTest < oracle)) found.push(`${name}: the oracle is not loaded before node:test`);
+    // Fixture sources written by a control are strings: only the file's own code is checked.
+    const code = text.replace(/`(?:\\[\s\S]|[^`\\])*`/g, "``");
+    for (const [pattern, form] of forbidden) if (pattern.test(code)) found.push(`${name}: ${form}`);
+  }
+  assert.deepEqual(found, []);
 });
