@@ -1677,6 +1677,44 @@ test("NEON-2 (no recorded refusal): a check the limit stopped keeps the journal 
   } finally { journal.close(); }
 });
 
+// A pass that hits no storage refusal ends a stopped check, even when a check stays queued for
+// another reason (here a busy database while recording it). Before, only the property kept outside
+// the repository caught a pass that left the stopped mark in place: the repository's tests empty
+// the queue in the same pass, and a stopped check counts only while a check is queued.
+test("a pass with no storage refusal ends a stopped check while another failure keeps a check queued", t => {
+  const { clock, open, config } = clockedJournal(t, { retentionDays: 30 });
+  const journal = open();
+  const queued = () => {
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try { return db.prepare("SELECT count(*) AS n FROM disappearance_checks").get().n; } finally { db.close(); }
+  };
+  const failChecksWith = (errcode, message) => {
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (sql === "BEGIN IMMEDIATE" && /checkSteps/.test(new Error().stack)) {
+        throw Object.assign(new Error(message), { errcode });
+      }
+      return exec.call(this, sql);
+    };
+    return () => { DatabaseSync.prototype.exec = exec; };
+  };
+  try {
+    write(journal, "Note.md", "Line A.\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
+    write(journal, "Note.md", "Line A.\nLine B.\n", { observedMs: clock.wall });
+    let restore = failChecksWith(13, "database or disk is full");
+    try { journal.checkDisappearances(() => {}); } finally { restore(); }
+    assert.equal(journal.capacityStatus().causes.stoppedChecks, "error", "the storage stopped the check");
+    restore = failChecksWith(5, "database is locked");
+    try { journal.checkDisappearances(() => {}); } finally { restore(); }
+    assert.ok(queued() > 0, "the busy database keeps the check queued");
+    assert.equal(journal.capacityStatus().causes.stoppedChecks, null, "no storage refusal in this pass: the stop ends");
+    assert.equal(journal.capacityStatus().saturated, false);
+    journal.close();
+    const reopened = openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed, settings: { retentionDays: 30 } });
+    try { assert.equal(reopened.capacityStatus().saturated, false, "nor after a restart"); } finally { reopened.close(); }
+  } finally { try { journal.close(); } catch { /* closed above */ } }
+});
+
 // N2 (second R3 review, D1-BUG-3): a refused capture stays a cause while the journal has no room
 // for the pages it needs. A smaller capture that fits, a handled alert, a restart or a limit raised
 // by too little do not end it; a limit with room for it does.
