@@ -240,7 +240,10 @@ test("state 3: publication attempted, proof incomplete: the same plan is reconci
   const receipt = journal.preparePublication(request);
   // The server crashed during its attempt: whether the file exists is not known to the journal.
   journal = s.reopen();
-  assert.deepEqual(journal.preparePublication(request), receipt, "a replay finds the same intention");
+  // The retry comes later, after other notes were journaled: it still finds the first intention.
+  s.put(journal, "Unrelated\n", { path: "Elsewhere.md" });
+  s.advance(60_000);
+  assert.deepEqual(journal.preparePublication({ ...request, observedMs: s.now() }), receipt, "a replay finds the same intention");
   assert.equal(s.query("SELECT count(*) AS n FROM prepared_versions")[0].n, 1);
   assert.equal(journal.confirmPublication({ planId: "plan-3" }).state, "prepared", "unread vault: nothing is invented");
   assert.deepEqual(eventsAt(s, "Prepared.md"), []);
