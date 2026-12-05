@@ -176,6 +176,8 @@ jobs:
 
   # The save journal plugin suite takes about seven minutes on Windows. It runs
   # in its own job so that it no longer eats into the runtime job's budget.
+  # The job plays the suite and the R3 judge on two Node versions, hence 30
+  # minutes rather than 20.
   save-journal:
     needs: changes
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -185,7 +187,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         node: [22]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -196,13 +198,29 @@ jobs:
           cache: npm
       - uses: ./.github/actions/npm-ci
       - run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/retention-rules.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
-      # This exact node:sqlite version binds an empty binary value as NULL.
+      # The R3 judge fails unless the real journal loses no accepted version,
+      # and unless each deliberately faulty journal fails for its own cause.
+      # Bash stops at the first failing command; PowerShell would keep going.
+      - name: Judge the save journal (R3 corpus)
+        shell: bash
+        run: |
+          node scripts/r3-regression-corpus/selftest.mjs
+          node scripts/r3-regression-corpus/faulty-stores.mjs --purge . --check
+          node scripts/r3-regression-corpus/run.mjs --purge .
+      # This exact node:sqlite version binds an empty binary value as NULL, and
+      # binds positional arguments to anonymous parameters only.
       - name: Set up Node 22.13.1 for the journal regression
         uses: actions/setup-node@v4
         with:
           node-version: '22.13.1'
       - name: Test the save journal on Node 22.13.1
         run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs plugins/optimike-save-journal/test/retention-rules.test.cjs plugins/optimike-save-journal/test/oracle-controls.test.cjs
+      - name: Judge the save journal on Node 22.13.1 (R3 corpus)
+        shell: bash
+        run: |
+          node scripts/r3-regression-corpus/selftest.mjs
+          node scripts/r3-regression-corpus/faulty-stores.mjs --purge . --check
+          node scripts/r3-regression-corpus/run.mjs --purge .
 
   bridge-privacy:
     needs: changes
