@@ -12,7 +12,9 @@
 // - a blob is checked by content, not by length: the SHA-256 of its stored bytes must equal its
 //   digest (the entry's sha256 names it) and must not differ from the bytes seen before, unless
 //   the new bytes match the digest again (the store repairing a corrupted blob);
-// - an entry whose sha256 names no stored blob is a loss.
+// - an entry whose sha256 names no stored blob is a loss;
+// - a prepared version (planId) seen once and absent now, whose plan, vault, path or bytes changed,
+//   whose publication link changed once set, or that names no stored blob, is a loss.
 // It also checks the file before each open, against what it saw before the journal was closed:
 // rows changed or dropped on disk between two opens are a loss, not a new baseline. An upgrade
 // that drops rows is caught the same way.
@@ -65,7 +67,8 @@ function snapshot(file) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 10000");
-    const result = { entries: new Map(), cited: new Map(), blobs: new Map(), alerts: new Set(), refusals: new Set() };
+    const result = { entries: new Map(), cited: new Map(), blobs: new Map(), alerts: new Set(), refusals: new Set(),
+      prepared: new Map(), published: new Map() };
     if (hasTable(db, "entries")) {
       const columns = new Set(db.prepare("PRAGMA table_info(entries)").all().map(c => c.name));
       const pick = ["sha256", "savedAt", "capturedMs", "origin", "previousSha256", "size", "deviceId"].filter(c => columns.has(c));
@@ -88,6 +91,13 @@ function snapshot(file) {
     }
     if (hasTable(db, "capture_refusals")) {
       for (const row of rowsOf(db.prepare("SELECT id FROM capture_refusals"))) result.refusals.add(row.id);
+    }
+    if (hasTable(db, "prepared_versions")) {
+      for (const row of db.prepare("SELECT planId, vaultId, path, sha256, size, preparedMs, afterSeq, publishedSeq FROM prepared_versions").iterate()) {
+        result.prepared.set(row.planId, JSON.stringify([row.vaultId, row.path, row.sha256, row.size, row.preparedMs, row.afterSeq]));
+        if (row.publishedSeq !== null) result.published.set(row.planId, row.publishedSeq);
+        result.cited.set("plan:" + row.planId, row.sha256);
+      }
     }
     return result;
   } finally {
@@ -136,6 +146,11 @@ function check(file, after, { baselineOnly = false } = {}) {
       }
       for (const key of seen.alerts) if (!now.alerts.has(key)) lose("alert", key);
       for (const id of seen.refusals) if (!now.refusals.has(id)) lose("capture-refusal", String(id));
+      for (const [planId, fields] of seen.prepared) {
+        if (!now.prepared.has(planId)) lose("prepared-version", planId);
+        else if (now.prepared.get(planId) !== fields) lose("prepared-changed", planId);
+      }
+      for (const [planId, seq] of seen.published) if (now.published.get(planId) !== seq) lose("publication-changed", planId);
     }
   }
   if (now && !baselineOnly) {
@@ -143,9 +158,10 @@ function check(file, after, { baselineOnly = false } = {}) {
     for (const [digest, content] of now.blobs) {
       if (content !== digest && !seen?.blobs.has(digest) && !DECLARED.has(digest)) lose("blob-corrupt", digest.slice(0, 16));
     }
-    // A new entry must name stored bytes.
+    // A new entry must name stored bytes; a prepared version always must.
     for (const [seq, digest] of now.cited) {
-      if (!seen?.entries.has(seq) && !now.blobs.has(digest)) lose("entry-without-blob", String(seq));
+      const prepared = typeof seq === "string";
+      if ((prepared || !seen?.entries.has(seq)) && !now.blobs.has(digest)) lose(prepared ? "prepared-without-blob" : "entry-without-blob", String(seq));
     }
   }
   if (now) {
@@ -157,6 +173,8 @@ function check(file, after, { baselineOnly = false } = {}) {
       for (const [digest, content] of now.blobs) seen.blobs.set(digest, content);
       for (const key of now.alerts) seen.alerts.add(key);
       for (const id of now.refusals) seen.refusals.add(id);
+      for (const [planId, fields] of now.prepared) if (!seen.prepared.has(planId)) seen.prepared.set(planId, fields);
+      for (const [planId, seq] of now.published) if (!seen.published.has(planId)) seen.published.set(planId, seq);
     }
   }
   return found;

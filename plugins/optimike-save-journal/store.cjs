@@ -637,6 +637,151 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!changes) noteRepair.run(repairedSeq, repairedAt, entry.seq, INTEGRITY_TRIGGER);
     }
 
+    // Inside a transaction: the copy stored under hash is read back. Bytes that fail their SHA-256
+    // are made whole again only from bytes that hash to that digest; otherwise the copy failed.
+    function keepCopy(hash, bytes) {
+      const stored = storedBlob.get(hash);
+      if (stored && sha256(stored.bytes ?? Buffer.alloc(0)) === hash) return "intact";
+      if (bytes == null || sha256(bytes) !== hash) return "failed";
+      if (stored) repairBlob.run(bytes, hash);
+      else writeBlob.run(hash, bytes);
+      return "repaired";
+    }
+    // The refusal for a copy that cannot be made whole; restore records its lasting alert when a
+    // saved version cites those bytes.
+    function integrityError(hash) {
+      try { restore(hash); } catch (error) { return error; }
+      return new Error("Journal blob failed its SHA-256 check");
+    }
+    function conflictError(message) {
+      return Object.assign(new Error(message), { code: "CAPTURE_CONFLICT" });
+    }
+    // A capture identity names one request: its vault, path, event, origin and bytes (none when the
+    // capture carried no bytes and the journal kept its last version instead).
+    function sameRequest(prior, { inputPath, inputSource, inputEvent, origin, localWrite, digest }) {
+      const source = inputSource === null ? null : journalPath(inputSource);
+      const name = journalPath(inputPath);
+      const sameFile = inputEvent === "rename" && source === name;
+      const given = prior.contentSource === "last-journaled" || prior.contentSource?.startsWith("unavailable-")
+        ? null : prior.sha256;
+      return prior.vaultId === vaultId && prior.path === name && prior.fromPath === (sameFile ? null : source) &&
+        prior.event === (sameFile ? "modify" : inputEvent) && prior.origin === origin &&
+        Boolean(prior.localWrite) === localWrite && given === digest;
+    }
+
+    // Admission exacte. Before its first effect in the vault, a server keeps the exact bytes of its
+    // sealed plan here (preparePublication). That keeps a copy and nothing else: no file event and
+    // no head, so a plan never published leaves no history a reconciliation could turn into a
+    // create → delete. The row binds the plan to its vault, path and digest, and lives with the
+    // version it protects for as long as the journal, after the plan's own journal has forgotten it.
+    // A publication is linked only to the event the journal observed (confirmPublication): the first
+    // entry at that path after the preparation, holding the same bytes. What a row says:
+    //   no row                     nothing was kept: no effect may start;
+    //   publishedSeq NULL          kept, publication not observed (not attempted, interrupted, or
+    //                              not journaled yet): the same plan is reconciled, never republished;
+    //   publishedSeq               the observed creation of these bytes is the note's known origin.
+    // Later observations at that path are ordinary entries. integrity traces failed and repaired
+    // rereads of the copy.
+    const hasPrepared = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prepared_versions'");
+    const readPrepared = planId => hasPrepared.get() ? db.prepare(`SELECT planId, vaultId, path, sha256, size,
+      preparedMs, afterSeq, publishedSeq, integrity FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
+    const firstAfter = db.prepare("SELECT seq, event, sha256 FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
+    const markCopy = (planId, outcome) => db.prepare(`UPDATE prepared_versions SET integrity = json_set(coalesce(integrity, '{}'),
+      '$.' || ?2 || 'Ms', ?3, '$.' || ?2 || 's', coalesce(json_extract(integrity, '$.' || ?2 || 's'), 0) + 1)
+      WHERE planId = ?1`).run(planId, outcome, now());
+    // Inside a transaction: reread a prepared copy, repair it from matching bytes (traced), or refuse.
+    function checkPrepared(row, bytes) {
+      const copy = keepCopy(row.sha256, bytes);
+      if (copy === "intact") return null;
+      markCopy(row.planId, copy === "failed" ? "failure" : "repair");
+      if (copy === "failed") return integrityError(row.sha256);
+      if (citingEntry.get(row.sha256)) recordRepair(row.sha256, row.publishedSeq, new Date(now()).toISOString());
+      return null;
+    }
+    function preparedReceipt({ planId, vaultId: id, path: name, sha256: hash, size, preparedMs }) {
+      return { planId, vaultId: id, path: name, sha256: hash, size, preparedAt: new Date(preparedMs).toISOString() };
+    }
+    function preparePublication({ planId, vaultId: planVault = vaultId, path: requested, bytes, sha256: expected, observedMs = now() }) {
+      if (typeof planId !== "string" || !planId) throw new Error("A prepared version names its plan");
+      const inputPath = notePath(requested);
+      if (!isNote(inputPath) || bytes == null) throw new Error("Capture does not contain Markdown bytes");
+      const digest = sha256(bytes);
+      const wanted = expected ?? digest;
+      const mismatch = () => Object.assign(new Error("The bytes given do not match the plan's digest; nothing was kept"),
+        { code: "PREPARED_BYTES_MISMATCH" });
+      let result;
+      try {
+        result = transaction(db, () => {
+          clock.observe();
+          db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
+            path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
+            preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
+            integrity TEXT)`);
+          const name = journalPath(inputPath, true);
+          const row = readPrepared(planId);
+          if (planVault !== vaultId || (row && (row.path !== name || row.sha256 !== wanted))) {
+            throw conflictError("Plan " + planId + " already names another request; nothing was written");
+          }
+          const intact = digest === wanted;
+          if (!row) {
+            if (!intact) throw mismatch();
+            writeBlob.run(wanted, bytes);
+            db.prepare(`INSERT INTO prepared_versions (planId, vaultId, path, sha256, size, preparedMs, afterSeq)
+              VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(MAX(seq), 0) FROM entries))`)
+              .run(planId, vaultId, name, wanted, bytes.byteLength, observedMs);
+          }
+          const refused = checkPrepared(readPrepared(planId), intact ? bytes : null);
+          return { refused: refused ?? (intact ? null : mismatch()) };
+        });
+      } catch (error) {
+        if (error.errcode === 13) throw capacityError("Journal is full; the prepared version was not kept", error);
+        throw error;
+      }
+      if (result.refused) throw result.refused;
+      // The receipt is given only once the copy is read back with the plan's digest.
+      verifiedBytes(storedBlob.get(wanted)?.bytes, wanted);
+      return preparedReceipt(readPrepared(planId));
+    }
+    function preparedStatus(planId) {
+      const row = readPrepared(planId);
+      if (!row) return null;
+      const stored = storedBlob.get(row.sha256)?.bytes;
+      const copy = stored != null && sha256(stored) === row.sha256 ? "intact" : "failed";
+      let state = "published";
+      if (row.publishedSeq === null) {
+        const first = firstAfter.get(row.path, row.afterSeq);
+        state = !first ? "prepared" : (first.event === "create" || first.event === "modify") && first.sha256 === row.sha256 &&
+          !db.prepare("SELECT 1 FROM prepared_versions WHERE publishedSeq = ?").get(first.seq) ? "observed" : "diverged";
+      }
+      return { ...preparedReceipt(row), state, copy, ...(row.publishedSeq !== null ? { publishedSeq: row.publishedSeq } : {}),
+        ...(row.integrity ? { integrity: JSON.parse(row.integrity) } : {}) };
+    }
+    function publicationOf(seq) {
+      const row = hasPrepared.get() && db.prepare("SELECT planId FROM prepared_versions WHERE publishedSeq = ?").get(seq);
+      return row ? preparedStatus(row.planId) : null;
+    }
+    // bytes: the file as the server reads it now in the vault (null when absent, undefined unread).
+    function confirmPublication({ planId, bytes }) {
+      const row = readPrepared(planId);
+      if (!row) throw Object.assign(new Error("No prepared version for plan " + planId + ": no effect may start"), { code: "PREPARED_UNKNOWN" });
+      const matching = bytes != null && sha256(bytes) === row.sha256 ? bytes : null;
+      // A publication the journal has not observed yet is recorded like any reconciliation.
+      if (row.publishedSeq === null && matching && !firstAfter.get(row.path, row.afterSeq)) reconcile(row.path, matching);
+      const result = transaction(db, () => {
+        clock.observe();
+        const current = readPrepared(planId);
+        const refused = checkPrepared(current, matching);
+        if (refused) return { refused };
+        if (current.publishedSeq === null && preparedStatus(planId).state === "observed") {
+          db.prepare("UPDATE prepared_versions SET publishedSeq = ? WHERE planId = ? AND publishedSeq IS NULL")
+            .run(firstAfter.get(current.path, current.afterSeq).seq, planId);
+        }
+        return {};
+      });
+      if (result.refused) throw result.refused;
+      return preparedStatus(planId);
+    }
+
     function* externalHistory(path, seq, hash) {
       // Follow the exact preceding bytes on this path and through moves. A
       // recreated path or a gap in retained history cannot establish lineage.
@@ -1239,12 +1384,20 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       const digest = bytes == null ? null : sha256(bytes);
       try {
-        return transaction(db, () => {
+        const result = transaction(db, () => {
           const { ageMs } = clock.observe();
           settleRefusal();
-          // A worker can die after COMMIT but before sending its receipt.
+          // A worker can die after COMMIT but before sending its receipt. The receipt goes back only
+          // to the request that made it (same vault, path, event, origin and bytes), and only once
+          // the copy it names is read back whole: repaired from these bytes if they match, else refused.
           const prior = captureId && captured.get(captureId);
           if (prior) {
+            if (!sameRequest(prior, { inputPath, inputSource, inputEvent, origin, localWrite: input.origin === "local", digest })) {
+              throw conflictError("Capture " + captureId + " already names another request; nothing was written");
+            }
+            const copy = prior.sha256 ? keepCopy(prior.sha256, bytes) : "intact";
+            if (copy === "failed") return { refused: integrityError(prior.sha256) };
+            if (copy === "repaired") recordRepair(prior.sha256, prior.seq, new Date(now()).toISOString());
             const { fromPath, contentSource, localWrite, ...entry } = prior;
             if (localWrite) entry.actorId = "unknown";
             return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
@@ -1386,6 +1539,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             previousSha256, origin, event, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
             ...(contentSource !== null ? { contentSource } : {}) };
         });
+        if (result?.refused) throw result.refused;
+        return result;
       } catch (error) {
         if (error.errcode === 13) {
           throw Object.assign(capacityError("Journal is full; retained versions were preserved", error),
@@ -1398,6 +1553,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
+      preparePublication, confirmPublication, preparedStatus, publicationOf,
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
       forgetUnreadable: name => forgetUnreadable.run(name),
