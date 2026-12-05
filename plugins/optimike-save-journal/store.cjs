@@ -513,11 +513,20 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const INTEGRITY_TRIGGER = 0;
     const citingEntry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, event, origin, sha256
       FROM entries WHERE sha256 = ? ORDER BY seq LIMIT 1`);
+    // Integrity of stored bytes is checked on its own, not as a side effect of a judge or of a
+    // retention verdict. Each digest is checked at least once per session: by any read (restore),
+    // by any capture that holds bytes with that digest (storeVerified), and otherwise by the check
+    // pass, which reads each stored blob not yet verified in this session (checkSteps). A success
+    // writes nothing, so it can never end a saturation or close an alert.
+    const verifiedThisSession = new Set();
+    const storedDigests = db.prepare("SELECT sha256 FROM blobs ORDER BY rowid");
     function restore(hash) {
       if (!hash) return null;
       const bytes = storedBlob.get(hash)?.bytes;
       try {
-        return verifiedBytes(bytes, hash);
+        const verified = verifiedBytes(bytes, hash);
+        if (verified) verifiedThisSession.add(hash);
+        return verified;
       } catch (error) {
         try {
           const entry = citingEntry.get(hash);
@@ -546,6 +555,24 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           " identical new capture", ...entry, repairedSeq, repairedAt,
         checkedAt: new Date(now()).toISOString(), triggerSeq: INTEGRITY_TRIGGER }));
       if (!changes) noteRepair.run(repairedSeq, repairedAt, entry.seq, INTEGRITY_TRIGGER);
+    }
+    // Inside a capture's transaction, for bytes just hashed to digest: whatever the capture then
+    // does (a new entry, a deduplicated capture, a replayed receipt), the bytes stored under digest
+    // are these. Bytes that differ are replaced by these, and the caller records the repair
+    // (recordRepair) in the same transaction. If that cannot be written (journal full), the capture
+    // is refused: never a receipt, nor a deduplicated null, for bytes the journal cannot give back.
+    function storeVerified(digest, bytes) {
+      let repaired = false;
+      if (!writeBlob.run(digest, bytes).changes) {
+        const stored = storedBlob.get(digest)?.bytes;
+        if (!stored || !Buffer.from(stored.buffer, stored.byteOffset, stored.byteLength).equals(bytes)) {
+          repairBlob.run(bytes, digest);
+          repaired = true;
+        }
+      }
+      // A repair counts as verified only once committed: the next check pass reads it again.
+      if (!repaired) verifiedThisSession.add(digest);
+      return repaired;
     }
 
     function* externalHistory(path, seq, hash) {
@@ -766,6 +793,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       // proof serves only a future release, and storing its batch cleared the saturation marker
       // (clearFull) right after a check above had been stopped by the limit. retentionProof stays
       // unknown (NULL) until a separately qualified release needs it.
+      // Stored bytes are checked here on their own (see verifiedThisSession): each blob not yet
+      // verified in this session is read, one per step. A failure opens a lasting blob-integrity
+      // alert (restore); a success writes nothing.
+      for (const { sha256: digest } of storedDigests.all()) {
+        if (verifiedThisSession.has(digest)) continue;
+        yield;
+        try { restore(digest); } catch { /* restore recorded the lasting alert */ }
+      }
       return [...unannounced.all().map(row => withDeletion(JSON.parse(row.report))),
         ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
         ...unrecordedAlerts().filter(alert => !alert.notifiedAt),
@@ -1113,6 +1148,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           // A worker can die after COMMIT but before sending its receipt.
           const prior = captureId && captured.get(captureId);
           if (prior) {
+            // The replayed capture holds the bytes of its receipt: they are checked before it is given.
+            if (digest && prior.sha256 === digest && storeVerified(digest, bytes)) recordRepair(digest, prior.seq, prior.savedAt);
             const { fromPath, contentSource, localWrite, ...entry } = prior;
             if (localWrite) entry.actorId = "unknown";
             return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
@@ -1142,10 +1179,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
               (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
           const firstPreimage = gapOnly && input.retainFirstPreimage && !previousSha256 && !latestAtPath.get(name);
-          if (gapOnly && ((!previousSha256 && !firstPreimage) || previousSha256 === digest)) return null;
+          // A deduplicated capture holds the very bytes kept under its digest: they are checked,
+          // and repaired from it with a lasting alert, before it returns without a new entry.
+          const deduplicated = () => {
+            if (digest && previousSha256 === digest && storeVerified(digest, bytes)) {
+              recordRepair(digest, null, new Date(observedMs).toISOString());
+            }
+            return null;
+          };
+          if (gapOnly && ((!previousSha256 && !firstPreimage) || previousSha256 === digest)) return deduplicated();
           if (skipIfSame && digest && previousSha256 === digest) {
             const latest = latestAtPath.get(name);
-            if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
+            if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return deduplicated();
           }
           // Pages a recorded refusal took from the reserve do not block later captures.
           if (db.prepare("PRAGMA page_count").get().page_count > maxPages + REFUSAL_RESERVE_PAGES) {
@@ -1161,11 +1206,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           // never a receipt for bytes the journal cannot give back.
           let repaired = false;
           if (digest) {
-            const { changes } = writeBlob.run(digest, bytes);
-            if (!changes && sha256(storedBlob.get(digest)?.bytes ?? Buffer.alloc(0)) !== digest) {
-              repairBlob.run(bytes, digest);
-              repaired = true;
-            }
+            repaired = storeVerified(digest, bytes);
           } else {
             const previousBytes = previousSha256 && storedBlob.get(previousSha256)?.bytes;
             if (previousBytes && sha256(previousBytes) === previousSha256) {

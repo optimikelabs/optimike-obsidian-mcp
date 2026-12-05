@@ -2505,7 +2505,11 @@ test("a recovery download of altered bytes is refused and announces the integrit
   const worker = new Worker(path.join(__dirname, "../worker.cjs"),
     { workerData: config, env: { ...process.env, SAVE_JOURNAL_ORACLE_DECLARED_BLOBS: saved.sha256 } });
   try {
+    // Earlier expectation: the alert was announced only after the refused download (assert.ok(refused)
+    // when it arrived). The check pass now reads stored bytes on its own (I5), so the worker's first
+    // pass can announce it before the download is asked for; both must happen, in either order.
     let refused = false;
+    let announced = false;
     for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
       if (message.type === "ready") worker.postMessage({ type: "restore-disappearance", id: "r1", seq: saved.seq });
       if (message.type === "restored-disappearance") {
@@ -2514,11 +2518,11 @@ test("a recovery download of altered bytes is refused and announces the integrit
         refused = true;
       }
       if (message.type === "disappearances" && message.findings.some(f => f.reasonCode === "blob-integrity")) {
-        assert.ok(refused);
         assert.deepEqual(message.findings.filter(f => f.reasonCode === "blob-integrity").map(f => [f.seq, f.path]),
           [[saved.seq, "Note.md"]]);
-        return;
+        announced = true;
       }
+      if (refused && announced) return;
     }
   } finally { await worker.terminate(); }
 });
@@ -4136,6 +4140,88 @@ function openReaderRestore(directory, digest) {
   const reader = openReader(directory);
   try { return reader.restore(digest); } finally { reader.close(); }
 }
+
+// I5 (counter-review of d9b18f29): the check pass reads stored bytes on its own, not through a
+// retention verdict. A replaced version whose bytes fail their SHA-256 opens a lasting alert, also
+// when an earlier check had already read it (a new session reads each blob again).
+for (const checkedFirst of [false, true]) {
+  test(`I5${checkedFirst ? " (checked before the corruption)" : ""}: the check pass alerts on a replaced version whose stored bytes fail their SHA-256`, t => {
+    const { open, put } = disappearanceFixture(t);
+    let journal = open();
+    const v0 = put(journal, "Line A.\n", { event: "create" });
+    put(journal, "Line A.\nLine B.\n");
+    if (checkedFirst) journal.checkDisappearances();
+    const directory = journal.directory;
+    journal.close();
+    overwriteBlob(directory, v0.sha256, Buffer.from("Line A, damaged.\n"));
+    journal = open();
+    const errors = [];
+    journal.checkDisappearances(error => errors.push(error));
+    const integrity = () => journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity")
+      .map(({ seq, triggerSeq, sha256: digest }) => ({ seq, triggerSeq, digest }));
+    assert.deepEqual(integrity(), [{ seq: v0.seq, triggerSeq: 0, digest: v0.sha256 }]);
+    assert.deepEqual(errors, []);
+    assert.throws(() => openReaderRestore(directory, v0.sha256), /SHA-256/, "damaged bytes are never handed back");
+    journal.close();
+    journal = open();
+    journal.checkDisappearances();
+    assert.equal(integrity().length, 1, "the alert is lasting and not repeated");
+  });
+}
+
+// N5: a deduplicated capture (skipIfSame, gapOnly) or a replayed one (same captureId) holds the
+// very bytes the journal keeps under its digest. They are checked before it returns: damaged
+// stored bytes are repaired from it, with a lasting alert, never a null or a receipt over them.
+for (const mode of ["skipIfSame", "gapOnly", "captureId"]) {
+  test(`N5 (${mode}): a capture deduplicated against damaged stored bytes repairs them and alerts`, t => {
+    const { open, put } = disappearanceFixture(t);
+    let journal = open();
+    const content = "Kept\n";
+    const first = { event: "create", ...(mode === "captureId" ? { captureId: "session:1" } : {}) };
+    const saved = put(journal, content, first);
+    const directory = journal.directory;
+    journal.close();
+    overwriteBlob(directory, saved.sha256, Buffer.from("Kep!\n"));
+    journal = open();
+    const result = put(journal, content, mode === "captureId" ? first : { event: "modify", [mode]: true });
+    if (mode === "captureId") assert.equal(result.seq, saved.seq, "the replay returns its receipt");
+    else assert.equal(result, null, "no new version");
+    assert.deepEqual(openReaderRestore(directory, saved.sha256), Buffer.from(content));
+    const [alert, ...others] = journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity");
+    assert.deepEqual(others, []);
+    assert.equal(alert.seq, saved.seq);
+    assert.equal(alert.repairedSeq, mode === "captureId" ? saved.seq : null);
+    assert.match(alert.reason, /repaired/);
+  });
+}
+
+test("N5 (journal full): a deduplicated capture whose repair cannot be written is refused, never a null", t => {
+  const config = fixture(t);
+  let wall = start;
+  const open = maxBytes => openJournal({ ...config, settings: { retentionDays: 30, maxBytes, actorId: "mike" },
+    now: () => wall, monotonicNow: () => wall - start });
+  let journal = open(192 * 1024);
+  const content = "Kept paragraph.\n".repeat(750);
+  const old = append(journal, content, { event: "create", path: "Old.md", observedMs: ++wall });
+  const directory = journal.directory;
+  journal.close();
+  overwriteBlob(directory, old.sha256, Buffer.from("x"));
+  journal = open(192 * 1024);
+  for (let i = 0; ; i++) {
+    try { append(journal, "Filler " + i + "\n" + "F".repeat(3000), { path: `Fill-${i}.md`, event: "create", observedMs: ++wall }); }
+    catch (error) { if (error.code === "JOURNAL_CAPACITY") break; throw error; }
+  }
+  const replay = () => append(journal, content, { path: "Old.md", event: "modify", skipIfSame: true, observedMs: ++wall });
+  assert.throws(replay, error => error.code === "JOURNAL_CAPACITY");
+  assert.throws(() => openReaderRestore(directory, old.sha256), /SHA-256/);
+  journal.close();
+  journal = open(4 * 1024 * 1024);
+  try {
+    assert.equal(replay(), null);
+    assert.deepEqual(openReaderRestore(directory, old.sha256), Buffer.from(content));
+    assert.equal(journal.openDisappearances().filter(f => f.reasonCode === "blob-integrity").length, 1);
+  } finally { journal.close(); }
+});
 
 // NEON-5 (D6) and its control: a relocation never relies on a stored length it did not verify.
 async function relocationScenario(t, corrupt) {
