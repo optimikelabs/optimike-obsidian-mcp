@@ -8,11 +8,12 @@
 // A checkout is any directory with this repository's layout (a worktree of a branch or pull request).
 // The journal needs no build; the reconciler's TypeScript is transpiled into --work (default: the OS temp dir).
 // Exit code: 2 for an invalid corpus or invalid options, 1 when the verdict is "non conforme" (a grounded witness fails, errs or is not
-// covered, a calibration is missing or missed, a comparator is absent or caught no calibration, or the run is partial),
+// covered, a pending witness fails conservation, a calibration is missing or missed, a comparator is absent or caught no calibration, or the run is partial),
 // 0 when "conforme".
 // "Conforme" covers the grounded executable witnesses only: it is never a qualification (see the list printed).
 // The purge view checks two contracts apart (comparators/purge.mjs): (a) conservation today, with no purge, makes the
-// verdict; (b) a future release is reported apart as "non qualifiée", never counted as passed, with no effect on (a).
+// verdict for every witness, pending decision included; (b) a future release is reported apart as "non qualifiée",
+// never counted as passed, with no effect on (a).
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -142,9 +143,10 @@ for (const row of rows) {
   }
 }
 // Separate counters: only grounded executable witnesses can make a head conforme. Pending witnesses are reported apart
-// and documentary ones are never run; neither is ever counted as passed.
+// and documentary ones are never run; neither is ever counted as passed. A pending decision never covers a conservation
+// failure (an accepted version lost, a refusal not signalled): it counts against the verdict like a grounded failure.
 const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0 });
-const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), documentary: 0, observationLimits: 0 }]));
+const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), pendingConservation: [], documentary: 0, observationLimits: 0 }]));
 for (const row of rows) for (const n of names) {
   const status = row.results[n].status;
   if (status === "—") continue;
@@ -154,6 +156,8 @@ for (const row of rows) for (const n of names) {
     continue;
   }
   summary[n][row.pendingDecision ? "pending" : "grounded"][status]++;
+  // A purge run that errs never verified conservation: pending or not, it is no pass.
+  if (row.pendingDecision && (row.results[n].conservation?.length || (n === "purge" && status === "erreur"))) summary[n].pendingConservation.push(row.id);
 }
 // A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head.
 const calibrationMisses = rows.filter(r => r.calibration).flatMap(r => names
@@ -175,6 +179,7 @@ for (const n of names) {
   else if (!Object.values(s.grounded).some(Boolean)) reasons.push(`${n} : aucun témoin fondé exécutable, rien n'est vérifié`);
   if (s.present && !calibrationsCaught[n]) reasons.push(`${n} : aucun étalon de sa vue joué et attrapé`);
   for (const status of ["échec", "erreur", "non couvert"]) if (s.grounded[status]) reasons.push(`${n} : ${s.grounded[status]} témoin(s) fondé(s) ${status === "non couvert" ? "non couvert(s)" : "en " + status}`);
+  if (s.pendingConservation.length) reasons.push(`${n} : conservation violée ou invérifiable dans ${s.pendingConservation.length} témoin(s) en attente de décision : ${s.pendingConservation.join(", ")}`);
 }
 const verdict = reasons.length ? "non conforme" : "conforme";
 const QUALIFICATION = ["essais multi-appareils", "mobile", "3 000 sauvegardes de laboratoire", "300 sauvegardes réelles, dont 30 sur téléphone"]
@@ -184,7 +189,7 @@ for (const n of names) {
   const s = summary[n];
   const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}`;
   console.log(`${n} — fondés : ${line(s.grounded)}`);
-  console.log(`${n} — en attente de décision, hors verdict, jamais comptés comme réussis : ${line(s.pending)}`);
+  console.log(`${n} — en attente de décision, hors verdict sauf conservation, jamais comptés comme réussis : ${line(s.pending)}${s.pendingConservation.length ? ` ; conservation violée : ${s.pendingConservation.length}` : ""}`);
   console.log(`${n} — documentaires, non joués, jamais comptés comme réussis : ${s.documentary}${s.observationLimits ? ` (dont ${s.observationLimits} limite(s) d'observation)` : ""}`);
 }
 console.log(`Calibration losses missed: ${calibrationMisses.length ? calibrationMisses.join(", ") : "none"}`);
