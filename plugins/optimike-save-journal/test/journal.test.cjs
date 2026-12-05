@@ -1382,7 +1382,7 @@ test("D1: the review shows publications to verify in their own section, apart fr
     const handled = french ? "Marquer comme traitée" : "Mark as handled";
     assert.ok(labels.includes(download) && labels.includes(handled), JSON.stringify(labels));
     buttons(view).find(button => button.text === handled).click();
-    plugin.downloads.clear();
+    plugin.downloads = new Map();
     buttons(view).find(button => button.text === download).click();
     assert.deepEqual(sent.map(({ id, ...message }) => message), [
       { type: "resolve-disappearance", seq: 0, triggerSeq: open.triggerSeq, reason: "ignored" },
