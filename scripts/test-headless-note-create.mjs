@@ -578,6 +578,56 @@ try {
         try { assert.equal(j.preparedStatus(operationId(planned)),null,"no receipt was given"); } finally { j.close(); }
       } finally { await instance.close(); }
     });
+    // Règle 2 du 05/12 (W8): the saturation arrives after the server's trial read capacityStatus and before it
+    // prepares. The seam lives here only: the server loads this wrapper as its journal module (the test-only
+    // OPTIMIKE_TEST_R3_MODULE), which, once armed by a fault file, lets another connection persist an
+    // unexplained storage refusal right after returning the trial's read. The journal itself must refuse.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a saturation arriving after the server's read is refused by the journal itself",async()=>{
+      const lateRoot=path.join(scratch,"r3-late-saturation");await mkdir(lateRoot,{recursive:true});
+      const wrapper=path.join(scratch,"r3-late-saturation.cjs"),armed=path.join(faults,"r3-saturate-after-read"),seen=path.join(scratch,"r3-late-read.json");
+      await writeFile(wrapper,`const fs=require("node:fs");const { DatabaseSync }=require("node:sqlite");
+const store=require(${JSON.stringify(path.join(r3Plugin,"store.cjs"))});
+function saturate(config){
+  const other=store.openJournal(config);
+  try {
+    const exec=DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec=function(sql){
+      if(sql==="BEGIN IMMEDIATE"){DatabaseSync.prototype.exec=exec;throw Object.assign(new Error("database or disk is full"),{errcode:13});}
+      return exec.call(this,sql);
+    };
+    try { other.append({path:"Late.md",event:"create",origin:"editor-save",bytes:Buffer.from("y".repeat(60000)),observedMs:Date.now()}); }
+    catch(error){ if(error.code!=="JOURNAL_CAPACITY") throw error; }
+    finally { DatabaseSync.prototype.exec=exec; }
+  } finally { other.close(); }
+}
+module.exports={...store,openJournal(config){
+  const journal=store.openJournal(config);
+  return {...journal,capacityStatus(){
+    const status=journal.capacityStatus();
+    if(fs.existsSync(${JSON.stringify(armed)})){fs.unlinkSync(${JSON.stringify(armed)});fs.writeFileSync(${JSON.stringify(seen)},JSON.stringify(status));saturate(config);}
+    return status;
+  }};
+}};
+`);
+      await writeFile(armed,"armed\n");
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:lateRoot});
+      const relative="Allowed/R3-late-saturation.md",id=key("r3-late-saturation");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, saturated after the read."+"\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(JSON.parse(readFileSync(seen,"utf8")).saturated,false,"the server's read saw no saturation");
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:lateRoot,vault,syncRoots:[]});
+        try {
+          assert.equal(j.preparedStatus(operationId(planned)),null,"no receipt was given");
+          assert.equal(j.capacityStatus().causes.refusedCapture,"error","the saturation the journal refused on");
+        } finally { j.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
   }
 
 

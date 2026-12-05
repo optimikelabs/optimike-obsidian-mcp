@@ -490,8 +490,7 @@ test("T2: a small unrelated capture does not end the cause of a refused abandonm
 // (« an unexplained refusal of a preparation ends once a version as large is kept », and « wait: a
 // check waiting on another note does not keep a stopped check's saturation »): this store-level form
 // stays to do until that choice is made.
-test("T4: a journal saturated by an unexplained storage error refuses to prepare a new publication", {
-  todo: "B3 at the store level: open, see the comment above" }, t => {
+test("T4: a journal saturated by an unexplained storage error refuses to prepare a new publication", t => {
   const s = setup(t);
   let journal = s.open();
   refuseLarge(s, journal);
@@ -500,6 +499,166 @@ test("T4: a journal saturated by an unexplained storage error refuses to prepare
   assert.equal(journal.capacityStatus().saturated, true, "the cause is shared");
   assert.throws(() => journal.preparePublication(plan(s, "plan-sat", "Small note\n")),
     "a saturated journal gives no receipt: no agent write may start");
+});
+
+// Règles du 05/12 (contrat de Mike). Rule 1: an unexplained storage error ('error') ends only on a
+// proof tied to what was refused (the exact version, the exact plan bytes, the plan settled), or on
+// an explicit decision of a person once a controlled recovery could not attest it. Rule 2: a
+// saturated journal admits no new publication; replays, settlements, recovery and handling remain.
+const LARGE_A = "a".repeat(60_000);
+function refuseNote(s, journal, name, content) {
+  fs.mkdirSync(path.dirname(path.join(s.vault, name)), { recursive: true });
+  fs.writeFileSync(path.join(s.vault, name), content);
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => s.put(journal, content, { path: name, origin: "editor-save" }), { code: "JOURNAL_CAPACITY" });
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+}
+const handleRefusals = journal => journal.resolveDisappearances(journal.openDisappearances()
+  .filter(f => f.reasonCode === "journal-capacity").map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored");
+const latestAt = (s, name) => s.query("SELECT sha256 FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1", name)[0]?.sha256;
+
+test("W1: an unrelated capture writing as many new bytes does not end an unexplained refusal of another note", t => {
+  const s = setup(t);
+  let journal = s.open();
+  refuseNote(s, journal, "A.md", LARGE_A);
+  handleRefusals(journal);
+  s.put(journal, "b".repeat(70_000), { path: "B.md", origin: "editor-save" });
+  assert.equal(latestAt(s, "B.md"), hex("b".repeat(70_000)), "the unrelated capture is recorded");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "a capture of another note proves nothing about A");
+  assert.equal(journal.capacityStatus().saturated, true, "the suspension stays");
+  journal = s.reopen();
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "and after a restart");
+});
+
+test("W2: the controlled recovery records the exact refused version and ends its cause; the alert stays apart", t => {
+  const s = setup(t);
+  let journal = s.open();
+  refuseNote(s, journal, "A.md", LARGE_A);
+  const before = fs.readFileSync(path.join(s.vault, "A.md"));
+  const report = journal.recoverRefusals();
+  assert.deepEqual(report.map(({ kind, path: name, outcome }) => ({ kind, path: name, outcome })),
+    [{ kind: "capture", path: "A.md", outcome: "attested" }]);
+  assert.deepEqual(fs.readFileSync(path.join(s.vault, "A.md")), before, "the vault file is read, never changed");
+  assert.equal(latestAt(s, "A.md"), hex(LARGE_A), "the exact refused version is now recorded");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, null, "the proof ends the cause");
+  assert.equal(journal.capacityStatus().causes.openRefusals, 1, "ending the cause does not handle the refusal alert");
+  assert.equal(journal.capacityStatus().saturated, true, "the open alert still saturates until a person handles it");
+  handleRefusals(journal);
+  assert.equal(journal.capacityStatus().saturated, false);
+  journal = s.reopen();
+  const [cause] = journal.refusalCauses({ history: true });
+  assert.equal(cause.path, "A.md");
+  assert.equal(cause.sha256, hex(LARGE_A));
+  assert.equal(cause.size, 60_000);
+  assert.equal(cause.liftedBy, "proof");
+  assert.equal(cause.proof, "exact-version");
+  assert.deepEqual(journal.refusalCauses(), [], "no cause is active");
+});
+
+test("W3: a note changed before the recovery keeps its refusal unattested until a person decides; all of it survives a restart", t => {
+  const s = setup(t);
+  let journal = s.open();
+  refuseNote(s, journal, "A.md", LARGE_A);
+  const changed = "c".repeat(60_000);
+  fs.writeFileSync(path.join(s.vault, "A.md"), changed);
+  const [outcome] = journal.recoverRefusals();
+  assert.equal(outcome.outcome, "unattested");
+  assert.equal(latestAt(s, "A.md"), hex(changed), "the current version is captured, so the path is protected again");
+  handleRefusals(journal);
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "the refused version stays unattested");
+  assert.equal(journal.capacityStatus().saturated, true, "the suspension stays");
+  journal = s.reopen();
+  const [cause] = journal.refusalCauses();
+  assert.equal(cause.attestation, "unattested");
+  assert.equal(cause.currentSha256, hex(changed));
+  assert.equal(journal.capacityStatus().saturated, true, "a restart keeps it");
+  const lifted = journal.resolveRefusalCause(cause.id, "accepted-unattested");
+  assert.equal(lifted.liftedBy, "person");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, null, "an explicit decision of a person ends it");
+  assert.equal(journal.capacityStatus().saturated, false);
+  journal = s.reopen();
+  const [history] = journal.refusalCauses({ history: true });
+  assert.equal(history.liftedBy, "person");
+  assert.equal(history.proof, "unattested", "the history says the refused version was never attested");
+  assert.equal(history.resolution, "accepted-unattested");
+  assert.equal(journal.capacityStatus().saturated, false, "the decision survives a restart");
+});
+
+test("W4: an unexplained refusal of a preparation ends only by the recovery of that plan's exact bytes, with no receipt", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = { ...plan(s, "plan-w", "w".repeat(60_000)), path: "W.md" };
+  const restore = failNextTransaction();
+  try { assert.throws(() => journal.preparePublication(request), { code: "JOURNAL_CAPACITY" }); }
+  finally { restore(); }
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  s.put(journal, "b".repeat(70_000), { path: "B.md", origin: "editor-save" });
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "an unrelated capture does not end it");
+  assert.throws(() => journal.preparePublication({ ...plan(s, "plan-v", "v".repeat(70_000)), path: "V.md" }),
+    "another preparation is refused, so it cannot end it either");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  const wrong = journal.recoverRefusals({ planBytes: () => Buffer.from("w".repeat(59_999) + "x") });
+  assert.equal(wrong[0].outcome, "unattested", "bytes of another digest attest nothing");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  journal = s.reopen();
+  const [outcome] = journal.recoverRefusals({ planBytes: planId => planId === "plan-w" ? request.bytes : null });
+  assert.equal(outcome.outcome, "attested");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, null, "the plan's exact bytes, kept, end it");
+  assert.equal(journal.capacityStatus().saturated, false);
+  assert.equal(journal.preparedStatus("plan-w"), null, "no receipt: the plan ends not admitted");
+  assert.deepEqual(s.restore(request.sha256), request.bytes, "its bytes are kept");
+  const [history] = journal.refusalCauses({ history: true });
+  assert.equal(history.planId, "plan-w");
+  assert.equal(history.proof, "plan-bytes");
+});
+
+test("W6: an exact replay of a kept plan is accepted while the journal is saturated; a new plan is not", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = plan(s, "plan-r", "Sealed bytes\n");
+  const receipt = journal.preparePublication(request);
+  refuseLarge(s, journal);
+  journal = s.reopen();
+  assert.throws(() => journal.preparePublication(plan(s, "plan-new", "Other note\n")), "no new admission");
+  assert.equal(journal.preparedStatus("plan-new"), null);
+  assert.deepEqual(journal.preparePublication(request), receipt, "the exact replay finds its receipt");
+  assert.throws(() => journal.preparePublication({ ...request, path: "Other.md" }), { code: "CAPTURE_CONFLICT" });
+  s.corrupt(receipt.sha256, Buffer.from("Sealed bytez\n"));
+  journal = s.reopen();
+  assert.deepEqual(journal.preparePublication(request), receipt, "the replay repairs the copy from intact bytes");
+  assert.equal(journal.preparedStatus("plan-r").copy, "intact");
+  assert.equal(journal.capacityStatus().saturated, true, "the replay ends nothing");
+});
+
+test("W7: a kept plan is confirmed or abandoned while the journal is saturated", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const confirmed = plan(s, "plan-c", "Confirmed bytes\n");
+  journal.preparePublication(confirmed);
+  journal.preparePublication({ ...plan(s, "plan-a", "Abandoned bytes\n"), path: "Abandoned.md" });
+  refuseLarge(s, journal);
+  journal = s.reopen();
+  assert.throws(() => journal.preparePublication(plan(s, "plan-new", "Other note\n")), "no new admission");
+  s.put(journal, "Confirmed bytes\n", { path: "Prepared.md" });
+  assert.equal(journal.confirmPublication({ planId: "plan-c", bytes: confirmed.bytes }).state, "published");
+  assert.ok(journal.abandonPublication({ planId: "plan-a" }).abandonedAt);
+  assert.equal(journal.capacityStatus().saturated, true, "settling a plan ends no 'error' cause it did not cause");
+});
+
+test("W9: human saves are captured during a suspension; only new agent writes are refused", t => {
+  const s = setup(t);
+  let journal = s.open();
+  refuseLarge(s, journal);
+  journal = s.reopen();
+  const saved = s.put(journal, "Human save\n", { path: "Human.md", origin: "editor-save" });
+  assert.ok(saved.seq, "the editor save is captured");
+  const external = s.put(journal, "Sync brought this\n", { path: "Synced.md" });
+  assert.ok(external.seq, "an external change is captured");
+  assert.throws(() => journal.preparePublication(plan(s, "plan-agent", "Agent note\n")), "an agent write is refused");
+  assert.equal(journal.preparedStatus("plan-agent"), null);
+  assert.equal(journal.capacityStatus().saturated, true);
 });
 
 // B: a replay of a plan already kept was reported as « not kept », and saturated the journal.
