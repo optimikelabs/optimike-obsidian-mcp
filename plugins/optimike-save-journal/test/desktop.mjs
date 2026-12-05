@@ -6,8 +6,10 @@ import { createHash } from "node:crypto";
 import { desktop } from "./desktop-harness.mjs";
 import readerModule from "../reader.cjs";
 import storeModule from "../store.cjs";
+import pathsModule from "../paths.cjs";
 
 const { openReader } = readerModule;
+const { vaultIdFor } = pathsModule;
 const [exe, expectedVersion, appAsar] = process.argv.slice(2);
 if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !== "win32") {
   throw new Error("Pass the Obsidian Desktop executable and expected app version on Windows");
@@ -1417,6 +1419,229 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader) {
   }, id);
   assert.equal(warning, false);
   assert.deepEqual(reader.restore(saved.sha256), Buffer.from("A recognized save outside the observer\n"));
+}
+
+// Surface of the 05/12 (D2): a publication to verify is shown by the existing alert surfaces of the
+// real Desktop app, apart from the losses, received once, downloaded with its exact bytes, handled
+// into history, and still shown after an abandonment and a restart. A second connection to the
+// journal plays the server (it prepares and abandons plans); the plugin only reads and handles them.
+const publicationOnly = process.env.SAVE_JOURNAL_PUBLICATION_ONLY === "1";
+const publicationPlans = {
+  a: { planId: "plan-desktop-a", path: "Publication A.md", agent: "Octets de l'agent, plan A\n", other: "Autre version A, arrivée la première\n" },
+  b: { planId: "plan-desktop-b", path: "Publication B.md", agent: "Octets de l'agent, plan B\n", other: "Autre version B, arrivée la première\n" },
+};
+const publicationDom = {};
+
+function serverJournal(vault, local) {
+  return storeModule.openJournal({ root: join(local, id), vault });
+}
+
+// Polls the renderer: returns the first truthy value of read(), or fails with what was on screen.
+async function rendererWait(evaluate, read, arg, label) {
+  const value = await evaluate(async ({ source, arg }) => {
+    const read = new Function("arg", "return (" + source + ")(arg);");
+    const deadline = performance.now() + 30_000;
+    while (performance.now() < deadline) {
+      const found = await read(arg);
+      if (found) return { found };
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return { timeout: [...document.querySelectorAll(".notice, .modal")].map(el => el.textContent) };
+  }, { source: read.toString(), arg });
+  if (value.timeout) throw new Error(label + ". On screen: " + JSON.stringify(value.timeout));
+  return value.found;
+}
+
+const noticeText = ({ path }) => [...document.querySelectorAll(".notice")]
+  .map(el => el.textContent).find(text => /Publication (to verify|à vérifier)/.test(text) && text.includes(path));
+const reviewTexts = () => {
+  const modal = app.plugins.plugins["optimike-save-journal"].lossReview?.contentEl;
+  return modal?.isConnected ? [...modal.children].map(el => ({ tag: el.tagName.toLowerCase(), text: el.textContent })) : null;
+};
+
+async function installReview(evaluate) {
+  await evaluate(source => { window.publicationReview = new Function("return (" + source + ");")(); }, reviewTexts.toString());
+}
+
+async function prepareDiverged({ evaluate, vault, local }, plan) {
+  const journal = serverJournal(vault, local);
+  try {
+    const bytes = Buffer.from(plan.agent);
+    journal.preparePublication({ planId: plan.planId, vaultId: vaultIdFor(vault), path: plan.path, bytes,
+      sha256: hash(plan.agent), baseSha256: null, observedMs: Date.now() });
+  } finally { journal.close(); }
+  // Another version reaches the path before any server confirms the plan: Obsidian observes it.
+  await evaluate(id => {
+    window.publicationNotified = new Promise(resolve => app.plugins.plugins[id].receipts.addEventListener(
+      "disappearance-notified", event => { if (event.detail.sequences.includes(0)) resolve(true); }));
+  }, id);
+  await writeFile(join(vault, plan.path), plan.other);
+  return rendererWait(evaluate, noticeText, { path: plan.path }, "No notice for " + plan.planId);
+}
+
+function sectionOf(rows, heading, until) {
+  const start = rows.findIndex(row => row.tag === "h2" && heading.test(row.text));
+  if (start < 0) return null;
+  const end = rows.findIndex((row, index) => index > start && row.tag === "h2" && (!until || until.test(row.text)));
+  return rows.slice(start, end < 0 ? undefined : end).map(row => row.text);
+}
+
+function assertFive(section, plan, state) {
+  const text = section.join("\n");
+  assert.ok(text.includes(plan.planId), "the plan: " + text);
+  assert.match(text, new RegExp("(State|État) ?: ?" + state), "the state: " + text);
+  assert.match(text, /another version reached|une autre version a atteint/, "the reason: " + text);
+  assert.ok(text.includes(hash(plan.agent)) && text.includes(String(Buffer.byteLength(plan.agent))), "the kept copy: " + text);
+  assert.match(text, new RegExp("node reader\\.cjs get \".+\" " + hash(plan.agent)), "the restore command: " + text);
+  assert.match(text, /obsidian_note_create_status/, "the status action: " + text);
+}
+
+async function publicationFirstSession(session) {
+  const { evaluate, vault, local, mark } = session;
+  const state = await ready(evaluate);
+  assert.match(state.status, /: active$/, state.detail);
+  await installReview(evaluate);
+  const { a, b } = publicationPlans;
+
+  mark("publication A diverges: notice");
+  publicationDom.noticeA = await prepareDiverged(session, a);
+  assert.equal(await evaluate(() => window.publicationNotified), true, "the notice is marked shown (markNotified)");
+  {
+    const journal = serverJournal(vault, local);
+    try {
+      const [open] = journal.publicationsToVerify();
+      assert.equal(open.planId, a.planId);
+      assert.equal(open.state, "diverged");
+      assert.ok(open.notifiedAt, "shown once, recorded");
+      assert.deepEqual(journal.openDisappearances(), [], "no loss alert");
+    } finally { journal.close(); }
+  }
+  assert.equal(await evaluate(id => app.plugins.plugins[id].lossNotices.size, id), 0, "no loss notice");
+
+  mark("review from the notice");
+  await evaluate(({ path }) => {
+    const notice = [...document.querySelectorAll(".notice")].find(el => /Publication (to verify|à vérifier)/.test(el.textContent) && el.textContent.includes(path));
+    notice.querySelector("button").click();
+  }, { path: a.path });
+  const rows = await rendererWait(evaluate, () => {
+    const rows = window.publicationReview();
+    return rows?.some(row => /Publications (to verify|à vérifier)/.test(row.text)) && rows;
+  }, undefined, "The review has no publication section");
+  publicationDom.reviewA = rows;
+  const section = sectionOf(rows, /Publications (to verify|à vérifier)/);
+  assertFive(section, a, "diverged");
+  const losses = rows.slice(0, rows.findIndex(row => row.tag === "h2")).map(row => row.text).join("\n");
+  assert.ok(!losses.includes(a.path) && !losses.includes(a.planId), "not in the loss list: " + losses);
+
+  mark("download the kept copy");
+  const download = await evaluate(async () => {
+    const plugin = app.plugins.plugins["optimike-save-journal"];
+    const createObjectURL = URL.createObjectURL;
+    const click = HTMLAnchorElement.prototype.click;
+    let blob;
+    let saved;
+    URL.createObjectURL = value => { blob = value; return createObjectURL.call(URL, value); };
+    // The file save dialog is the operating system's: the test reads the Blob handed to the link.
+    HTMLAnchorElement.prototype.click = function () { if (this.download) saved = this.download; else click.call(this); };
+    try {
+      const button = [...plugin.lossReview.contentEl.querySelectorAll("button")]
+        .find(el => /^(Download kept copy|Télécharger la copie gardée)$/.test(el.textContent));
+      button.click();
+      const deadline = performance.now() + 20_000;
+      while (!saved && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      if (!saved) throw new Error("No download");
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(x => x.toString(16).padStart(2, "0")).join("");
+      return { filename: saved, size: bytes.length, sha256: digest };
+    } finally {
+      URL.createObjectURL = createObjectURL;
+      HTMLAnchorElement.prototype.click = click;
+    }
+  });
+  publicationDom.download = download;
+  assert.equal(download.sha256, hash(a.agent), "the downloaded bytes are the agent's exact bytes");
+  assert.equal(download.filename, a.path + ".saved.md");
+
+  mark("mark handled: into the closed alerts");
+  await evaluate(() => {
+    const plugin = app.plugins.plugins["optimike-save-journal"];
+    window.firstReview = plugin.lossReview;
+    [...plugin.lossReview.contentEl.querySelectorAll("button")]
+      .find(el => /^(Mark as handled|Marquer comme traitée)$/.test(el.textContent)).click();
+  });
+  const handled = await rendererWait(evaluate, () => {
+    const plugin = app.plugins.plugins["optimike-save-journal"];
+    if (!plugin.lossReview || plugin.lossReview === window.firstReview) return null;
+    return window.publicationReview();
+  }, undefined, "The review was not refreshed after handling");
+  publicationDom.handledA = handled;
+  const closedA = sectionOf(handled, /Closed alerts|Alertes closes/);
+  assert.ok(closedA?.join("\n").includes(a.planId), "handled, it is in the closed alerts: " + JSON.stringify(handled));
+  assert.equal(sectionOf(handled, /Publications (to verify|à vérifier)/), null, "and no longer open");
+  {
+    const journal = serverJournal(vault, local);
+    try {
+      const [closed] = journal.publicationsToVerify({ closed: true });
+      assert.equal(closed.planId, a.planId);
+      assert.equal(closed.resolution, "ignored");
+      const kept = journal.preparedStatus(a.planId);
+      assert.equal(kept.publishedSeq, undefined, "handling never confirms");
+      assert.equal(kept.abandonedAt, undefined, "handling never abandons");
+      assert.equal(kept.copy, "intact");
+    } finally { journal.close(); }
+  }
+  assert.equal(await readFile(join(vault, a.path), "utf8"), a.other, "nothing written in the vault");
+  await evaluate(() => app.plugins.plugins["optimike-save-journal"].lossReview?.close());
+
+  mark("publication B diverges, shown, then abandoned by its server");
+  publicationDom.noticeB = await prepareDiverged(session, b);
+  assert.equal(await evaluate(() => window.publicationNotified), true);
+  {
+    const journal = serverJournal(vault, local);
+    try {
+      journal.abandonPublication({ planId: b.planId });
+      const [open] = journal.publicationsToVerify();
+      assert.equal(open?.planId, b.planId, "an abandonment does not close a notice already shown");
+      assert.ok(open.abandonedAt);
+    } finally { journal.close(); }
+  }
+}
+
+async function publicationAfterRestart({ evaluate, vault, local, mark }) {
+  const state = await ready(evaluate);
+  assert.match(state.status, /: active$/, state.detail);
+  await installReview(evaluate);
+  const { a, b } = publicationPlans;
+  mark("after the restart: review from the command");
+  await evaluate(id => app.commands.executeCommandById(id + ":open-disappearances"), id);
+  const rows = await rendererWait(evaluate, () => {
+    const rows = window.publicationReview();
+    return rows?.some(row => /Publications (to verify|à vérifier)/.test(row.text)) && rows;
+  }, undefined, "After the restart, the review has no publication section");
+  publicationDom.afterRestart = rows;
+  const open = sectionOf(rows, /Publications (to verify|à vérifier)/);
+  assertFive(open, b, "diverged");
+  assert.match(open.join("\n"), /abandoned by a server|abandonnée par un serveur/, "the abandonment is shown");
+  assert.ok(!open.join("\n").includes(a.planId), "the handled notice is not open again");
+  const closed = sectionOf(rows, /Closed alerts|Alertes closes/);
+  assert.ok(closed?.join("\n").includes(a.planId), "the handled notice stays in history: " + JSON.stringify(rows));
+  // Shown once: B was marked shown in the first session, so no second notice appears.
+  publicationDom.noticesAfterRestart = await evaluate(() => [...document.querySelectorAll(".notice")].map(el => el.textContent));
+  assert.ok(!publicationDom.noticesAfterRestart.some(text => /Publication (to verify|à vérifier)/.test(text)),
+    "a notice already shown is not announced again");
+  const journal = serverJournal(vault, local);
+  try {
+    assert.deepEqual(journal.publicationsToVerify().map(notice => notice.planId), [b.planId]);
+    assert.deepEqual(journal.publicationsToVerify({ closed: true }).map(notice => notice.planId), [a.planId]);
+    assert.deepEqual(journal.openDisappearances(), [], "still no loss alert");
+  } finally { journal.close(); }
+}
+
+if (publicationOnly) {
+  await desktop(exe, publicationFirstSession, { ...options, settings: { actorId: "fixture-author" },
+    reopen: publicationAfterRestart });
+  console.log(JSON.stringify({ desktop: "publication surface", dom: publicationDom }, null, 2));
+  process.exit(0);
 }
 
 const rounds = [];

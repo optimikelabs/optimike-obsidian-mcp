@@ -21,6 +21,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.pending = new Map();
     this.nativeWrites = new Map();
     this.lossNotices = new Map();
+    this.publicationNotices = new Map();
     this.alertDisplay = Promise.resolve();
     this.checkNotices = new Map();
     this.reconciliationNotices = new Map();
@@ -777,7 +778,94 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (unannounced.length) this.send({ type: "notified", findings: unannounced });
   }
 
-  async reviewLosses(findings, name, history = [], deletions = []) {
+  // A publication to verify is an uncertainty, distinct from a loss: an agent's publication no server
+  // confirmed, whose exact bytes the journal keeps. Its notice appears once (markNotified records it).
+  async showPublications(publications, replace, generation) {
+    const turn = displayTurn();
+    const active = () => !this.closing && this.generation === generation;
+    if (replace) {
+      const open = new Set(publications.map(notice => this.findingKey(notice)));
+      for (const [key, notice] of this.publicationNotices) {
+        if (open.has(key)) continue;
+        notice.hide();
+        this.publicationNotices.delete(key);
+      }
+    }
+    const french = this.french();
+    let unannounced = [];
+    for (const publication of publications) {
+      if (turn.elapsed()) await turn.next();
+      if (!active()) return;
+      if (publication.notifiedAt) continue;
+      const key = this.findingKey(publication);
+      unannounced.push({ seq: publication.seq, triggerSeq: publication.triggerSeq });
+      if (unannounced.length === 32) {
+        this.send({ type: "notified", findings: unannounced });
+        unannounced = [];
+      }
+      if (this.publicationNotices.get(key)?.noticeEl.isConnected) continue;
+      const body = window.document.createDocumentFragment();
+      body.createEl("strong", { text: (french ? "Publication à vérifier · " : "Publication to verify · ") + publication.path });
+      body.createEl("p", { text: this.publicationPlan(publication) + " · " + this.publicationState(publication) });
+      body.createEl("p", { text: this.publicationReason(publication) });
+      body.createEl("button", { text: french ? "Consulter la publication" : "Review publication" })
+        .addEventListener("click", event => {
+          event.stopPropagation();
+          if (this.directory) this.send({ type: "open-disappearances" });
+          else new Notice("Save journal is not ready.");
+        });
+      const notice = new Notice(body, 0);
+      // As for loss alerts, only the button receives clicks: Obsidian dismisses Notices on any click.
+      notice.noticeEl.addEventListener("click", event => {
+        if (!event.target.closest?.("button")) event.stopImmediatePropagation();
+      }, true);
+      this.publicationNotices.set(key, notice);
+    }
+    if (unannounced.length) this.send({ type: "notified", findings: unannounced });
+  }
+
+  publicationPlan({ planId }) { return (this.french() ? "Plan : " : "Plan: ") + planId; }
+
+  publicationState({ state, abandonedAt }) {
+    const french = this.french();
+    return (french ? "État : " : "State: ") + state +
+      (abandonedAt ? (french ? " · abandonnée par un serveur" : " · abandoned by a server") : "");
+  }
+
+  // The store's reason, in the interface language. Never a confirmation, never a loss.
+  publicationReason({ state, path: name, abandonedAt }) {
+    if (this.french()) {
+      const settledBy = abandonedAt ? "aucun serveur ne l’a confirmée, et un serveur l’a ensuite abandonnée"
+        : "aucun serveur ne l’a confirmée ni abandonnée";
+      const what = state === "diverged" ? "une autre version a atteint " + name + " avant qu’un serveur la confirme" +
+        (abandonedAt ? " ; un serveur l’a ensuite abandonnée" : "")
+        : state === "observed" ? "ses octets ont atteint " + name + ", mais " + settledBy
+          : "aucune version n’en a été observée, et " + settledBy;
+      return "Raison : " + what + ".";
+    }
+    const settledBy = abandonedAt ? "no server confirmed it, and a server then abandoned it" : "no server confirmed or abandoned it";
+    const what = state === "diverged" ? "another version reached " + name + " before any server confirmed it" +
+      (abandonedAt ? "; a server then abandoned it" : "")
+      : state === "observed" ? "its bytes reached " + name + ", but " + settledBy
+        : "no version of it was observed, and " + settledBy;
+    return "Reason: " + what + ".";
+  }
+
+  // The restore command is the store's own (reader.cjs get on this journal).
+  publicationCopy({ sha256, size, reason }) {
+    const french = this.french();
+    const command = /node reader\.cjs get "[^"]*" [0-9a-f]{64}/.exec(reason ?? "")?.[0] ??
+      "node reader.cjs get \"" + this.directory + "\" " + sha256;
+    return (french ? "Copie gardée : SHA-256 " + sha256 + ", " + size + " octets. Restauration : "
+      : "Kept copy: SHA-256 " + sha256 + ", " + size + " bytes. Restore: ") + command;
+  }
+
+  publicationAction({ planId }) {
+    return this.french() ? "Action status : obsidian_note_create_status sur le plan " + planId + " (le serveur ne réécrit jamais)."
+      : "Status action: obsidian_note_create_status on plan " + planId + " (the server never writes again).";
+  }
+
+  async reviewLosses(findings, name, history = [], deletions = [], publications = []) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
@@ -837,6 +925,27 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         text: french ? "Marquer comme traitée" : "Mark as handled",
       }).addEventListener("click", () => this.send({ type: "resolve-disappearances", findings: displayed, reason: "ignored" }));
     }
+    if (publications.length) {
+      // Its own section: neither listed nor counted among the losses.
+      modal.contentEl.createEl("h2", { text: french ? "Publications à vérifier" : "Publications to verify" });
+      modal.contentEl.createEl("p", { text: french
+        ? "Publications d’agents qu’aucun serveur n’a confirmées. Ce ne sont pas des pertes : le journal garde leurs octets exacts. Marquer l’avis traité le ferme sans régler le plan ni écrire dans le coffre."
+        : "Agent publications no server confirmed. They are not losses: the journal keeps their exact bytes. Marking a notice handled closes it without settling the plan or writing in the vault." });
+      for (const publication of publications) {
+        if (turn.elapsed()) await turn.next();
+        if (this.lossReview !== modal) return;
+        modal.contentEl.createEl("h3", { text: publication.path + " · " + format.format(new Date(publication.savedAt)) });
+        for (const text of [this.publicationPlan(publication), this.publicationState(publication), this.publicationReason(publication),
+          this.publicationCopy(publication), this.publicationAction(publication)]) modal.contentEl.createEl("p", { text });
+        modal.contentEl.createEl("button", { text: french ? "Télécharger la copie gardée" : "Download kept copy" })
+          .addEventListener("click", () => this.requestRecovery(publication));
+        for (const [reason, text] of [["restored", french ? "Marquer comme restaurée" : "Mark restored"],
+          ["ignored", french ? "Marquer comme traitée" : "Mark as handled"]]) {
+          modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
+            this.send({ type: "resolve-disappearance", seq: publication.seq, triggerSeq: publication.triggerSeq, reason }));
+        }
+      }
+    }
     if (history.length) {
       modal.contentEl.createEl("h2", { text: french ? "Alertes closes" : "Closed alerts" });
       for (const finding of history) {
@@ -844,6 +953,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         if (this.lossReview !== modal) return;
         const label = finding.path + " · " + format.format(new Date(finding.resolvedAt));
         modal.contentEl.createEl("h3", { text: (french ? "Close · " : "Closed · ") + label });
+        if (finding.reasonCode === "publication-unverified") {
+          modal.contentEl.createEl("p", { text: (french ? "Publication à vérifier · " : "Publication to verify · ") +
+            this.publicationPlan(finding) + " · " + this.publicationState(finding) });
+        }
         // Earlier journal rows used the more specific wording for the same check.
         const match = /^(?:identical content found in |renamed to )([\s\S]+)$/.exec(finding.resolution);
         const detail = match ? this.matchingContent(match[1]) : finding.resolution === "restored"
@@ -980,6 +1093,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         try {
           await this.showDisappearances(message.findings, message.type === "open-disappearances", generation);
           if (this.closing || this.generation !== generation) return;
+          await this.showPublications(message.publications ?? [], message.type === "open-disappearances", generation);
+          if (this.closing || this.generation !== generation) return;
           if (message.matchedContent) {
             const prefix = this.french() ? "Alerte close : " : "Alert closed: ";
             new Notice(prefix + this.matchingContent(message.matchedContent), 5_000);
@@ -989,7 +1104,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
             const name = message.refresh ? this.lossReviewName : undefined;
             const forNote = finding => !name || finding.path === name;
             await this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote),
-              (message.deletions ?? []).filter(forNote));
+              (message.deletions ?? []).filter(forNote), (message.publications ?? []).filter(forNote));
           }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
@@ -1077,6 +1192,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.hookNotice?.hide();
     for (const { notice } of this.lossNotices.values()) notice.hide();
     this.lossNotices.clear();
+    for (const notice of this.publicationNotices.values()) notice.hide();
+    this.publicationNotices.clear();
     for (const notice of this.checkNotices.values()) notice.hide();
     this.checkNotices.clear();
     for (const notice of this.reconciliationNotices.values()) notice.hide();
@@ -1095,7 +1212,7 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit,
   let port;
   let active = true;
   let sending;
-  let findings = { findings: [], history: [] };
+  let findings = { findings: [], history: [], publications: [] };
   const close = error => {
     if (!active) return;
     active = false;
@@ -1144,7 +1261,7 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit,
         findings[data.field].push(...data.rows);
       } else if (data.type === "disappearances" || data.type === "open-disappearances") {
         const message = { ...findings, ...data };
-        findings = { findings: [], history: [] };
+        findings = { findings: [], history: [], publications: [] };
         onMessage(message);
       } else onMessage(data);
     };
