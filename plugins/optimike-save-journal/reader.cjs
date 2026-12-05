@@ -1,6 +1,6 @@
 const { DatabaseSync } = require("node:sqlite");
 const { join, basename } = require("node:path");
-const { DB_NAME } = require("./store.cjs");
+const { DB_NAME, preparePortably } = require("./store.cjs");
 const { verifiedBytes } = require("./disappearance.cjs");
 const { notePath, noteKey } = require("./paths.cjs");
 
@@ -8,7 +8,7 @@ const { notePath, noteKey } = require("./paths.cjs");
 // folder, such as one an earlier build left there. Read-only: the file is never changed.
 function openReader(directory, { file = DB_NAME } = {}) {
   if (basename(file) !== file || !/\.sqlite$/.test(file)) throw new Error("Expected a journal file name in the journal folder");
-  const db = new DatabaseSync(join(directory, file), { readOnly: true });
+  const db = preparePortably(new DatabaseSync(join(directory, file), { readOnly: true }));
   db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
 
   // Older databases can be read without migrating them.

@@ -55,6 +55,12 @@ function hasTable(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name));
 }
 
+// Node 22.13 to 22.15 finalize a statement the garbage collector reclaims while its iterator still
+// runs. The generator closes over the statement, which keeps it alive until the iteration ends.
+function rowsOf(statement) {
+  return (function* () { yield* statement.iterate(); })();
+}
+
 function snapshot(file) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -63,7 +69,7 @@ function snapshot(file) {
     if (hasTable(db, "entries")) {
       const columns = new Set(db.prepare("PRAGMA table_info(entries)").all().map(c => c.name));
       const pick = ["sha256", "savedAt", "capturedMs", "origin", "previousSha256", "size", "deviceId"].filter(c => columns.has(c));
-      for (const row of db.prepare(`SELECT seq, ${pick.join(", ")} FROM entries`).iterate()) {
+      for (const row of rowsOf(db.prepare(`SELECT seq, ${pick.join(", ")} FROM entries`))) {
         result.entries.set(row.seq, JSON.stringify(pick.map(c => row[c])));
         if (row.sha256) result.cited.set(row.seq, row.sha256);
       }
@@ -71,17 +77,17 @@ function snapshot(file) {
     if (hasTable(db, "blobs")) {
       // The content digest of the stored bytes, not their length: an alteration that keeps the
       // length (one byte changed, two blobs of the same size swapped) changes it.
-      for (const row of db.prepare("SELECT sha256, bytes FROM blobs").iterate()) {
+      for (const row of rowsOf(db.prepare("SELECT sha256, bytes FROM blobs"))) {
         result.blobs.set(row.sha256, createHash("sha256").update(row.bytes ?? Buffer.alloc(0)).digest("hex"));
       }
     }
     if (hasTable(db, "disappearances")) {
       const columns = new Set(db.prepare("PRAGMA table_info(disappearances)").all().map(c => c.name));
       const key = columns.has("triggerSeq") ? "seq || ':' || triggerSeq" : "seq || ':' || coalesce(json_extract(report, '$.triggerSeq'), '')";
-      for (const row of db.prepare(`SELECT ${key} AS k FROM disappearances`).iterate()) result.alerts.add(row.k);
+      for (const row of rowsOf(db.prepare(`SELECT ${key} AS k FROM disappearances`))) result.alerts.add(row.k);
     }
     if (hasTable(db, "capture_refusals")) {
-      for (const row of db.prepare("SELECT id FROM capture_refusals").iterate()) result.refusals.add(row.id);
+      for (const row of rowsOf(db.prepare("SELECT id FROM capture_refusals"))) result.refusals.add(row.id);
     }
     return result;
   } finally {
