@@ -85,8 +85,10 @@ function openDurable(filename) {
   }
 }
 
+const activeTransactions = new WeakSet();
 function transaction(db, run) {
   db.exec("BEGIN IMMEDIATE");
+  activeTransactions.add(db);
   try {
     const result = run();
     db.exec("COMMIT");
@@ -95,6 +97,8 @@ function transaction(db, run) {
     // SQLite can already have rolled back on disk-full or I/O errors.
     try { db.exec("ROLLBACK"); } catch { /* preserve the original error */ }
     throw error;
+  } finally {
+    activeTransactions.delete(db);
   }
 }
 
@@ -733,6 +737,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (verified) verifiedThisSession.add(hash);
         return verified;
       } catch (error) {
+        verifiedThisSession.delete(hash);
         try {
           const entry = citingEntry.get(hash);
           if (entry) {
@@ -753,13 +758,32 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // Runs inside the capture that repaired the bytes, so the repair and its alert commit together.
     const noteRepair = db.prepare(`UPDATE disappearances SET report = json_set(report, '$.repairedSeq', ?, '$.repairedAt', ?)
       WHERE seq = ? AND triggerSeq = ?`);
+    // Integrity has occurrences, not one lifetime identity per blob. Keep every resolved row.
+    // The first occurrence retains the legacy trigger 0. Later occurrences reserve a sequence
+    // from the existing durable allocator, shared with captures, so no event can collide with it.
+    // Reserving an identity does not append a file event or change a head.
+    const latestIntegrity = db.prepare(`SELECT triggerSeq, report, resolvedMs FROM disappearances
+      WHERE seq = ? AND json_extract(report, '$.reasonCode') = 'blob-integrity'
+      ORDER BY triggerSeq DESC LIMIT 1`);
+    function recordIntegrity(seq, text) {
+      const prior = latestIntegrity.get(seq);
+      if (prior && prior.resolvedMs === null) return { triggerSeq: prior.triggerSeq, added: false };
+      const triggerSeq = prior ? nextSequence.get().seq : INTEGRITY_TRIGGER;
+      const report = { ...JSON.parse(text), triggerSeq };
+      if (prior) {
+        report.integrityOccurrence = (JSON.parse(prior.report).integrityOccurrence ?? 1) + 1;
+        report.previousIntegrityTriggerSeq = prior.triggerSeq;
+      }
+      record.run(seq, triggerSeq, JSON.stringify(report));
+      return { triggerSeq, added: true };
+    }
     function recordRepair(hash, repairedSeq, repairedAt) {
       const entry = citingEntry.get(hash);
-      const { changes } = record.run(entry.seq, INTEGRITY_TRIGGER, JSON.stringify({ kind: "verification-impossible",
+      const { triggerSeq, added } = recordIntegrity(entry.seq, JSON.stringify({ kind: "verification-impossible",
         reasonCode: "blob-integrity", reason: "Stored bytes failed their SHA-256 check; they were repaired from an" +
           " identical new capture", ...entry, repairedSeq, repairedAt,
         checkedAt: new Date(now()).toISOString(), triggerSeq: INTEGRITY_TRIGGER }));
-      if (!changes) noteRepair.run(repairedSeq, repairedAt, entry.seq, INTEGRITY_TRIGGER);
+      if (!added) noteRepair.run(repairedSeq, repairedAt, entry.seq, triggerSeq);
     }
     // Inside a capture's transaction, for bytes just hashed to digest: whatever the capture then
     // does (a new entry, a deduplicated capture, a replayed receipt), the bytes stored under digest
@@ -777,6 +801,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       // A repair counts as verified only once committed: the next check pass reads it again.
       if (!repaired) verifiedThisSession.add(digest);
+      else verifiedThisSession.delete(digest);
       return repaired;
     }
 
@@ -1659,13 +1684,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
     // An integrity alert is recorded in its table, else in the reserve, else counted in the marker.
     function keepIntegrityAlert(seq, report) {
+      const keep = () => activeTransactions.has(db) ? recordIntegrity(seq, report)
+        : transaction(db, () => recordIntegrity(seq, report));
       try {
-        record.run(seq, INTEGRITY_TRIGGER, report);
+        keep();
         return;
       } catch (error) {
         if (error.errcode !== 13) throw error;
       }
-      if (inReserve(() => record.run(seq, INTEGRITY_TRIGGER, report))) return;
+      if (inReserve(keep)) return;
       const { path: name, sha256: digest, savedAt, origin, event } = JSON.parse(report);
       countUnrecorded.run("integrity", countedReport({ path: name, sha256: digest, savedAt, origin, event }));
     }
