@@ -258,6 +258,12 @@ test("wait: a plan abandoned after the wait runs nothing again; Sync moving the 
 });
 
 // A check waiting for a plan is not a cause of saturation: a stopped check, recorded later, ends it.
+// Règles du 05/12, revised from Mike's contract (rule 2: a saturated journal admits no new plan). Earlier
+// expectation: « j.preparePublication(request(s, "plan-x", AGENT)); » right after « assert.equal(
+// j.capacityStatus().saturated, true, "a check stopped by the storage"); », that is a new plan admitted
+// while a stopped check saturates the journal. plan-x is now prepared before the check stops, and a new
+// plan during the saturation is refused; the property tested (a check waiting on another plan does not
+// keep the stopped check's saturation once a pass records it) is unchanged.
 test("wait: a check waiting on another note does not keep a stopped check's saturation", t => {
   const s = setup(t);
   const j = s.open();
@@ -266,11 +272,13 @@ test("wait: a check waiting on another note does not keep a stopped check's satu
   s.advance(1000);
   assert.equal(j.confirmPublication({ planId: "plan-o", bytes: o.bytes }).state, "published");
   s.advance(1000);
+  j.preparePublication(request(s, "plan-x", AGENT));
   s.put(j, SHORT, { path: OTHER });
   const restore = failNextTransaction();
   try { j.checkDisappearances(); } finally { restore(); }
   assert.equal(j.capacityStatus().saturated, true, "a check stopped by the storage");
-  j.preparePublication(request(s, "plan-x", AGENT));
+  assert.throws(() => j.preparePublication(request(s, "plan-y", SHORT)), { code: "JOURNAL_SATURATED" },
+    "no new plan while the stopped check saturates the journal");
   s.advance(1000);
   s.put(j, AGENT, { event: "create" });
   s.put(j, SHORT);

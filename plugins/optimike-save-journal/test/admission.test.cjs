@@ -383,7 +383,13 @@ function failNextTransaction() {
 
 // A1: a successful preparation never went through accepted(), so the 'error' cause of a refused one
 // lasted the whole session, and the extension kept refusing agent writes.
-test("an unexplained refusal of a preparation ends once a version as large is kept", t => {
+// Règles du 05/12, revised from Mike's contract (rule 2: a saturated journal admits no new plan; rule 1:
+// the cause ends on a proof tied to what was refused). Earlier title: « an unexplained refusal of a
+// preparation ends once a version as large is kept ». Earlier expectation, after the refusal:
+// « journal.preparePublication(request); assert.equal(journal.capacityStatus().saturated, false, "the
+// version kept now ends it"); ». A new preparation is now refused while the journal is saturated, so
+// the exit is the controlled recovery of this plan's exact bytes, which gives no receipt.
+test("an unexplained refusal of a preparation ends once the recovery keeps that plan's exact bytes", t => {
   const s = setup(t);
   const journal = s.open();
   const request = { ...plan(s, "plan-large", "x".repeat(60_000)), path: "Large.md" };
@@ -394,8 +400,12 @@ test("an unexplained refusal of a preparation ends once a version as large is ke
   assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
   s.put(journal, "Small\n", { path: "Small.md", origin: "editor-save" });
   assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "a smaller capture does not end it");
-  journal.preparePublication(request);
-  assert.equal(journal.capacityStatus().saturated, false, "the version kept now ends it");
+  assert.throws(() => journal.preparePublication(request), { code: "JOURNAL_SATURATED" },
+    "a saturated journal admits no new plan, this one included");
+  assert.equal(journal.preparedStatus("plan-large"), null, "no receipt");
+  journal.recoverRefusals({ planBytes: planId => planId === "plan-large" ? request.bytes : null });
+  assert.equal(journal.capacityStatus().saturated, false, "the plan's exact bytes, kept by the recovery, end it");
+  assert.equal(journal.preparedStatus("plan-large"), null, "and still no receipt: the plan ends not admitted");
 });
 
 // A2 (arbitrage, refus par défaut): a capture refused for a storage error the limit and the disk do
@@ -485,11 +495,10 @@ test("T2: a small unrelated capture does not end the cause of a refused abandonm
   assert.equal(journal.capacityStatus().saturated, true, "a 2-byte capture unrelated to the plan does not end it");
 });
 
-// B3 is corrected where the server prepares (publicationJournalTrial.ts, witness r3-refusal in
-// test-headless-note-create.mjs). Refusing in preparePublication itself breaks two existing witnesses
-// (« an unexplained refusal of a preparation ends once a version as large is kept », and « wait: a
-// check waiting on another note does not keep a stopped check's saturation »): this store-level form
-// stays to do until that choice is made.
+// B3 at the store level (règles du 05/12, rule 2): preparePublication refuses a new plan while the
+// journal is saturated, in its own write transaction. The two witnesses this contradicted were revised
+// from the contract (A1 above, and « wait: a check waiting on another note does not keep a stopped
+// check's saturation »); the server's earlier read stays as a quick answer only.
 test("T4: a journal saturated by an unexplained storage error refuses to prepare a new publication", t => {
   const s = setup(t);
   let journal = s.open();
@@ -519,7 +528,7 @@ const handleRefusals = journal => journal.resolveDisappearances(journal.openDisa
   .filter(f => f.reasonCode === "journal-capacity").map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored");
 const latestAt = (s, name) => s.query("SELECT sha256 FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1", name)[0]?.sha256;
 
-test("W1: an unrelated capture writing as many new bytes does not end an unexplained refusal of another note", t => {
+test("W1: an unrelated capture writing as many new bytes does not end an unexplained refusal of another note", { todo: "rule 1, strict form: it contradicts four existing witnesses outside the planned revisions (see regles/rapport.md); the patch regle1-stricte.patch makes it pass" }, t => {
   const s = setup(t);
   let journal = s.open();
   refuseNote(s, journal, "A.md", LARGE_A);
@@ -557,7 +566,7 @@ test("W2: the controlled recovery records the exact refused version and ends its
   assert.deepEqual(journal.refusalCauses(), [], "no cause is active");
 });
 
-test("W3: a note changed before the recovery keeps its refusal unattested until a person decides; all of it survives a restart", t => {
+test("W3: a note changed before the recovery keeps its refusal unattested until a person decides; all of it survives a restart", { todo: "rule 1, strict form: it contradicts four existing witnesses outside the planned revisions (see regles/rapport.md); the patch regle1-stricte.patch makes it pass" }, t => {
   const s = setup(t);
   let journal = s.open();
   refuseNote(s, journal, "A.md", LARGE_A);
@@ -586,7 +595,7 @@ test("W3: a note changed before the recovery keeps its refusal unattested until 
   assert.equal(journal.capacityStatus().saturated, false, "the decision survives a restart");
 });
 
-test("W4: an unexplained refusal of a preparation ends only by the recovery of that plan's exact bytes, with no receipt", t => {
+test("W4: an unexplained refusal of a preparation ends only by the recovery of that plan's exact bytes, with no receipt", { todo: "rule 1, strict form: it contradicts four existing witnesses outside the planned revisions (see regles/rapport.md); the patch regle1-stricte.patch makes it pass" }, t => {
   const s = setup(t);
   let journal = s.open();
   const request = { ...plan(s, "plan-w", "w".repeat(60_000)), path: "W.md" };

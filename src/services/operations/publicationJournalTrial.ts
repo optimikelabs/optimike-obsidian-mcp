@@ -34,8 +34,9 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): boolean 
   if (!journal) return true;
   try {
     // A saturated journal (any cause, including one another connection persisted) gives no receipt to a
-    // new plan, so no agent write starts. A replay of a plan already kept stays accepted: the journal
-    // itself refuses one that names another request.
+    // new plan, so no agent write starts. This read is only a quick answer: it may be stale, and the
+    // journal itself refuses a new plan in its write transaction (preparePublication, JOURNAL_SATURATED).
+    // A replay of a plan already kept stays accepted: the journal refuses one that names another request.
     if (journal.capacityStatus().saturated && !journal.preparedStatus(plan.operationId)) return false;
     journal.preparePublication({planId:plan.operationId,path:plan.path,bytes:Buffer.from(plan.nextContent,"utf8"),sha256:plan.afterSha256,baseSha256:null});
   } catch { return false; }

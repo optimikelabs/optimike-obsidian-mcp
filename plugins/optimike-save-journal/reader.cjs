@@ -90,6 +90,20 @@ function openReader(directory, { file = DB_NAME } = {}) {
     }
   }
 
+  // The 'error' causes and their history (refusal_causes), as the journal keeps them: the identity of
+  // what was refused, the recovery's attestation, and what ended each one. Read-only.
+  function* causes() {
+    if (!hasTable("refusal_causes")) return;
+    for (const row of db.prepare("SELECT * FROM refusal_causes ORDER BY id").all()) {
+      yield { id: row.id, kind: row.kind, path: row.path, sha256: row.sha256, size: row.size, planId: row.planId,
+        refusedAt: new Date(row.refusedMs).toISOString(), count: row.count, attestation: row.attestation,
+        ...(row.attestedMs !== null ? { attestedAt: new Date(row.attestedMs).toISOString(), currentSha256: row.currentSha256 } : {}),
+        active: row.liftedMs === null,
+        ...(row.liftedMs !== null ? { liftedAt: new Date(row.liftedMs).toISOString(), liftedBy: row.liftedBy, proof: row.proof,
+          resolution: row.resolution } : {}) };
+    }
+  }
+
   const get = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
   function restore(hash) {
     if (!/^[\da-f]{64}$/.test(hash)) throw new Error("Expected a lowercase SHA-256");
@@ -117,7 +131,7 @@ function openReader(directory, { file = DB_NAME } = {}) {
     }
   }
 
-  return { entries, restore, exportDevice, disappearances, publications, close: () => db.close() };
+  return { entries, restore, exportDevice, disappearances, publications, causes, close: () => db.close() };
 }
 
 module.exports = { openReader };
@@ -131,8 +145,8 @@ if (require.main === module) {
     const at = argv.indexOf("--file");
     const file = at < 0 ? undefined : argv[at + 1];
     const [command, directory, ...args] = at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
-    if (!directory || !["list", "get", "export", "disappearances", "publications"].includes(command) || (at >= 0 && !file)) {
-      throw new Error("Usage: node reader.cjs list|get|export|disappearances|publications <journal-dir> [path/since/until, sha256 or deviceId] [--file <journal file>]");
+    if (!directory || !["list", "get", "export", "disappearances", "publications", "causes"].includes(command) || (at >= 0 && !file)) {
+      throw new Error("Usage: node reader.cjs list|get|export|disappearances|publications|causes <journal-dir> [path/since/until, sha256 or deviceId] [--file <journal file>]");
     }
     const reader = openReader(directory, file === undefined ? {} : { file });
     try {
@@ -144,7 +158,8 @@ if (require.main === module) {
         const records = command === "list"
           ? reader.entries({ path: args[0] || undefined, since: args[1] || undefined, until: args[2] || undefined })
           : command === "disappearances" ? reader.disappearances({ deviceId: args[0] || undefined })
-            : command === "publications" ? reader.publications() : reader.exportDevice(args[0]);
+            : command === "publications" ? reader.publications()
+              : command === "causes" ? reader.causes() : reader.exportDevice(args[0]);
         for (const record of records) await write(JSON.stringify(record) + "\n");
       }
     } finally {
