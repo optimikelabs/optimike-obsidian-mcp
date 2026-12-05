@@ -372,6 +372,7 @@
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
     "ajv": "^8.17.1",
+    "micromark": "^4.0.2",
     "prettier": "^3.5.3",
     "ts-node": "^10.9.2",
     "typedoc": "^0.28.5",
