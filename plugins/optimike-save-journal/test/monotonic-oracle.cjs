@@ -276,19 +276,50 @@ if (!state.installed) {
   }
   workerThreads.Worker = OracleWorker;
 
-  // Names the running test in the record (node:test runs a file's tests one after another).
+  // A loss the oracle saw fails the file, even when the test that saw it swallowed it or ends as
+  // TODO: under node --test, a TODO failure hides the exit code set at exit (measured). A hook on
+  // the file's root checks it once every test and suite has run.
   try {
     const nodeTest = require("node:test");
+    const failOnLoss = () => {
+      if (state.violations.length) throw new OracleViolation(state.violations);
+    };
+    const addRootCheck = () => {
+      if (state.afterAdded || typeof nodeTest.after !== "function") return;
+      state.afterAdded = true;
+      nodeTest.after(failOnLoss);
+    };
+    // Under node --test each test file runs in its own process: the hook is added now, before the
+    // file declares anything, so no form of declaration (describe first, the module called
+    // directly or reached another way, test.todo...) escapes it. Elsewhere (a plain run of the file,
+    // --test-isolation=none) it is added when the file declares its first test or it.
+    if (workerThreads.isMainThread && process.env.NODE_TEST_CONTEXT &&
+        /\.test\.[cm]?js$/.test(require.main?.filename ?? "")) addRootCheck();
+    // A root after hook the file declares runs after the oracle's: it checks again once it ran.
+    // Replacing the property covers every way of reaching the module, which is one object.
+    const after = nodeTest.after;
+    if (typeof after === "function") {
+      nodeTest.after = function (fn, ...rest) {
+        if (typeof fn !== "function") return after.call(this, fn, ...rest);
+        // node:test passes a callback as the second argument to a hook that declares one.
+        const checked = fn.length >= 2
+          ? function (context, done) {
+            fn.call(this, context, error => {
+              if (error) return done(error);
+              try { failOnLoss(); } catch (loss) { return done(loss); }
+              done();
+            });
+          }
+          : async function (context) {
+            await fn.call(this, context);
+            failOnLoss();
+          };
+        return after.call(this, checked, ...rest);
+      };
+    }
+    // Names the running test in the record (node:test runs a file's tests one after another).
     const wrap = original => function (name, ...rest) {
-      // A loss the oracle saw fails the file, even when the test that saw it swallowed it or ends
-      // as TODO: under node --test, a TODO failure hides the exit code set at exit (measured). The
-      // hook is added when the file declares its first test, so on the file's root.
-      if (!state.afterAdded && typeof nodeTest.after === "function") {
-        state.afterAdded = true;
-        nodeTest.after(() => {
-          if (state.violations.length) throw new OracleViolation(state.violations);
-        });
-      }
+      addRootCheck();
       const fn = rest.at(-1);
       if (typeof fn === "function") {
         const named = function (...args) {
