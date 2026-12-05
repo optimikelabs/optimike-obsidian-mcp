@@ -5,6 +5,8 @@ export const VIEWS = ["journal", "reconciler", "alerts", "purge"];
 // Themes of the questions left to the owner (README, "Pending decisions").
 export const THEMES = ["order-ambiguous", "documented-limit", "intention", "significant-form", "extension-scope",
   "reappearance-identity", "retention-purge", "alert-shape", "unseen-version"];
+// A witness whose expectation needs a release while no release rule is qualified (voie B).
+export const PENDING_RELEASE = "en attente : règle de libération non qualifiée";
 export const OBSERVATION_LIMIT_CATEGORIES = ["limite-experience", "impossibilite-observation"];
 export const ORDER_KINDS = ["ambiguite", "perte"];
 export const ALERT_KINDS = ["disappearance", "verification-impossible"];
@@ -19,9 +21,9 @@ const EXPECT_KEYS = new Set([
   "recoverable", "recovered", "statement", "timing",
 ]);
 const EVENT_KEYS = new Set([
-  "at", "author", "by", "clockJump", "clockJumpMs", "closedMs", "confirmDeletion",
+  "at", "author", "awaitsRelease", "by", "clockJump", "clockJumpMs", "closedMs", "confirmDeletion",
   "device", "editorBase", "expectCapacityRefusal", "from", "historyOutage", "path",
-  "programmatic", "purge", "resolve", "restart", "resumeCheck", "serverWrite",
+  "programmatic", "purge", "replay", "resolve", "restart", "resumeCheck", "serverWrite",
   "skipCheck", "unreadable", "unverified", "upload", "write",
 ]);
 
@@ -40,6 +42,10 @@ export function validateCorpus(witnesses, decisions) {
     if (!(w.decisions ?? []).length && !w.pendingDecision) errors.push(`${at}: a verdict needs a decision or a pendingDecision`);
     if (w.pendingDecision !== undefined && (typeof w.pendingDecision !== "string" || !w.pendingDecision.trim() || !THEMES.includes(w.pendingTheme))) errors.push(`${at}: a pendingDecision needs its question and a pendingTheme (${THEMES.join("|")})`);
     if (w.pendingTheme !== undefined && w.pendingDecision === undefined) errors.push(`${at}: pendingTheme without pendingDecision`);
+    if (w.pendingRelease !== undefined && w.pendingRelease !== PENDING_RELEASE) errors.push(`${at}: pendingRelease must be "${PENDING_RELEASE}"`);
+    if (w.pendingRelease !== undefined && !(w.expect?.purgeable ?? []).length) errors.push(`${at}: pendingRelease needs an expected purgeable version`);
+    // A calibration must be caught for its comparator to be trusted; one that may wait for a release proves nothing.
+    if (w.calibration && w.pendingRelease !== undefined) errors.push(`${at}: a calibration witness cannot be pendingRelease`);
     if (!Array.isArray(w.views) || !w.views.length || w.views.some(v => !VIEWS.includes(v))) errors.push(`${at}: views must list ${VIEWS.join("|")}`);
     if (!w.versions || typeof w.versions !== "object") errors.push(`${at}: versions required`);
     if (!w.expect || typeof w.expect !== "object" || Array.isArray(w.expect)) errors.push(`${at}: expect required`);
@@ -131,7 +137,14 @@ export function validateCorpus(witnesses, decisions) {
       if ("confirmDeletion" in ev && ev.confirmDeletion !== true) errors.push(`${at}: event ${i} confirmDeletion must be true`);
       if ("resolve" in ev && !RESOLUTIONS.includes(ev.resolve)) errors.push(`${at}: event ${i} resolve must be ${RESOLUTIONS.join("|")}`);
       if ("expectCapacityRefusal" in ev && ev.expectCapacityRefusal !== true) errors.push(`${at}: event ${i} expectCapacityRefusal must be true`);
+      if ("awaitsRelease" in ev && (ev.awaitsRelease !== true || typeof ev.write !== "string" || w.pendingRelease === undefined || ev.expectCapacityRefusal)) {
+        errors.push(`${at}: event ${i} awaitsRelease must be true, on a write of a version, in a pendingRelease witness`);
+      }
       if ("purge" in ev && ev.purge !== true) errors.push(`${at}: event ${i} purge must be true`);
+      // A replay sends the last write again with the same identity and intention; it is never a write of its own.
+      if ("replay" in ev && (ev.replay !== true || "write" in ev || !(w.events ?? []).slice(0, i).some(e => typeof e.write === "string"))) {
+        errors.push(`${at}: event ${i} replay must be true, without write, after a write of a version`);
+      }
       if ("skipCheck" in ev && ev.skipCheck !== true) errors.push(`${at}: event ${i} skipCheck must be true`);
       if ("resumeCheck" in ev && ev.resumeCheck !== true) errors.push(`${at}: event ${i} resumeCheck must be true`);
       if (ev.serverWrite) for (const k of ["before", "after"]) {

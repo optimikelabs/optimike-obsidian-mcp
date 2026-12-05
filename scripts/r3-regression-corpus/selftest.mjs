@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { alertsApplies, judgeAlerts, runAlerts } from "./comparators/alerts.mjs";
 import { judgePurge } from "./comparators/purge.mjs";
 import { judgeReconciler } from "./comparators/reconciler.mjs";
+import { PENDING_RELEASE } from "./comparators/schema.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workArg = process.argv.indexOf("--work");
@@ -275,10 +276,62 @@ function launchPurgeCopy(names, calibrations = ["st-p-cal"]) {
   try { data = JSON.parse(readFileSync(json, "utf8")); } catch {}
   return { status: out.status, text: out.stdout + out.stderr, data };
 }
+// Two contracts: (a) conservation today, with no purge, makes the verdict; (b) a future release is reported apart,
+// "non qualifiée", never counted, with what the retired v3.3 judge said as a historical witness.
+const releaseOf = (run, id) => run.data?.rows?.find(r => r.id === id)?.results?.purge?.release;
+const releaseApart = (run, id) => releaseOf(run, id)?.status === "non qualifiée" && run.data?.contracts?.release?.counted === false
+  && /Libération future : NON QUALIFIÉE/.test(run.text);
 const purgeOk = launchPurgeCopy(["pCal", "pClean"]);
-check("purge v3.2: executable purge comparator passes calibration, recoverable, purgeable and humanSaveIntact (control)", conforme(purgeOk), `exit ${purgeOk.status}\n${purgeOk.text}`);
+// Before (v3.3): conforme, the store's purge of v0 counted as the expected outcome.
+check("contrat (a): a store that releases an accepted version today fails conservation (v0 absent), the purgeable expectation is only reported under (b)",
+  notConforme(purgeOk) && /événement accepté n°1 \(v0[^)]*\) absent du magasin/.test(purgeOk.text) && releaseApart(purgeOk, "st-p-clean"), `exit ${purgeOk.status}\n${purgeOk.text}`);
 const purgeKeptFail = launchPurgeCopy(["pCal", "pNotPurged"]);
-check("purge v3.2: a version expected purgeable that stayed kept → échec, non conforme", notConforme(purgeKeptFail) && /non purgée/.test(purgeKeptFail.text), `exit ${purgeKeptFail.status}\n${purgeKeptFail.text}`);
+// Before (v3.3): échec "non purgée". The v3.3 verdict survives as the historical witness of (b), never counted.
+check("contrat (b): a version expected purgeable that stayed kept passes conservation; v3.3's « non purgée » is kept as a historical, uncounted witness",
+  conforme(purgeKeptFail) && releaseApart(purgeKeptFail, "st-p-not-purged") && releaseOf(purgeKeptFail, "st-p-not-purged")?.historical?.status === "échec"
+  && /non purgée/.test(JSON.stringify(releaseOf(purgeKeptFail, "st-p-not-purged")?.historical?.problems)), `exit ${purgeKeptFail.status}\n${purgeKeptFail.text}`);
+
+// Voie B: a pendingRelease witness waits only for the release itself. A partial release, a refusal before the
+// capture that needs a release, or a calibration marked pendingRelease must never read as "en attente".
+const pendingStore = fakeCustomPurgeCheckout("pending", STORE.purgeStore.replace("    append(e) {\n", `    append(e) {
+      if (e.bytes && String(e.bytes).includes("FULL")) {
+        alerts.push({ seq: 0, triggerSeq: -1, kind: "verification-impossible", reasonCode: "journal-capacity" });
+        throw Object.assign(new Error("Journal is full; retained versions were preserved"), { code: "JOURNAL_CAPACITY" });
+      }
+`));
+const pendingBase = { ...purgeBase, pendingRelease: PENDING_RELEASE };
+W.pPartial = { ...pendingBase, id: "st-p-partial-release", title: "two versions awaiting release, one released anyway",
+  versions: { v0: "OLD zero\n", v1: "KEPT one\n", v2: "fresh\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 1500, device: "A", write: "v2", by: "A" }, { at: 2000, purge: true }],
+  expect: { alert: false, purgeable: ["v0", "v1"], recoverable: ["v2"] } };
+W.pRefusedEarly = { ...pendingBase, id: "st-p-refused-early", title: "store refuses the first capture, before any release is needed",
+  versions: { v0: "FULL from the start\n", v1: "second\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A", path: "Other.md", awaitsRelease: true }],
+  expect: { alert: false, purgeable: ["v0"], recoverable: ["v1"] } };
+W.pAwaited = { ...pendingBase, id: "st-p-awaited-refusal", title: "store refuses the capture that needs a release",
+  versions: { v0: "Version zero.\n", v1: "FULL needs room\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A", path: "Other.md", awaitsRelease: true }],
+  expect: { alert: false, purgeable: ["v0"], recoverable: ["v1"] } };
+const awaited = launchCustomPurge(["pCal", "pAwaited"], pendingStore);
+// Before (v3.3): exit 1, verdict "en attente", row status PENDING_RELEASE.
+check("voie B: a signalled refusal at the awaitsRelease capture, every accepted version kept, passes conservation; the release stays non qualifiée, apart and uncounted (control)",
+  conforme(awaited) && awaited.data?.rows?.find(r => r.id === "st-p-awaited-refusal")?.results?.purge?.status === "réussite"
+  && releaseApart(awaited, "st-p-awaited-refusal") && releaseOf(awaited, "st-p-awaited-refusal")?.historical?.status === PENDING_RELEASE
+  && !("en attente : règle de libération non qualifiée" in (awaited.data?.summary?.purge?.grounded ?? {})), `exit ${awaited.status}\n${awaited.text}`);
+const partialRelease = launchCustomPurge(["pCal", "pPartial"], pendingStore);
+// Before (v3.3): échec "libération partielle". Now a conservation loss first; v3.3's reading stays in the history.
+check("voie B: a partial release (v0 released, v1 kept) fails conservation (v0 absent); v3.3's « libération partielle » stays a historical witness",
+  notConforme(partialRelease) && /événement accepté n°1 \(v0[^)]*\) absent du magasin/.test(partialRelease.text)
+  && /libération partielle/.test(JSON.stringify(releaseOf(partialRelease, "st-p-partial-release")?.historical?.problems)), `exit ${partialRelease.status}\n${partialRelease.text}`);
+const early = launchCustomPurge(["pCal", "pRefusedEarly"], pendingStore);
+check("voie B: JOURNAL_CAPACITY at an event not marked awaitsRelease → erreur, non conforme",
+  notConforme(early) && early.data?.rows?.find(r => r.id === "st-p-refused-early")?.results?.purge?.status === "erreur", `exit ${early.status}\n${early.text}`);
+W.pCalPending = { ...W.pCal, id: "st-p-cal-pending", pendingRelease: PENDING_RELEASE, expect: { ...W.pCal.expect, purgeable: ["v1"] } };
+check("schema: a calibration witness marked pendingRelease is refused (exit 2)",
+  invalid(launchCustomPurge(["pCal", "pCalPending"], pendingStore, ["st-p-cal", "st-p-cal-pending"])));
+W.pAwaitsNoPending = { ...W.pClean, id: "st-p-awaits-no-pending", events: W.pClean.events.map((e, i) => (i === 1 ? { ...e, awaitsRelease: true } : e)) };
+check("schema: awaitsRelease outside a pendingRelease witness is refused (exit 2)",
+  invalid(launchCustomPurge(["pCal", "pAwaitsNoPending"], pendingStore)));
 
 // --- Alerts comparator: closed members never notified are neither alerts nor false alerts ------------------------
 const row = (over) => ({ alertId: "a" + Math.random(), path: "Note.md", kind: "local_copy_diverged", grouping: 0, state: "open",
@@ -558,7 +611,12 @@ W.pCapMiss = { ...purgeBase, id: "st-p-cap-miss", title: "missing capacity refus
   events: [{ at: 0, device: "A", write: "v0", by: "A" }],
   expect: { alert: true, capacityRefusal: true, alertReason: "journal-capacity" } };
 check("purge v3.3: clockJump advances wall clock without monotonic elapsed time (control)", conforme(launchCustomPurge(["pCal", "pClock"], eventsCheckout)));
-check("purge v3.3: confirmDeletion invokes unconfirmedDeletions + confirmDeletion on store (control)", conforme(launchCustomPurge(["pCal", "pConfirm"], eventsCheckout)));
+const confirmRun = launchCustomPurge(["pCal", "pConfirm"], eventsCheckout);
+// Before (v3.3): conforme (the store purging the confirmed deletion counted as expected). The store is still driven
+// (unconfirmedDeletions + confirmDeletion reach it, then its prune drops v0), which conservation now refuses.
+check("purge v3.3: confirmDeletion reaches the store; the purge that follows fails conservation (v0 absent), release reported apart",
+  notConforme(confirmRun) && /événement accepté n°1 \(v0[^)]*\) absent du magasin/.test(confirmRun.text) && releaseApart(confirmRun, "st-p-confirm"),
+  `exit ${confirmRun.status}\n${confirmRun.text}`);
 check("purge v3.3: saturation checks capacityRefusal + alertReason journal-capacity (control)", conforme(launchCustomPurge(["pCal", "pCapOk"], eventsCheckout)));
 check("purge v3.3: generic alert without JOURNAL_CAPACITY refusal fails capacityRefusal + alertReason",
   notConforme(launchCustomPurge(["pCal", "pCapMiss"], eventsCheckout)));
@@ -570,6 +628,141 @@ check("purge v3.3: judgePurge returns non couvert when expect only has humanSave
 const combinedVerdict = judgePurge({ expect: { alert: false, humanSaveIntact: true } }, fakePurgeRes);
 check("purge v3.3: judgePurge reports humanSaveIntact as untested instead of tautologically checking it",
   combinedVerdict.status === "réussite" && combinedVerdict.untested.some(u => /sauvegarde humaine/.test(u)));
+
+// 4. Conservation contract, event by event: each faulty store (faulty/wrap.cjs, wrapping an honest store) and each
+// P6 store of the second Neon review must fail with its own cause; the honest store is the control.
+STORE.honest = `const crypto = require("crypto");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+const MODE = typeof __MODE__ === "undefined" ? "honest" : __MODE__;
+exports.openJournal = () => {
+  const entries = []; const blobs = new Map(); const alerts = []; const closed = []; const byCapture = new Map(); let seq = 0; let episodes = 0;
+  const dir = "mem-" + Math.random().toString(36).slice(2);
+  (globalThis.__r3PurgeMem ??= new Map()).set(dir, { entries, blobs });
+  return {
+    directory: dir,
+    append(e) {
+      if (e.captureId && byCapture.has(e.captureId) && MODE !== "replay-duplicates") return byCapture.get(e.captureId);
+      if (e.bytes && String(e.bytes).includes("FULL")) {
+        if (!alerts.some(a => a.reasonCode === "journal-capacity")) alerts.push({ seq: 0, triggerSeq: -++episodes, kind: "verification-impossible", reasonCode: "journal-capacity" });
+        throw Object.assign(new Error("Journal is full; retained versions were preserved"), { code: "JOURNAL_CAPACITY" });
+      }
+      const hash = e.bytes ? sha(e.bytes) : null;
+      if (MODE === "merge-same" && hash) { const same = entries.find(x => x.sha256 === hash); if (same) return same; }
+      seq++;
+      if (hash) blobs.set(hash, Buffer.from(e.bytes));
+      const entry = { seq, path: e.path, sha256: hash, origin: e.origin === "local" ? "external" : e.origin,
+        event: e.event === "rename" && e.fromPath === e.path ? "modify" : e.event, savedAt: new Date(e.observedMs).toISOString(),
+        ...(e.origin === "local" ? { localWrite: true } : {}) };
+      entries.push(entry);
+      if (e.captureId) byCapture.set(e.captureId, entry);
+      if (e.bytes && String(e.bytes).includes("LOSS")) alerts.push({ seq, triggerSeq: seq, kind: "disappearance", details: { missing: ["LOSS line"] } });
+      return entry;
+    },
+    resolveDisappearance(seq, triggerSeq, resolution) {
+      const i = alerts.findIndex(a => a.seq === seq && a.triggerSeq === triggerSeq);
+      if (i >= 0) closed.push({ ...alerts.splice(i, 1)[0], resolution });
+    },
+    prune() {}, checkDisappearances: () => [], openDisappearances: () => alerts, closedDisappearances: () => closed, close() {},
+  };
+};`;
+const honestCheckout = mode => fakeCustomPurgeCheckout("honest-" + mode, `const __MODE__ = ${JSON.stringify(mode)};\n${STORE.honest}`);
+const honest = honestCheckout("honest");
+const honestDir = path.join(honest, "plugins", "optimike-save-journal");
+const wrapFile = path.join(here, "faulty", "wrap.cjs");
+function faultyCheckout(fault) {
+  const dir = path.join(scratch, "checkout-faulty-" + fault, "plugins", "optimike-save-journal");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "store.cjs"), `module.exports = require(${JSON.stringify(wrapFile)}).wrapStore(require(${JSON.stringify(path.join(honestDir, "store.cjs"))}), ${JSON.stringify(fault)}, ${JSON.stringify(path.join(honestDir, "reader.cjs"))});`);
+  writeFileSync(path.join(dir, "reader.cjs"), `module.exports = require(${JSON.stringify(wrapFile)}).wrapReader(require(${JSON.stringify(path.join(honestDir, "reader.cjs"))}));`);
+  return path.join(scratch, "checkout-faulty-" + fault);
+}
+W.sSat = { ...pendingBase, id: "st-s-saturation", title: "three versions, then a capture that needs room",
+  versions: { v0: "Version zéro.\n", v1: "Version un.\n", v2: "Version deux.\n", v3: "FULL needs room\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 2000, device: "A", write: "v2", by: "A" },
+    { at: 3000, device: "A", write: "v3", by: "A", path: "Other.md", awaitsRelease: true }],
+  expect: { alert: false, purgeable: ["v0"], recoverable: ["v2", "v3"] } };
+W.sDup = { ...purgeBase, id: "st-s-same-bytes", title: "two distinct saves of the same bytes",
+  versions: { v0: "Same bytes.\n", v1: "Other bytes.\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 1000, device: "A", write: "v1", by: "A" }, { at: 2000, device: "A", write: "v0", by: "A" }],
+  expect: { alert: false, recoverable: ["v0", "v1"] } };
+W.sReplay = { ...purgeBase, id: "st-s-replay", title: "the same capture sent twice",
+  versions: { v0: "Replayed.\n", v1: "Next.\n" },
+  events: [{ at: 0, device: "A", write: "v0", by: "A" }, { at: 500, replay: true }, { at: 1000, device: "A", write: "v1", by: "A" }],
+  expect: { alert: false, recoverable: ["v0", "v1"] } };
+const rowOf = (run, id) => run.data?.rows?.find(r => r.id === id)?.results?.purge;
+const failsWith = (run, id, cause) => notConforme(run) && rowOf(run, id)?.status === "échec" && cause.test(JSON.stringify(rowOf(run, id)?.problems));
+const honestRun = launchCustomPurge(["pCal", "sSat", "sDup", "sReplay"], honest);
+check("contrat (a): the honest store passes saturation (signalled refusal), two saves of the same bytes and a replay; the release stays apart (control)",
+  conforme(honestRun) && ["st-s-saturation", "st-s-same-bytes", "st-s-replay"].every(id => rowOf(honestRun, id)?.status === "réussite")
+  && releaseApart(honestRun, "st-s-saturation"), `exit ${honestRun.status}\n${honestRun.text}`);
+for (const [fault, witness, cause] of [
+  ["silent-refusal", "sSat", /refus de capacité non signalé/],
+  ["lost-blob", "sSat", /événement n°1 \(v0[^)]*\) non restaurable octet pour octet/],
+  ["lost-intermediate", "sSat", /événement accepté n°2 \(v1[^)]*\) absent du magasin/],
+  ["closed-parasite", "sSat", /fausse alerte close/],
+  ["dropped-duplicate", "sDup", /événement accepté n°1 \(v0[^)]*\) absent du magasin/],
+]) {
+  const run = launchCustomPurge(["pCal", witness], faultyCheckout(fault));
+  check(`magasin fautif ${fault}: conservation fails with its cause, never en attente nor conforme`, failsWith(run, W[witness].id, cause), `exit ${run.status}\n${run.text}`);
+}
+// Counter-review T1 (2026-12-05): faults the judge let through, each now failing conservation with its own cause. The
+// two pending-decision witnesses of the real corpus count all the same: a pending decision never covers a lost version.
+const { corpusWitness, CR_PENDING, CR_WITNESS } = await import("./faulty/probes.mjs");
+Object.assign(W, { crIntermediate: CR_WITNESS.intermediate, crDeletion: CR_WITNESS.deletion, crBackAfterPrune: CR_WITNESS.backAfterPrune,
+  // The honest store lives in memory: the final restart is left to the bench on the real journal (faulty-stores.mjs).
+  crTwoEpisodes: { ...CR_WITNESS.twoEpisodes, versions: { v1: "Protected 1\n", v2: "Protected 2\n", v3: "FULL 3\n", v4: "FULL 4\n" },
+    events: CR_WITNESS.twoEpisodes.events.filter(e => !e.restart) },
+  crSyncPair: corpusWitness(here, CR_PENDING.syncPair), crReappearance: corpusWitness(here, CR_PENDING.reappearance) });
+const crNames = ["crIntermediate", "crDeletion", "crBackAfterPrune", "crTwoEpisodes", "crSyncPair", "crReappearance"];
+const crHonest = launchCustomPurge(["pCal", ...crNames], honest);
+check("contre-revue T1: the honest store passes every counter-review witness, the two pending ones included (control)",
+  conforme(crHonest) && crNames.every(n => rowOf(crHonest, W[n].id)?.status === "réussite"), `exit ${crHonest.status}\n${crHonest.text}`);
+const pendingLost = /conservation violée ou invérifiable dans 1 témoin\(s\) en attente de décision/;
+const crashing = fakeCustomPurgeCheckout("crash-pending", STORE.honest.replace("    append(e) {\n", `    append(e) {
+      if (e.bytes && String(e.bytes).includes("Ligne venue de Sync")) throw new Error("store crash (selftest)");
+`));
+const crashRun = launchCustomPurge(["pCal", "crSyncPair"], crashing);
+check("contre-revue T1: a pending-decision witness whose purge run errs never verified conservation → non conforme",
+  notConforme(crashRun) && rowOf(crashRun, W.crSyncPair.id)?.status === "erreur" && pendingLost.test(crashRun.text), `exit ${crashRun.status}\n${crashRun.text}`);
+for (const [fault, witness, cause] of [
+  ["prune-sync-pair-30j", "crSyncPair", /après purge \([^)]*\) : événement accepté n°1 \(v0[^)]*\) absent du magasin/],
+  ["reappear-drop-60j", "crReappearance", /événement accepté n°1 \(v0[^)]*\) absent du magasin/],
+  ["resaturation-silent", "crTwoEpisodes", /refus JOURNAL_CAPACITY \(5000, Big4\.md\) non signalé/],
+  ["seqless-receipt", "crIntermediate", /capture n°2 \(v1[^)]*\) : reçu sans seq/],
+  ["prune-heal", "crBackAfterPrune", /après purge \([^)]*\) : événement n°1 \(v0[^)]*\) non restaurable/],
+  ["delete-dropped", "crDeletion", /capture n°2 \(delete Note\.md[^)]*\) ni enregistrée ni refusée/],
+  ["origin-swap", "crIntermediate", /événement n°1 \(v0[^)]*origine editor-save\) enregistré avec l'origine external/],
+]) {
+  const run = launchCustomPurge(["pCal", witness], faultyCheckout(fault));
+  const pending = Boolean(W[witness].pendingDecision);
+  check(`magasin fautif ${fault} (contre-revue T1): conservation fails with its cause${pending ? ", pending decision or not" : ""}, never conforme`,
+    failsWith(run, W[witness].id, cause) && (!pending || pendingLost.test(run.text)), `exit ${run.status}\n${run.text}`);
+}
+const replayDup = launchCustomPurge(["pCal", "sReplay"], honestCheckout("replay-duplicates"));
+check("contrat (a): a replay of the same identity and intention that makes a second event fails", failsWith(replayDup, "st-s-replay", /rejeu n°2 de l'intention n°1/), `exit ${replayDup.status}\n${replayDup.text}`);
+const merged = launchCustomPurge(["pCal", "sDup"], honestCheckout("merge-same"));
+check("contrat (a): two distinct saves of the same bytes folded into one event fail", failsWith(merged, "st-s-same-bytes", /confondues dans l'événement/), `exit ${merged.status}\n${merged.text}`);
+const blindDir = path.join(scratch, "checkout-blind-reader", "plugins", "optimike-save-journal");
+mkdirSync(blindDir, { recursive: true });
+writeFileSync(path.join(blindDir, "store.cjs"), `module.exports = require(${JSON.stringify(path.join(honestDir, "store.cjs"))});`);
+writeFileSync(path.join(blindDir, "reader.cjs"), `exports.openReader = dir => { const mem = globalThis.__r3PurgeMem.get(dir); return { restore: h => mem.blobs.get(h) ?? null, close() {} }; };`);
+W.sQuiet = { ...W.sDup, id: "st-s-quiet", title: "saves with nothing but alert false to check", expect: { alert: false } };
+const blind = launchCustomPurge(["pCal", "sQuiet"], path.join(scratch, "checkout-blind-reader"));
+check("contrat (a): a store whose accepted events cannot be read is non couvert, never réussite",
+  notConforme(blind) && rowOf(blind, "st-s-quiet")?.status === "non couvert" && /couverture absente/.test(JSON.stringify(rowOf(blind, "st-s-quiet")?.notes)), `exit ${blind.status}\n${blind.text}`);
+const { CAL: probeCal, P6_READER, P6_STORES, P6_WITNESS } = await import("./faulty/probes.mjs");
+W.probeCal = probeCal;
+for (const id of Object.keys(P6_STORES)) {
+  W[id] = P6_WITNESS[id];
+  const dir = path.join(scratch, "checkout-" + id, "plugins", "optimike-save-journal");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "store.cjs"), P6_STORES[id]);
+  writeFileSync(path.join(dir, "reader.cjs"), P6_READER);
+  const run = launchCustomPurge(["probeCal", id], path.join(scratch, "checkout-" + id), [probeCal.id]);
+  const cause = { "P6-2A": /refus de capacité non signalé/, "P6-2B": /non restaurable octet pour octet/,
+    "P6-2C": /fausse alerte close/, "P6-2F": /événement accepté n°2 \(v1[^)]*\) absent du magasin/ }[id];
+  check(`Neon n° 2 ${id}: conservation fails with its cause, never en attente`, failsWith(run, W[id].id, cause), `exit ${run.status}\n${run.text}`);
+}
 
 rmSync(scratch, { recursive: true, force: true });
 console.log(failed ? `\n${failed} self-test(s) failed.` : "\nAll self-tests passed.");

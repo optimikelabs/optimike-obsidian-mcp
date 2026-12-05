@@ -8,9 +8,12 @@
 // A checkout is any directory with this repository's layout (a worktree of a branch or pull request).
 // The journal needs no build; the reconciler's TypeScript is transpiled into --work (default: the OS temp dir).
 // Exit code: 2 for an invalid corpus or invalid options, 1 when the verdict is "non conforme" (a grounded witness fails, errs or is not
-// covered, a calibration is missing or missed, a comparator is absent or caught no calibration, or the run is partial),
+// covered, a pending witness fails conservation, a calibration is missing or missed, a comparator is absent or caught no calibration, or the run is partial),
 // 0 when "conforme".
 // "Conforme" covers the grounded executable witnesses only: it is never a qualification (see the list printed).
+// The purge view checks two contracts apart (comparators/purge.mjs): (a) conservation today, with no purge, makes the
+// verdict for every witness, pending decision included; (b) a future release is reported apart as "non qualifiée",
+// never counted as passed, with no effect on (a).
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { journalApplies, judgeJournal, loadJournal, runJournal } from "./comparators/journal.mjs";
 import { judgeReconciler, loadReconciler, reconcilerApplies, runReconciler } from "./comparators/reconciler.mjs";
 import { alertsApplies, judgeAlerts, loadAlerts, runAlerts } from "./comparators/alerts.mjs";
-import { judgePurge, loadPurge, purgeApplies, runPurge } from "./comparators/purge.mjs";
+import { judgePurge, loadPurge, purgeApplies, RELEASE_NOT_QUALIFIED, runPurge } from "./comparators/purge.mjs";
 import { validateCorpus } from "./comparators/schema.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,10 +91,14 @@ await add("alerts", args.alerts, loadAlerts, alertsApplies, async (m, w) => ({ r
 await add("purge", args.purge, loadPurge, purgeApplies,
   async (m, w) => { const { result, finish } = await runPurge(m, w, scratch); return { result, finish }; }, judgePurge);
 
+// No string filter reclassifies a failure any more (the v3.3 releaseWait lives on only as a historical witness in
+// comparators/purge-v33.mjs): the purge judge returns the conservation verdict, with the release report attached.
+
 const rows = [];
 for (const witness of selected) {
   const row = { id: witness.id, class: witness.class, calibration: Boolean(witness.calibration), documentary: witness.documentary ?? null,
-    observationLimit: witness.observationLimit ?? null, pendingDecision: witness.pendingDecision ?? null, results: {} };
+    observationLimit: witness.observationLimit ?? null, pendingDecision: witness.pendingDecision ?? null,
+    pendingRelease: witness.pendingRelease ?? null, results: {} };
   for (const c of comparators) {
     const inView = (witness.views ?? []).includes(c.name);
     if (!inView) { row.results[c.name] = { status: "—", why: "hors du périmètre visé par le témoin" }; continue; }
@@ -109,6 +116,8 @@ for (const witness of selected) {
       row.results[c.name] = verdict;
       if (args.dump) console.error(`[${witness.id} / ${c.name}] ` + JSON.stringify(out.result, (k, v) => (typeof v === "function" ? undefined : v)));
     } catch (error) {
+      // A refusal the witness does not await (the comparator lets only an awaitsRelease event's refusal through)
+      // is an error: the store stopped before the run could judge it.
       row.results[c.name] = { status: "erreur", problems: [String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")] };
     } finally {
       try { finish?.(); } catch {}
@@ -123,18 +132,21 @@ console.log(`# R3 corpus${label ? " — " + label : ""}: ${selected.length} witn
 for (const c of comparators) console.log(`${c.name}: ${c.mod ? c.checkout : "absent"}`);
 console.log(["id", "class", ...names].join("\t"));
 for (const row of rows) {
-  const mark = (row.calibration ? "[étalon] " : "") + (row.pendingDecision ? "[décision attendue] " : "");
+  const mark = (row.calibration ? "[étalon] " : "") + (row.pendingDecision ? "[décision attendue] " : "")
+    + (row.pendingRelease ? "[libération future non qualifiée] " : "");
   console.log([mark + row.id, row.class, ...names.map(n => row.results[n].status)].join("\t"));
   for (const n of names) {
     const r = row.results[n];
     for (const p of r.problems ?? []) console.log(`    ${n}: ${p}`);
+    if (r.release) console.log(`    ${n} (libération future, ${r.release.status}, hors verdict) : purgeable attendu ${JSON.stringify(r.release.expected.purgeable)} ; juge historique v3.3 : ${r.release.historical.status}`);
     if (args.verbose) for (const p of r.notes ?? []) console.log(`    ${n} (note): ${p}`);
   }
 }
 // Separate counters: only grounded executable witnesses can make a head conforme. Pending witnesses are reported apart
-// and documentary ones are never run; neither is ever counted as passed.
+// and documentary ones are never run; neither is ever counted as passed. A pending decision never covers a conservation
+// failure (an accepted version lost, a refusal not signalled): it counts against the verdict like a grounded failure.
 const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0 });
-const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), documentary: 0, observationLimits: 0 }]));
+const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), pendingConservation: [], documentary: 0, observationLimits: 0 }]));
 for (const row of rows) for (const n of names) {
   const status = row.results[n].status;
   if (status === "—") continue;
@@ -144,6 +156,8 @@ for (const row of rows) for (const n of names) {
     continue;
   }
   summary[n][row.pendingDecision ? "pending" : "grounded"][status]++;
+  // A purge run that errs never verified conservation: pending or not, it is no pass.
+  if (row.pendingDecision && (row.results[n].conservation?.length || (n === "purge" && status === "erreur"))) summary[n].pendingConservation.push(row.id);
 }
 // A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head.
 const calibrationMisses = rows.filter(r => r.calibration).flatMap(r => names
@@ -156,12 +170,16 @@ if (!comparators.length) reasons.push("aucun comparateur donné");
 if (args.only) reasons.push(`sélection partielle (--only ${args.only})`);
 if (missingCalibrations.length) reasons.push(`étalon(s) absent(s) ou non jouable(s) : ${missingCalibrations.join(", ")}`);
 if (calibrationMisses.length) reasons.push(`étalon(s) manqué(s) : ${calibrationMisses.join(", ")}`);
+// The release contract is named in every report, never folded into the verdict and never counted as passed.
+const releaseWitnesses = rows.flatMap(r => names.filter(n => r.results[n].release).map(n => ({ id: r.id, view: n,
+  status: r.results[n].release.status, historical: r.results[n].release.historical.status })));
 for (const n of names) {
   const s = summary[n];
   if (!s.present) reasons.push(`${n} : comparateur absent de cette tête`);
   else if (!Object.values(s.grounded).some(Boolean)) reasons.push(`${n} : aucun témoin fondé exécutable, rien n'est vérifié`);
   if (s.present && !calibrationsCaught[n]) reasons.push(`${n} : aucun étalon de sa vue joué et attrapé`);
   for (const status of ["échec", "erreur", "non couvert"]) if (s.grounded[status]) reasons.push(`${n} : ${s.grounded[status]} témoin(s) fondé(s) ${status === "non couvert" ? "non couvert(s)" : "en " + status}`);
+  if (s.pendingConservation.length) reasons.push(`${n} : conservation violée ou invérifiable dans ${s.pendingConservation.length} témoin(s) en attente de décision : ${s.pendingConservation.join(", ")}`);
 }
 const verdict = reasons.length ? "non conforme" : "conforme";
 const QUALIFICATION = ["essais multi-appareils", "mobile", "3 000 sauvegardes de laboratoire", "300 sauvegardes réelles, dont 30 sur téléphone"]
@@ -171,17 +189,22 @@ for (const n of names) {
   const s = summary[n];
   const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}`;
   console.log(`${n} — fondés : ${line(s.grounded)}`);
-  console.log(`${n} — en attente de décision, hors verdict, jamais comptés comme réussis : ${line(s.pending)}`);
+  console.log(`${n} — en attente de décision, hors verdict sauf conservation, jamais comptés comme réussis : ${line(s.pending)}${s.pendingConservation.length ? ` ; conservation violée : ${s.pendingConservation.length}` : ""}`);
   console.log(`${n} — documentaires, non joués, jamais comptés comme réussis : ${s.documentary}${s.observationLimits ? ` (dont ${s.observationLimits} limite(s) d'observation)` : ""}`);
 }
 console.log(`Calibration losses missed: ${calibrationMisses.length ? calibrationMisses.join(", ") : "none"}`);
-console.log(`Verdict du corpus : ${verdict === "conforme" ? "CONFORME (témoins exécutables fondés seulement)" : "NON CONFORME"}`);
+const contract = names.includes("purge") ? "contrat de conservation sans purge ; " : "";
+console.log(`Verdict du corpus : ${verdict === "conforme" ? `CONFORME (${contract}témoins exécutables fondés seulement)`
+  : `NON CONFORME${contract ? " (contrat de conservation sans purge)" : ""}`}`);
 for (const reason of reasons) console.log(`  - ${reason}`);
+if (names.includes("purge") || releaseWitnesses.length) console.log(`Libération future : ${RELEASE_NOT_QUALIFIED.toUpperCase()}, rapportée à part, hors verdict, jamais comptée comme réussie${releaseWitnesses.length
+  ? ` — ${releaseWitnesses.length} témoin(s) : ${releaseWitnesses.map(w => `${w.id} (${w.view})`).join(", ")}` : ""}`);
 console.log("Un corpus vert ne vaut pas qualification. Critères de qualification que le corpus ne couvre pas :");
 for (const q of QUALIFICATION) console.log(`  - ${q.criterion} : ${q.status}`);
 if (verdict !== "conforme") process.exitCode = 1;
 if (args.json) {
   writeFileSync(args.json, JSON.stringify({ label, comparators: comparators.map(c => ({ name: c.name, checkout: c.checkout, present: Boolean(c.mod), calibrationsCaught: calibrationsCaught[c.name] })),
-    verdict, reasons, summary, qualification: QUALIFICATION, rows }, null, 2));
+    verdict, contracts: { conservation: verdict, release: { status: RELEASE_NOT_QUALIFIED, counted: false, witnesses: releaseWitnesses } },
+    reasons, summary, qualification: QUALIFICATION, rows }, (k, v) => (typeof v === "function" ? undefined : v), 2));
 }
 rmSync(scratch, { recursive: true, force: true });
