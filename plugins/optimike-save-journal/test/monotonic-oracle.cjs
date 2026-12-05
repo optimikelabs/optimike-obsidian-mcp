@@ -93,7 +93,7 @@ function snapshot(file) {
       for (const row of rowsOf(db.prepare("SELECT id FROM capture_refusals"))) result.refusals.add(row.id);
     }
     if (hasTable(db, "prepared_versions")) {
-      for (const row of db.prepare("SELECT planId, vaultId, path, sha256, size, preparedMs, afterSeq, publishedSeq FROM prepared_versions").iterate()) {
+      for (const row of rowsOf(db.prepare("SELECT planId, vaultId, path, sha256, size, preparedMs, afterSeq, publishedSeq FROM prepared_versions"))) {
         result.prepared.set(row.planId, JSON.stringify([row.vaultId, row.path, row.sha256, row.size, row.preparedMs, row.afterSeq]));
         if (row.publishedSeq !== null) result.published.set(row.planId, row.publishedSeq);
         result.cited.set("plan:" + row.planId, row.sha256);
