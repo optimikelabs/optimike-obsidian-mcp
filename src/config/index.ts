@@ -205,6 +205,12 @@ const EnvSchema = z
       // unavailable/degraded state until Local REST becomes reachable.
       .default("false"),
     MCP_EXTERNAL_ROOTS_FILE: z.string().optional(),
+    // Read-only alerts of the save journal (obsidian_save_journal_alerts). The folder that holds the
+    // journal of the Obsidian Desktop extension optimike-save-journal, on this machine. Without it the
+    // tool is not registered. The reader module comes from this repository unless the operator names
+    // another file; a module inside the vault is refused.
+    MCP_SAVE_JOURNAL_DIR: z.string().optional(),
+    MCP_SAVE_JOURNAL_READER_MODULE: z.string().optional(),
     // Vault agent instructions (AGENTS.md cascade). The mode is this server's
     // default; a client may choose another one per request (stdio proxy
     // header), never below the administrative minimum.
@@ -648,6 +654,9 @@ export const config = {
   obsidianStartupRetryDelayMs: env.OBSIDIAN_STARTUP_RETRY_DELAY_MS,
   obsidianStartupBlocking: env.OBSIDIAN_STARTUP_BLOCKING,
   externalRootsFile: env.MCP_EXTERNAL_ROOTS_FILE,
+  saveJournalDirectory: env.MCP_SAVE_JOURNAL_DIR?.trim() || undefined,
+  saveJournalReaderModule: env.MCP_SAVE_JOURNAL_READER_MODULE?.trim() ||
+    path.join(projectRoot, "plugins", "optimike-save-journal", "reader.cjs"),
   vaultInstructionsSource: env.MCP_VAULT_INSTRUCTIONS_SOURCE,
   vaultInstructionsMode: env.MCP_VAULT_INSTRUCTIONS,
   vaultInstructionsMinimumMode: env.MCP_VAULT_INSTRUCTIONS_MIN,

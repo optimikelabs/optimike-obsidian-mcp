@@ -120,7 +120,137 @@ function openReader(directory, { file = DB_NAME } = {}) {
   return { entries, restore, exportDevice, disappearances, publications, close: () => db.close() };
 }
 
-module.exports = { openReader };
+// The alert lists of the store, read without writing (the MCP server's obsidian_save_journal_alerts):
+// - publicationNotices(which) gives what the store's publicationNotices(which) gives (publicationsToVerify):
+//   the same plans, states, reasons, synthetic identities and order. Open: plans neither confirmed nor
+//   handled by a person, past their wait unless diverged or abandoned; an abandoned plan stays shown once
+//   observed, diverged or shown (it then has a publication_notices row). Closed: the notices a person
+//   handled (resolution and date), kept as history.
+// - losses(which): the loss alerts (disappearances), open or closed, in the store's order.
+// The wait is read from the journal's own clock, as a journal connection that has not sampled it yet
+// reads it (store.cjs, retentionClock.peek): its age, plus the wall time since its last sample when that
+// gap is credible. No rule of its own: the parity is a test (test/alert-reader.test.cjs).
+// Read-only: no notice is marked shown or handled, no plan is settled or confirmed, nothing is repaired.
+// The constants below are the store's (store.cjs keeps them private).
+const PUBLICATION_WAIT_MS = 15 * 60_000;
+const PUBLICATION_ALERT = -2_000_000_000_000;
+const MAX_CLOSED_GAP_MS = 7 * 86_400_000;
+function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
+  if (basename(file) !== file || !/\.sqlite$/.test(file)) throw new Error("Expected a journal file name in the journal folder");
+  const db = preparePortably(new DatabaseSync(join(directory, file), { readOnly: true }));
+  db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
+  const { sha256 } = require("./paths.cjs");
+  const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name));
+  const columns = table => new Set(db.prepare("SELECT name FROM pragma_table_info(?)").all(table).map(row => row.name));
+  const blob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
+
+  function journalAge() {
+    if (!hasTable("retention_clock")) return null;
+    const previous = db.prepare("SELECT highWallMs AS lastWallMs, ageMs FROM retention_clock").get();
+    if (!previous) return null;
+    const delta = now() - previous.lastWallMs;
+    return delta >= 0 && delta <= MAX_CLOSED_GAP_MS ? previous.ageMs + delta : previous.ageMs;
+  }
+  const waitLeft = (plan, age) => plan.ageMs != null && age != null ? plan.ageMs + PUBLICATION_WAIT_MS - age
+    : plan.untilMs - now();
+
+  function publicationNotices(which) {
+    if (!hasTable("prepared_versions")) return [];
+    const plans = columns("prepared_versions");
+    const optional = name => plans.has(name) ? "p." + name : "NULL";
+    const table = hasTable("publication_notices");
+    const handled = table ? "n.notifiedAt, n.resolvedMs, n.resolution" : "NULL AS notifiedAt, NULL AS resolvedMs, NULL AS resolution";
+    const fields = `p.rowid AS id, p.planId, p.path, p.sha256, p.size, p.preparedMs, p.afterSeq, p.publishedSeq,
+      ${optional("abandonedMs")} AS abandonedMs, ${optional("preparedAgeMs")} AS preparedAgeMs,
+      ${optional("baseSha256")} AS baseSha256, ${handled}`;
+    const rows = which === "closed"
+      ? (table ? db.prepare(`SELECT ${fields} FROM publication_notices n JOIN prepared_versions p ON p.planId = n.planId
+        WHERE n.resolvedMs IS NOT NULL ORDER BY n.resolvedMs DESC, p.rowid`).all() : [])
+      : db.prepare(`SELECT ${fields} FROM prepared_versions p ${table ? "LEFT JOIN publication_notices n ON n.planId = p.planId" : ""}
+        WHERE p.publishedSeq IS NULL AND ${table ? `n.resolvedMs IS NULL AND (${optional("abandonedMs")} IS NULL OR n.planId IS NOT NULL)`
+          : `${optional("abandonedMs")} IS NULL`}
+        ORDER BY p.rowid`).all();
+    const captured = columns("entries").has("capturedMs") ? "capturedMs" : "NULL AS capturedMs";
+    const firstAfter = db.prepare(`SELECT seq, event, sha256, ${captured} FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1`);
+    const linked = db.prepare("SELECT 1 FROM prepared_versions WHERE publishedSeq = ?");
+    const notices = [];
+    let age;
+    for (const row of rows) {
+      let state = "published";
+      if (row.publishedSeq === null) {
+        const first = firstAfter.get(row.path, row.afterSeq);
+        state = !first ? "prepared" : (first.event === "create" || first.event === "modify") && first.sha256 === row.sha256 &&
+          !linked.get(first.seq) ? "observed" : "diverged";
+      }
+      let copy = "failed";
+      try { const stored = blob.get(row.sha256)?.bytes; if (stored != null && sha256(stored) === row.sha256) copy = "intact"; } catch { /* failed */ }
+      const abandonedAt = row.abandonedMs !== null ? new Date(row.abandonedMs).toISOString() : undefined;
+      // An abandoned plan waits for nothing: its notice stays open from the abandonment on.
+      if (which !== "closed" && state !== "diverged" && !abandonedAt) {
+        const first = state === "observed" ? firstAfter.get(row.path, row.afterSeq) : null;
+        age ??= journalAge();
+        if (waitLeft({ ageMs: row.preparedAgeMs, untilMs: Math.min(row.preparedMs, first?.capturedMs ?? Infinity) +
+          PUBLICATION_WAIT_MS }, age) > 0) continue;
+      }
+      const settledBy = abandonedAt ? "no server confirmed it, and a server then abandoned it" : "no server confirmed or abandoned it";
+      const what = state === "diverged" ? "another version reached " + row.path + " before any server confirmed it" +
+        (abandonedAt ? "; a server then abandoned it" : "")
+        : state === "observed" ? "its bytes reached " + row.path + ", but " + settledBy
+          : "no version of it was observed, and " + settledBy;
+      notices.push({ kind: "verification-impossible", reasonCode: "publication-unverified", author: "agent",
+        planId: row.planId, state, copy, ...(abandonedAt ? { abandonedAt } : {}),
+        reason: "Publication to verify (plan " + row.planId + "): " + what + ". Its exact bytes are kept in this journal (SHA-256 " +
+          row.sha256 + ", " + row.size + " bytes): node reader.cjs get \"" + directory + "\" " + row.sha256 +
+          ". Ask the server for obsidian_note_create_status on this plan; it never writes again.",
+        seq: 0, triggerSeq: PUBLICATION_ALERT - row.id, path: row.path, origin: "external",
+        event: row.baseSha256 === null ? "create" : "modify", savedAt: new Date(row.preparedMs).toISOString(), sha256: row.sha256,
+        size: row.size, notifiedAt: row.notifiedAt ?? null,
+        ...(which === "closed" ? { resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution } : {}) });
+    }
+    return notices;
+  }
+
+  function losses(which) {
+    if (!hasTable("disappearances")) return [];
+    const resolvable = columns("disappearances").has("resolution");
+    if (which === "closed" && !resolvable) return [];
+    const rows = which === "closed"
+      ? db.prepare(`SELECT seq, triggerSeq, report, notifiedAt, resolvedMs, resolution FROM disappearances
+        WHERE resolvedMs IS NOT NULL ORDER BY resolvedMs DESC, seq, triggerSeq`).all()
+      : db.prepare(`SELECT seq, triggerSeq, report, notifiedAt FROM disappearances
+        ${resolvable ? "WHERE resolvedMs IS NULL" : ""} ORDER BY seq, triggerSeq`).all();
+    return rows.map(row => ({ ...JSON.parse(row.report), seq: row.seq, triggerSeq: row.triggerSeq, notifiedAt: row.notifiedAt,
+      ...(which === "closed" ? { resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution } : {}) }));
+  }
+
+  // The kept bytes of one notice (its plan's copy) or one loss (the lost version, as restoreDisappearance
+  // finds it), checked against their SHA-256: { sha256, bytes } (bytes null when absent or failing the check),
+  // or null when the journal has no such alert or no version to give back.
+  const verified = hash => { try { return verifiedBytes(blob.get(hash)?.bytes, hash); } catch { return null; } };
+  function restoreAlert({ seq, triggerSeq }) {
+    let hash;
+    if (seq === 0 && triggerSeq <= PUBLICATION_ALERT) {
+      hash = hasTable("prepared_versions") ? db.prepare("SELECT sha256 FROM prepared_versions WHERE rowid = ?")
+        .get(PUBLICATION_ALERT - triggerSeq)?.sha256 : undefined;
+    } else if (hasTable("disappearances")) {
+      hash = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
+        WHERE d.seq = ? AND d.triggerSeq = ? AND json_extract(d.report, '$.reasonCode') IS NOT 'preimage-unknown' LIMIT 1`)
+        .get(seq, triggerSeq)?.sha256;
+    }
+    return hash ? { sha256: hash, bytes: verified(hash) } : null;
+  }
+
+  // One consistent view for a whole answer: a read transaction, rolled back.
+  function read(run) {
+    db.exec("BEGIN");
+    try { return run(); }
+    finally { db.exec("ROLLBACK"); }
+  }
+
+  return { read, publicationNotices, losses, restoreAlert, close: () => db.close() };
+}
+
+module.exports = { openReader, openAlertReader };
 
 if (require.main === module) {
   const { once } = require("node:events");
