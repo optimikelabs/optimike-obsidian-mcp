@@ -13,8 +13,9 @@ const MAX_ACTIVE_DRIFT_MS = 5 * 60_000;
 
 const RELOCATION_WINDOW_MS = 120_000;
 const LIVE_DELETION_WAIT_MS = 120_000;
-// How long after its preparation an unconfirmed write of a plan's bytes still counts as its publication.
-const PUBLICATION_SEEN_MS = 120_000;
+// How long after its preparation a plan neither confirmed nor abandoned holds back the checks it
+// could change. Past it the checks run without the plan: the wait only delays an alert.
+const PUBLICATION_WAIT_MS = 15 * 60_000;
 // Pages above maxBytes that only a capture refusal may use, so the refusal itself is durable.
 // Not a capacity margin: when it is exhausted, the saturation marker below still records the refusal.
 const REFUSAL_RESERVE_PAGES = 8;
@@ -517,17 +518,23 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       WHERE d.seq IS NULL ORDER BY c.seq`);
     const finishCheck = db.prepare("DELETE FROM disappearance_checks WHERE seq = ?");
     // A version a server published under a sealed plan (admission exacte below) is watched like a
-    // save: linked by publishedSeq, or the observed creation confirmPublication will link. Only the
-    // plan marks it, never the origin of the write, and the alert names the agent (publication).
-    // A server writes right after it prepares: an unconfirmed observation counts only within
-    // PUBLICATION_SEEN_MS of the preparation, and never once another plan's publication is linked to
-    // it. Later, identical bytes are a coincidence until the server confirms them.
-    const publicationMatch = `(p.publishedSeq = e.seq OR (p.publishedSeq IS NULL AND p.path = e.path AND
-      p.sha256 = e.sha256 AND e.event IN ('create', 'modify') AND e.capturedMs <= p.preparedMs + ${PUBLICATION_SEEN_MS} AND
-      e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq) AND
-      NOT EXISTS (SELECT 1 FROM prepared_versions q WHERE q.publishedSeq = e.seq)))`;
+    // save once the server confirmed it (publishedSeq). Only the plan marks it, never the origin of
+    // the write, and the alert names the agent (publication). Identical bytes alone are never a
+    // publication: a check they could change waits for the plan to be settled (waitingPlan).
+    const publicationMatch = "(p.publishedSeq = e.seq)";
     const publicationPlan = `(SELECT p.planId FROM prepared_versions p WHERE ${publicationMatch}
-      ORDER BY p.publishedSeq IS NULL, p.preparedMs DESC, p.planId LIMIT 1)`;
+      ORDER BY p.planId LIMIT 1)`;
+    // The plan an unsettled observation at this path, up to this entry, may belong to: the first
+    // entry after the preparation holds the plan's bytes, is linked to no plan, and the plan is
+    // neither confirmed, abandoned nor older than PUBLICATION_WAIT_MS.
+    let waitingPlanAt;
+    const waitingPlan = (name, seq) => hasPrepared.get() ? (waitingPlanAt ??= db.prepare(`SELECT p.planId,
+      p.preparedMs + ${PUBLICATION_WAIT_MS} AS untilMs FROM prepared_versions p
+      JOIN entries e ON e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq)
+      WHERE p.path = ?1 AND p.publishedSeq IS NULL AND p.abandonedMs IS NULL AND p.preparedMs + ${PUBLICATION_WAIT_MS} > ?3
+        AND e.seq <= ?2 AND e.sha256 = p.sha256 AND e.event IN ('create', 'modify')
+        AND NOT EXISTS (SELECT 1 FROM prepared_versions q WHERE q.publishedSeq = e.seq)
+      ORDER BY untilMs DESC LIMIT 1`)).get(name, seq, now()) : undefined;
     // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
     const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
@@ -731,8 +738,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // Later observations at that path are ordinary entries. integrity traces failed and repaired
     // rereads of the copy.
     const hasPrepared = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prepared_versions'");
+    // A table kept before plans could be abandoned gains the column (no row changes).
+    if (hasPrepared.get() && !db.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'abandonedMs'").get()) {
+      transaction(db, () => db.exec("ALTER TABLE prepared_versions ADD COLUMN abandonedMs INTEGER"));
+    }
     const readPrepared = planId => hasPrepared.get() ? db.prepare(`SELECT planId, vaultId, path, sha256, size,
-      preparedMs, afterSeq, publishedSeq, integrity, baseSha256 FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
+      preparedMs, afterSeq, publishedSeq, integrity, baseSha256, abandonedMs FROM prepared_versions WHERE planId = ?`).get(planId) : undefined;
     const firstAfter = db.prepare("SELECT seq, event, sha256 FROM entries WHERE path = ? AND seq > ? ORDER BY seq LIMIT 1");
     const markCopy = (planId, outcome) => db.prepare(`UPDATE prepared_versions SET integrity = json_set(coalesce(integrity, '{}'),
       '$.' || ?2 || 'Ms', ?3, '$.' || ?2 || 's', coalesce(json_extract(integrity, '$.' || ?2 || 's'), 0) + 1)
@@ -769,7 +780,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           db.exec(`CREATE TABLE IF NOT EXISTS prepared_versions (planId TEXT PRIMARY KEY, vaultId TEXT NOT NULL,
             path TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES blobs(sha256), size INTEGER NOT NULL,
             preparedMs INTEGER NOT NULL, afterSeq INTEGER NOT NULL, publishedSeq INTEGER REFERENCES entries(seq),
-            integrity TEXT, baseSha256 TEXT);
+            integrity TEXT, baseSha256 TEXT, abandonedMs INTEGER);
             CREATE INDEX IF NOT EXISTS prepared_published ON prepared_versions(publishedSeq);
             CREATE INDEX IF NOT EXISTS prepared_bytes ON prepared_versions(path, sha256)`);
           const name = journalPath(inputPath, true);
@@ -830,17 +841,27 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         state = !first ? "prepared" : (first.event === "create" || first.event === "modify") && first.sha256 === row.sha256 &&
           !db.prepare("SELECT 1 FROM prepared_versions WHERE publishedSeq = ?").get(first.seq) ? "observed" : "diverged";
       }
+      // Settled: confirmed (published) or abandoned. Otherwise the checks it could change wait until waitUntil.
+      const settled = row.publishedSeq !== null || row.abandonedMs !== null;
       return { ...preparedReceipt(row), state, copy, ...(row.publishedSeq !== null ? { publishedSeq: row.publishedSeq } : {}),
+        ...(row.abandonedMs !== null ? { abandonedAt: new Date(row.abandonedMs).toISOString() } : {}),
+        ...(settled ? {} : { waitUntil: new Date(row.preparedMs + PUBLICATION_WAIT_MS).toISOString() }),
         ...(row.integrity ? { integrity: JSON.parse(row.integrity) } : {}) };
     }
     function publicationOf(seq) {
       const row = hasPrepared.get() && db.prepare("SELECT planId FROM prepared_versions WHERE publishedSeq = ?").get(seq);
       return row ? preparedStatus(row.planId) : null;
     }
-    // bytes: the file as the server reads it now in the vault (null when absent, undefined unread).
+    const unknownPlan = planId => Object.assign(new Error("No prepared version for plan " + planId + ": no effect may start"),
+      { code: "PREPARED_UNKNOWN" });
+    // A server confirms only a plan it applied: the confirmation is its word that it wrote these
+    // bytes, and the journal then excuses and watches them. A server that does not know (it stopped
+    // between its write and this call) abandons the plan instead. bytes: the file as the server
+    // reads it now in the vault (null when absent, undefined unread).
     function confirmPublication({ planId, bytes }) {
       const row = readPrepared(planId);
-      if (!row) throw Object.assign(new Error("No prepared version for plan " + planId + ": no effect may start"), { code: "PREPARED_UNKNOWN" });
+      if (!row) throw unknownPlan(planId);
+      if (row.abandonedMs !== null) throw conflictError("Plan " + planId + " was abandoned; it cannot be confirmed");
       const matching = bytes != null && sha256(bytes) === row.sha256 ? bytes : null;
       // A publication the journal has not observed yet is recorded like any reconciliation.
       if (row.publishedSeq === null && matching && !firstAfter.get(row.path, row.afterSeq)) reconcile(row.path, matching);
@@ -872,6 +893,33 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         throw error;
       }
       if (result.refused) throw result.refused;
+      return preparedStatus(planId);
+    }
+    // The server did not apply this plan, or cannot tell whether it did. Nothing is released: the
+    // copy stays. The checks the plan held back run without it, so identical bytes excuse nothing.
+    // A confirmed plan cannot be abandoned.
+    function abandonPublication({ planId }) {
+      const row = readPrepared(planId);
+      if (!row) throw unknownPlan(planId);
+      if (row.publishedSeq !== null) throw conflictError("Plan " + planId + " is confirmed; it cannot be abandoned");
+      try {
+        transaction(db, () => {
+          clock.observe();
+          settleRefusal();
+          db.prepare("UPDATE prepared_versions SET abandonedMs = ? WHERE planId = ? AND abandonedMs IS NULL AND publishedSeq IS NULL")
+            .run(now(), planId);
+        });
+      } catch (error) {
+        if (error.errcode === 13) {
+          // Refused like a confirmation: the plan keeps holding its checks back until it expires.
+          const cause = shortOf(1);
+          refusedPages = Math.max(refusedPages ?? 0, 1);
+          if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
+          try { transaction(db, () => markRefused.run(now(), 1)); } catch { /* kept in memory above */ }
+          throw Object.assign(capacityError("Journal is full; the plan could not be abandoned", error), { shortOf: cause });
+        }
+        throw error;
+      }
       return preparedStatus(planId);
     }
 
@@ -986,8 +1034,23 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       if (batch.length) store();
     }
+    // The checks the last pass left waiting for a plan to be settled: neither failed nor stopped,
+    // they stay queued (their paths stay blocked from pruning) and run once the plan is settled.
+    let waitingChecks = [];
     function* checkSteps(reportError = () => {}) {
       let stopped = false;
+      const waiting = [];
+      const waitOn = (trigger, names) => {
+        for (const name of names) {
+          const plan = waitingPlan(name, trigger.seq);
+          if (plan) {
+            waiting.push({ seq: trigger.seq, path: trigger.path, planId: plan.planId,
+              waitUntil: new Date(plan.untilMs).toISOString() });
+            return true;
+          }
+        }
+        return false;
+      };
       for (const trigger of checks.all()) {
         if (failedChecks.has(trigger.seq)) continue;
         yield;
@@ -1024,6 +1087,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           if (trigger.orderOnly || trigger.contentOnly || trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
             const touched = new Set([trigger.path]);
             if (trigger.fromPath) touched.add(trigger.fromPath);
+            // Bytes of an unsettled plan, up to this trigger, on a path this check judges: whether they
+            // are the agent's publication changes the verdict, so the check waits (no alert, no excuse).
+            if (waitOn(trigger, touched)) continue;
             const histories = new Map();
             const names = new Set(touched);
             for (const name of names) {
@@ -1033,6 +1099,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
                 if (isAttributedMove(entry, trigger.contentOnly)) names.add(entry.fromPath);
               }
             }
+            if (names.size > touched.size && waitOn(trigger, [...names].filter(name => !touched.has(name)))) continue;
             entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
             // A governed write (its plan and its observed application at the registry) is a deliberate
             // change of the agent's own earlier publications that its plan read: those up to the last
@@ -1101,9 +1168,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           reportError({ path: trigger.path, message: error.message });
         }
       }
+      waitingChecks = waiting;
       // Every check this pass tried was recorded: no check stays stopped by the storage. This is the
-      // only end of a stopped check (a capture or a handled alert records no check).
-      if (!stopped) {
+      // only end of a stopped check (a capture or a handled alert records no check). A waiting check
+      // was not tried, so it ends nothing either.
+      if (!stopped && !waiting.length) {
         try {
           clearFull.run();
           checksStopped = null;
@@ -1235,9 +1304,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
       }
+      // Confirmed publications, and the paths of plans still being settled.
       if (hasPrepared.get()) {
-        for (const row of (publishedPaths ??= db.prepare(`SELECT DISTINCT e.path FROM prepared_versions p
-          JOIN entries e ON ${publicationMatch}`)).iterate()) if (isNote(row.path)) paths.add(row.path);
+        for (const row of (publishedPaths ??= db.prepare(`SELECT e.path FROM prepared_versions p
+          JOIN entries e ON ${publicationMatch} UNION SELECT path FROM prepared_versions
+          WHERE publishedSeq IS NULL AND abandonedMs IS NULL AND preparedMs + ${PUBLICATION_WAIT_MS} > ?`)).iterate(now())) {
+          if (isNote(row.path)) paths.add(row.path);
+        }
       }
       return paths;
     }
@@ -1434,7 +1507,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         return appendOnce(input);
       } catch (error) {
-        if (error.code !== "JOURNAL_CAPACITY") throw error;
+        if (error.code !== "JOURNAL_CAPACITY" || error.recorded) throw error;
         const need = Math.max(pagesFor(input.bytes?.byteLength), error.shortOf === "limit"
           ? maxPages - pagesInUse() + 1 : 0);
         refusedPages = Math.max(refusedPages ?? 0, need);
@@ -1481,8 +1554,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const checksBlocked = checksQueued && (checksStopped !== null || m.fullMs !== null);
       const checksBy = checksBlocked ? checksStopped ?? shortOf(1) ?? "error" : null;
       const full = checksBlocked || clockStopped !== null;
+      // Checks waiting for a plan to be settled are shown, never counted as saturation.
       return { saturated: count > 0 || unrecorded > 0 || refused || full || overLimit, refusals: count, unrecorded,
-        refused, overLimit, storageFull: full, usedBytes: pages * pageSize, maxBytes,
+        refused, overLimit, storageFull: full, usedBytes: pages * pageSize, maxBytes, waitingChecks: waitingChecks.length,
         causes: { refusedCapture: refusedBy, stoppedChecks: checksBy, clockSample: clockStopped,
           openRefusals: count, unrecordedAlerts: unrecorded, overLimit } };
     }
@@ -1647,8 +1721,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&
             ((localWrite && !input.intentionalLocal) || uncertainEditor);
+          // Bytes of a plan still being settled may be the agent's publication: their check is queued
+          // so that it can wait for the plan.
           const watchSave = (scan || orderOnly || contentOnly) && [name, fromPath].some(target =>
-            target && localHistory().get(seq, target, target));
+            target && (localHistory().get(seq, target, target) || waitingPlan(target, seq)));
           const queued = !matchedRelocation && (overwritesPreimage || watchSave);
           if (queued) {
             queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)), Number(Boolean(contentOnly && watchSave)));
@@ -1667,6 +1743,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         return accepted(result);
       } catch (error) {
         if (error.errcode === 13) {
+          // A replay of a capture already recorded needs no new pages: its version is there, only
+          // this reread could not be recorded. It refuses nothing, so it opens no refusal alert.
+          const prior = captureId && captured.get(captureId);
+          if (prior) {
+            if (!sameRequest(prior, { inputPath, inputSource, inputEvent, origin, localWrite, digest })) {
+              throw conflictError("Capture " + captureId + " already names another request; nothing was written");
+            }
+            throw Object.assign(capacityError("Journal is full; this capture is recorded, but this replay could not be checked", error),
+              { recorded: true });
+          }
           throw Object.assign(capacityError("Journal is full; retained versions were preserved", error),
             { shortOf: shortOf(pagesFor(bytes?.byteLength)) });
         }
@@ -1677,7 +1763,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
-      preparePublication, confirmPublication, preparedStatus, publicationOf,
+      preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
+      waitingChecks: () => waitingChecks.map(check => ({ ...check })),
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
       forgetUnreadable: name => forgetUnreadable.run(name),
