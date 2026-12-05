@@ -1262,5 +1262,109 @@
         "v0"
       ]
     }
+  },
+  {
+    "id": "purge-deux-sauvegardes-meme-contenu",
+    "class": "retention",
+    "title": "Deux sauvegardes distinctes du même contenu (v0, v1, puis v0 de nouveau) restent deux événements, chacun avec son entrée et ses octets",
+    "sources": [
+      "Contrat de conservation sans purge (consultation de convergence du 05/12/2026, §5) : chaque sauvegarde acceptée reste son propre événement"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-04/last-version-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Même contenu.\n",
+      "v1": "Autre contenu.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "editorBase": "v1",
+        "path": "Note.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "purge-rejeu-meme-capture",
+    "class": "retention",
+    "title": "Le rejeu d'une même capture (même identité, même intention) reste un seul événement ; une sauvegarde distincte du même contenu en reste un autre",
+    "sources": [
+      "Contrat de conservation sans purge (consultation de convergence du 05/12/2026, §5) : chaque sauvegarde acceptée reste son propre événement"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected"
+    ],
+    "views": [
+      "purge"
+    ],
+    "versions": {
+      "v0": "Capture rejouée.\n",
+      "v1": "Suite.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Note.md"
+      },
+      {
+        "at": 500,
+        "replay": true
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0",
+        "path": "Note.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "Copie.md"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0",
+        "v1"
+      ]
+    }
   }
 ]

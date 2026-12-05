@@ -23,7 +23,7 @@ const EXPECT_KEYS = new Set([
 const EVENT_KEYS = new Set([
   "at", "author", "awaitsRelease", "by", "clockJump", "clockJumpMs", "closedMs", "confirmDeletion",
   "device", "editorBase", "expectCapacityRefusal", "from", "historyOutage", "path",
-  "programmatic", "purge", "resolve", "restart", "resumeCheck", "serverWrite",
+  "programmatic", "purge", "replay", "resolve", "restart", "resumeCheck", "serverWrite",
   "skipCheck", "unreadable", "unverified", "upload", "write",
 ]);
 
@@ -141,6 +141,10 @@ export function validateCorpus(witnesses, decisions) {
         errors.push(`${at}: event ${i} awaitsRelease must be true, on a write of a version, in a pendingRelease witness`);
       }
       if ("purge" in ev && ev.purge !== true) errors.push(`${at}: event ${i} purge must be true`);
+      // A replay sends the last write again with the same identity and intention; it is never a write of its own.
+      if ("replay" in ev && (ev.replay !== true || "write" in ev || !(w.events ?? []).slice(0, i).some(e => typeof e.write === "string"))) {
+        errors.push(`${at}: event ${i} replay must be true, without write, after a write of a version`);
+      }
       if ("skipCheck" in ev && ev.skipCheck !== true) errors.push(`${at}: event ${i} skipCheck must be true`);
       if ("resumeCheck" in ev && ev.resumeCheck !== true) errors.push(`${at}: event ${i} resumeCheck must be true`);
       if (ev.serverWrite) for (const k of ["before", "after"]) {

@@ -11,6 +11,8 @@
 // covered, a calibration is missing or missed, a comparator is absent or caught no calibration, or the run is partial),
 // 0 when "conforme".
 // "Conforme" covers the grounded executable witnesses only: it is never a qualification (see the list printed).
+// The purge view checks two contracts apart (comparators/purge.mjs): (a) conservation today, with no purge, makes the
+// verdict; (b) a future release is reported apart as "non qualifiée", never counted as passed, with no effect on (a).
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,8 +20,8 @@ import { fileURLToPath } from "node:url";
 import { journalApplies, judgeJournal, loadJournal, runJournal } from "./comparators/journal.mjs";
 import { judgeReconciler, loadReconciler, reconcilerApplies, runReconciler } from "./comparators/reconciler.mjs";
 import { alertsApplies, judgeAlerts, loadAlerts, runAlerts } from "./comparators/alerts.mjs";
-import { judgePurge, loadPurge, purgeApplies, runPurge } from "./comparators/purge.mjs";
-import { PENDING_RELEASE, validateCorpus } from "./comparators/schema.mjs";
+import { judgePurge, loadPurge, purgeApplies, RELEASE_NOT_QUALIFIED, runPurge } from "./comparators/purge.mjs";
+import { validateCorpus } from "./comparators/schema.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Options are strict: an unknown option, an option given twice, a value option without its value or a stray argument
@@ -88,31 +90,8 @@ await add("alerts", args.alerts, loadAlerts, alertsApplies, async (m, w) => ({ r
 await add("purge", args.purge, loadPurge, purgeApplies,
   async (m, w) => { const { result, finish } = await runPurge(m, w, scratch); return { result, finish }; }, judgePurge);
 
-// Voie B: a witness marked pendingRelease waits only for what needs a release. Every version it expects purgeable
-// still being there is the awaited outcome: all of them, so a partial release is a failure, and a release that
-// happens anyway (the expected purge observed while releases are disabled) is a failure too. A capture refused at
-// an event marked awaitsRelease may leave its own version unrecoverable and a journal-capacity alert open; any
-// other problem (a version that must stay recoverable, another alert) stays a failure.
-function releaseWait(witness, verdict, result) {
-  if (verdict.status === "réussite") {
-    return { ...verdict, status: "échec", problems: ["libération observée alors que la règle de libération n'est pas qualifiée"] };
-  }
-  if (verdict.status !== "échec") return verdict;
-  const required = (witness.expect.purgeable ?? []).map(id => `version ${id} non purgée alors que sa rétention vérifiée a expiré`);
-  const refused = result?.releaseRefusals ?? [];
-  const allowed = [...required, ...refused.map(r => `version ${r.write} non récupérable octet pour octet`)];
-  const open = result?.open ?? [];
-  if (witness.expect.alert === false && refused.length && open.length && open.every(a => a.reason === "journal-capacity")) {
-    allowed.push(`fausse alerte : ${JSON.stringify(open.map(a => ({ seq: a.seq, reason: a.reason })))}`);
-  }
-  if (verdict.problems.some(p => !allowed.includes(p))) return verdict;
-  const missing = required.filter(p => !verdict.problems.includes(p));
-  if (missing.length) {
-    return { ...verdict, status: "échec", problems: [`libération partielle observée alors que la règle de libération n'est pas qualifiée : ${missing.join(" ; ")}`, ...verdict.problems] };
-  }
-  const refusalNotes = refused.map(r => `capture refusée faute de libération (${r.at}, ${r.write}) : ${r.message}`);
-  return { ...verdict, status: PENDING_RELEASE, problems: [], notes: [...(verdict.notes ?? []), ...verdict.problems, ...refusalNotes] };
-}
+// No string filter reclassifies a failure any more (the v3.3 releaseWait lives on only as a historical witness in
+// comparators/purge-v33.mjs): the purge judge returns the conservation verdict, with the release report attached.
 
 const rows = [];
 for (const witness of selected) {
@@ -133,11 +112,11 @@ for (const witness of selected) {
       const out = await c.run(c.mod, witness);
       finish = out.finish;
       const verdict = c.judge(witness, out.result);
-      row.results[c.name] = witness.pendingRelease ? releaseWait(witness, verdict, out.result) : verdict;
+      row.results[c.name] = verdict;
       if (args.dump) console.error(`[${witness.id} / ${c.name}] ` + JSON.stringify(out.result, (k, v) => (typeof v === "function" ? undefined : v)));
     } catch (error) {
       // A refusal the witness does not await (the comparator lets only an awaitsRelease event's refusal through)
-      // is never a wait: the store stopped before the run could judge it.
+      // is an error: the store stopped before the run could judge it.
       row.results[c.name] = { status: "erreur", problems: [String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")] };
     } finally {
       try { finish?.(); } catch {}
@@ -153,18 +132,18 @@ for (const c of comparators) console.log(`${c.name}: ${c.mod ? c.checkout : "abs
 console.log(["id", "class", ...names].join("\t"));
 for (const row of rows) {
   const mark = (row.calibration ? "[étalon] " : "") + (row.pendingDecision ? "[décision attendue] " : "")
-    + (row.pendingRelease ? `[${PENDING_RELEASE}] ` : "");
+    + (row.pendingRelease ? "[libération future non qualifiée] " : "");
   console.log([mark + row.id, row.class, ...names.map(n => row.results[n].status)].join("\t"));
   for (const n of names) {
     const r = row.results[n];
     for (const p of r.problems ?? []) console.log(`    ${n}: ${p}`);
-    if (r.status === PENDING_RELEASE) for (const p of r.notes ?? []) console.log(`    ${n} (en attente) : ${p}`);
+    if (r.release) console.log(`    ${n} (libération future, ${r.release.status}, hors verdict) : purgeable attendu ${JSON.stringify(r.release.expected.purgeable)} ; juge historique v3.3 : ${r.release.historical.status}`);
     if (args.verbose) for (const p of r.notes ?? []) console.log(`    ${n} (note): ${p}`);
   }
 }
 // Separate counters: only grounded executable witnesses can make a head conforme. Pending witnesses are reported apart
 // and documentary ones are never run; neither is ever counted as passed.
-const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0, [PENDING_RELEASE]: 0 });
+const blank = () => ({ "réussite": 0, "échec": 0, "erreur": 0, "non couvert": 0 });
 const summary = Object.fromEntries(comparators.map(c => [c.name, { present: Boolean(c.mod), grounded: blank(), pending: blank(), documentary: 0, observationLimits: 0 }]));
 for (const row of rows) for (const n of names) {
   const status = row.results[n].status;
@@ -178,7 +157,7 @@ for (const row of rows) for (const n of names) {
 }
 // A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head.
 const calibrationMisses = rows.filter(r => r.calibration).flatMap(r => names
-  .filter(n => ["échec", "erreur", "non couvert", PENDING_RELEASE].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
+  .filter(n => ["échec", "erreur", "non couvert"].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
 // Every comparator given must catch at least one calibration loss in its view: a comparator that played none proves
 // nothing, even when its grounded witnesses all pass (a silent comparator passes every "no alert" witness).
 const calibrationsCaught = Object.fromEntries(names.map(n => [n, rows.filter(r => r.calibration && r.results[n].status === "réussite").length]));
@@ -187,8 +166,9 @@ if (!comparators.length) reasons.push("aucun comparateur donné");
 if (args.only) reasons.push(`sélection partielle (--only ${args.only})`);
 if (missingCalibrations.length) reasons.push(`étalon(s) absent(s) ou non jouable(s) : ${missingCalibrations.join(", ")}`);
 if (calibrationMisses.length) reasons.push(`étalon(s) manqué(s) : ${calibrationMisses.join(", ")}`);
-// Never conforme by omission: a witness waiting for a release rule names itself in the verdict.
-const releaseWaits = rows.flatMap(r => names.filter(n => r.results[n].status === PENDING_RELEASE).map(n => `${r.id} (${n})`));
+// The release contract is named in every report, never folded into the verdict and never counted as passed.
+const releaseWitnesses = rows.flatMap(r => names.filter(n => r.results[n].release).map(n => ({ id: r.id, view: n,
+  status: r.results[n].release.status, historical: r.results[n].release.historical.status })));
 for (const n of names) {
   const s = summary[n];
   if (!s.present) reasons.push(`${n} : comparateur absent de cette tête`);
@@ -196,27 +176,30 @@ for (const n of names) {
   if (s.present && !calibrationsCaught[n]) reasons.push(`${n} : aucun étalon de sa vue joué et attrapé`);
   for (const status of ["échec", "erreur", "non couvert"]) if (s.grounded[status]) reasons.push(`${n} : ${s.grounded[status]} témoin(s) fondé(s) ${status === "non couvert" ? "non couvert(s)" : "en " + status}`);
 }
-const verdict = reasons.length ? "non conforme" : releaseWaits.length ? "en attente" : "conforme";
+const verdict = reasons.length ? "non conforme" : "conforme";
 const QUALIFICATION = ["essais multi-appareils", "mobile", "3 000 sauvegardes de laboratoire", "300 sauvegardes réelles, dont 30 sur téléphone"]
   .map(criterion => ({ criterion, status: "non couvert par le corpus" }));
 console.log("\n## Verdict");
 for (const n of names) {
   const s = summary[n];
-  const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}, ${PENDING_RELEASE} ${b[PENDING_RELEASE]}`;
+  const line = b => `réussite ${b["réussite"]}, échec ${b["échec"]}, erreur ${b["erreur"]}, non couvert ${b["non couvert"]}`;
   console.log(`${n} — fondés : ${line(s.grounded)}`);
   console.log(`${n} — en attente de décision, hors verdict, jamais comptés comme réussis : ${line(s.pending)}`);
   console.log(`${n} — documentaires, non joués, jamais comptés comme réussis : ${s.documentary}${s.observationLimits ? ` (dont ${s.observationLimits} limite(s) d'observation)` : ""}`);
 }
 console.log(`Calibration losses missed: ${calibrationMisses.length ? calibrationMisses.join(", ") : "none"}`);
-console.log(`Verdict du corpus : ${verdict === "conforme" ? "CONFORME (témoins exécutables fondés seulement)"
-  : verdict === "en attente" ? `EN ATTENTE (${PENDING_RELEASE}), pas conforme` : "NON CONFORME"}`);
+const contract = names.includes("purge") ? "contrat de conservation sans purge ; " : "";
+console.log(`Verdict du corpus : ${verdict === "conforme" ? `CONFORME (${contract}témoins exécutables fondés seulement)`
+  : `NON CONFORME${contract ? " (contrat de conservation sans purge)" : ""}`}`);
 for (const reason of reasons) console.log(`  - ${reason}`);
-if (releaseWaits.length) console.log(`  - ${releaseWaits.length} témoin(s) ${PENDING_RELEASE}, jamais comptés comme réussis : ${releaseWaits.join(", ")}`);
+if (names.includes("purge") || releaseWitnesses.length) console.log(`Libération future : ${RELEASE_NOT_QUALIFIED.toUpperCase()}, rapportée à part, hors verdict, jamais comptée comme réussie${releaseWitnesses.length
+  ? ` — ${releaseWitnesses.length} témoin(s) : ${releaseWitnesses.map(w => `${w.id} (${w.view})`).join(", ")}` : ""}`);
 console.log("Un corpus vert ne vaut pas qualification. Critères de qualification que le corpus ne couvre pas :");
 for (const q of QUALIFICATION) console.log(`  - ${q.criterion} : ${q.status}`);
 if (verdict !== "conforme") process.exitCode = 1;
 if (args.json) {
   writeFileSync(args.json, JSON.stringify({ label, comparators: comparators.map(c => ({ name: c.name, checkout: c.checkout, present: Boolean(c.mod), calibrationsCaught: calibrationsCaught[c.name] })),
-    verdict, reasons, releaseWaits, summary, qualification: QUALIFICATION, rows }, null, 2));
+    verdict, contracts: { conservation: verdict, release: { status: RELEASE_NOT_QUALIFIED, counted: false, witnesses: releaseWitnesses } },
+    reasons, summary, qualification: QUALIFICATION, rows }, (k, v) => (typeof v === "function" ? undefined : v), 2));
 }
 rmSync(scratch, { recursive: true, force: true });
