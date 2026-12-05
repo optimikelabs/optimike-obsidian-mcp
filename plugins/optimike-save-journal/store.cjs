@@ -1102,12 +1102,24 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const waiting = [];
       let held;
       // A plan still in its wait holds the check back; one past it is only remembered (held).
+      // The journal's clock is sampled once in a pass that meets an unsettled plan, so its waits
+      // advance even when nothing else was written in this session (peek alone credits a wall clock
+      // that stepped back nothing). A refusal changes nothing: the wait is read from the last sample.
+      let sampled = false;
+      const ageNow = () => {
+        if (!sampled) {
+          sampled = true;
+          try { clock.observe(); } catch { /* the last sample stands */ }
+        }
+        return clock.peek();
+      };
       const waitOn = (trigger, names) => {
-        const age = clock.peek();
+        let age;
         let wait;
         let longest = 0;
         for (const name of names) {
           for (const plan of unsettledPlans(name, trigger.seq)) {
+            age ??= ageNow();
             const left = waitLeft(plan, age);
             if (left > 0) {
               if (!wait || left > longest) [wait, longest] = [plan, left];
@@ -1118,9 +1130,6 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           waitUntil: new Date(now() + longest).toISOString() });
         return Boolean(wait);
       };
-      // The journal's clock is sampled once per pass, so waits read from it advance (peek alone
-      // credits nothing until this session holds a sample). A refusal changes nothing: peek stays.
-      try { clock.observe(); } catch { /* the wait is read from the last sample */ }
       const pending = checks.all();
       for (let next = 0; next < pending.length; next++) {
         const trigger = pending[next];
