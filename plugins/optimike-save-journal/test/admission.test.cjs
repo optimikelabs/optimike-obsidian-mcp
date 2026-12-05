@@ -330,3 +330,103 @@ for (const flag of ["skipIfSame", "gapOnly"]) {
     assert.deepEqual(s.restore(kept.sha256), Buffer.from("Kept\n"));
   });
 }
+
+// Création d'agent surveillée. A version the server published under a sealed plan is protected like
+// a person's save: if Sync later replaces it with other bytes, the journal alerts. The alert names
+// the agent, never the person. Only a plan at the registry marks a version: a local write is not one.
+const NOTE = "Agents/K2.md";
+const AGENT = "Z2 version serveur\nLigne écrite par l'agent\n";
+function publish(s, journal, planId, content) {
+  const request = { ...plan(s, planId, content), path: NOTE };
+  journal.preparePublication(request);
+  s.advance(1000);
+  const status = journal.confirmPublication({ planId, bytes: request.bytes });
+  assert.equal(status.state, "published");
+  return status;
+}
+const sync = (s, journal, content, extra = {}) => s.put(journal, content, { path: NOTE, event: "modify", ...extra });
+const ofNote = list => list.filter(finding => finding.path === NOTE)
+  .map(({ seq, actorId, author, planId, details }) => ({ seq, actorId, author, planId, missing: details?.missing }));
+
+test("suivi: a published agent creation replaced by Sync alerts at the collision, names the agent, stays restorable", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const { publishedSeq, sha256: digest } = publish(s, journal, "plan-k2", AGENT);
+  assert.deepEqual(journal.checkDisappearances(), [], "a publication alone is no loss");
+  s.advance(60_000);
+  sync(s, journal, "K2 version B\n");
+  const expected = [{ seq: publishedSeq, actorId: "unknown", author: "agent", planId: "plan-k2",
+    missing: ["Z2 version serveur", "Ligne écrite par l'agent"] }];
+  assert.deepEqual(ofNote(journal.checkDisappearances()), expected, "alert at the collision, attributed to the agent");
+  s.advance(DAY);
+  journal = s.reopen();
+  assert.deepEqual(ofNote(journal.openDisappearances()), expected, "still open a day later, after reopening");
+  assert.deepEqual(s.restore(digest), Buffer.from(AGENT));
+});
+
+test("suivi: the same alert when the journal closes between publication, collision and check", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const { publishedSeq } = publish(s, journal, "plan-k2", AGENT);
+  journal = s.reopen();
+  s.advance(60_000);
+  sync(s, journal, "K2 version B\n");
+  journal = s.reopen();
+  assert.deepEqual(ofNote(journal.checkDisappearances()).map(f => [f.seq, f.author, f.missing]),
+    [[publishedSeq, "agent", ["Z2 version serveur", "Ligne écrite par l'agent"]]]);
+});
+
+test("suivi: a creation observed before its confirmation, then replaced, alerts too", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = { ...plan(s, "plan-k2", AGENT), path: NOTE };
+  journal.preparePublication(request);
+  // The watcher saw the server's creation, then Sync replaced it, before the server confirmed.
+  const created = s.put(journal, AGENT, { path: NOTE });
+  sync(s, journal, "K2 version B\n");
+  journal = s.reopen();
+  assert.equal(journal.confirmPublication({ planId: "plan-k2" }).publishedSeq, created.seq);
+  const found = ofNote([...journal.checkDisappearances(), ...journal.openDisappearances()]);
+  assert.ok(found.length >= 1 && found.every(f => f.seq === created.seq && f.author === "agent"), JSON.stringify(found));
+});
+
+for (const [name, change] of [
+  ["the person edits the note in an editor that showed the agent's version", (s, journal) => {
+    sync(s, journal, "Z2 version serveur\nAjout de la personne\n",
+      { origin: "editor-save", editorBaseSha256: hex(AGENT) });
+  }],
+  ["the agent publishes a new governed version of the note", (s, journal) => {
+    publish(s, journal, "plan-k2-bis", "Z2 version serveur, revue\n");
+  }],
+  ["Sync brings back the same bytes", (s, journal) => sync(s, journal, AGENT)],
+  ["a Sync merge keeps every line", (s, journal) => sync(s, journal, AGENT + "Ligne d'un autre appareil\n")],
+  ["only the form changes", (s, journal) => sync(s, journal, "Z2 version serveur \nLigne écrite par l'agent\n")],
+]) {
+  test(`suivi, normal flow without a new alert: ${name}`, t => {
+    const s = setup(t);
+    let journal = s.open();
+    publish(s, journal, "plan-k2", AGENT);
+    s.advance(60_000);
+    change(s, journal);
+    assert.deepEqual(ofNote(journal.checkDisappearances()), []);
+    s.advance(DAY);
+    journal = s.reopen();
+    assert.deepEqual(ofNote([...journal.checkDisappearances(), ...journal.openDisappearances()]), []);
+  });
+}
+
+test("suivi: a local write without a published plan stays outside the watch; nothing is invented", t => {
+  const s = setup(t);
+  let journal = s.open();
+  // A plan for another note does not mark this one.
+  journal.preparePublication({ ...plan(s, "plan-other", "Autre\n"), path: "Other.md" });
+  s.put(journal, AGENT, { path: NOTE, origin: "local" });
+  s.advance(60_000);
+  sync(s, journal, "K2 version B\n");
+  assert.deepEqual(ofNote(journal.checkDisappearances()), []);
+  // A plan that was prepared but whose bytes were never observed at that path marks nothing.
+  journal.preparePublication({ ...plan(s, "plan-unseen", "Jamais écrit\n"), path: NOTE });
+  sync(s, journal, "K2 version C\n");
+  journal = s.reopen();
+  assert.deepEqual(ofNote([...journal.checkDisappearances(), ...journal.openDisappearances()]), []);
+});

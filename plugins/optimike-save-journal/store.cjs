@@ -514,11 +514,25 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       LEFT JOIN overwritten_preimages p ON p.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
       WHERE d.seq IS NULL ORDER BY c.seq`);
     const finishCheck = db.prepare("DELETE FROM disappearance_checks WHERE seq = ?");
-    const localHistory = db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
+    // A version a server published under a sealed plan (admission exacte below) is watched like a
+    // save: linked by publishedSeq, or the observed creation confirmPublication will link. Only the
+    // plan marks it, never the origin of the write, and the alert names the agent (publication).
+    const publicationMatch = `(p.publishedSeq = e.seq OR (p.publishedSeq IS NULL AND p.path = e.path AND
+      p.sha256 = e.sha256 AND e.event IN ('create', 'modify') AND
+      e.seq = (SELECT MIN(f.seq) FROM entries f WHERE f.path = p.path AND f.seq > p.afterSeq)))`;
+    const publicationPlan = `(SELECT p.planId FROM prepared_versions p WHERE ${publicationMatch} LIMIT 1)`;
+    // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
+    const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
-      sha256, previousSha256, localWrite FROM entries
-      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')
+      sha256, previousSha256, localWrite, ${published ? publicationPlan : "NULL"} AS publication FROM entries e
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation'
+          ${published ? `OR ${publicationPlan} IS NOT NULL` : ""})
         AND unattestedEditor = 0 AND seq < ? AND (path = ? OR fromPath = ?)`);
+    const unpublishedHistory = historyOf(false);
+    let publishedHistory;
+    let publishedPaths;
+    let governedWrite;
+    const localHistory = () => hasPrepared.get() ? (publishedHistory ??= historyOf(true)) : unpublishedHistory;
     const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
       WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
@@ -934,13 +948,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             const histories = new Map();
             const names = new Set(touched);
             for (const name of names) {
-              for (const entry of localHistory.iterate(trigger.seq, name, name)) {
+              for (const entry of localHistory().iterate(trigger.seq, name, name)) {
                 histories.set(entry.seq, entry);
                 names.add(entry.path);
                 if (isAttributedMove(entry, trigger.contentOnly)) names.add(entry.fromPath);
               }
             }
             entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
+            // A governed write (its plan and its observed application at the registry) is a deliberate
+            // change of the agent's own earlier publications that its plan could see.
+            const governed = hasPrepared.get() && (governedWrite ??= db.prepare(`SELECT p.afterSeq FROM entries e
+              JOIN prepared_versions p ON ${publicationMatch} WHERE e.seq = ? ORDER BY p.afterSeq DESC LIMIT 1`)).get(trigger.seq);
+            if (governed) for (const entry of entries) if (entry.publication && entry.seq <= governed.afterSeq) entry.publication = null;
             const heads = new Map();
             const beforeHeads = new Map();
             function hashAt(name, seq) {
@@ -964,12 +983,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         } catch (error) {
           failure = error;
           const confirmed = new Set(findings.map(f => f.seq));
-          const affected = entries.findLast(entry => entry.origin === "editor-save" &&
+          const affected = entries.findLast(entry => (entry.origin === "editor-save" || entry.publication) &&
             !confirmed.has(entry.seq));
           if (affected) {
-            const { deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath } = affected;
+            const { deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath, publication } = affected;
             findings.push({ kind: "verification-impossible", reason: error.message,
-              deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath });
+              deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath,
+              ...(publication ? { author: "agent", planId: publication } : {}) });
           } else if (findings.length) {
             findings[0].comparisonWarning = error.message;
           }
@@ -1121,6 +1141,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
+      }
+      if (hasPrepared.get()) {
+        for (const row of (publishedPaths ??= db.prepare(`SELECT DISTINCT e.path FROM prepared_versions p
+          JOIN entries e ON ${publicationMatch}`)).iterate()) if (isNote(row.path)) paths.add(row.path);
       }
       return paths;
     }
@@ -1527,7 +1551,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&
             ((localWrite && !input.intentionalLocal) || uncertainEditor);
           const watchSave = (scan || orderOnly || contentOnly) && [name, fromPath].some(target =>
-            target && localHistory.get(seq, target, target));
+            target && localHistory().get(seq, target, target));
           const queued = !matchedRelocation && (overwritesPreimage || watchSave);
           if (queued) {
             queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)), Number(Boolean(contentOnly && watchSave)));
