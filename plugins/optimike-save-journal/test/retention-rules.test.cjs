@@ -600,10 +600,10 @@ test("a preserved proof alone never releases a version, even when an added line 
 // Earlier version: "a full journal while recording a verdict counts as saturated until a later
 // write fits". It stopped the verdict transaction (preservationVerdicts), then expected the next
 // check to record the proof ("preserved") and end the saturation. The verdict is no longer computed
-// while no release rule is qualified, so the limit stops a check here. A later check that records
-// it no longer ends the saturation (owner rule: a full journal stays identifiable); an accepted
-// capture does.
-test("a full journal while recording a check counts as saturated until a later capture fits", t => {
+// while no release rule is qualified, so the limit stops a check here. Next version (37ebe2c9):
+// "... until a later capture fits": a later check did not end it, an accepted capture did. Now a
+// stopped check ends only with its cause: a check pass that records it. A capture records no check.
+test("a full journal while recording a check counts as saturated until a check pass records it", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
   const journal = open();
   const exec = DatabaseSync.prototype.exec;
@@ -622,11 +622,13 @@ test("a full journal while recording a check counts as saturated until a later c
     assert.ok(failures.length >= 1, "the failed check is reported");
     assert.equal(journal.capacityStatus().storageFull, true);
     assert.equal(journal.capacityStatus().saturated, true, "a check the limit stopped means captures are not guaranteed");
-    // The next check is recorded; the journal stays saturated (earlier expectation: not saturated).
-    journal.checkDisappearances();
-    assert.equal(journal.capacityStatus().saturated, true);
-    // A capture that fits ends it.
+    assert.equal(journal.capacityStatus().causes.stoppedChecks, "error", "an injected error, not the limit nor the disk");
+    // A capture that fits records no check: the journal stays saturated (earlier expectation:
+    //   write(journal, "Other.md", ...); assert.equal(journal.capacityStatus().saturated, false);).
     write(journal, "Other.md", "Fits.\n", { event: "create", observedMs: clock.wall });
+    assert.equal(journal.capacityStatus().saturated, true, "a capture does not end a stopped check");
+    // The next check pass records it and ends it (earlier expectation: still saturated).
+    journal.checkDisappearances();
     assert.equal(journal.capacityStatus().saturated, false);
   } finally { DatabaseSync.prototype.exec = exec; journal.close(); }
 });
@@ -1639,9 +1641,9 @@ test("NEON-2: a refusal an exhausted reserve cannot hold keeps the journal satur
 });
 
 // Earlier version: "a verdict the limit stopped" (the injection hit preservationVerdicts) and "a
-// later write that fits ends it" by a check (checkDisappearances, then saturated false). The
-// verdict is no longer computed, so the limit stops a check; a later check no longer ends the
-// saturation, an accepted capture does.
+// later write that fits ends it" by a check (checkDisappearances, then saturated false). Next
+// version (37ebe2c9): a later check did not end it, an accepted capture did. Now a capture does
+// not end a stopped check, before or after a restart; the check pass that records it does.
 test("NEON-2 (no recorded refusal): a check the limit stopped keeps the journal saturated after a restart", t => {
   const { clock, open } = clockedJournal(t, { retentionDays: 30 });
   let journal = open();
@@ -1664,12 +1666,98 @@ test("NEON-2 (no recorded refusal): a check the limit stopped keeps the journal 
   try {
     assert.equal(journal.capacityStatus().storageFull, true, "the restart keeps it");
     assert.equal(journal.capacityStatus().saturated, true);
-    // A later check does not end it (earlier expectation: not saturated); a capture that fits does.
-    journal.checkDisappearances();
-    assert.equal(journal.capacityStatus().saturated, true);
+    // Earlier expectation: the check below left it saturated and this capture ended it.
     write(journal, "Other.md", "Fits.\n", { event: "create", observedMs: clock.wall });
-    assert.equal(journal.capacityStatus().saturated, false);
+    assert.equal(journal.capacityStatus().saturated, true, "a capture does not end a stopped check");
+    journal.close();
+    journal = open();
+    assert.equal(journal.capacityStatus().saturated, true, "nor does a restart after it");
+    journal.checkDisappearances();
+    assert.equal(journal.capacityStatus().saturated, false, "the pass that records the check ends it");
   } finally { journal.close(); }
+});
+
+// N2 (second R3 review, D1-BUG-3): a refused capture stays a cause while the journal has no room
+// for the pages it needs. A smaller capture that fits, a handled alert, a restart or a limit raised
+// by too little do not end it; a limit with room for it does.
+test("N2: a refused capture keeps the journal saturated until there is room for it", t => {
+  const { clock, open, config } = clockedJournal(t, { retentionDays: 30, maxBytes: 48 * 4096 });
+  let journal = open();
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+  const reopen = pages => openJournal({ ...config, now: () => clock.wall, monotonicNow: () => clock.elapsed,
+    settings: { retentionDays: 30, maxBytes: pages * 4096 } });
+  const handleAll = () => {
+    const open = journal.openDisappearances();
+    journal.resolveDisappearances(open.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored");
+  };
+  try {
+    for (let k = 0; ; k++) {
+      const left = 48 - (db.prepare("PRAGMA page_count").get().page_count - db.prepare("PRAGMA freelist_count").get().freelist_count);
+      try {
+        write(journal, `Pad-${k}.md`, Buffer.alloc(Math.max(400, Math.min(3400, left * 3400)), 1 + k), { event: "create", observedMs: clock.wall });
+      } catch (error) {
+        if (error.code !== "JOURNAL_CAPACITY") throw error;
+        break;
+      }
+    }
+    assert.throws(() => write(journal, "Big.md", Buffer.alloc(60_000, 7), { origin: "editor-save", event: "create", observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY" });
+    assert.equal(journal.capacityStatus().causes.refusedCapture, "limit");
+    journal.close();
+    journal = reopen(54);
+    write(journal, "Tiny.md", "Fits.\n", { event: "create", observedMs: clock.wall });
+    handleAll();
+    assert.equal(journal.capacityStatus().saturated, true, "six more pages do not hold the refused capture");
+    journal.close();
+    journal = reopen(54);
+    assert.equal(journal.capacityStatus().saturated, true, "after a restart too");
+    assert.throws(() => write(journal, "Big.md", Buffer.alloc(60_000, 8), { origin: "editor-save", event: "create", observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY" });
+    handleAll();
+    journal.close();
+    journal = reopen(120);
+    assert.equal(journal.capacityStatus().saturated, false, "a limit with room for it ends it");
+    assert.ok(write(journal, "Big.md", Buffer.alloc(60_000, 9), { origin: "editor-save", event: "create", observedMs: clock.wall }).seq);
+    assert.equal(journal.capacityStatus().saturated, false);
+  } finally { db.close(); journal.close(); }
+});
+
+// N4 (second R3 review, D1-BUG-2): a counted report is bounded in UTF-8 bytes, so the marker row
+// keeps fitting its page. A long path made of escaped characters used to overflow it and roll back
+// the count and the refusal together, silently.
+test("N4: a refusal counted in the marker with a long escaped path is counted and kept", t => {
+  const { clock, open } = clockedJournal(t, { retentionDays: 30 });
+  const journal = open();
+  const prepare = DatabaseSync.prototype.prepare;
+  try {
+    write(journal, "Note.md", "Kept.\n", { event: "create", observedMs: clock.wall });
+    // The reserve refuses the refusal row, as a reserve full of handled refusals does.
+    DatabaseSync.prototype.prepare = function (sql) {
+      const statement = prepare.call(this, sql);
+      if (!/^INSERT INTO capture_refusals|^UPDATE capture_refusals SET origin/.test(sql)) return statement;
+      return { run: () => { throw Object.assign(new Error("database or disk is full"), { errcode: 13 }); } };
+    };
+    const name = "\x01".repeat(500) + ".md";
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (sql === "BEGIN IMMEDIATE" && /appendOnce/.test(new Error().stack)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      return exec.call(this, sql);
+    };
+    let refusal;
+    try { write(journal, name, "Refused.\n", { origin: "editor-save", event: "create", observedMs: clock.wall }); } catch (error) { refusal = error; }
+    finally { DatabaseSync.prototype.exec = exec; DatabaseSync.prototype.prepare = prepare; }
+    assert.equal(refusal?.code, "JOURNAL_CAPACITY");
+    assert.equal(refusal.persisted, false, "no row of its own");
+    const [counted] = journal.openDisappearances().filter(alert => alert.unrecorded !== undefined);
+    assert.equal(counted?.unrecorded, 1, "counted in the marker");
+    assert.ok(name.startsWith(counted.path), "with as much of its path as the bound allows");
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try {
+      const { bytes } = db.prepare("SELECT length(CAST(unrecordedRefusal AS BLOB)) AS bytes FROM retention_clock").get();
+      assert.ok(bytes <= 1024 + 16, "the stored report stays within its bound (" + bytes + " bytes)");
+    } finally { db.close(); }
+    assert.equal(journal.capacityStatus().saturated, true);
+  } finally { DatabaseSync.prototype.prepare = prepare; journal.close(); }
 });
 
 // N1 (second R3 review, D1-BUG-1): in one checkDisappearances call, the limit stops five of eight

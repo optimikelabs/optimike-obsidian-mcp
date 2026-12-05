@@ -221,11 +221,50 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const marker = db.prepare(`SELECT refusedMs, refusedPages, fullMs, unrecorded, unrecordedNotified, unrecordedNotifiedAt,
       unrecordedHandled, unrecordedResolvedMs, unrecordedResolution, unrecordedRefusal, unrecordedIntegrity
       FROM retention_clock WHERE slot = 1`);
-    const markRefused = db.prepare("UPDATE retention_clock SET refusedMs = ?, refusedPages = ? WHERE slot = 1");
+    // Saturation is read from facts that end only with their cause, never from a mark that an
+    // unrelated success clears. Three facts stay distinct:
+    // - a refused capture: refusedMs, and refusedPages = the pages that capture needs. It stays a
+    //   cause while the journal (pages in use against maxBytes) or the disk has no room for that
+    //   many pages, whatever is captured, handled or restarted meanwhile;
+    // - a stopped check: fullMs, set when the limit or the disk stopped a disappearance check from
+    //   being recorded. It stays a cause while checks are queued, until a check pass records every
+    //   check it tries; a capture does not clear it;
+    // - an alert the journal could not record in full (unrecorded), open until a person handles it.
+    // Refusals and alerts in their tables stay open until handled, as before.
+    const markRefused = db.prepare(`UPDATE retention_clock SET refusedMs = ?1,
+      refusedPages = MAX(?2, CASE WHEN refusedPages IS NULL THEN 0 ELSE refusedPages END) WHERE slot = 1`);
+    const clearRefused = db.prepare("UPDATE retention_clock SET refusedMs = NULL, refusedPages = NULL WHERE slot = 1 AND refusedMs IS NOT NULL");
     const markFull = db.prepare("UPDATE retention_clock SET fullMs = ? WHERE slot = 1");
     const clearFull = db.prepare("UPDATE retention_clock SET fullMs = NULL WHERE slot = 1 AND fullMs IS NOT NULL");
-    const clearMarks = db.prepare(`UPDATE retention_clock SET refusedMs = NULL, refusedPages = NULL, fullMs = NULL
-      WHERE slot = 1 AND (refusedMs IS NOT NULL OR fullMs IS NOT NULL)`);
+    const anyCheck = db.prepare("SELECT 1 AS queued FROM disappearance_checks LIMIT 1");
+    const pagesInUse = () => db.prepare("PRAGMA page_count").get().page_count - db.prepare("PRAGMA freelist_count").get().freelist_count;
+    // Pages a capture of this size needs: its blob (overflow pages) and the rows and index pages it
+    // can split. An over-estimate only keeps the journal saturated a little longer.
+    const pagesFor = size => Math.ceil(((size ?? 0) + 256) / (pageSize - 4)) + REFUSAL_RESERVE_PAGES;
+    // Free disk space for the journal file, or null when the system cannot tell.
+    function diskRoom() {
+      try {
+        const { bavail, bsize } = fs.statfsSync(directory);
+        return Number(bavail) * Number(bsize);
+      } catch { return null; }
+    }
+    // Why `pages` more pages cannot be written now: 'limit' (maxBytes), 'disk', or null (room).
+    // The disk needs about twice the pages: the file grows and its rollback journal copies pages.
+    function shortOf(pages) {
+      if (pagesInUse() + pages > maxPages) return "limit";
+      const room = diskRoom();
+      return room !== null && room < 2 * pages * pageSize ? "disk" : null;
+    }
+    // At most this many UTF-8 bytes per counted report, so the one row keeps fitting its page.
+    const COUNTED_REPORT_BYTES = 1024;
+    function countedReport(report) {
+      let text = JSON.stringify(report);
+      for (let keep = report.path.length; Buffer.byteLength(text) > COUNTED_REPORT_BYTES && keep > 0;) {
+        keep = Math.floor(keep / 2);
+        text = JSON.stringify({ ...report, path: report.path.slice(0, keep) });
+      }
+      return Buffer.byteLength(text) > COUNTED_REPORT_BYTES ? "{}" : text;
+    }
     // Each report keeps n, the count it was given, so a later handling covers it and no more.
     const countUnrecorded = db.prepare(`UPDATE retention_clock SET unrecorded = unrecorded + 1,
       unrecordedRefusal = CASE WHEN ?1 = 'refusal' THEN json_set(?2, '$.n', unrecorded + 1) ELSE unrecordedRefusal END,
@@ -235,23 +274,35 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       unrecordedNotifiedAt = ? WHERE slot = 1 AND unrecordedNotified < unrecorded`);
     const resolveUnrecorded = db.prepare(`UPDATE retention_clock SET unrecordedHandled = unrecorded,
       unrecordedResolvedMs = ?1, unrecordedResolution = ?2 WHERE slot = 1 AND unrecordedHandled < unrecorded`);
-    // The limit (or the disk) stopped the journal from recording a check, a verdict or a clock
-    // sample: its guarantees are not assured until a later write fits. Recorded in place in the
-    // saturation marker (fullMs), so a restart keeps it; kept in memory too, in case even that fails.
-    let storageFull = false;
-    const noteFull = error => {
-      if (error?.errcode !== 13 && error?.code !== "JOURNAL_CAPACITY") return;
-      storageFull = true;
-      try { markFull.run(now()); } catch { /* the in-memory flag still saturates this session */ }
+    // The limit (or the disk) stopped the journal from recording a disappearance check: recorded in
+    // place (fullMs), so a restart keeps it, and in memory too, in case even that fails. Only a check
+    // pass that records every check it tries ends it (checkSteps). Kept with the cause seen then.
+    let checksStopped = null;
+    // The pages a refused capture needs, kept in memory too, in case the marker cannot be written;
+    // and an error the limit and the disk do not explain (see append).
+    let refusedPages = null;
+    let refusedError = null;
+    const noteCheckStopped = error => {
+      if (error?.errcode !== 13 && error?.code !== "JOURNAL_CAPACITY") return false;
+      checksStopped = shortOf(1) ?? "error";
+      try { markFull.run(now()); } catch { /* the in-memory fact still saturates this session */ }
+      return true;
     };
+    // A clock sample the storage refused: the retention clock is not current. Only a later
+    // committed clock sample ends it (every write samples the clock). Never written: it cannot be.
+    let clockStopped = null;
     // The clock sample is the only write when the journal opens, prunes, lists closed alerts or
     // closes. A full disk refuses it: the journal stays open to read and reports itself saturated.
     function sampleClock() {
       try {
-        transaction(db, clock.observe);
+        transaction(db, () => {
+          clock.observe();
+          settleRefusal();
+        });
+        clockStopped = null;
       } catch (error) {
         if (error.errcode !== 13) throw error;
-        noteFull(error);
+        clockStopped = shortOf(1) ?? "error";
       }
     }
     // Retention facts, kept apart from how losses are judged (alerts). Nothing is released today;
@@ -632,14 +683,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         const settled = batch;
         batch = [];
         try {
+          // A stored verdict says nothing about a stopped check or a refused capture: it clears neither.
           transaction(db, () => {
             for (const [proof, pair] of settled) settleProof.run(proof, pair.seq, pair.replacedBySeq);
-            clearFull.run();
           });
-          storageFull = false;
           return true;
         } catch (error) {
-          noteFull(error);
           reportError({ path: settled[0][1].path, message: error.message });
           return false;
         }
@@ -662,6 +711,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (batch.length) store();
     }
     function* checkSteps(reportError = () => {}) {
+      let stopped = false;
       for (const trigger of checks.all()) {
         if (failedChecks.has(trigger.seq)) continue;
         yield;
@@ -758,8 +808,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
         } catch (error) {
           // Keep the queued trigger when the evidence itself could not be saved.
-          noteFull(error);
+          if (noteCheckStopped(error)) stopped = true;
           reportError({ path: trigger.path, message: error.message });
+        }
+      }
+      // Every check this pass tried was recorded: no check stays stopped by the storage. This is the
+      // only end of a stopped check (a capture or a handled alert records no check).
+      if (!stopped) {
+        try {
+          clearFull.run();
+          checksStopped = null;
+        } catch (error) {
+          if (error.errcode !== 13) throw error;
         }
       }
       // preservationVerdicts is not run while no release rule is qualified: a 'preserved' or 'none'
@@ -1029,18 +1089,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       if (inReserve(() => record.run(seq, INTEGRITY_TRIGGER, report))) return;
       const { path: name, sha256: digest, savedAt, origin, event } = JSON.parse(report);
-      countUnrecorded.run("integrity", JSON.stringify({ path: name.slice(0, 512), sha256: digest, savedAt, origin, event }));
+      countUnrecorded.run("integrity", countedReport({ path: name, sha256: digest, savedAt, origin, event }));
     }
     // A refusal is recorded in the reserve. When the reserve is exhausted (for instance by refusals
     // already handled, which stay as history), the marker counts it in place: a restart still finds
     // the journal saturated, with an open alert. Returns whether the refusal has its own row.
-    function recordRefusal(input) {
+    function recordRefusal(input, need) {
       const name = journalPath(input.path);
       const origin = input.origin === "local" ? "external" : input.origin;
       try {
         if (inReserve(() => transaction(db, () => {
           refusalTable();
-          markRefused.run(input.observedMs, maxPages);
+          markRefused.run(input.observedMs, need);
           // A refusal after a handled one opens a new alert; the handled one stays as history.
           if (!db.prepare(`UPDATE capture_refusals SET origin = ?, event = ?, lastMs = ?, count = count + 1,
             notifiedAt = NULL WHERE path = ? AND resolvedMs IS NULL`).run(origin, input.event, input.observedMs, name).changes) {
@@ -1049,49 +1109,78 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
         }))) return true;
       } catch { /* counted in the marker below */ }
+      // Both updates rewrite the one marker row in place (the report is bounded in bytes). Should
+      // the count still fail, the refused capture is recorded alone.
       try {
         transaction(db, () => {
-          markRefused.run(input.observedMs, maxPages);
-          countUnrecorded.run("refusal", JSON.stringify({ path: name.slice(0, 512), origin, event: input.event,
+          markRefused.run(input.observedMs, need);
+          countUnrecorded.run("refusal", countedReport({ path: name, origin, event: input.event,
             savedAt: new Date(input.observedMs).toISOString() }));
         });
-      } catch { /* the refusal still reaches the interface through the thrown error; this session stays saturated */ }
+      } catch {
+        try { transaction(db, () => markRefused.run(input.observedMs, need)); } catch { /* kept in memory below */ }
+      }
       return false;
     }
 
     // At the size limit a capture is refused: nothing is freed to make room. The refusal becomes
-    // a persistent alert and every retained version stays.
-    let refusedSinceCapture = false;
+    // a persistent alert and every retained version stays. An error the limit and the disk do not
+    // explain (refusedError) lasts until a capture at least that large is recorded.
     function append(input) {
       try {
         return accepted(appendOnce(input));
       } catch (error) {
         if (error.code !== "JOURNAL_CAPACITY") throw error;
-        refusedSinceCapture = true;
-        error.persisted = recordRefusal(input);
+        const need = Math.max(pagesFor(input.bytes?.byteLength), error.shortOf === "limit"
+          ? maxPages - pagesInUse() + 1 : 0);
+        refusedPages = Math.max(refusedPages ?? 0, need);
+        if (!(error.shortOf ?? shortOf(need))) refusedError = Math.max(refusedError ?? 0, input.bytes?.byteLength ?? 0);
+        error.persisted = recordRefusal(input, need);
         throw error;
       }
     }
+    // A refused capture ends when the journal and the disk have room for the pages it needed, as
+    // read before a capture or a clock sample writes anything; a smaller capture that fits, a
+    // handled alert or a restart does not end it. Once ended, a journal that fills again is
+    // saturated by its own refusals, not by that one.
+    function settleRefusal() {
+      const stored = marker.get().refusedPages;
+      if (stored !== null && !shortOf(stored)) clearRefused.run();
+      if (refusedPages !== null && !shortOf(refusedPages)) refusedPages = null;
+    }
     function accepted(entry) {
-      if (entry) refusedSinceCapture = storageFull = false;
+      if (entry && refusedError !== null && (entry.size ?? 0) >= refusedError) refusedError = null;
       return entry;
     }
+    // The refused capture, while its cause lasts: 'limit' or 'disk' (no room for the pages it
+    // needs), 'error' (a storage error neither explains, until a capture as large fits), else null.
+    function refusalCause(stored) {
+      const need = Math.max(refusedPages ?? 0, stored ?? 0);
+      return (need && shortOf(need)) || (refusedError !== null ? "error" : null);
+    }
 
-    // Saturated while a refusal or a counted alert is unhandled, since a refused capture until a
-    // capture fits or maxBytes grows, while the limit stopped a check or verdict from being recorded,
-    // or while the file uses more pages than maxBytes allows. Each of these is read from the file, so
-    // a restart finds a full journal saturated again; the reserve size plays no part. The plugin
-    // refuses agent writes while it is saturated; captures of human saves never wait on it.
+    // Saturated while a refusal or a counted alert is unhandled (handling ends the alert, not its
+    // cause), while a refused capture still has no room, while a stopped check stays queued, while
+    // the clock cannot be sampled, or while the file uses more pages than maxBytes allows. Each is
+    // read from the file or from what the storage refuses now, so a restart finds the same causes;
+    // no capture, verdict or handling of another fact ends one. The plugin refuses agent writes
+    // while it is saturated; captures of human saves never wait on it.
     function capacityStatus() {
       const count = refusals.all().length;
       const m = marker.get();
       const pages = db.prepare("PRAGMA page_count").get().page_count;
-      const overLimit = pages - db.prepare("PRAGMA freelist_count").get().freelist_count > maxPages;
-      const refused = refusedSinceCapture || (m.refusedMs !== null && maxPages <= m.refusedPages);
+      const overLimit = pagesInUse() > maxPages;
+      const refusedBy = refusalCause(m.refusedPages);
+      const refused = refusedBy !== null;
       const unrecorded = m.unrecorded - m.unrecordedHandled;
-      const full = storageFull || m.fullMs !== null;
+      const checksQueued = Boolean(anyCheck.get());
+      const checksBlocked = checksQueued && (checksStopped !== null || m.fullMs !== null);
+      const checksBy = checksBlocked ? checksStopped ?? shortOf(1) ?? "error" : null;
+      const full = checksBlocked || clockStopped !== null;
       return { saturated: count > 0 || unrecorded > 0 || refused || full || overLimit, refusals: count, unrecorded,
-        refused, overLimit, storageFull: full, usedBytes: pages * pageSize, maxBytes };
+        refused, overLimit, storageFull: full, usedBytes: pages * pageSize, maxBytes,
+        causes: { refusedCapture: refusedBy, stoppedChecks: checksBy, clockSample: clockStopped,
+          openRefusals: count, unrecordedAlerts: unrecorded, overLimit } };
     }
 
     function appendOnce(input) {
@@ -1110,6 +1199,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       try {
         return transaction(db, () => {
           const { ageMs } = clock.observe();
+          settleRefusal();
           // A worker can die after COMMIT but before sending its receipt.
           const prior = captureId && captured.get(captureId);
           if (prior) {
@@ -1149,7 +1239,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           // Pages a recorded refusal took from the reserve do not block later captures.
           if (db.prepare("PRAGMA page_count").get().page_count > maxPages + REFUSAL_RESERVE_PAGES) {
-            throw capacityError("Journal capacity is below the retained data size");
+            throw Object.assign(capacityError("Journal capacity is below the retained data size"), { shortOf: "limit" });
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
@@ -1193,7 +1283,6 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId,
             contentSource, Number(localWrite), Number(unattested), editorBase, knowingProof);
           if (repaired) recordRepair(digest, seq, savedAt);
-          clearMarks.run();
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
@@ -1256,7 +1345,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             ...(contentSource !== null ? { contentSource } : {}) };
         });
       } catch (error) {
-        if (error.errcode === 13) throw capacityError("Journal is full; retained versions were preserved", error);
+        if (error.errcode === 13) {
+          throw Object.assign(capacityError("Journal is full; retained versions were preserved", error),
+            { shortOf: shortOf(pagesFor(bytes?.byteLength)) });
+        }
         throw error;
       }
     }
