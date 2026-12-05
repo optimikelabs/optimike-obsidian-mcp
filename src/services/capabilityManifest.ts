@@ -1552,6 +1552,7 @@ export async function collectCapabilityManifest(options: {
   if (options.vaultCacheAvailable) staticRequirements.push("vault-cache");
   if (config.assetImportEnabled) staticRequirements.push("asset-policy");
   if (options.directVaultReadAvailable !== undefined) staticRequirements.push("direct-vault-read");
+  if (config.saveJournalDirectory) staticRequirements.push("save-journal");
   const profileToolNames = compileToolProfileNames({
     profile: options.profile,
     registrationMode: "live",
