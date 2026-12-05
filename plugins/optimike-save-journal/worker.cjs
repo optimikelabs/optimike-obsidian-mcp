@@ -118,19 +118,108 @@ function start() {
       parentPort.postMessage(message);
       return;
     }
-    const { findings, history, publications, ...header } = message;
-    for (const [field, rows] of [["findings", findings], ["history", history ?? []], ["publications", publications ?? []]]) {
+    const { findings, history, publications, causes, ...header } = message;
+    for (const [field, rows] of [["findings", findings], ["history", history ?? []], ["publications", publications ?? []],
+      ["causes", causes ?? []]]) {
       for (let i = 0; i < rows.length; i += 32) {
         parentPort.postMessage({ type: "finding-chunk", field, rows: rows.slice(i, i + 32) });
       }
     }
+    // An empty list of causes still says that none is active.
+    if (causes) header.causeCount = causes.length;
     parentPort.postMessage(header);
   };
+  // The suspension causes ('error' causes of refusal_causes), active and lifted: a third kind of fact,
+  // neither a loss nor a publication to verify. Each change is published once.
+  let lastCauses;
+  function refusalCauses() {
+    const causes = journal.refusalCauses({ history: true });
+    lastCauses = JSON.stringify(causes);
+    return causes;
+  }
+  function reportCauses() {
+    if (closing) return;
+    let causes;
+    try {
+      causes = journal.refusalCauses({ history: true });
+    } catch (failure) {
+      error({ path: "agent write suspension", message: failure.message });
+      return;
+    }
+    const key = JSON.stringify(causes);
+    if (key === lastCauses) return;
+    lastCauses = key;
+    postFindings({ type: "disappearances", findings: [], causes });
+  }
   // Publications to verify are an uncertainty, not a loss: they travel apart from the loss alerts
   // (publications), and once handled they join the closed alerts with their resolution.
   const review = refresh => ({ type: "open-disappearances", findings: journal.openDisappearances(),
     history: [...journal.closedDisappearances(), ...journal.publicationsToVerify({ closed: true })],
-    publications: journal.publicationsToVerify(), deletions: journal.unconfirmedDeletions(), list: true, refresh });
+    publications: journal.publicationsToVerify(), deletions: journal.unconfirmedDeletions(), causes: refusalCauses(),
+    list: true, refresh });
+
+  // Controlled recovery of the refused captures (store: recoverRefusals). It reads the vault, never
+  // writes it, and never prepares a publication. It runs by itself after each check pass and at
+  // startup, for the capture causes the recovery has not tried yet; a person can run it again from
+  // the review. The extension cannot ask a server for a refused plan's bytes: the automatic pass
+  // leaves a preparation as it is (planBytes stops the store's pass there, see below). Only a person
+  // can declare those bytes unavailable (plansUnavailable), which makes the plan unattested.
+  const planBytesNotAsked = new Error("The extension does not ask a server for a plan's bytes");
+  const causeState = causes => JSON.stringify(causes.map(({ id, kind, path, sha256, attestation, liftedAt }) =>
+    [id, kind, path, sha256, attestation, liftedAt]));
+  function recoverRefusals({ force = false, plansUnavailable = false, reply = false } = {}) {
+    serialize(async () => {
+      try {
+        await recoverOnce({ force, plansUnavailable });
+      } catch (failure) {
+        if (!closing) error({ path: "controlled recovery", message: failure.message });
+      }
+      reportCauses();
+      if (reply && !closing) postFindings(review(true));
+    });
+  }
+  async function recoverOnce({ force, plansUnavailable }) {
+    {
+      const before = journal.refusalCauses();
+      const beforeState = causeState(journal.refusalCauses({ history: true }));
+      const captures = before.filter(cause => cause.kind === "capture" && (force || !cause.attestation));
+      if (captures.length || plansUnavailable) {
+        // A path the renderer is still writing waits for the next pass, as the disk check does.
+        for (const { path: name } of captures) {
+          if (name && !await fenceDiskCheck(name)) {
+            if (force) throw new Error("A write to " + name + " is in progress. Run the recovery again.");
+            return;
+          }
+        }
+        if (closing) return;
+        if (plansUnavailable) journal.recoverRefusals({ planBytes: () => null });
+        else {
+          try {
+            journal.recoverRefusals({ planBytes: () => { throw planBytesNotAsked; } });
+          } catch (failure) {
+            if (failure !== planBytesNotAsked) throw failure;
+            // The store's pass treats the causes in order and stopped at a preparation. A capture after it
+            // still ends on its proof, the exact refused version recorded now; otherwise it keeps waiting.
+            await proveLaterCaptures();
+          }
+        }
+        // A version recorded by the recovery is checked like any capture. A pass that changed nothing
+        // (a cause still waiting, or refused again by the storage) starts no other pass.
+        if (causeState(journal.refusalCauses({ history: true })) !== beforeState) enqueueScan();
+      }
+    }
+  }
+  async function proveLaterCaptures() {
+    const { readReconciliationSnapshot } = require("./capture.cjs");
+    const { sha256 } = require("./paths.cjs");
+    for (const cause of journal.refusalCauses()) {
+      if (closing || cause.kind !== "capture" || cause.attestation || !cause.path || !cause.sha256) continue;
+      const bytes = await readReconciliationSnapshot(workerData.vault, cause.path);
+      if (!bytes || sha256(bytes) !== cause.sha256 || closing) continue;
+      journal.append({ path: cause.path, event: journal.reconciliationHead(cause.path) ? "modify" : "create",
+        origin: "external", observedMs: Date.now(), bytes });
+    }
+  }
   // A notice not shown yet is announced once; the plugin marks it shown (markNotified).
   function announcePublications() {
     try {
@@ -163,6 +252,8 @@ function start() {
           scheduleWaitingScan();
           if (step.value.length) postFindings({ type: "disappearances", findings: step.value });
           announcePublications();
+          reportCauses();
+          recoverRefusals();
           if (scanAgain) enqueueScan();
           else if (initialized && pruneRequested && !checkingDisk) {
             pruneRequested = false;
@@ -436,6 +527,23 @@ function start() {
         postFindings(review(request.refresh));
         return;
       }
+      // A person runs the controlled recovery again from the review; for a preparation, only after
+      // confirming that the extension declares its bytes unavailable.
+      if (request.type === "recover-refusals") {
+        recoverRefusals({ force: true, plansUnavailable: request.plansUnavailable === true, reply: true });
+        return;
+      }
+      // A person's decision on a cause the recovery found unattested (the store refuses any other).
+      // It never handles the refusal alert, as handling the alert never lifts the cause.
+      if (request.type === "resolve-refusal-cause") {
+        try {
+          journal.resolveRefusalCause(request.id, request.resolution);
+        } catch (failure) {
+          error({ path: "agent write suspension", message: failure.message });
+        }
+        postFindings(review(true));
+        return;
+      }
       if (request.type === "restore-disappearance") {
         try {
           if (restores.size) throw new Error("A recovery download is already in progress.");
@@ -523,7 +631,8 @@ function start() {
     reportRetention();
     reportCapacity();
     parentPort.postMessage({ type: "ready", directory: journal.directory });
-    postFindings({ type: "open-disappearances", findings: journal.openDisappearances(), publications: journal.publicationsToVerify() });
+    postFindings({ type: "open-disappearances", findings: journal.openDisappearances(), publications: journal.publicationsToVerify(),
+      causes: refusalCauses(), startup: true });
     scheduleMoves();
     if (workerData.maintenance) diskTimer = setInterval(() => void diskCheck(), DISK_CHECK_MS);
     enqueueScan();

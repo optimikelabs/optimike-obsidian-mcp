@@ -22,6 +22,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeWrites = new Map();
     this.lossNotices = new Map();
     this.publicationNotices = new Map();
+    this.suspensionNotice = null;
+    this.shownCauses = new Set();
     this.alertDisplay = Promise.resolve();
     this.checkNotices = new Map();
     this.reconciliationNotices = new Map();
@@ -779,8 +781,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   // A publication to verify is an uncertainty, distinct from a loss: an agent's publication no server
-  // confirmed, whose exact bytes the journal keeps. Its notice appears once (markNotified records it).
-  async showPublications(publications, replace, generation) {
+  // confirmed, whose exact bytes the journal keeps. Its notice appears when it is new (markNotified
+  // records it), and again at each startup while it stays open, as the loss alerts do.
+  async showPublications(publications, replace, generation, startup = false) {
     const turn = displayTurn();
     const active = () => !this.closing && this.generation === generation;
     if (replace) {
@@ -796,12 +799,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     for (const publication of publications) {
       if (turn.elapsed()) await turn.next();
       if (!active()) return;
-      if (publication.notifiedAt) continue;
+      if (publication.notifiedAt && !startup) continue;
       const key = this.findingKey(publication);
-      unannounced.push({ seq: publication.seq, triggerSeq: publication.triggerSeq });
-      if (unannounced.length === 32) {
-        this.send({ type: "notified", findings: unannounced });
-        unannounced = [];
+      if (!publication.notifiedAt) {
+        unannounced.push({ seq: publication.seq, triggerSeq: publication.triggerSeq });
+        if (unannounced.length === 32) {
+          this.send({ type: "notified", findings: unannounced });
+          unannounced = [];
+        }
       }
       if (this.publicationNotices.get(key)?.noticeEl.isConnected) continue;
       const body = window.document.createDocumentFragment();
@@ -865,7 +870,168 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       : "Status action: obsidian_note_create_status on plan " + planId + " (the server never writes again).";
   }
 
-  async reviewLosses(findings, name, history = [], deletions = [], publications = []) {
+  // Agent writes suspended: the 'error' causes of the journal (a capture or a preparation its storage
+  // refused for an error neither the limit nor the disk explains). Neither a loss nor a publication to
+  // verify. A notice is shown at startup while a cause is active, and when a new cause appears.
+  causeKey(cause) { return cause.id ?? [cause.kind, cause.path, cause.sha256, cause.planId].join(":"); }
+
+  causeKind({ kind }) {
+    const french = this.french();
+    return kind === "capture" ? (french ? "Capture refusée" : "Refused capture")
+      : kind === "preparation" ? (french ? "Préparation refusée" : "Refused preparation")
+        : (french ? "Ancienne cause sans identité" : "Earlier cause without identity");
+  }
+
+  causeTitle(cause) {
+    return this.causeKind(cause) + (cause.path ? " · " + cause.path : cause.planId ? " · " + cause.planId : "");
+  }
+
+  causeAttestationShort({ attestation }) {
+    const french = this.french();
+    return attestation === "unattested" ? (french ? "non attestée" : "not attested")
+      : (french ? "en attente de reprise" : "awaiting the controlled recovery");
+  }
+
+  causeLines(cause, format) {
+    const french = this.french();
+    const lines = [];
+    if (cause.kind === "preparation") lines.push((french ? "Plan : " : "Plan: ") + cause.planId);
+    if (cause.sha256) {
+      lines.push(french ? "Version refusée : SHA-256 " + cause.sha256 + ", " + cause.size + " octets"
+        : "Refused version: SHA-256 " + cause.sha256 + ", " + cause.size + " bytes");
+    } else if (cause.kind === "legacy") {
+      lines.push(french ? "Taille refusée : " + cause.size + " octets ; un build antérieur n’a gardé ni chemin ni empreinte."
+        : "Refused size: " + cause.size + " bytes; an earlier build kept no path and no digest.");
+    } else {
+      lines.push(french ? "Version refusée : aucun octet (une suppression ou un renommage)" : "Refused version: no bytes (a deletion or a rename)");
+    }
+    const at = Date.parse(cause.refusedAt);
+    lines.push((at > 0 ? (french ? "Refusée le " : "Refused at ") + format.format(new Date(at)) : (french ? "Date du refus inconnue" : "Refusal time unknown")) +
+      (french ? " · Refus : " : " · Refusals: ") + cause.count);
+    return lines;
+  }
+
+  causeAttestation(cause, format) {
+    const french = this.french();
+    if (cause.attestation !== "unattested") {
+      return (french ? "Attestation : en attente de reprise contrôlée" : "Attestation: awaiting the controlled recovery") +
+        (cause.kind === "preparation" ? (french ? " (l’extension ne peut pas demander au serveur les octets du plan)"
+          : " (the extension cannot ask a server for the plan’s bytes)") : "") + ".";
+    }
+    const when = cause.attestedAt ? format.format(new Date(cause.attestedAt)) : null;
+    const detail = cause.kind === "capture"
+      ? (french ? "reprise du " + when + " ; " + (cause.currentSha256 ? "la note contient maintenant SHA-256 " + cause.currentSha256 : "la note est absente")
+        : "recovery of " + when + "; " + (cause.currentSha256 ? "the note now holds SHA-256 " + cause.currentSha256 : "the note is absent"))
+      : cause.kind === "preparation"
+        ? (french ? "octets du plan déclarés indisponibles le " + when : "the plan’s bytes were declared unavailable, " + when)
+        : (french ? "aucune identité à vérifier" : "no identity to check");
+    return (french ? "Attestation : non attestée (" : "Attestation: not attested (") + detail + ").";
+  }
+
+  causeLift(cause) {
+    const french = this.french();
+    if (cause.liftedBy === "person") {
+      return french ? "Levée par décision d’une personne : la version refusée n’a jamais été attestée. Résolution : " + cause.resolution + "."
+        : "Lifted by a person’s decision: the refused version was never attested. Resolution: " + cause.resolution + ".";
+    }
+    if (cause.proof === "plan-bytes") {
+      return french ? "Levée par la preuve : la reprise a gardé les octets exacts du plan, sans reçu."
+        : "Lifted by the proof: the recovery kept the plan’s exact bytes, with no receipt.";
+    }
+    const seq = cause.proofSeq != null ? (french ? " (séquence " : " (sequence ") + cause.proofSeq + ")" : "";
+    return french ? "Levée par la preuve : la version refusée exacte a été enregistrée" + seq + "."
+      : "Lifted by the proof: the exact refused version was recorded" + seq + ".";
+  }
+
+  showSuspension(causes, startup) {
+    const active = causes.filter(cause => !cause.liftedAt);
+    if (!active.length) {
+      this.suspensionNotice?.hide();
+      this.suspensionNotice = null;
+      this.shownCauses = new Set();
+      return;
+    }
+    const keys = active.map(cause => this.causeKey(cause));
+    const fresh = keys.some(key => !this.shownCauses.has(key));
+    this.shownCauses = new Set(keys);
+    const french = this.french();
+    const body = window.document.createDocumentFragment();
+    body.createEl("strong", { text: (french ? "Écritures d’agents suspendues · " : "Agent writes suspended · ") + active.length +
+      (active.length === 1 ? " cause" : " causes") });
+    for (const cause of active.slice(0, 3)) {
+      body.createEl("p", { text: this.causeTitle(cause) + " · " + this.causeAttestationShort(cause) });
+    }
+    if (active.length > 3) body.createEl("p", { text: (french ? "Et " : "And ") + (active.length - 3) + (french ? " autres." : " more.") });
+    body.createEl("p", { text: french ? "Vos sauvegardes dans Obsidian continuent." : "Your saves in Obsidian continue." });
+    body.createEl("button", { text: french ? "Consulter la suspension" : "Review the suspension" })
+      .addEventListener("click", event => {
+        event.stopPropagation();
+        if (this.directory) this.send({ type: "open-disappearances" });
+        else new Notice("Save journal is not ready.");
+      });
+    if (this.suspensionNotice?.noticeEl.isConnected) {
+      this.suspensionNotice.setMessage(body);
+      return;
+    }
+    if (!startup && !fresh) return;
+    this.suspensionNotice = new Notice(body, 0);
+    this.suspensionNotice.noticeEl.addEventListener("click", event => {
+      if (!event.target.closest?.("button")) event.stopImmediatePropagation();
+    }, true);
+  }
+
+  // A confirmation states what the person decides before anything is sent.
+  confirmSuspension(title, paragraphs, confirmText, message) {
+    this.suspensionConfirm?.close();
+    const modal = new Modal(this.app);
+    this.suspensionConfirm = modal;
+    modal.onClose = () => { if (this.suspensionConfirm === modal) this.suspensionConfirm = null; };
+    modal.setTitle(title);
+    for (const text of paragraphs) modal.contentEl.createEl("p", { text });
+    modal.contentEl.createEl("button", { text: confirmText }).addEventListener("click", () => {
+      this.send(message);
+      modal.close();
+    });
+    modal.contentEl.createEl("button", { text: this.french() ? "Annuler" : "Cancel" }).addEventListener("click", () => modal.close());
+    modal.open();
+  }
+
+  decideSuspension(cause) {
+    const french = this.french();
+    const what = cause.sha256 ? (cause.path ?? cause.planId) + ", SHA-256 " + cause.sha256 + ", " + cause.size + (french ? " octets" : " bytes")
+      : cause.kind === "legacy" ? (french ? "un build antérieur n’en a gardé que la taille, " + cause.size + " octets"
+        : "an earlier build kept only its size, " + cause.size + " bytes") : (cause.path ?? cause.planId);
+    this.confirmSuspension(french ? "Lever la suspension ?" : "Lift the suspension?", french ? [
+      "Vous décidez de lever cette suspension sans preuve.",
+      "La version refusée (" + what + ") n’est pas attestée : le journal n’a pu ni l’enregistrer ni la retrouver.",
+      "Les écritures d’agents reprendront sans cette preuve. L’historique garde votre décision (levée par une personne, résolution accepted-unattested). L’alerte de refus reste ouverte jusqu’à ce que vous la traitiez.",
+    ] : [
+      "You decide to lift this suspension without a proof.",
+      "The refused version (" + what + ") is not attested: the journal could neither record it nor find it again.",
+      "Agent writes will resume without this proof. The history keeps your decision (lifted by a person, resolution accepted-unattested). The refusal alert stays open until you handle it.",
+    ], french ? "Confirmer la levée" : "Confirm the lift", { type: "resolve-refusal-cause", id: cause.id, resolution: "accepted-unattested" });
+  }
+
+  recoverSuspension(cause, causes) {
+    if (cause.kind !== "preparation") {
+      this.send({ type: "recover-refusals" });
+      return;
+    }
+    const french = this.french();
+    const plans = causes.filter(other => other.kind === "preparation" && !other.liftedAt).length;
+    this.confirmSuspension(french ? "Déclarer indisponibles les octets des plans ?" : "Declare the plan bytes unavailable?", french ? [
+      "L’extension ne peut pas demander au serveur les octets d’un plan refusé.",
+      "Relancer la reprise d’ici les déclare indisponibles pour chaque préparation suspendue (" + plans + ") : chacune devient non attestée, et vous pourrez ensuite décider de lever sa suspension.",
+      "Rien n’est écrit dans le coffre et aucun plan n’est admis.",
+    ] : [
+      "The extension cannot ask a server for the bytes of a refused plan.",
+      "Running the recovery from here declares them unavailable for every suspended preparation (" + plans + "): each becomes not attested, and you can then decide to lift its suspension.",
+      "Nothing is written in the vault and no plan is admitted.",
+    ], french ? "Déclarer indisponibles et relancer la reprise" : "Declare unavailable and run the recovery",
+    { type: "recover-refusals", plansUnavailable: true });
+  }
+
+  async reviewLosses(findings, name, history = [], deletions = [], publications = [], causes = []) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
@@ -944,6 +1110,44 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
             this.send({ type: "resolve-disappearance", seq: publication.seq, triggerSeq: publication.triggerSeq, reason }));
         }
+      }
+    }
+    const activeCauses = causes.filter(cause => !cause.liftedAt);
+    if (activeCauses.length) {
+      // Its own section: neither a loss nor a publication to verify. Handling the refusal alert does not
+      // lift a cause, and lifting a cause does not close its alert.
+      modal.contentEl.createEl("h2", { text: french ? "Écritures d’agents suspendues" : "Agent writes suspended" });
+      modal.contentEl.createEl("p", { text: french
+        ? "Le stockage du journal a refusé ces écritures pour une erreur que ni la limite ni le disque n’expliquent. Les écritures d’agents restent suspendues jusqu’à une preuve liée à ce qui a été refusé : la reprise contrôlée la cherche sans écrire dans le coffre. Si elle ne peut pas l’attester, vous seul pouvez décider de lever la suspension. Traiter l’alerte de refus ne lève pas la cause, et lever la cause ne ferme pas l’alerte."
+        : "The journal’s storage refused these writes for an error neither the limit nor the disk explains. Agent writes stay suspended until a proof tied to what was refused: the controlled recovery looks for it without writing in the vault. If it cannot attest it, only you can decide to lift the suspension. Handling the refusal alert does not lift the cause, and lifting the cause does not close the alert." });
+      for (const cause of activeCauses) {
+        if (turn.elapsed()) await turn.next();
+        if (this.lossReview !== modal) return;
+        modal.contentEl.createEl("h3", { text: this.causeTitle(cause) });
+        for (const text of this.causeLines(cause, format)) modal.contentEl.createEl("p", { text });
+        modal.contentEl.createEl("p", { text: this.causeAttestation(cause, format) });
+        if (cause.persisted === false) {
+          modal.contentEl.createEl("p", { text: french ? "Gardée seulement en mémoire par cette connexion : la prochaine reprise l’enregistre."
+            : "Kept in this connection’s memory only: the next recovery records it." });
+        }
+        modal.contentEl.createEl("button", { text: french ? "Relancer la reprise contrôlée" : "Run the controlled recovery again" })
+          .addEventListener("click", () => this.recoverSuspension(cause, causes));
+        // Only a cause the recovery could not attest: never one awaiting its recovery.
+        if (cause.attestation === "unattested" && cause.id != null) {
+          modal.contentEl.createEl("button", { text: french ? "Lever la suspension (décision)" : "Lift the suspension (decision)" })
+            .addEventListener("click", () => this.decideSuspension(cause));
+        }
+      }
+    }
+    const liftedCauses = causes.filter(cause => cause.liftedAt);
+    if (liftedCauses.length) {
+      modal.contentEl.createEl("h2", { text: french ? "Historique des suspensions" : "Suspension history" });
+      for (const cause of liftedCauses) {
+        if (turn.elapsed()) await turn.next();
+        if (this.lossReview !== modal) return;
+        modal.contentEl.createEl("h3", { text: (french ? "Levée · " : "Lifted · ") + this.causeTitle(cause) + " · " +
+          format.format(new Date(cause.liftedAt)) });
+        for (const text of [...this.causeLines(cause, format), this.causeLift(cause)]) modal.contentEl.createEl("p", { text });
       }
     }
     if (history.length) {
@@ -1093,8 +1297,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         try {
           await this.showDisappearances(message.findings, message.type === "open-disappearances", generation);
           if (this.closing || this.generation !== generation) return;
-          await this.showPublications(message.publications ?? [], message.type === "open-disappearances", generation);
+          await this.showPublications(message.publications ?? [], message.type === "open-disappearances", generation,
+            message.startup === true);
           if (this.closing || this.generation !== generation) return;
+          if (message.causes) this.showSuspension(message.causes, message.startup === true);
           if (message.matchedContent) {
             const prefix = this.french() ? "Alerte close : " : "Alert closed: ";
             new Notice(prefix + this.matchingContent(message.matchedContent), 5_000);
@@ -1104,7 +1310,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
             const name = message.refresh ? this.lossReviewName : undefined;
             const forNote = finding => !name || finding.path === name;
             await this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote),
-              (message.deletions ?? []).filter(forNote), (message.publications ?? []).filter(forNote));
+              (message.deletions ?? []).filter(forNote), (message.publications ?? []).filter(forNote),
+              (message.causes ?? []).filter(forNote));
           }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
@@ -1194,6 +1401,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.lossNotices.clear();
     for (const notice of this.publicationNotices.values()) notice.hide();
     this.publicationNotices.clear();
+    this.suspensionNotice?.hide();
+    this.suspensionNotice = null;
+    this.suspensionConfirm?.close();
     for (const notice of this.checkNotices.values()) notice.hide();
     this.checkNotices.clear();
     for (const notice of this.reconciliationNotices.values()) notice.hide();
@@ -1212,7 +1422,7 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit,
   let port;
   let active = true;
   let sending;
-  let findings = { findings: [], history: [], publications: [] };
+  let findings = { findings: [], history: [], publications: [], causes: [] };
   const close = error => {
     if (!active) return;
     active = false;
@@ -1261,7 +1471,9 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit,
         findings[data.field].push(...data.rows);
       } else if (data.type === "disappearances" || data.type === "open-disappearances") {
         const message = { ...findings, ...data };
-        findings = { findings: [], history: [], publications: [] };
+        // Causes travel only in the messages that carry them (causeCount), an empty list included.
+        if (data.causeCount === undefined) delete message.causes;
+        findings = { findings: [], history: [], publications: [], causes: [] };
         onMessage(message);
       } else onMessage(data);
     };

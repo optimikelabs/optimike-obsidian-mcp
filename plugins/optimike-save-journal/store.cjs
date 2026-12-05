@@ -1115,9 +1115,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // path (observed, diverged), or once the notice was shown, the notice stays open until a person
     // handles it, never closed automatically.
     // It is read on its own (publicationsToVerify), not in the loss alerts: those keep their contract
-    // that a plan never observed, or past its wait, adds no alert of its own. The extension does not
-    // show it yet (the worker publishes only the loss alerts): an agent's status and node reader.cjs
-    // publications read it. It is handled with the alert functions (markNotified,
+    // that a plan never observed, or past its wait, adds no alert of its own. The extension shows it in
+    // its alert review, in a section apart from the losses, with a notice when it is new and at each
+    // startup while it stays open; an agent's status and node reader.cjs publications read it too.
+    // It is handled with the alert functions (markNotified,
     // resolveDisappearances, restoreDisappearance), by its synthetic identity.
     const hasPublicationNotices = () => Boolean(db.prepare(
       "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'publication_notices'").get());
