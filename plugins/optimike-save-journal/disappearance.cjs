@@ -595,11 +595,12 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     }
     const entry = path === observed.path ? observed : { ...observed, path };
     const actor = entry.deviceId + "\0" + entry.actorId + "\0";
-    if (entry.localWrite || entry.origin === "editor-save") {
+    // A publication: a version an agent published under a sealed plan, protected like a save.
+    if (entry.localWrite || entry.origin === "editor-save" || entry.publication) {
       const newer = structural.has(actor + entry.path);
       if (entry.event === "rename") structural.set(actor + entry.fromPath, true);
       if (entry.event !== "modify") structural.set(actor + entry.path, true);
-      if (newer || entry.localWrite || !watch(entry)) continue;
+      if (newer || (entry.localWrite && !entry.publication) || !watch(entry)) continue;
     } else if (!externalHistory || !watch(entry)) continue;
 
     const whole = !externalHistory && Boolean(beforeHeads) && !latestSave.has(entry.path);
@@ -665,7 +666,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       saved = bytes(entry.sha256);
       priorSaveHash = entry.previousSha256;
       priorSaveBytes = previous;
-      if (!externalHistory && entry.origin === "editor-save") {
+      if (!externalHistory && (entry.origin === "editor-save" || entry.publication)) {
         orderEvidence = yield* orderLoss(entry, prior, hash, previous, saved, whole);
       }
       const checkContent = !orderOnly || contentOnly;
@@ -796,6 +797,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     return {
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
       seq: entry.seq, path: entry.path, savedAt: entry.savedAt, event: entry.event,
+      ...(entry.publication ? { author: "agent", planId: entry.publication } : {}),
       sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256: from,
       ...evidence,
       details: { missing, revived, ...order, sourcePresent: Boolean(from),
