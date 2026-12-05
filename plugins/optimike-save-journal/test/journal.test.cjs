@@ -11,7 +11,7 @@ const { on, once, EventEmitter } = require("node:events");
 const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
-const { openJournal, DB_NAME, DEVICE_NAME } = require("../store.cjs");
+const { openJournal, DB_NAME, DEVICE_NAME, preparePortable } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
 const { sha256, vaultIdFor } = require("../paths.cjs");
 
@@ -4268,4 +4268,32 @@ test("reader.cjs reads an earlier journal from the command line with --file", t 
   const out = execFileSync(process.execPath, [path.join(__dirname, "../reader.cjs"), "get", directory, saved.sha256, "--file", "journal.sqlite"]);
   assert.deepEqual(out, Buffer.from("Earlier\n"));
   assert.throws(() => openReader(directory, { file: "../journal.sqlite" }), /journal file name/);
+});
+
+// node:sqlite before Node 22.20 refuses positional arguments for numbered parameters (?1, ?2…).
+// This stand-in prepare refuses them the same way on any Node, so the rewrite is checked everywhere;
+// the CI job on Node 22.13.1 checks the real binding.
+test("numbered parameters are bound in order on a node:sqlite that only binds anonymous ones", () => {
+  const prepared = [];
+  const strictPrepare = sql => {
+    if (/\?\d/.test(sql)) throw Object.assign(new Error("column index out of range"), { code: "ERR_SQLITE_ERROR" });
+    prepared.push(sql);
+    return { run: (...values) => values, get: (...values) => values, all: (...values) => [values], iterate: (...values) => [values][Symbol.iterator]() };
+  };
+  const repeated = preparePortable(strictPrepare, "UPDATE t SET a = ?1, b = ?2 WHERE c = ?4 AND d = ?3 AND e = ?4 AND f = ?1");
+  assert.deepEqual(repeated.run("one", "two", "three", "four"), ["one", "two", "four", "three", "four", "one"]);
+  assert.deepEqual(repeated.get(1, 2, 3, 4), [1, 2, 4, 3, 4, 1]);
+  assert.deepEqual(repeated.all(1, 2, 3, 4), [[1, 2, 4, 3, 4, 1]]);
+  assert.deepEqual([...repeated.iterate(1, 2, 3, 4)], [[1, 2, 4, 3, 4, 1]]);
+  assert.equal(prepared.at(-1), "UPDATE t SET a = ?, b = ? WHERE c = ? AND d = ? AND e = ? AND f = ?");
+  const plain = preparePortable(strictPrepare, "SELECT ? + ?");
+  assert.deepEqual(plain.get(1, 2), [1, 2]);
+  assert.throws(() => preparePortable(strictPrepare, "SELECT ?1 + ?"), /mixes numbered and anonymous/);
+  const db = new DatabaseSync(":memory:");
+  try {
+    const real = preparePortable(sql => db.prepare(sql), "SELECT ?2 - ?1 AS v, ?3 || ?3 AS w");
+    assert.deepEqual({ ...real.get(10, 3, "x") }, { v: -7, w: "xx" });
+  } finally {
+    db.close();
+  }
 });

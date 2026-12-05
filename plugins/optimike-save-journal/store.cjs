@@ -30,8 +30,33 @@ const EARLIER_ALERT = -1_000_000_000_000;
 // Synthetic identity of the alerts a full journal could only count in its saturation marker.
 const UNRECORDED_ALERT = -999_999_999_999;
 
+// node:sqlite before Node 22.20 binds positional arguments to anonymous parameters only: a
+// numbered parameter (?1, ?2…) fails with "column index out of range" (measured on 22.13.0 to
+// 22.19.x; 22.20 and 24 accept it). The README supports Node 22.13 and later, so every statement
+// of this journal is prepared here: numbered parameters become anonymous ones and the arguments
+// are reordered to match. A statement cannot mix both kinds.
+function preparePortable(prepare, sql) {
+  const order = [];
+  const text = sql.replace(/\?(\d+)/g, (_, n) => {
+    order.push(Number(n));
+    return "?";
+  });
+  if (!order.length) return prepare(sql);
+  if (/\?(?!\d)/.test(sql.replace(/\?\d+/g, ""))) throw new Error("A statement mixes numbered and anonymous parameters");
+  const statement = prepare(text);
+  const bind = values => order.map(n => values[n - 1]);
+  return {
+    run: (...values) => statement.run(...bind(values)),
+    get: (...values) => statement.get(...bind(values)),
+    all: (...values) => statement.all(...bind(values)),
+    iterate: (...values) => statement.iterate(...bind(values)),
+  };
+}
+
 function openDurable(filename) {
   const db = new DatabaseSync(filename);
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => preparePortable(prepare, sql);
   try {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
     if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") {
@@ -1286,4 +1311,4 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
   }
 }
 
-module.exports = { DB_NAME, DEVICE_NAME, FORMAT, openJournal };
+module.exports = { DB_NAME, DEVICE_NAME, FORMAT, openJournal, preparePortable };
