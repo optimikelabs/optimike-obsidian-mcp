@@ -814,18 +814,33 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const matching = bytes != null && sha256(bytes) === row.sha256 ? bytes : null;
       // A publication the journal has not observed yet is recorded like any reconciliation.
       if (row.publishedSeq === null && matching && !firstAfter.get(row.path, row.afterSeq)) reconcile(row.path, matching);
-      const result = transaction(db, () => {
-        clock.observe();
-        settleRefusal();
-        const current = readPrepared(planId);
-        const refused = checkPrepared(current, matching);
-        if (refused) return { refused };
-        if (current.publishedSeq === null && preparedStatus(planId).state === "observed") {
-          db.prepare("UPDATE prepared_versions SET publishedSeq = ? WHERE planId = ? AND publishedSeq IS NULL")
-            .run(firstAfter.get(current.path, current.afterSeq).seq, planId);
+      let result;
+      try {
+        result = transaction(db, () => {
+          clock.observe();
+          settleRefusal();
+          const current = readPrepared(planId);
+          const refused = checkPrepared(current, matching);
+          if (refused) return { refused };
+          if (current.publishedSeq === null && preparedStatus(planId).state === "observed") {
+            db.prepare("UPDATE prepared_versions SET publishedSeq = ? WHERE planId = ? AND publishedSeq IS NULL")
+              .run(firstAfter.get(current.path, current.afterSeq).seq, planId);
+          }
+          return {};
+        });
+      } catch (error) {
+        if (error.errcode === 13) {
+          // The link could not be recorded: refused like a capture of one page, so the journal does
+          // not report agent writes as accepted right after. An error neither the limit nor the disk
+          // explains lasts until the next recorded capture. The server confirms again; nothing is lost.
+          const cause = shortOf(1);
+          refusedPages = Math.max(refusedPages ?? 0, 1);
+          if (!cause) refusedError = Math.max(refusedError ?? 0, 0);
+          try { transaction(db, () => markRefused.run(now(), 1)); } catch { /* kept in memory above */ }
+          throw Object.assign(capacityError("Journal is full; the publication could not be linked", error), { shortOf: cause });
         }
-        return {};
-      });
+        throw error;
+      }
       if (result.refused) throw result.refused;
       return preparedStatus(planId);
     }
