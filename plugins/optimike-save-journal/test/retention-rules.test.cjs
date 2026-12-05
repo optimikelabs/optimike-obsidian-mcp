@@ -697,6 +697,45 @@ test("a full journal refuses the capture, keeps every version and keeps the refu
   } finally { reader.close(); journal.close(); }
 });
 
+// Same shape as the judge's probe "probe-deux-episodes-saturation" (faulty store resaturation-silent of
+// scripts/r3-regression-corpus): a refusal, its alert handled, then a refusal on another note, then a restart.
+// The second episode has its own open alert; the first stays as history.
+test("a second saturation episode on another note, after the first was handled, opens its own alert", t => {
+  const { clock, open, advance } = clockedJournal(t, { retentionDays: 30, maxBytes: 512 * 1024 });
+  let journal = open();
+  const reader = openReader(journal.directory);
+  const refusals = () => journal.openDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
+  const history = () => journal.closedDisappearances().filter(finding => finding.reasonCode === "journal-capacity");
+  const human = { event: "create", origin: "editor-save" };
+  try {
+    const v1 = write(journal, "Big1.md", Buffer.alloc(180_000, 1), { ...human, observedMs: clock.wall });
+    advance(1000);
+    const v2 = write(journal, "Big2.md", Buffer.alloc(180_000, 2), { ...human, observedMs: clock.wall });
+    advance(1000);
+    assert.throws(() => write(journal, "Big3.md", Buffer.alloc(220_000, 3), { ...human, observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY" });
+    const [first, ...noOther] = refusals();
+    assert.deepEqual(noOther, []);
+    assert.equal(first.path, "Big3.md");
+    advance(1000);
+    journal.markNotified([first]);
+    journal.resolveDisappearance(first.seq, first.triggerSeq, "ignored");
+    assert.deepEqual(refusals(), []);
+    advance(1000);
+    assert.throws(() => write(journal, "Big4.md", Buffer.alloc(220_000, 4), { ...human, observedMs: clock.wall }),
+      { code: "JOURNAL_CAPACITY" });
+    advance(1000);
+    journal.close();
+    journal = open();
+    assert.deepEqual(refusals().map(finding => finding.path), ["Big4.md"], "the second refusal is signalled after a restart");
+    assert.deepEqual(history().map(finding => [finding.path, finding.resolution]), [["Big3.md", "ignored"]]);
+    assert.equal(journal.capacityStatus().saturated, true);
+    for (const version of [v1, v2]) assert.ok(kept(reader, version));
+    assert.deepEqual(reader.restore(v1.sha256), Buffer.alloc(180_000, 1));
+    assert.deepEqual(reader.restore(v2.sha256), Buffer.alloc(180_000, 2));
+  } finally { reader.close(); journal.close(); }
+});
+
 test("a replacement judged completely without loss becomes purgeable after 30 days", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
