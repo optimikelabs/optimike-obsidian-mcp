@@ -413,6 +413,23 @@ test("a replay of a kept plan refused by the storage says the version is kept an
   assert.deepEqual(journal.preparePublication(request), receipt);
 });
 
+// Relecture des correctifs de 06:40 (nit): refused by the storage, a replay that names another base
+// was reported as a version not kept, and saturated the journal, instead of the conflict it gets
+// when the storage has room.
+test("a replay of a kept plan with another base is a conflict even when the storage refuses it", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const request = { ...plan(s, "plan-base", "Sealed bytes\n"), baseSha256: "a".repeat(64) };
+  journal.preparePublication(request);
+  const other = { ...request, baseSha256: "b".repeat(64) };
+  assert.throws(() => journal.preparePublication(other), { code: "CAPTURE_CONFLICT" }, "with room: a conflict");
+  const restore = failNextTransaction();
+  try {
+    assert.throws(() => journal.preparePublication(other), { code: "CAPTURE_CONFLICT" });
+  } finally { restore(); }
+  assert.equal(journal.capacityStatus().saturated, false, "a conflict refuses nothing for lack of room");
+});
+
 // D (same review, earlier defect): a confirmation refused by the storage returned a raw SQLite error
 // and left the journal « not saturated », as a refused preparation did before.
 test("a confirmation refused by the storage is a capacity refusal until a capture is recorded", t => {

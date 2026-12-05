@@ -765,10 +765,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         if (error.errcode === 13) {
           // A replay of a plan already kept needs no new pages: its copy is there, only this reread
           // could not be recorded. Nothing was refused, so no cause is set.
+          // A plan that names another request is a conflict, whether or not the storage has room.
           const kept = readPrepared(planId);
-          if (kept && kept.path === journalPath(inputPath) && kept.sha256 === wanted && kept.baseSha256 === baseSha256) {
-            throw capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error);
+          if (planVault !== vaultId || (kept && (kept.path !== journalPath(inputPath) || kept.sha256 !== wanted ||
+            kept.baseSha256 !== baseSha256))) {
+            throw conflictError("Plan " + planId + " already names another request; nothing was written");
           }
+          if (kept) throw capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error);
           // Refused like a capture: the cause lasts until there is room for these pages (or, for an
           // error neither the limit nor the disk explains, until a capture as large is recorded), so
           // the journal does not report agent writes as accepted right after refusing one. No
