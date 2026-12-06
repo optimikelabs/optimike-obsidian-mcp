@@ -142,11 +142,85 @@ async function observeExcluded(name, withSettings) {
   });
 }
 
+// An Operon configuration file that the reads load but cannot parse (the
+// plugin manifest.json, state/pinned-tasks.json, data.json): every task read
+// is refused, so the manifest must report operon-read unavailable, never ready
+// nor degraded, whatever the cache state and the exclusion settings.
+async function observeInvalidConfiguration(name, { withSettings, file, locked = false, excludePatterns }) {
+  const { vault, cache } = await fixture(name, withSettings);
+  await mkdir(path.join(vault, "Ok"), { recursive: true });
+  await writeFile(path.join(vault, "Ok", "Open.md"), "- [ ] Readable {{operonId:: coh0003}}", "utf8");
+  const plugin = path.join(vault, ".obsidian", "plugins", "operon");
+  await mkdir(path.join(plugin, "state"), { recursive: true });
+  await writeFile(path.join(plugin, file), "{", "utf8");
+  const lockedNote = path.join(vault, "Locked.md");
+  if (locked) {
+    await writeFile(lockedNote, "- [ ] Hidden {{operonId:: coh0004}}", "utf8");
+    await denyRead(lockedNote);
+  }
+  try {
+    return await withOperonClient({ vault, cache, mode: "headless-readonly", profile: "full", excludePatterns }, async client => {
+      const refusals = {};
+      for (const [tool, args] of [
+        ["operon_list_tasks", { forceRefresh: true }],
+        ["operon_query_tasks", { forceRefresh: true, pathIncludes: ["Ok/"] }],
+        ["operon_get_task", { operonId: "coh0003" }],
+        ["operon_get_relationships", { operonId: "coh0003" }],
+      ]) {
+        const result = await callOperon(client, tool, args, true);
+        refusals[tool] = result.error?.details?.reasonCode ?? (Array.isArray(result.tasks) || result.task ? "served" : "other");
+      }
+      const status = await callOperon(client, "obsidian_runtime_status");
+      const read = status.capabilityManifest.capabilities.find(row => row.id === "operon-read");
+      return { refusals, cache: status.sharedCache, read };
+    });
+  } finally {
+    if (locked) await restoreRead(lockedNote);
+  }
+}
+
+function assertInvalidConfiguration(label, observed) {
+  console.log(JSON.stringify({ [label]: {
+    refusals: observed.refusals,
+    cache: { ready: observed.cache?.ready, status: observed.cache?.status },
+    manifest: { state: observed.read.state, available: observed.read.available,
+      reasonCode: observed.read.reasonCode, nextAction: observed.read.nextAction },
+  } }));
+  for (const [tool, refusal] of Object.entries(observed.refusals)) {
+    assert.equal(refusal, "operon_filesystem_configuration_invalid", tool + " refuses");
+  }
+  assert.equal(observed.read.state, "unavailable",
+    "manifest must declare operon-read unavailable while an invalid Operon configuration file refuses every task read");
+  assert.equal(observed.read.available, false);
+  assert.equal(observed.read.reasonCode, "operon_configuration_invalid");
+  assert.equal(observed.read.nextAction, "check_vault_filesystem");
+}
+
 try {
   // Custom exclusions with one unreadable note: the scoped read is refused.
   const excludedUnreadable = await observeUnreadable("excluded-unreadable", false, "Archive/**");
   assertExcluded("excludedUnreadable", excludedUnreadable, [
     excludedUnreadable.scoped.error?.details?.reasonCode, excludedUnreadable.unscoped.error?.details?.reasonCode]);
+  // Invalid Operon configuration files, with a ready cache, with and without
+  // settings; then with an unreadable note, and with custom exclusions.
+  for (const file of ["manifest.json", "state/pinned-tasks.json"]) {
+    for (const withSettings of [true, false]) {
+      const label = `invalid ${file} ${withSettings ? "with" : "without"} settings`;
+      const observed = await observeInvalidConfiguration(label.replace(/[^a-z]+/gu, "-"), { withSettings, file });
+      assert.equal(observed.cache?.ready, true);
+      assertInvalidConfiguration(label, observed);
+    }
+  }
+  for (const withSettings of [true, false]) {
+    assertInvalidConfiguration(`invalid manifest.json and unreadable note ${withSettings ? "with" : "without"} settings`,
+      await observeInvalidConfiguration(`invalid-locked-${withSettings}`, { withSettings, file: "manifest.json", locked: true }));
+  }
+  assertInvalidConfiguration("invalid data.json",
+    await observeInvalidConfiguration("invalid-data", { withSettings: false, file: "data.json" }));
+  assertInvalidConfiguration("invalid data.json with custom exclusions",
+    await observeInvalidConfiguration("invalid-data-excluded", { withSettings: false, file: "data.json", excludePatterns: "Archive/**" }));
+  assertInvalidConfiguration("invalid manifest.json with custom exclusions",
+    await observeInvalidConfiguration("invalid-manifest-excluded", { withSettings: true, file: "manifest.json", excludePatterns: "Archive/**" }));
   // Custom exclusions with a healthy cache, with and without Operon settings.
   for (const withSettings of [true, false]) {
     const excluded = await observeExcluded(withSettings ? "excluded-configured" : "excluded", withSettings);

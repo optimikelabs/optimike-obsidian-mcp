@@ -105,6 +105,7 @@ export type CapabilityReasonCode =
   | "operon_settings_unavailable"
   | "operon_notes_unreadable"
   | "operon_vault_exclusions_configured"
+  | "operon_configuration_invalid"
   | "operon_live_required";
 
 export type CapabilityNextAction =
@@ -1317,29 +1318,36 @@ export function projectCapabilityManifest(
   // operon_filesystem_inventory_incomplete, whatever the cache state.
   const filesystemExcluded = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.customExclusions);
+  // An Operon configuration file the reads load (data.json, the plugin
+  // manifest.json, state/pinned-tasks.json) cannot be parsed: the read tools
+  // refuse every task read with operon_filesystem_configuration_invalid.
+  const filesystemInvalid = filesystemOperon?.state === "ready" &&
+    boolean(filesystemOperon.value.configurationInvalid);
   const filesystemConfigured = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.configured);
   const filesystemSource = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.filesystemCache);
-  const filesystemCache = !filesystemExcluded && filesystemSource && input.cacheReady;
+  const filesystemCache = !filesystemInvalid && !filesystemExcluded && filesystemSource && input.cacheReady;
   const filesystemReady = filesystemConfigured && filesystemCache;
   // Without usable Operon settings the read tools still serve the canonical
   // fields decoded from the vault, with their freshness and limitations.
   const filesystemDegraded = !filesystemConfigured && filesystemCache;
   // A cache refresh that failed on listed notes leaves the cache in error, but
   // reads whose scope excludes those notes still answer.
-  const filesystemScoped = filesystemOperon?.state === "ready" && !filesystemExcluded && !input.cacheReady &&
+  const filesystemScoped = filesystemOperon?.state === "ready" && !filesystemInvalid && !filesystemExcluded && !input.cacheReady &&
     boolean(filesystemOperon.value.scopedReads);
   const filesystemServes = filesystemReady || filesystemDegraded || filesystemScoped;
   const operonRead = filesystemOperon === undefined ? operon.read :
     entry(input, "operon-read", filesystemServes, filesystemServes,
       filesystemReady ? "ready" : filesystemScoped ? "operon_notes_unreadable" :
         filesystemDegraded ? "operon_settings_unavailable" :
+        filesystemInvalid ? "operon_configuration_invalid" :
         filesystemExcluded ? "operon_vault_exclusions_configured" :
         filesystemOperon.state === "timed_out" ? "probe_slow" :
         filesystemConfigured ? "vault_backend_unavailable" : "operon_read_capability_missing",
       filesystemReady ? "none" : filesystemScoped ? "check_vault_filesystem" :
         filesystemDegraded ? "load_or_update_operon" :
+        filesystemInvalid ? "check_vault_filesystem" :
         filesystemExcluded ? "use_live_runtime" :
         filesystemOperon.state === "timed_out" ? "retry_capability_probe" :
         filesystemConfigured ? "refresh_vault_cache" : "check_vault_filesystem",

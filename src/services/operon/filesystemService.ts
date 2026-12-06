@@ -210,13 +210,37 @@ export class FilesystemOperonService {
     return { data, configuration, clock: resolveTimeZone(settings.timeZone ?? settings.timezone), legacyWithoutPipelines };
   }
 
+  /**
+   * Loads and validates every Operon configuration file a task read uses:
+   * data.json, the plugin manifest.json and, when data.json holds no pin
+   * state, state/pinned-tasks.json. read() and configurationReadiness() both
+   * call it, so the manifest and the read tools apply the same rule.
+   */
+  private async loadConfigurationFiles() {
+    const [settings, manifest] = await Promise.all([this.readSettings(), this.pluginData("manifest.json")]);
+    const pinData = object(object(settings.data?.state).pinnedTasks);
+    const pinItems = pinData.itemsById ?? (await this.pluginData("state/pinned-tasks.json"))?.itemsById;
+    return { ...settings, manifest, pinItems };
+  }
+
   async configurationReadiness(): Promise<Record<string, unknown>> {
-    const { data, legacyWithoutPipelines } = await this.readSettings();
     const stats = this.cache?.getStats();
-    const cacheError = stats?.status === "error";
+    const filesystemCache = stats?.refreshSource === "filesystem";
     const customExclusions = customVaultExclusions();
+    let files: Awaited<ReturnType<FilesystemOperonService["loadConfigurationFiles"]>>;
+    try {
+      files = await this.loadConfigurationFiles();
+    } catch (error) {
+      // Same refusal as read(): every task read fails on this file.
+      const reasonCode = error instanceof McpError ? object(error.details).reasonCode : undefined;
+      if (reasonCode !== "operon_filesystem_configuration_invalid") throw error;
+      return { configured: false, filesystemCache, configurationInvalid: true,
+        ...(customExclusions && { customExclusions: true }) };
+    }
+    const { data, legacyWithoutPipelines } = files;
+    const cacheError = stats?.status === "error";
     return { configured: Boolean(data) && !legacyWithoutPipelines,
-      filesystemCache: stats?.refreshSource === "filesystem",
+      filesystemCache,
       ...(legacyWithoutPipelines && { degraded: true }),
       // Same rule as refuseIncompleteScope(): custom exclusions refuse every
       // task read, whatever the cache state.
@@ -235,9 +259,7 @@ export class FilesystemOperonService {
     if (refreshSource !== "filesystem" && this.cache.isReady()) {
       return unavailable("operon_filesystem_cache_source_unverified", "Refresh the shared cache from the local filesystem before reading Operon.");
     }
-    const [{ data, configuration, clock, legacyWithoutPipelines }, manifest] = await Promise.all([this.readSettings(), this.pluginData("manifest.json")]);
-    const pinData = object(object(data?.state).pinnedTasks);
-    const pinItems = pinData.itemsById ?? (await this.pluginData("state/pinned-tasks.json"))?.itemsById;
+    const { data, configuration, clock, legacyWithoutPipelines, manifest, pinItems } = await this.loadConfigurationFiles();
     this.clock = clock;
     const { timeZone } = clock;
     const version = typeof manifest?.version === "string" ? manifest.version : "unknown";

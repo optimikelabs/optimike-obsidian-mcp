@@ -194,6 +194,14 @@ for (const [label, observed, expected] of [
     { state: "unavailable", available: false, reasonCode: "operon_vault_exclusions_configured", nextAction: "use_live_runtime" }],
   ["custom exclusions, cache error", { cacheReady: false, readiness: { configured: false, filesystemCache: false, customExclusions: true, scopedReads: true } },
     { state: "unavailable", available: false, reasonCode: "operon_vault_exclusions_configured", nextAction: "use_live_runtime" }],
+  // An Operon configuration file the reads cannot parse refuses every task
+  // read, whatever the cache state, and before custom exclusions.
+  ["invalid configuration file, cache ready", { cacheReady: true, readiness: { configured: false, filesystemCache: true, configurationInvalid: true } },
+    { state: "unavailable", available: false, reasonCode: "operon_configuration_invalid", nextAction: "check_vault_filesystem" }],
+  ["invalid configuration file, cache error", { cacheReady: false, readiness: { configured: false, filesystemCache: false, configurationInvalid: true, scopedReads: true } },
+    { state: "unavailable", available: false, reasonCode: "operon_configuration_invalid", nextAction: "check_vault_filesystem" }],
+  ["invalid configuration file, custom exclusions", { cacheReady: true, readiness: { configured: false, filesystemCache: true, configurationInvalid: true, customExclusions: true } },
+    { state: "unavailable", available: false, reasonCode: "operon_configuration_invalid", nextAction: "check_vault_filesystem" }],
 ]) {
   const read = filesystemOperonRead(observed);
   assert.deepEqual(

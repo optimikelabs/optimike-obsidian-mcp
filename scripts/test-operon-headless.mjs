@@ -1182,8 +1182,12 @@ try {
         VaultFileService.prototype.readBirthtime = readBirthtime;
       }
       await writeFile(configurationFile, JSON.stringify({ taxonomy: {}, schemaVersion: 3 }), "utf8");
-      await assert.rejects(building.configurationReadiness(), error =>
+      // The probe loads the configuration files with the code the reads use:
+      // the reads refuse, and the probe reports the same file as invalid.
+      await assert.rejects(synchronized.query({}), error =>
         error.details.reasonCode === "operon_filesystem_configuration_invalid");
+      assert.deepEqual(await building.configurationReadiness(),
+        { configured: false, filesystemCache: false, configurationInvalid: true });
       await rm(configurationFile);
       assert.deepEqual(await building.configurationReadiness(), { configured: false, filesystemCache: false });
       assert.equal((await synchronized.status()).ok, false);
