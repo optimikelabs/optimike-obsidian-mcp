@@ -951,7 +951,8 @@ try {
       // The private file left the private directory: never "not published" (A4).
       assert.equal(settled.outcome, "failed", JSON.stringify(settled));
       assert.equal(settled.refusal?.reasonCode, "publication_private_file_missing");
-      assert.equal(settled.effectProof, undefined, "the symbolic link is never read as the private file");
+      // A receipt says "no proof" with effectProof: null (see test-note-create-m4).
+      assert.equal(settled.effectProof, null, "the symbolic link is never read as the private file");
       assert.ok((await lstat(planted)).isSymbolicLink(), "nothing is removed from the vault");
     } finally { await rm(planted, { force: true }); await rm(outside, { force: true }); }
     assert.deepEqual(await residue(), []);
