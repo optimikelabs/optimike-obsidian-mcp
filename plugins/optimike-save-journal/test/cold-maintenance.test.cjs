@@ -19,19 +19,26 @@ const { openReader } = require("../reader.cjs");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 function setup(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "cold-maintenance-"));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // Release what a test still holds (the stand-in lock) before removing the folder: Windows refuses to remove an open file.
+  const releases = [];
+  t.after(() => {
+    for (const release of releases.splice(0)) { try { release(); } catch { /* released */ } }
+    fs.rmSync(base, { recursive: true, force: true });
+  });
   const vault = path.join(base, "vault"), root = path.join(base, "journal");
   fs.mkdirSync(vault); fs.mkdirSync(root);
-  return { base, vault, root, open: () => openJournal({ root, vault, syncRoots: [] }) };
+  return { base, releases, vault, root, open: () => openJournal({ root, vault, syncRoots: [] }) };
 }
 // A stand-in for the vault effect lock the server takes (underVaultEffectLock): a SQLite file held by another
 // connection, given by its real identity, as underVaultEffectLock passes it.
-function heldLock(base) {
-  const file = path.join(base, "vault-lock.sqlite");
+function heldLock(s) {
+  const file = path.join(s.base, "vault-lock.sqlite");
   const db = new DatabaseSync(file);
   db.exec("BEGIN IMMEDIATE");
   const stat = fs.lstatSync(file, { bigint: true });
-  return { lock: { file, dev: String(stat.dev), ino: String(stat.ino) }, release() { db.exec("ROLLBACK"); db.close(); } };
+  const held = { lock: { file, dev: String(stat.dev), ino: String(stat.ino) }, release() { db.exec("ROLLBACK"); db.close(); } };
+  s.releases.push(held.release);
+  return held;
 }
 const plan = (planId, name, text) => ({ planId, path: name, bytes: Buffer.from(text), sha256: sha(Buffer.from(text)), baseSha256: null });
 
@@ -70,8 +77,7 @@ test("cold maintenance: closed admissions survive a restart, plans keep their by
   try { assert.equal(sha(reader.restore(old.sha256)), old.sha256); } finally { reader.close(); }
   // Reopening needs the stop constat, taken under the vault lock; then it runs the checks under that lock and admits
   // again; the old plan stays unsettled (its uncertainty is kept).
-  const held = heldLock(s.base);
-  t.after(() => { try { held.release(); } catch { /* released */ } });
+  const held = heldLock(s);
   assert.throws(() => journal.reopenAdmissions({ lock: held.lock }), error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("constat"));
   assert.equal(journal.closeAdmissions({ lock: held.lock }).constat.lock.ino, held.lock.ino);
   assert.throws(() => journal.reopenAdmissions(), error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("lock"));
@@ -93,8 +99,7 @@ test("cold maintenance: a kept copy that is no longer restorable keeps admission
   try {
     journal.preparePublication(old);
     journal.closeAdmissions();
-    const held = heldLock(s.base);
-    t.after(() => { try { held.release(); } catch { /* released */ } });
+    const held = heldLock(s);
     journal.closeAdmissions({ lock: held.lock });
     const raw = new DatabaseSync(path.join(directory, "journal-generation-1.sqlite"));
     try { raw.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("damaged"), old.sha256); } finally { raw.close(); }
@@ -143,8 +148,7 @@ test("cold maintenance: reopening checks the constat's lock, authority and plans
   const journal = s.open();
   const directory = journal.directory;
   const file = path.join(directory, journalName(1));
-  const held = heldLock(s.base);
-  t.after(() => { try { held.release(); } catch { /* released */ } });
+  const held = heldLock(s);
   try {
     journal.preparePublication(plan("plan-1", "Allowed/One.md", "One.\n"));
     const backup = path.join(s.base, "backup.sqlite");
