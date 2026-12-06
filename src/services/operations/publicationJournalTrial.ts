@@ -40,7 +40,7 @@ function crash(point: string) {
  * `cause` is the journal's error code, never a message or a path. */
 export type TrialPreparation =
   | { outcome: "refused"; cause: string }
-  | { outcome: "admitted"; closeFailed?: string }
+  | { outcome: "admitted"; closeFailed?: string; kept?: true }
   | { outcome: "uncertain"; cause: string };
 const causeOf = (error: unknown) => {
   const code = (error as { code?: unknown })?.code;
@@ -63,7 +63,7 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): TrialPre
       result = { outcome: "refused", cause: "JOURNAL_SATURATED" };
     } else {
       journal.preparePublication({planId:plan.operationId,path:plan.path,bytes:Buffer.from(plan.nextContent,"utf8"),sha256:plan.afterSha256,baseSha256:null});
-      result = { outcome: "admitted" };
+      result = { outcome: "admitted", kept: true };
     }
   } catch (error) {
     const cause = causeOf(error);
@@ -78,14 +78,16 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): TrialPre
     }
   }
   try { journal.close(); } catch (error) {
-    if (result.outcome === "admitted") result = { outcome: "admitted", closeFailed: causeOf(error) };
+    if (result.outcome === "admitted") result = { outcome: "admitted", closeFailed: causeOf(error), kept: true };
   }
   if (result.outcome === "admitted") crash("after_prepare");
   return result;
 }
 export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Promise<TrialConfirmation> {
   const journal = trial();
-  if (!journal) return { confirmed: true };
+  // Without the journal, only a plan it never prepared is confirmed: a prepared one stays unconfirmed (uncertain,
+  // visible) until a server with its journal confirms it.
+  if (!journal) return { confirmed: plan.saveJournalPrepared !== true };
   try {
     crash("after_publication");
     // R2 has attested its effect; current file bytes are only the R3 reconciliation input.

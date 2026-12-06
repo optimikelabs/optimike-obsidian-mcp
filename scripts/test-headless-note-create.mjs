@@ -465,6 +465,35 @@ try {
         assert.equal(linksFor(relative),1,"status and replay made no new link");
       } finally { await fresh.close(); }
     });
+    // M3: a plan prepared by the save journal is never settled committed without the journal's confirmation, even
+    // when the server restarts without the trial: it stays uncertain and visible, then settles once the journal answers.
+    if (wanted("r3-integration")) await check("R3 actual MCP: a restart without the save journal leaves a prepared publication uncertain, never committed",async()=>{
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
+      const relative="Allowed/R3-no-trial.md",id=key("r3-no-trial");let planned;
+      try {
+        planned=(await plan(instance,relative,id,"Published, then the server restarts without the journal.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await assert.rejects(apply(instance,planned,id));
+      } finally { await instance.close(); }
+      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      assert.equal(r3State(planned).state,"prepared");
+      const bare=await server({NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href});
+      try {
+        const answer=(await status(bare,planned)).body;
+        assert.notEqual(answer.outcome,"committed",JSON.stringify(answer));
+        assert.equal(answer.outcome,"outcome_unknown",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"save_journal_publication_pending",JSON.stringify(answer));
+        assert.notEqual((await status(bare,planned)).body.outcome,"committed","a second status does not settle it either");
+      } finally { await bare.close(); }
+      assert.equal(r3State(planned).state,"prepared","the journal still keeps the prepared copy");
+      const fresh=await recovered();
+      try {
+        const answer=(await status(fresh,planned)).body;
+        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+        assert.equal(r3State(planned).state,"published");
+        assert.equal(linksFor(relative),1,"no new link");
+      } finally { await fresh.close(); }
+    });
     if (wanted("r3-integration")) await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
@@ -722,6 +751,85 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
         const k=openJournal({root:unsureRoot,vault,syncRoots:[]});
         try { assert.equal(k.preparedStatus(operationId(planned)).state,"published"); } finally { k.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
+    // H2: a replay of a plan whose receipt is kept meets a transient SQLITE_FULL. The journal says the receipt is kept
+    // (receiptKept): the server reads it back, so the plan stays uncertain and retryable, never condemned.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a transient SQLITE_FULL on the replay of a kept receipt stays uncertain, and the same apply settles it",async()=>{
+      const fullRoot=path.join(scratch,"r3-replay-full");await mkdir(fullRoot,{recursive:true});
+      const {wrapper,armed}=await failingJournal("r3-replay-full",
+        `preparePublication(request){const kept=journal.preparePublication(request);if(!fire())return kept;
+const {DatabaseSync}=require("node:sqlite");const exec=DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec=function(sql){if(sql==="BEGIN IMMEDIATE")throw Object.assign(new Error("synthetic SQLITE_FULL during the replay"),{errcode:13});return exec.call(this,sql);};
+try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.exec=exec;}}`);
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      const relative="Allowed/R3-replay-full.md",id=key("r3-replay-full");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, the replay meets a full disk.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const first=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(first?.outcome,null,JSON.stringify(first));
+        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_uncertain",JSON.stringify(first));
+        assert.equal(first?.refusal?.mutationMayHaveApplied,false);
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:fullRoot,vault,syncRoots:[]});
+        try { const kept=j.preparedStatus(operationId(planned)); assert.equal(kept.state,"prepared"); assert.equal(kept.copy,"intact"); } finally { j.close(); }
+        const again=(await apply(instance,planned,id)).body;
+        assert.equal(again?.outcome,"committed",JSON.stringify(again));
+        assert.equal(linksFor(relative),1);
+        const k=openJournal({root:fullRoot,vault,syncRoots:[]});
+        try { assert.equal(k.preparedStatus(operationId(planned)).state,"published"); } finally { k.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
+  }
+
+  // H5: the vault effect lock by its real identity (D3). A constat's expected identity refuses another file at the same
+  // path; a lock file replaced while held makes the holder's settlement refused, and a peer expecting the held identity
+  // does not settle on the new file. On Windows the held lock's directory cannot be renamed at all.
+  if (wanted("r3-lock")) {
+    const { underVaultEffectLock, vaultEffectLockFile } = await import("../dist/services/operations/saveJournalEffectLock.js");
+    const lockModule = path.join(repository, "dist", "services", "operations", "saveJournalEffectLock.js");
+    const outcomeOf = async run => { try { return { value: await run() }; } catch (error) { return { code: error.code ?? "NO_CODE" }; } };
+    await check("R3 vault effect lock: an expected identity refuses another file at the lock's path", async () => {
+      const lockVault = path.join(scratch, "r3-lock-expected"); await mkdir(lockVault, { recursive: true });
+      const { file } = vaultEffectLockFile(lockVault);
+      const held = await underVaultEffectLock(lockVault, identity => identity);
+      const real = await lstat(file, { bigint: true });
+      assert.deepEqual([held.file, held.dev, held.ino], [file, String(real.dev), String(real.ino)], "run receives the real identity");
+      let ran = false;
+      const other = await outcomeOf(() => underVaultEffectLock(lockVault, () => { ran = true; return "settled"; },
+        { expected: { dev: held.dev, ino: String(BigInt(held.ino) + 1n) } }));
+      assert.deepEqual(other, { code: "VAULT_EFFECT_LOCK_INVALID" });
+      assert.equal(ran, false, "nothing runs on another file");
+      assert.deepEqual(await outcomeOf(() => underVaultEffectLock(lockVault, () => "settled", { expected: { dev: held.dev, ino: held.ino } })),
+        { value: "settled" });
+    });
+    await check("R3 vault effect lock: a lock file replaced while held is refused to the holder and to a peer expecting it", async () => {
+      const lockVault = path.join(scratch, "r3-lock-replaced"); await mkdir(lockVault, { recursive: true });
+      const { directory } = vaultEffectLockFile(lockVault);
+      let peer, renamed;
+      const holder = await outcomeOf(() => underVaultEffectLock(lockVault, async held => {
+        try { await rename(directory, directory + ".old"); renamed = true; }
+        catch (error) { renamed = error.code; return "holder-settled"; }
+        peer = spawnSync(process.execPath, ["--input-type=module", "-e", `
+          import { pathToFileURL } from "node:url";
+          const { underVaultEffectLock } = await import(pathToFileURL(process.argv[1]));
+          try { await underVaultEffectLock(process.argv[2], () => "settled", { expected: JSON.parse(process.argv[3]) }); console.log(JSON.stringify({ value: "settled" })); }
+          catch (error) { console.log(JSON.stringify({ code: error.code ?? "NO_CODE" })); }
+        `, lockModule, lockVault, JSON.stringify({ dev: held.dev, ino: held.ino })], { encoding: "utf8", timeout: 10_000, env: process.env });
+        return "holder-settled";
+      }));
+      if (process.platform === "win32" && renamed !== true) {
+        // The directory of a held lock cannot be renamed: the path never names two files.
+        assert.ok(["EPERM", "EBUSY", "EACCES"].includes(renamed), String(renamed));
+        assert.deepEqual(holder, { value: "holder-settled" });
+        return;
+      }
+      assert.equal(renamed, true, "the held lock's directory was renamed");
+      assert.equal(peer.status, 0, peer.stderr);
+      const second = JSON.parse(peer.stdout.trim().split("\n").at(-1));
+      assert.deepEqual(second, { code: "VAULT_EFFECT_LOCK_INVALID" }, "a peer expecting the held lock does not settle on the new file");
+      assert.deepEqual(holder, { code: "VAULT_EFFECT_LOCK_REPLACED" }, "the holder's settlement under a replaced lock is not a constat");
     });
   }
 

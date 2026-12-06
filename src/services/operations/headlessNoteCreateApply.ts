@@ -75,7 +75,11 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
   // A receipt may be durable: nothing starts now, and the plan stays applicable (the exact replay is accepted).
   if (prepared.outcome === "uncertain") return { ...plan, failure: SAVE_JOURNAL_PREPARE_UNCERTAIN };
   let applying: ObsidianNoteReplacePlan;
-  try { applying = journal.transition(plan.operationId, ["planned"], "applying"); } catch (error) {
+  // A kept receipt is recorded on the plan with its start: status needs the journal's confirmation to commit it.
+  try {
+    applying = journal.transition(plan.operationId, ["planned"], "applying", undefined, undefined, undefined,
+      prepared.kept ? { saveJournalPrepared: true } : undefined);
+  } catch (error) {
     if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
     return journal.get(plan.operationId) ?? plan;
   }
