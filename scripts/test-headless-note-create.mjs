@@ -109,6 +109,10 @@ if (dir) {
       take("readdir-enoent");
       throw Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
     }
+    // Stands for a vault walk that misses a directory, as an entry moved
+    // concurrently between two directories is missed (A4): an empty listing.
+    const hidden = peek("readdir-hide");
+    if (hidden && path.resolve(String(directory)) === path.resolve(hidden)) return [];
     const blocked = peek("readdir-error");
     if (blocked && path.resolve(String(directory)) === path.resolve(blocked)) throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
     return readdir(directory, ...rest);
@@ -256,6 +260,9 @@ async function bytes(relative) {
  */
 let skippedBecause;
 const skip = reason => { skippedBecause = reason; console.log("SKIP " + reason); };
+/** A part of a check that cannot run here: the check still passes on the rest, and the last line names the part. */
+const partlySkipped = [];
+const skipPart = reason => { partlySkipped.push(reason); console.log("SKIP (part of this check) " + reason); };
 
 async function check(name, run) {
   skippedBecause = undefined;
@@ -398,7 +405,7 @@ try {
     } finally { if (other) await rm(other, { recursive: true, force: true }); }
     assert.deepEqual(await inventory(), before);
     // Only this case is left out; the rest of the check ran.
-    if (!other) console.log("SKIP (part of this check) staging on another volume: pass --other-volume=<directory on another volume or mount>");
+    if (!other) skipPart("staging on another volume: pass --other-volume=<directory on another volume or mount>");
   });
 
   if (wanted("guards")) await check("the test lock root is honoured only with NODE_ENV=test", async () => {
@@ -754,7 +761,7 @@ try {
         }
       });
       if (!twinCreated) {
-        skip(`${label}: this volume folds letter case`);
+        skip(`${label}: ${label === "another Unicode form" ? "this volume keeps one name for two Unicode forms" : "this volume folds letter case"}`);
         assert.equal(applied.outcome, "committed", JSON.stringify(applied));
         return;
       }
@@ -841,6 +848,28 @@ try {
       assert.equal(settled.outcome, "failed");
       assert.equal((await stat(path.join(vault, relative))).nlink, 2, "the private file still exists");
     } finally { await rm(aside, { recursive: true, force: true }); }
+  });
+
+  if (wanted("staging-moved")) await check("a distinct copy of the private file in the vault is never presented as it, nor to be removed", async () => {
+    const relative = "Allowed/Copied-away.md";
+    const { planned } = await interrupted("before_link", relative, true, "Copied private bytes.\n");
+    const [binding, stageName] = (await residue())[0].split(path.sep);
+    // Another process moves the private file away and leaves a copy (another inode, same bytes) in the vault.
+    const aside = path.join(scratch, "copied-aside-" + stageName);
+    const copy = path.join(vault, "Allowed", "Copied-private.md");
+    await rename(path.join(staging, binding, stageName), aside);
+    await writeFile(copy, await readFile(aside));
+    try {
+      assert.notEqual((await stat(copy)).ino, (await stat(aside)).ino);
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_private_file_missing");
+      assert.equal(settled.effectProof, null, "a copy is not the private file: " + JSON.stringify(settled.effectProof));
+      assert.doesNotMatch(settled.refusal?.message ?? "", /remove/iu);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.ok(existsSync(copy), "nothing is removed from the vault");
+    } finally { await rm(copy, { force: true }); await rm(aside, { force: true }); }
+    assert.deepEqual(await residue(), []);
   });
 
   /** The settled answer names the private file found in the vault, which stays there. */
@@ -1079,6 +1108,24 @@ try {
     assert.deepEqual(await residue(), []);
   });
 
+  if (wanted("private-in-vault")) await check("linking recorded, then the private file linked outside the vault: unconfirmed, not 'published then moved'", async () => {
+    const relative = "Allowed/Linking-outside.md";
+    const { planned } = await interrupted("linking_recorded", relative);
+    const [stage] = await residue();
+    // Another process, not the server, gives the private file a name outside the vault.
+    const outside = path.join(scratch, "linking-outside-" + path.basename(stage));
+    await link(path.join(staging, stage), outside);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_unconfirmed");
+      assert.equal(settled.effectProof, null, JSON.stringify(settled.effectProof));
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await rm(outside, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
   if (wanted("private-in-vault")) await check("staged, then a second name of the private file outside the vault: kept, as the answer says", async () => {
     const relative = "Allowed/Staged-outside.md";
     const { planned } = await interrupted("before_link", relative);
@@ -1277,13 +1324,18 @@ try {
       const stop = path.join(scratch, `a4-stop-${trial}`);
       const child = spawn(process.execPath, ["-e", racer, path.join(root, "Allowed", "A-early", stageName), path.join(root, "Allowed", "Z-late", stageName), stop],
         { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, NODE_OPTIONS: "" } });
-      const exited = new Promise(resolve => child.on("exit", resolve));
-      // Watchdog only for a hung fixture: the first move needs no other event.
-      const [ready] = await once(child, "message", { signal: AbortSignal.timeout(60_000) });
-      assert.equal(ready, "moving", `trial ${trial}: the racer started moving the private file`);
-      const answer = await settle(id);
-      await writeFile(stop, "");
-      await exited;
+      const exited = new Promise(resolve => { child.on("exit", resolve); child.on("error", resolve); });
+      let answer;
+      try {
+        // Watchdog only for a hung fixture: the first move needs no other event.
+        const [ready] = await once(child, "message", { signal: AbortSignal.timeout(60_000) });
+        assert.equal(ready, "moving", `trial ${trial}: the racer started moving the private file`);
+        answer = await settle(id);
+      } finally {
+        // Whatever failed above, the racer is stopped and joined: the suite never hangs after FAIL.
+        await writeFile(stop, "");
+        await exited;
+      }
       const moves = Number(readFileSync(stop + ".moves", "utf8"));
       const left = await inVault(sealed);
       // The experiment took place: the racer moved the file, which is still in the vault.
@@ -1475,6 +1527,7 @@ try {
   });
 
   if (wanted("after-link")) {
+    const UNACCOUNTED = "publication_other_name_unaccounted";
     const cases = [
       ["in-place rewrite, same size, time restored", async target => {
         const before = await stat(target);
@@ -1499,9 +1552,29 @@ try {
       // link: it is reported as the private file in the vault, never committed.
       ["third name in the vault under another name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },
         "failed", "publication_private_file_in_vault", { note: "kept", backup: true }],
-      // A third name outside the vault (as C12 in the confinement laboratory) is not searched for.
+      // `committed` needs the kernel to count exactly one name of the note's
+      // file. A name the server cannot account for (outside the vault, as C12 in
+      // the confinement laboratory, through a directory symbolic link, or in a
+      // directory the vault walk missed) is never committed.
       ["third name outside the vault (nlink 3)", async target => { await link(target, path.join(scratch, "third-outside.md")); },
-        "committed", undefined, { note: "kept", outside: true }],
+        "failed", UNACCOUNTED, { note: "kept", outside: true, noProof: true }],
+      ["third name through a directory symbolic link in the vault (nlink 3)", async target => {
+        await mkdir(path.join(scratch, "linked-dir"), { recursive: true });
+        await symlink(path.join(scratch, "linked-dir"), path.join(vault, "Allowed", "Linked-dir"), "dir");
+        await link(target, path.join(vault, "Allowed", "Linked-dir", "third.md"));
+      }, "failed", UNACCOUNTED, { note: "kept", noProof: true, symlinked: true }],
+      ["third name in a vault directory the walk misses (nlink 3)", async target => {
+        const hidden = path.join(vault, "Allowed", "Hidden-walk");
+        await mkdir(hidden, { recursive: true });
+        await link(target, path.join(hidden, "third.md"));
+        await writeFile(path.join(faults, "readdir-hide"), hidden);
+      }, "failed", UNACCOUNTED, { note: "kept", noProof: true }],
+      // Moved, but to two vault names: the kernel count is not accounted for by one move.
+      ["note moved to two other vault names (nlink 3)", async target => {
+        await link(target, path.join(vault, "Outside", "Two-a.md"));
+        await link(target, path.join(vault, "Outside", "Two-b.md"));
+        await unlink(target);
+      }, "failed", UNACCOUNTED, { note: "gone", twoNames: true }],
       ["sibling with another Unicode form", async target => {
         await writeFile(path.join(path.dirname(target), path.basename(target).normalize("NFD")), "twin\n");
       }, "failed", "publication_name_collision", { note: "kept", twin: true }],
@@ -1517,13 +1590,17 @@ try {
       const relative = `${folder}/${base}`;
       await check(`after link, ${label}: ${outcome}`, async () => {
         if (label.includes("Unicode") && await foldsUnicode()) return skip(`after link, ${label}: ${UNICODE_FOLDS}`);
+        if (expect.symlinked && windows) return skip(`after link, ${label}: directory symbolic links need a privilege on Windows`);
         const { planned } = await interrupted("after_link", relative);
         const stages = await residue();
         assert.equal(stages.length, 1, "one private file before status");
         const target = path.join(vault, relative);
         assert.equal((await stat(target)).nlink, 2);
-        await mutate(target, path.join(staging, stages[0]));
-        const { first: settled, second } = await settleWithFreshServer(planned);
+        let settled, second;
+        try {
+          await mutate(target, path.join(staging, stages[0]));
+          ({ first: settled, second } = await settleWithFreshServer(planned));
+        } finally { await rm(path.join(faults, "readdir-hide"), { force: true }); }
         assert.equal(settled.outcome, outcome, JSON.stringify(settled));
         if (reason) assert.equal(settled.refusal?.reasonCode, reason);
         assert.notEqual(settled.postflight === "verified", outcome !== "committed");
@@ -1536,6 +1613,10 @@ try {
           assert.equal(settled.effectProof?.details?.path, "Backup/" + base, JSON.stringify(settled.effectProof));
         }
         if (expect.outside) assert.equal((await stat(path.join(scratch, "third-outside.md"))).nlink, 2);
+        // No vault name found by identity: no proof, and nothing to remove by hand.
+        if (expect.noProof) assert.equal(settled.effectProof, null, JSON.stringify(settled.effectProof));
+        if (expect.twoNames) assert.ok(["Outside/Two-a.md", "Outside/Two-b.md"].includes(settled.effectProof?.details?.path),
+          "the answer names a vault name found by identity: " + JSON.stringify(settled.effectProof));
         if (expect.twin) assert.equal((await readdir(path.join(vault, folder))).length, 2);
       });
     }
@@ -1768,6 +1849,7 @@ try {
   const passed = outcomes.length - failed.length - skipped.length;
   console.log(`\n${passed} passed, ${skipped.length} skipped, ${failed.length} failed of ${outcomes.length} on ${process.platform}`
     + (skipped.length ? "; skipped: " + skipped.map(item => item.name).join(" | ") : "")
+    + (partlySkipped.length ? "; partly skipped: " + partlySkipped.join(" | ") : "")
     + (failed.length ? "; failed: " + failed.map(item => item.name).join(" | ") : ""));
   if (process.env.MCP_TEST_KEEP_STATE !== "1") await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   else console.log("kept " + scratch);
