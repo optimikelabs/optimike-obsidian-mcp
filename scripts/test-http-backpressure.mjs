@@ -224,12 +224,20 @@ async function testRemovalRedispatchesSameIdentityQueue() {
   const blockedTimeout = expectReason(blockedExpensiveB, "timeout");
   await sleep(40);
   await blockedTimeout;
-  const standardB = await Promise.race([
-    standardBehindIt,
-    sleep(200).then(() => {
-      throw new Error("queue did not redispatch after the timed-out head item");
-    }),
-  ]);
+  // The watchdog only fails a queue that never redispatches; it is cancelled
+  // once the race settles so no timer outlives this case.
+  const redispatchWatchdog = new AbortController();
+  let standardB;
+  try {
+    standardB = await Promise.race([
+      standardBehindIt,
+      sleep(200, undefined, { signal: redispatchWatchdog.signal }).then(() => {
+        throw new Error("queue did not redispatch after the timed-out head item");
+      }),
+    ]);
+  } finally {
+    redispatchWatchdog.abort();
+  }
   assert.equal(standardB.queued, true);
   standardB.release();
   expensiveA.release();
@@ -426,6 +434,18 @@ async function testRealMiddlewareResponses() {
     rejectedBody.error.message,
     "The service is temporarily unavailable. Retry later.",
   );
+  // Settle the first two requests before the independent witness below, so a
+  // failure there leaves none of their handler timers running.
+  const admittedFirst = await first;
+  assert.equal(admittedFirst.status, 200);
+  await admittedFirst.arrayBuffer();
+  const admittedSecond = await second;
+  assert.equal(admittedSecond.status, 200);
+  assert.equal(
+    admittedSecond.headers.get("x-optimike-operation-class"),
+    "mutation",
+  );
+  await admittedSecond.arrayBuffer();
 
   // A request cancelled while it waits for admission gets a final answer:
   // retryable false, no Retry-After, and no "retry later" in the message.
@@ -531,16 +551,6 @@ async function testRealMiddlewareResponses() {
       abort.abort();
     }
   }
-  const admittedFirst = await first;
-  assert.equal(admittedFirst.status, 200);
-  await admittedFirst.arrayBuffer();
-  const admittedSecond = await second;
-  assert.equal(admittedSecond.status, 200);
-  assert.equal(
-    admittedSecond.headers.get("x-optimike-operation-class"),
-    "mutation",
-  );
-  await admittedSecond.arrayBuffer();
 }
 
 async function testOperonPeriodicToolsUseMutationSaturation() {
