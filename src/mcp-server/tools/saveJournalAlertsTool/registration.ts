@@ -7,6 +7,7 @@ import {
   SAVE_JOURNAL_ALERTS_MAX_LIMIT,
   SaveJournalAlertsError,
 } from "../../../services/saveJournalAlerts.js";
+import { reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
 
@@ -42,25 +43,32 @@ const InputSchema = z
   })
   .strict();
 
-/** Registered only when MCP_SAVE_JOURNAL_DIR names the journal folder. */
+/** Registered only when MCP_SAVE_JOURNAL_DIR names the journal folder, or when
+ * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this server's creations in one (read when the first is absent). */
 export function registerSaveJournalAlertsTool(server: McpServer): void {
   const directory = config.saveJournalDirectory;
-  if (!directory) return;
+  if (!directory && !config.headlessCreateSaveJournalDirectory) return;
   server.registerTool(
     "obsidian_save_journal_alerts",
     {
       description:
-        "Lists the alerts of the save journal (Obsidian Desktop extension optimike-save-journal) in two separate lists: losses (a saved version that disappeared) and publicationsToVerify (an agent publication no server confirmed; an uncertainty, never counted as a loss). Each publication to verify gives its plan, state (prepared, observed, diverged, abandoned with its date), reason, the SHA-256 and size of the kept copy, and obsidian_note_create_status on its plan; with alertId and includeBytes, one alert's kept bytes come back with their SHA-256 recomputed. Read-only: nothing is repaired, acknowledged, handled or confirmed, and restoring into the vault stays a governed write. The server reads the journal only when it runs on the same machine as the Obsidian Desktop that keeps it (MCP_SAVE_JOURNAL_DIR).",
+        "Lists the alerts of the save journal (Obsidian Desktop extension optimike-save-journal) in two separate lists: losses (a saved version that disappeared) and publicationsToVerify (an agent publication no server confirmed; an uncertainty, never counted as a loss). Each publication to verify gives its plan, state (prepared, observed, diverged, abandoned with its date), reason, the SHA-256 and size of the kept copy, and obsidian_note_create_status on its plan; with alertId and includeBytes, one alert's kept bytes come back with their SHA-256 recomputed. Read-only: nothing is repaired, acknowledged, handled or confirmed, and restoring into the vault stays a governed write. The server reads the journal only when it runs on the same machine as the Obsidian Desktop that keeps it (MCP_SAVE_JOURNAL_DIR). With OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR, each read first records what the paths of this server's creations hold now in that journal (read when MCP_SAVE_JOURNAL_DIR is absent), so a creation replaced or removed after committed, for example by Sync, appears as a loss naming its plan.",
       inputSchema: mcpSchema(InputSchema.shape),
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },
     async (params: z.infer<typeof InputSchema>) => {
       try {
+        // The server sees no Sync pass: its creations' paths are reconciled before each read (setting only).
+        const reconciled = await reconcileServerCreations();
+        const folder = directory ?? (reconciled?.done ? reconciled.directory : undefined);
+        if (!folder) throw new SaveJournalAlertsError("save_journal_unreadable",
+          `The save journal of this server's creations could not be opened (${reconciled?.done === false ? reconciled.cause : "UNKNOWN"}).`);
         const body = readSaveJournalAlerts({
-          directory,
+          directory: folder,
           readerModule: config.saveJournalReaderModule,
           vaultPath: config.obsidianVaultPath || undefined,
         }, params);
+        if (reconciled) body.serverReconciliation = reconciled.done ? { done: true, unread: reconciled.unread } : reconciled;
         return { content: [{ type: "text", text: JSON.stringify(body, null, 2) }], isError: false };
       } catch (error) {
         if (!(error instanceof SaveJournalAlertsError)) throw error;

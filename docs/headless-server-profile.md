@@ -731,9 +731,24 @@ effect on the vault. The journal module is this repository's
   is kept in this device's save journal", never "synchronized".
   `effectProof.details` gives the copy's `saveJournalPlanId` and
   `saveJournalSha256`.
-- A kept copy does not signal a loss. After a Sync collision, status still
-  returns `committed` and nothing alerts; the copy can be restored from the
-  journal by its SHA-256. No reconciliation runs on the server.
+- Status still returns `committed` after a Sync collision: the receipt
+  does not change. The loss is signalled by a reconciliation: the server
+  records in the journal what the paths of its creations (the plans it
+  prepared there) hold now, then runs the journal's own loss check. A creation
+  replaced, removed or renamed away since `committed` then opens a loss alert
+  that names its plan (`report.planId`) and path. `obsidian_save_journal_alerts`
+  lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
+  SHA-256. It runs only at server startup, at each
+  `obsidian_note_create_status` of a creation, and at each read of
+  `obsidian_save_journal_alerts`, never in the background: the server does not
+  see Sync passes, so a loss appears at the next of these calls, not when it
+  happens. A path that cannot be read is skipped until the next call
+  (`serverReconciliation.unread`); a reconciliation that fails is logged and
+  reported there (`done: false`), and the answer of the call is unchanged.
+- With this variable, `obsidian_save_journal_alerts` is available, and reads
+  this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
+  version the server never received (another device's version, replaced
+  before it reached this device) cannot be signalled here.
 - The npm package does not include `plugins/optimike-save-journal`. With this
   variable set, a server installed from the package refuses every creation.
 

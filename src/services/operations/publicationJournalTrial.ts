@@ -3,6 +3,7 @@
  * Under NODE_ENV=test only, OPTIMIKE_TEST_R3_MODULE / _ROOT may name a test module and root, and crash points apply. */
 import { createRequire } from "node:module";
 import { config } from "../../config/index.js";
+import { logger } from "../../utils/internal/logger.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -16,6 +17,10 @@ type Journal = {
   abandonPublication(request: {planId:string}): unknown;
   capacityStatus(): {saturated: boolean};
   preparedStatus(planId: string): Status | null;
+  watchedPaths(): Set<string>;
+  reconcile(name: string, bytes: Buffer | null): void;
+  checkDisappearances(): unknown;
+  directory: string;
   close(): void;
 };
 const require = createRequire(import.meta.url);
@@ -105,4 +110,36 @@ export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
   if (!journal) return;
   try { journal.abandonPublication({planId:plan.operationId}); }
   finally { journal.close(); }
+}
+/** The journal after a reconciliation of this server's creations, or why it could not run. */
+export type ServerReconciliation = { done: true; directory: string; unread: number } | { done: false; cause: string };
+/** Only with OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (undefined otherwise): records in the save journal what each
+ * path of this server's creations holds now (its watched paths: the plans the server prepared), then runs the journal's
+ * own loss check. A creation replaced or removed after `committed`, for example by a Sync pass, then opens a loss
+ * alert that names its plan and path; its kept copy is restorable. Run at startup, at each creation status and at each
+ * read of obsidian_save_journal_alerts, never in the background. The store, its schema and the receipt are unchanged.
+ * Never throws: a failure is logged and returned. A path that cannot be read is skipped (unread) until the next run. */
+export async function reconcileServerCreations(): Promise<ServerReconciliation | undefined> {
+  if (!config.headlessCreateSaveJournalDirectory) return undefined;
+  let journal: Journal | undefined;
+  try {
+    journal = trial()!;
+    let unread = 0;
+    for (const name of journal.watchedPaths()) {
+      let bytes: Buffer | null;
+      try { bytes = await readFile(path.join(config.obsidianVaultPath!, ...name.split("/"))); } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") { unread++; continue; }
+        bytes = null;
+      }
+      journal.reconcile(name, bytes);
+    }
+    journal.checkDisappearances();
+    return { done: true, directory: journal.directory, unread };
+  } catch (error) {
+    logger.warning(`Save journal reconciliation of this server's creations failed (${causeOf(error)}).`);
+    return { done: false, cause: causeOf(error) };
+  } finally {
+    try { journal?.close(); } catch { /* what was recorded stands */ }
+  }
 }

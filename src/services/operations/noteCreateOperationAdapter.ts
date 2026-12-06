@@ -11,6 +11,7 @@ import { operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { applyHeadlessNoteCreate, headlessNoteCreateRefusal, reconcileHeadlessNoteCreate, unavailable } from "./headlessNoteCreateApply.js";
+import { reconcileServerCreations } from "./publicationJournalTrial.js";
 import { normalizeDateKey } from "./filesystemDatePolicy.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
@@ -194,6 +195,8 @@ export class NoteCreateOperationAdapter {
     let row = this.require(ref);
     if (row.headlessMarkdown && this.headlessPlanner) {
       row = await reconcileHeadlessNoteCreate(this.journal, this.headlessPlanner, row);
+      // After settling: a creation replaced or removed since (for example by Sync) opens a loss alert. The receipt is unchanged.
+      await reconcileServerCreations();
       return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
     }
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);

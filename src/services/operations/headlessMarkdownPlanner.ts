@@ -22,6 +22,7 @@ import type { FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
 import { headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
+import { reconcileServerCreations } from "./publicationJournalTrial.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -305,7 +306,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
   }
 
   async checkCreation() {
-    if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
+    if (!this.authority.creation) return;
+    await checkNoteCreationConfiguration(this.authority, this.authority.creation);
+    // A loss while the server was stopped opens its alert now (save journal setting only; never throws).
+    await reconcileServerCreations();
   }
 
   creationId(plan: ObsidianNoteReplacePlan) {

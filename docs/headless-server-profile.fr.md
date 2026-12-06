@@ -798,9 +798,25 @@ configurable.
   copie conservée dans le magasin de cet appareil », jamais « synchronisée ».
   `effectProof.details` donne `saveJournalPlanId` et `saveJournalSha256` de la
   copie.
-- Une copie conservée ne signale pas une perte. Après une collision Sync, le
-  statut reste `committed` et rien n’alerte ; la copie se restaure depuis le
-  magasin par son SHA-256. Aucun rapprochement ne tourne côté serveur.
+- Après une collision Sync, le statut reste `committed` : le reçu ne change
+  pas. La perte est signalée par un rapprochement : le serveur consigne dans
+  le magasin ce que tiennent maintenant les chemins de ses créations (les
+  plans qu’il y a préparés), puis lance le contrôle de pertes du magasin. Une
+  création remplacée, supprimée ou renommée ailleurs depuis `committed` ouvre
+  alors une alerte de perte qui nomme son plan (`report.planId`) et son chemin.
+  `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
+  `includeBytes`) avec le SHA-256 du plan. Le rapprochement ne tourne qu’au
+  démarrage du serveur, à chaque `obsidian_note_create_status` d’une création
+  et à chaque lecture de `obsidian_save_journal_alerts`, jamais en tâche de
+  fond : le serveur ne voit pas les passes Sync, une perte apparaît donc au
+  prochain de ces appels, pas au moment où elle survient. Un chemin illisible
+  est sauté jusqu’au prochain appel (`serverReconciliation.unread`) ; un
+  rapprochement qui échoue est journalisé et signalé là (`done: false`), et la
+  réponse de l’appel ne change pas.
+- Avec cette variable, `obsidian_save_journal_alerts` est disponible et lit ce
+  magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
+  version que le serveur n’a jamais reçue (celle d’un autre appareil,
+  remplacée avant d’atteindre cet appareil) ne peut pas être signalée ici.
 - Le paquet npm n’embarque pas `plugins/optimike-save-journal`. Avec cette
   variable, un serveur installé depuis le paquet refuse toute création.
 
