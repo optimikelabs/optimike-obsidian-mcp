@@ -212,6 +212,13 @@ test("a missing Smart Connections store is a typed, final refusal", async () => 
     assert.equal(res.value.error.details.retryable, false);
     assert.match(res.value.error.message, /SMART_ENV_DIR/u);
     assert.equal(res.value.indexFreshness.freshness, "unavailable");
+    // A 4,097-character query exhausts the caller-string scan; the refusal
+    // keeps its reasonCode and never tells the client to retry later.
+    const long = await search({ query: "q".repeat(4097), top_k: 5 });
+    assert.equal(long.value.error.details.reasonCode, "semantic_index_unavailable", "long query keeps reasonCode");
+    assert.equal(long.value.error.details.retryable, false);
+    assert.doesNotMatch(long.value.error.message, /retry later/iu);
+    assert.doesNotMatch(JSON.stringify(long.value), /qqqq/u);
   } finally {
     process.env.SMART_ENV_DIR = savedSource;
   }
