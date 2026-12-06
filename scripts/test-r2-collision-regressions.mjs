@@ -288,7 +288,9 @@ try {
     for (const c of CASES) {
       const id = `r2c-${c.name}-${process.pid}`;
       const content = `${c.name} version serveur ${mode}\n`;
-      const other = Buffer.from(`${c.name} version de l'autre appareil\n`);
+      // Crochets : la version de B d'un cas n'est jamais une sous-chaîne de celle d'un autre (« K2 » dans
+      // « X0-K2 ») ; sinon une version de B du sens 1, consignée par un rapprochement, passerait pour celle du sens 2.
+      const other = Buffer.from(`[${c.name}] version de l'autre appareil\n`);
       const result = { case: c.name, sens: c.sens, source: c.source, effect: c.effect, mode, path: c.path };
       results.push(result);
       await freshReceipt();
