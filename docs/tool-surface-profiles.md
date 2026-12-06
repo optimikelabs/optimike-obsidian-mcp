@@ -169,6 +169,14 @@ return the separate operation-level refusal
 `operon_filesystem_desktop_required` (#353). That code identifies an operation
 that needs Desktop even though the tool was callable.
 
+In every mode, a call whose arguments do not match the tool's input schema (a
+missing required field, a wrong type or value) returns `VALIDATION_ERROR` with
+`reasonCode: "invalid_tool_arguments"` and `validationIssues`. Each issue gives
+the field `path` (free-form object keys and array indexes appear as `*`) and a
+closed `message`: `Required` for a missing field, an author-written message
+where the schema has one, otherwise `Invalid value for this field.`. Received
+values are never echoed. Fix the arguments rather than retrying the same call.
+
 In headless modes, `obsidian_runtime_status` reports
 `local_rest_not_used_headless` for Local REST in the capability manifest. The
 runtime does not probe Local REST or ask the client to configure it.

@@ -162,6 +162,15 @@ surfaces qui l’exposent. Côté Operon, un outil disponible peut renvoyer
 `operon_filesystem_desktop_required` (#353) au niveau de l’opération. Ce code
 indique que l’opération exige Desktop alors que l’outil est accessible.
 
+Dans tous les modes, un appel dont les arguments ne respectent pas le schéma
+d’entrée de l’outil (champ obligatoire absent, type ou valeur invalide)
+renvoie `VALIDATION_ERROR` avec `reasonCode: "invalid_tool_arguments"` et
+`validationIssues`. Chaque problème donne le chemin du champ `path` (les clés
+d’objets libres et les indices de listes apparaissent en `*`) et un `message`
+fermé : `Required` pour un champ absent, le message écrit par les auteurs quand
+le schéma en a un, sinon `Invalid value for this field.`. Les valeurs reçues ne
+sont jamais renvoyées. Corriger les arguments plutôt que relancer le même appel.
+
 En mode sans Obsidian, `obsidian_runtime_status` indique
 `local_rest_not_used_headless` pour Local REST dans le manifeste des
 capacités. Le serveur ne sonde pas Local REST et ne demande aucune configuration.

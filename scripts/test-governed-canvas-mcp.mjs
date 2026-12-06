@@ -10,8 +10,6 @@ import {
   GovernedCanvasAtomicServer,
 } from "./fixtures/governed-canvas-atomic-server.mjs";
 
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 const fixture = new GovernedCanvasAtomicServer();
 await fixture.listen();
@@ -66,28 +64,6 @@ function parsed(result) {
   );
 }
 
-function assertPublicError(result, code, forbiddenMarker, label) {
-  assert.equal(result.isError, true, `${label} MCP error`);
-  const payload = parsed(result);
-  assert.equal(payload.error.code, code, `${label} error code`);
-  assert.equal(
-    payload.error.message,
-    "The request could not be completed. Use the request id to inspect server diagnostics.",
-    `${label} catalog message`,
-  );
-  assert.match(payload.requestId ?? "", UUID, `${label} request id`);
-  assert.equal(
-    payload.error.details?.requestId,
-    payload.requestId,
-    `${label} request id details`,
-  );
-  assert.doesNotMatch(
-    JSON.stringify({ ...payload, error: { ...payload.error, details: { ...payload.error.details, reasonCode: undefined } } }),
-    new RegExp(forbiddenMarker, "u"),
-    `${label} leaked marker`,
-  );
-}
-
 try {
   await client.connect(transport);
   const tools = await client.listTools();
@@ -117,12 +93,14 @@ try {
       idempotencyKey: "p3-mcp-padded-path",
     },
   });
-  assertPublicError(
-    paddedPathResult,
-    "INTERNAL_ERROR",
-    "must not be padded",
-    "padded path",
-  );
+  // A schema refusal names the field without echoing the author's detail.
+  assert.equal(paddedPathResult.isError, true, "padded path MCP error");
+  const paddedPath = parsed(paddedPathResult);
+  assert.equal(paddedPath.error.code, "VALIDATION_ERROR", "padded path error code");
+  assert.equal(paddedPath.error.details.reasonCode, "invalid_tool_arguments");
+  assert.deepEqual(paddedPath.error.details.validationIssues,
+    [{ path: "path", message: "Invalid value for this field." }]);
+  assert.doesNotMatch(JSON.stringify(paddedPath), /must not be padded/u, "padded path leaked marker");
   assert.equal(fixture.writes, 0);
 
   const plannedResult = await client.callTool({

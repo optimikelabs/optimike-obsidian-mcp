@@ -228,13 +228,18 @@ try {
     JSON.stringify(unavailablePayload).includes(backendMarker),
     false,
   );
-  assertBoundaryResult(
-    await client.callTool({
-      name: "validates_input",
-      arguments: { expected: callerMarker },
-    }),
-    "input validation error",
-  );
+  // Invalid or missing arguments name the field without echoing the value.
+  for (const [label, args] of [["invalid argument", { expected: callerMarker }], ["missing argument", {}]]) {
+    const invalid = await client.callTool({ name: "validates_input", arguments: args });
+    assert.equal(invalid.isError, true, label);
+    assert.doesNotMatch(text(invalid), new RegExp(callerMarker, "u"), label);
+    const invalidPayload = JSON.parse(text(invalid));
+    assert.equal(invalidPayload.error.code, "VALIDATION_ERROR", label);
+    assert.equal(invalidPayload.error.details.reasonCode, "invalid_tool_arguments", label);
+    assert.deepEqual(invalidPayload.error.details.validationIssues, [
+      { path: "expected", message: "Invalid value for this field." },
+    ], label);
+  }
   assertBoundaryResult(
     await client.callTool({ name: `unknown_${callerMarker}`, arguments: {} }),
     "unknown tool error",

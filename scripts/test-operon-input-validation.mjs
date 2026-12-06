@@ -251,6 +251,19 @@ try {
     /requires one scalar string/u,
   );
   assert.doesNotMatch(JSON.stringify(recordPayload), /private-status/u);
+  // The registration schema itself refuses an incomplete call with the fields.
+  const incomplete = await client.callTool({
+    name: "operon_update_task",
+    arguments: { idempotencyKey: "incomplete-update", operonId: "abc1234" },
+  });
+  assert.equal(incomplete.isError, true);
+  const incompletePayload = JSON.parse(incomplete.content[0].text);
+  assert.equal(incompletePayload.error.code, "VALIDATION_ERROR");
+  assert.equal(incompletePayload.error.details.reasonCode, "invalid_tool_arguments");
+  assert.deepEqual(incompletePayload.error.details.validationIssues, [
+    { path: "expectedRevision", message: "Required" },
+    { path: "patch", message: "Required" },
+  ]);
   assert.equal(dispatches, 0, "refusals dispatch no mutation");
   const accepted = await client.callTool({
     name: "operon_create_task",
