@@ -35,9 +35,10 @@ function selectedUnionBranch(
 ): z.ZodTypeAny | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const tag = ownValue(value, schema.discriminator);
-  if (tag === null || (typeof tag !== "string" && typeof tag !== "number" && typeof tag !== "boolean"))
+  // null is a valid literal (z.null()); an absent or non-primitive tag selects nothing.
+  if (tag !== null && typeof tag !== "string" && typeof tag !== "number" && typeof tag !== "boolean")
     return undefined;
-  return schema.optionsMap.get(tag);
+  return schema.optionsMap.get(tag as z.Primitive);
 }
 
 function inputBranches(schema: z.ZodTypeAny, value: unknown): InputNode[] {

@@ -169,6 +169,25 @@ try {
   assert.ok(Object.isFrozen(error.details.validationIssues[0]));
 }
 
+// A valid null discriminator selects its z.null() branch and names its field.
+try {
+  parseToolInput(
+    z.object({
+      item: z.discriminatedUnion("kind", [
+        z.object({ kind: z.null(), count: z.number() }),
+        z.object({ kind: z.literal("named"), label: z.string() }),
+      ]),
+    }),
+    { item: { kind: null } },
+    new Set(),
+  );
+  assert.fail("must fail");
+} catch (error) {
+  assert.deepEqual(payload(error).error.details.validationIssues, [
+    { path: "item.count", message: "Invalid value for this field." },
+  ]);
+}
+
 // Exercise the real registration, SDK validation and public error boundary.
 // Only dispatch is stubbed; no Bridge, user's vault or mutation is touched.
 const server = new McpServer({ name: "operon-input-validation", version: "0" });
