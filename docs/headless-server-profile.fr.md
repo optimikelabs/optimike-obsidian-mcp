@@ -575,8 +575,14 @@ relance jamais la création et n’écrit jamais dans le coffre. Une clé
 d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
 supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
 existe, même si son dossier a été déplacé : quand la note a un autre nom, le
-serveur cherche le fichier privé dans le coffre par son nom, et sauf s’il a
-supprimé lui-même le nom privé, la note ne doit avoir aucun autre nom.
+serveur cherche ce nom dans le coffre, par le nom du fichier privé et par
+l’identité du fichier de la note (périphérique et inode), sous tout chemin autre
+que celui de la note. Un second nom du fichier de la note trouvé ainsi donne
+`publication_private_file_in_vault` avec son chemin dans `effectProof`, quel que
+soit ce nom ; un fichier qui a seulement les mêmes octets n’est pas pris pour
+lui. Sauf s’il a supprimé lui-même le nom privé, la note ne doit avoir aucun
+autre nom. S’il a supprimé lui-même le nom privé, un second nom hors du coffre
+n’est pas cherché : la note est alors `committed`.
 
 Avant tout lien, `conflict` ou `rejected` exige une preuve du noyau sur le
 fichier du serveur, jamais une recherche : le serveur ouvre le fichier privé
@@ -788,9 +794,14 @@ les mêmes chemins.
   celui qu’il a écrit, avec un seul nom. Un processus qui peut écrire dans le
   dossier de préparation (même UID ou `root`) peut encore remplacer ce fichier
   ou lui donner un autre nom entre cette vérification et le lien. La réponse
-  n’est alors jamais `committed` : un second nom dans le coffre donne
+  n’est alors jamais `committed` : un second nom dans le coffre, sous le nom
+  privé ou sous tout autre nom (trouvé par périphérique et inode), donne
   `publication_private_file_in_vault`, et un fichier remplacé donne `failed`
-  avec `publication_private_file_missing`. Dans ce dernier cas, le fichier de
+  avec `publication_private_file_missing`. Un second nom fait dans le coffre
+  après le lien ne se distingue pas d’un nom fait juste avant : il donne la
+  même réponse. Tant qu’une création n’est enregistrée qu’en cours de lien
+  (interrompue autour du lien), un second nom dans le coffre est signalé de la
+  même façon, jamais comme publiée puis déplacée. Dans ce dernier cas, le fichier de
   remplacement est peut-être celui lié au chemin scellé : lisez le chemin avant
   de planifier de nouveau.
 - Un fichier privé peut rester hors du coffre, dans le dossier de préparation,
@@ -806,6 +817,23 @@ les mêmes chemins.
   La vérification lit le fichier, puis ses dossiers, puis les noms voisins. Un
   changement fait pendant cette vérification et annulé avant la fin de la
   lecture correspondante n’est pas détecté non plus.
+- Le laboratoire de confinement (`scripts/headless-create-confinement/`)
+  n’est pas une qualification indépendante. Son juge fait confiance à
+  `results.json`, écrit dans le conteneur testé ; un fait brut absent d’une
+  ligne passe ; l’inventaire de l’hôte (`work-after.txt`) n’est pas comparé aux
+  effets déclarés ; une course dont le coureur a tourné sans atteindre la
+  fenêtre de la création compte comme prévenue ; le contrôle des droits
+  effectifs est peu exigeant. Son `QUALIFIED` veut donc dire que l’exécution
+  concorde avec `expected.json` tel que rapporté depuis le conteneur, pas qu’un
+  vérificateur indépendant l’a observée. Voir le
+  [README](../scripts/headless-create-confinement/README.md) du laboratoire.
+- Aucun hôte réel n’a été qualifié. Les preuves viennent de Docker Desktop
+  avec un noyau Linux sous WSL2 et des exécutions de CI.
+- La preuve par le nombre de liens du noyau (`conflict`, `rejected`, la
+  recherche d’un autre nom du fichier de la note) suppose un système de
+  fichiers local qui rapporte de façon cohérente le nombre de liens et
+  l’identité périphérique/inode. Les systèmes de fichiers réseau et FUSE, où
+  ces valeurs peuvent venir d’un cache, ne sont pas couverts.
 - R2 ne sait pas annuler une création. Supprimez une note indésirable à la main
   ou dans Obsidian.
 - Sous Windows, la nouvelle entrée n’est pas forcée sur disque avec son dossier

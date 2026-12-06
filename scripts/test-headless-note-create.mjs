@@ -250,8 +250,21 @@ async function bytes(relative) {
   }
 }
 
+/**
+ * A check that cannot test its property here calls `skip(reason)` and returns:
+ * it is counted as skipped, never as passed.
+ */
+let skippedBecause;
+const skip = reason => { skippedBecause = reason; console.log("SKIP " + reason); };
+
 async function check(name, run) {
-  try { await run(); outcomes.push({ name, ok: true }); console.log("PASS " + name); }
+  skippedBecause = undefined;
+  try {
+    await run();
+    const skipped = skippedBecause !== undefined;
+    outcomes.push({ name, ok: true, skipped });
+    console.log((skipped ? "SKIPPED " : "PASS ") + name);
+  }
   catch (error) {
     outcomes.push({ name, ok: false, detail: error.stack ?? String(error) });
     console.log("FAIL " + name + "\n" + (error.stack ?? error));
@@ -384,7 +397,8 @@ try {
       }
     } finally { if (other) await rm(other, { recursive: true, force: true }); }
     assert.deepEqual(await inventory(), before);
-    if (!other) console.log("SKIP staging on another volume: pass --other-volume=<directory on another volume or mount>");
+    // Only this case is left out; the rest of the check ran.
+    if (!other) console.log("SKIP (part of this check) staging on another volume: pass --other-volume=<directory on another volume or mount>");
   });
 
   if (wanted("guards")) await check("the test lock root is honoured only with NODE_ENV=test", async () => {
@@ -565,7 +579,7 @@ try {
       assert.equal(replanned.planRef, planned.planRef, "the same key names the same plan");
     });
 
-    if (wanted("refusals")) await check("refusals leave the vault unchanged", async () => {
+    if (wanted("refusals")) await check("refusals publish nothing and leave no private file", async () => {
       const before = await inventory();
       assert.equal(reasonOf(await plan(live, "Allowed/Existing.md", key("exists"))), "headless_create_target_exists");
       assert.equal(reasonOf(await plan(live, "Outside/New.md", key("outside"))), "headless_markdown_publish_path_forbidden");
@@ -740,7 +754,7 @@ try {
         }
       });
       if (!twinCreated) {
-        console.log(`SKIP ${label}: this volume folds letter case`);
+        skip(`${label}: this volume folds letter case`);
         assert.equal(applied.outcome, "committed", JSON.stringify(applied));
         return;
       }
@@ -786,7 +800,7 @@ try {
     });
   }
 
-  if (wanted("staging-moved")) await check("a private file moved into the vault is never reported as an unchanged vault", async () => {
+  if (wanted("staging-moved")) await check("a private file moved into the vault is never answered as not published", async () => {
     const relative = "Allowed/Staging-moved.md";
     const { planned } = await interrupted("before_link", relative);
     const stages = await residue();
@@ -839,7 +853,7 @@ try {
     assert.ok(existsSync(planted), "nothing is removed from the vault");
   };
 
-  if (wanted("private-in-vault")) await check("staged, then a second name of the private file in the vault: never an unchanged vault", async () => {
+  if (wanted("private-in-vault")) await check("staged, then a second name of the private file in the vault: never answered as not published", async () => {
     const relative = "Allowed/Staged-linked.md";
     const { planned } = await interrupted("before_link", relative);
     const stages = await residue();
@@ -857,7 +871,7 @@ try {
     assert.deepEqual(await residue(), []);
   });
 
-  if (wanted("private-in-vault")) await check("intent, then the private file in the vault and another file under its private name: never an unchanged vault", async () => {
+  if (wanted("private-in-vault")) await check("intent, then the private file in the vault and another file under its private name: never answered as not published", async () => {
     const relative = "Allowed/Intent-planted.md";
     const { planned } = await interrupted("after_intent", relative);
     const row = creations().find(item => item.path === relative);
@@ -912,7 +926,7 @@ try {
     assert.deepEqual(await residue(), []);
   });
 
-  if (wanted("private-in-vault")) await check("a vault directory that cannot be read: the creation stays unknown, never an unchanged vault", async () => {
+  if (wanted("private-in-vault")) await check("a vault directory that cannot be read: the creation stays unknown, never answered as not published", async () => {
     const relative = "Allowed/Unreadable.md";
     const { planned } = await interrupted("before_link", relative);
     const [binding, stageName] = (await residue())[0].split(path.sep);
@@ -943,7 +957,7 @@ try {
     try {
       try { await symlink(outside, planted, "file"); } catch (error) {
         if (error.code !== "EPERM") throw error;
-        console.log("SKIP a symbolic link named like the private file: this account cannot create symbolic links");
+        skip("a symbolic link named like the private file: this account cannot create symbolic links");
         await settleWithFreshServer(planned);
         return;
       }
@@ -1009,6 +1023,44 @@ try {
       assert.equal(settled.refusal?.reasonCode, "publication_private_file_in_vault");
       assert.ok(existsSync(path.join(vault, relative)), "nothing is removed from the vault");
     } finally { if (planted) await rm(planted, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  // A second name under ANOTHER name than the private one: only the file's
+  // identity (device and inode) ties it to the private file.
+  if (wanted("private-in-vault")) await check("a second name of the private file in the vault under another name right after the link: never committed", async () => {
+    const relative = "Allowed/Exchanged-other.md";
+    const elsewhere = path.join(vault, "Allowed", "Elsewhere");
+    const planted = path.join(elsewhere, "innocent-looking.md");
+    await mkdir(elsewhere, { recursive: true });
+    try {
+      const { applied, settled } = await paused("after_exchange", relative, async () => {
+        const [stage] = await residue();
+        await link(path.join(staging, stage), planted);
+      });
+      await assertInVault(applied, planted);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_private_file_in_vault");
+      assert.equal(settled.effectProof?.details?.path, "Allowed/Elsewhere/innocent-looking.md", JSON.stringify(settled.effectProof));
+      assert.ok(existsSync(path.join(vault, relative)), "nothing is removed from the vault");
+    } finally { await rm(elsewhere, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("linking recorded, then a second name of the private file in the vault under another name: named, not 'published then moved'", async () => {
+    const relative = "Allowed/Linking-other.md";
+    const { planned } = await interrupted("linking_recorded", relative);
+    const [stage] = await residue();
+    const elsewhere = path.join(vault, "Allowed", "Elsewhere-linking");
+    const planted = path.join(elsewhere, "innocent-looking.md");
+    await mkdir(elsewhere, { recursive: true });
+    await link(path.join(staging, stage), planted);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      await assertInVault(settled, planted);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await rm(elsewhere, { recursive: true, force: true }); }
     assert.deepEqual(await residue(), []);
   });
 
@@ -1287,15 +1339,27 @@ try {
   // Two directories of the vault root that Obsidian cannot tell apart, one of
   // them an allowed directory: its source cannot be checked, so nothing starts.
   const twins = ["Écrits", "Écrits"];
+  /** Whether this volume keeps one name for two Unicode forms (APFS, for example): probed in the scratch directory, before any twin is made. */
+  let unicodeFolds;
+  const foldsUnicode = async () => unicodeFolds ??= await (async () => {
+    const probe = await mkdtemp(path.join(scratch, "unicode-probe-"));
+    try {
+      await writeFile(path.join(probe, "\u00e9"), "");
+      try { await writeFile(path.join(probe, "e\u0301"), "", { flag: "wx" }); } catch (error) {
+        if (error.code === "EEXIST") return true;
+        throw error;
+      }
+      return (await readdir(probe)).length < 2;
+    } finally { await rm(probe, { recursive: true, force: true }); }
+  })();
+  const UNICODE_FOLDS = "this volume keeps one name for two Unicode forms";
   const withTwins = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Allowed,Écrits",
     OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed,Écrits" };
   if (wanted("allowed-unresolved")) await check("an allowed directory that cannot be resolved to one directory refuses startup", async () => {
+    if (await foldsUnicode()) return skip("an allowed directory in two Unicode forms: " + UNICODE_FOLDS);
     for (const name of twins) await mkdir(path.join(vault, name));
     try {
-      if ((await readdir(vault)).filter(name => twins.includes(name)).length < 2) {
-        console.log("SKIP an allowed directory in two Unicode forms: this filesystem keeps one name");
-        return;
-      }
+      assert.equal((await readdir(vault)).filter(name => twins.includes(name)).length, 2, "both Unicode forms are kept");
       const probe = startup(withTwins);
       assert.notEqual(probe.status, 0, "must not start");
       assert.match(probe.output, /headless_create_allowed_directory_unresolved/u, probe.output.slice(-2000));
@@ -1303,6 +1367,7 @@ try {
   });
 
   if (wanted("allowed-unresolved")) await check("an allowed directory that becomes ambiguous after startup refuses the creation", async () => {
+    if (await foldsUnicode()) return skip("an allowed directory in two Unicode forms: " + UNICODE_FOLDS);
     await freshReceipt();
     const relative = "Allowed/Twins-later.md";
     const instance = await server(withTwins);
@@ -1311,10 +1376,7 @@ try {
       const planned = (await plan(instance, relative, id)).body;
       assert.ok(planned.planRef, JSON.stringify(planned));
       for (const name of twins) await mkdir(path.join(vault, name));
-      if ((await readdir(vault)).filter(name => twins.includes(name)).length < 2) {
-        console.log("SKIP an allowed directory in two Unicode forms: this filesystem keeps one name");
-        return;
-      }
+      assert.equal((await readdir(vault)).filter(name => twins.includes(name)).length, 2, "both Unicode forms are kept");
       const applied = (await apply(instance, planned, id)).body;
       assert.equal(applied.outcome, "rejected", JSON.stringify(applied));
       assert.equal(applied.refusal?.reasonCode, "headless_create_allowed_directory_unresolved");
@@ -1368,7 +1430,7 @@ try {
     assert.deepEqual(await residue(), []);
   });
 
-  if (wanted("staging-junction")) await check("a private directory moved into the vault right after the private write: never an unchanged vault", async () => {
+  if (wanted("staging-junction")) await check("a private directory moved into the vault right after the private write: never answered as not published", async () => {
     const moved = path.join(vault, "Allowed", "Written-moved");
     let stageName, held = false;
     try {
@@ -1383,7 +1445,7 @@ try {
         [stageName] = await readdir(moved);
       });
       if (held) {
-        console.log("SKIP a private directory moved right after the private write: Windows keeps it in place while the file is open");
+        skip("a private directory moved right after the private write: Windows keeps it in place while the file is open");
         assert.equal(applied.outcome, "committed", JSON.stringify(applied));
         return;
       }
@@ -1433,8 +1495,13 @@ try {
         await mkdir(dir);
         for (const name of await readdir(dir + "-old")) await rename(path.join(dir + "-old", name), path.join(dir, name));
       }, "failed", "publication_directory_moved", { note: "kept" }],
-      ["third name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },
-        "committed", undefined, { note: "kept", backup: true }],
+      // A third name in the vault cannot be told apart from one made before the
+      // link: it is reported as the private file in the vault, never committed.
+      ["third name in the vault under another name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },
+        "failed", "publication_private_file_in_vault", { note: "kept", backup: true }],
+      // A third name outside the vault (as C12 in the confinement laboratory) is not searched for.
+      ["third name outside the vault (nlink 3)", async target => { await link(target, path.join(scratch, "third-outside.md")); },
+        "committed", undefined, { note: "kept", outside: true }],
       ["sibling with another Unicode form", async target => {
         await writeFile(path.join(path.dirname(target), path.basename(target).normalize("NFD")), "twin\n");
       }, "failed", "publication_name_collision", { note: "kept", twin: true }],
@@ -1449,6 +1516,7 @@ try {
       const base = label.includes("Unicode") ? "Noté.md" : "Note.md";
       const relative = `${folder}/${base}`;
       await check(`after link, ${label}: ${outcome}`, async () => {
+        if (label.includes("Unicode") && await foldsUnicode()) return skip(`after link, ${label}: ${UNICODE_FOLDS}`);
         const { planned } = await interrupted("after_link", relative);
         const stages = await residue();
         assert.equal(stages.length, 1, "one private file before status");
@@ -1463,7 +1531,11 @@ try {
         assert.deepEqual(await residue(), []);
         if (expect.note === "kept") assert.ok(existsSync(target), "nothing is removed from the vault");
         if (expect.note === "moved") assert.ok(existsSync(path.join(vault, "Outside", base)));
-        if (expect.backup) assert.equal((await stat(path.join(vault, "Backup", base))).nlink, 2);
+        if (expect.backup) {
+          assert.equal((await stat(path.join(vault, "Backup", base))).nlink, 2);
+          assert.equal(settled.effectProof?.details?.path, "Backup/" + base, JSON.stringify(settled.effectProof));
+        }
+        if (expect.outside) assert.equal((await stat(path.join(scratch, "third-outside.md"))).nlink, 2);
         if (expect.twin) assert.equal((await readdir(path.join(vault, folder))).length, 2);
       });
     }
@@ -1692,7 +1764,11 @@ try {
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);
-  console.log(`\n${outcomes.length - failed.length}/${outcomes.length} passed on ${process.platform}${failed.length ? "; failed: " + failed.map(item => item.name).join(" | ") : ""}`);
+  const skipped = outcomes.filter(item => item.ok && item.skipped);
+  const passed = outcomes.length - failed.length - skipped.length;
+  console.log(`\n${passed} passed, ${skipped.length} skipped, ${failed.length} failed of ${outcomes.length} on ${process.platform}`
+    + (skipped.length ? "; skipped: " + skipped.map(item => item.name).join(" | ") : "")
+    + (failed.length ? "; failed: " + failed.map(item => item.name).join(" | ") : ""));
   if (process.env.MCP_TEST_KEEP_STATE !== "1") await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   else console.log("kept " + scratch);
 }

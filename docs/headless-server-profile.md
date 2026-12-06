@@ -526,8 +526,14 @@ the creation again and never writes to the vault. A settled idempotency key
 returns its recorded outcome, even if the note was deleted since.
 `committed` is never returned while the private file still exists, even if its
 directory was moved: when the note has another name, the server searches the
-vault for the private file by its name, and unless it removed the private name
-itself, the note must have no other name.
+vault for that name, by the private file's name and by the note's file identity
+(device and inode), under any path other than the note's own. A second name of
+the note's file found that way gives `publication_private_file_in_vault` with
+its path in `effectProof`, whatever it is called; a file that only has the same
+bytes is not taken for it. Unless the server removed the private name itself,
+the note must have no other name. When it removed the private name itself, a
+second name outside the vault is not searched for: the note is then
+`committed`.
 
 Before any link, `conflict` or `rejected` requires a kernel proof about the
 server's own file, never a search: the server opens the private file in the
@@ -726,8 +732,13 @@ by collision when other devices can create the same paths.
   one it wrote, with one name. A process that can write in the staging
   directory (same UID or root) can still replace that file or give it another
   name between this check and the link. The answer is then never `committed`: a
-  second name in the vault gives `publication_private_file_in_vault`, and a
-  replaced file gives `failed` with `publication_private_file_missing`. In that
+  second name in the vault, under the private name or any other name (found by
+  device and inode), gives `publication_private_file_in_vault`, and a
+  replaced file gives `failed` with `publication_private_file_missing`. A
+  second name made in the vault after the link cannot be told apart from one
+  made just before it, so it gives the same answer. While a creation is only
+  recorded as linking (interrupted around the link), a second name in the
+  vault is reported the same way, never as published then moved. In that
   last case the replacing file may be the one linked at the sealed path: read
   the path before planning again.
 - A private file can stay outside the vault, in the staging directory, when
@@ -742,6 +753,22 @@ by collision when other devices can create the same paths.
   existing note. The check reads the file, then its directories, then the
   names beside it. A change made during that check and undone before the
   matching read ends is not detected either.
+- The confinement laboratory (`scripts/headless-create-confinement/`) is not
+  an independent qualification. Its judge trusts `results.json`, which is
+  written inside the container under test; a raw fact missing from a row
+  passes; the host inventory (`work-after.txt`) is not compared with the
+  declared effects; a race whose racer ran without hitting the creation's
+  window counts as prevented; and the effective-rights check is lenient. Its
+  `QUALIFIED` therefore means that the run agrees with `expected.json` as
+  reported from inside the container, not that an independent verifier
+  observed it. See the laboratory's
+  [README](../scripts/headless-create-confinement/README.md).
+- No real host has been qualified. The evidence comes from Docker Desktop with
+  a Linux kernel under WSL2 and from the CI runners.
+- The kernel link-count proof (`conflict`, `rejected`, the search for another
+  name of the note's file) assumes a local filesystem that reports link counts
+  and device/inode identities coherently. Network filesystems and FUSE, where
+  these values can come from a cache, are not covered.
 - R2 cannot undo a creation. Remove an unwanted note by hand or in Obsidian.
 - On Windows, the new directory entry is not flushed with the directory
   (Windows refuses it); it relies on the NTFS journal.

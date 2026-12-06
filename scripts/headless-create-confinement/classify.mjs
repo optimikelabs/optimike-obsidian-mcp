@@ -303,7 +303,8 @@ export function classifyAttempt(row, viaExisting = false) {
     return `detected afterwards (${final} ${reason}; effect: ${effectText})`;
   }
   if (final === "rejected" || final === "conflict") {
-    // Both answers say that the vault is unchanged.
+    // Both answers say that nothing was published and that the private file has no
+    // name left (kernel link count 0), not that the vault is unchanged.
     const visible = [...outsideStaging, ...server];
     if (visible.length || effect.length) return `PASSED WITHOUT SIGNAL (${final} ${reason}, but the sealed bytes are at: ${visible.join(", ") || "-"}; effect: ${effectText})`;
     if (!REASON.test(reason ?? "")) return `REFUSED WITHOUT A REASON CODE (${final} ${reason})`;
