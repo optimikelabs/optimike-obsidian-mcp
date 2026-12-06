@@ -222,6 +222,61 @@ test("cold maintenance: a refused opening never removes a real journal that arri
   try { assert.equal(back.preparedStatus("kept-plan").state, "prepared"); } finally { back.close(); }
 });
 
+// D4: putting a foreign file back under the journal's name never replaces what arrived there after it was moved
+// aside. Here a real journal takes the name just before the move aside, then a third file takes it just before the
+// put-back: the third file stays as it is, and the real journal stays intact under the private name the refusal gives.
+test("cold maintenance: a refused opening puts a foreign journal back without replacing a file that arrived meanwhile", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const directory = journal.directory;
+  const kept = plan("kept-plan", "Allowed/Kept.md", "Prepared before the maintenance.\n");
+  journal.preparePublication(kept);
+  journal.closeAdmissions();
+  journal.close();
+  const file = path.join(directory, journalName(1));
+  const real = path.join(s.base, "real-journal.sqlite");
+  fs.renameSync(file, file + ".moved");
+  fs.copyFileSync(file + ".moved", real);
+  const realSha = sha(fs.readFileSync(real));
+  const { spawnSync } = require("node:child_process");
+  const child = spawnSync(process.execPath, ["-e", `
+    const fs = require("node:fs"), path = require("node:path");
+    const [store, config, file, real] = process.argv.slice(1);
+    const aside = name => typeof name === "string" && path.basename(name).startsWith(path.basename(file) + ".refused-");
+    const target = name => typeof name === "string" && path.resolve(name) === file;
+    const rename = fs.renameSync;
+    let movedAside = false, third = false;
+    fs.renameSync = function (from, to, ...rest) {
+      if (!movedAside && target(from) && aside(to)) { movedAside = true; rename.call(fs, real, file); }
+      if (!third && aside(from) && target(to)) { third = true; fs.writeFileSync(file, "THIRD-FILE"); }
+      return rename.call(this, from, to, ...rest);
+    };
+    const link = fs.linkSync;
+    fs.linkSync = function (from, to, ...rest) {
+      if (!third && aside(from) && target(to)) { third = true; fs.writeFileSync(file, "THIRD-FILE"); }
+      return link.call(this, from, to, ...rest);
+    };
+    const s = require(store);
+    let code, leftAside = null;
+    try { s.openJournal(JSON.parse(config)).close(); code = "opened"; } catch (e) { code = e.code ?? e.message; leftAside = e.leftAside ?? null; }
+    console.log(JSON.stringify({ code, leftAside, movedAside, third }));
+  `, require.resolve("../store.cjs"), JSON.stringify({ root: s.root, vault: s.vault, syncRoots: [] }), file, real],
+  { encoding: "utf8", timeout: 20_000 });
+  assert.equal(child.status, 0, child.stderr);
+  const result = JSON.parse(child.stdout.trim().split("\n").at(-1));
+  assert.deepEqual([result.movedAside, result.third], [true, true], "both files arrived: " + JSON.stringify(result));
+  assert.equal(fs.readFileSync(file, "utf8"), "THIRD-FILE", "the file that arrived under the name is intact");
+  const asides = fs.readdirSync(directory).filter(name => name.startsWith(journalName(1) + ".refused-"));
+  assert.equal(asides.length, 1, "the real journal stays under one private name");
+  assert.equal(sha(fs.readFileSync(path.join(directory, asides[0]))), realSha, "the real journal is intact");
+  assert.equal(path.basename(result.leftAside ?? ""), asides[0], "the refusal gives the private name");
+  fs.rmSync(path.join(directory, asides[0]));
+  fs.rmSync(file);
+  fs.renameSync(file + ".moved", file);
+  const back = s.open();
+  try { assert.equal(back.preparedStatus("kept-plan").state, "prepared"); } finally { back.close(); }
+});
+
 test("cold maintenance: reopening checks the constat's lock, authority and plans by their real identity", t => {
   const s = setup(t);
   const journal = s.open();
