@@ -415,6 +415,27 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
   }
 
+  // Generation contract (prototype R3): this generation admits no agent write (replaced, or not active yet).
+  showGeneration(state) {
+    if (!state) { this.generationNotice?.hide(); this.generationNotice = undefined; return; }
+    const french = this.french();
+    const message = state.retiredBy !== null
+      ? (french ? "Journal de sauvegarde : cette génération (" + state.generation + ") a été remplacée par la génération " +
+          state.retiredBy + ". Elle n’admet plus aucune écriture d’agent. Son journal reste lisible."
+        : "Save journal: this generation (" + state.generation + ") was replaced by generation " + state.retiredBy +
+          ". It admits no agent write. Its journal stays readable.")
+      : (french ? "Journal de sauvegarde : la génération " + state.generation + " est installée mais pas encore active. " +
+          (state.waiting ? state.waiting + " plan(s) d’une génération antérieure ne sont pas réglés. " : "") +
+          (state.causes ? state.causes + " cause(s) de refus d’une génération antérieure sont actives. " : "") +
+          "Aucune écriture d’agent n’est admise d’ici là."
+        : state.notice);
+    if (this.generationNotice?.noticeEl?.isConnected) this.generationNotice.setMessage(message);
+    else {
+      this.generationNotice = new Notice(message, 0);
+      this.generationNotice.noticeEl.addEventListener("click", event => event.stopImmediatePropagation(), true);
+    }
+  }
+
   storageRefused(entry) {
     const french = this.french();
     const editorSave = entry.origin === "editor-save" && ["create", "modify"].includes(entry.event);
@@ -1314,6 +1335,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     if (message.type === "capacity") {
       this.capacity = message.status;
+      this.showGeneration(message.status.generation);
       if (!this.capacity.saturated && !this.capacity.unreadable && !this.agentWriteSuspension()) this.agentNotice?.hide();
       this.receipts.dispatchEvent(new CustomEvent("capacity", { detail: message.status }));
       return;
@@ -1435,6 +1457,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.notice?.hide();
     this.retentionNotice?.hide();
     this.capacityNotice?.hide();
+    this.generationNotice?.hide();
     this.modeNotice?.hide();
     this.hookNotice?.hide();
     for (const { notice } of this.lossNotices.values()) notice.hide();

@@ -296,7 +296,12 @@ function start() {
     let status;
     try {
       const { saturated, refusals, unrecorded, refused, overLimit, storageFull } = journal.capacityStatus();
-      status = { saturated, refusals, unrecorded, refused, overLimit, storageFull, unreadable: false };
+      // Generation contract (prototype R3): a generation that is retired, or installed and not active yet,
+      // admits no agent write; the person is told which, and why.
+      const own = journal.generationStatus?.();
+      const generation = own && !own.writable ? { generation: own.generation, retiredBy: own.retiredBy ?? null,
+        waiting: own.waitingFor?.length ?? 0, causes: own.causes?.length ?? 0, notice: own.notice } : null;
+      status = { saturated, refusals, unrecorded, refused, overLimit, storageFull, unreadable: false, generation };
     } catch (failure) {
       status = { saturated: true, refusals: 0, unrecorded: 0, refused: false, overLimit: false, storageFull: false,
         unreadable: true, reason: failure.message };
