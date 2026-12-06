@@ -71,11 +71,26 @@ recherche lancée pendant le chargement l’attend et répond.
 Les lectures issues du cache Operon sont
 signalées `degraded` avec `operon_snapshot_fallback` ; un snapshot n’est jamais
 présenté comme preuve qu’une mutation peut s’exécuter ou a été appliquée.
-Un runtime headless qui décode les tâches du coffre sans réglages Operon
-(`data.json` absent ou sans pipelines) annonce le même état `degraded` avec
-`load_or_update_operon`, car ses outils de lecture répondent avec une
-provenance filesystem. `operon-read` n’est `unavailable` que s’ils ne servent
-rien, par exemple sans cache partagé.
+
+Sur un runtime headless, `operon-read` suit ce que servent les outils de
+lecture filesystem :
+
+- Réglages Operon présents et cache partagé prêt : `ready`.
+- Pas de réglages Operon utilisables (`data.json` absent, ou anciennes
+  données sans liste de pipelines) : `degraded` avec
+  `operon_settings_unavailable` et `load_or_update_operon`. Les outils
+  décodent les champs canoniques depuis le coffre ; le statut de workflow,
+  l’état des cases des tâches-fichiers et les filtres enregistrés exigent les
+  réglages du plugin.
+- Le dernier rafraîchissement du cache a échoué sur certaines notes, par
+  exemple une note que le serveur ne peut pas lire : `degraded` avec
+  `operon_notes_unreadable` et `check_vault_filesystem`, avec ou sans réglages
+  Operon. Une lecture dont la portée peut inclure une note illisible est
+  refusée avec `operon_filesystem_note_unreadable` ; les autres répondent.
+- Rien de servi : `unavailable`. C’est le cas sans cache partagé, pendant la
+  construction du cache, avec des réglages Operon invalides, ou quand un
+  rafraîchissement a échoué sans lister toutes les notes illisibles (plus de
+  200 notes, ou un échec qui ne tient pas à une note).
 
 `operon-write.operations` projette séparément chaque route publique de
 mutation. `operon_mutations_disabled` signifie que le switch d’écriture du

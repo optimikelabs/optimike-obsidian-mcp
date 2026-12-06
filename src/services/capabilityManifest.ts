@@ -102,6 +102,8 @@ export type CapabilityReasonCode =
   | "operon_capability_not_advertised"
   | "operon_partial_capabilities"
   | "operon_snapshot_fallback"
+  | "operon_settings_unavailable"
+  | "operon_notes_unreadable"
   | "operon_live_required";
 
 export type CapabilityNextAction =
@@ -1312,22 +1314,29 @@ export function projectCapabilityManifest(
   const filesystemOperon = input.filesystemOperonRead;
   const filesystemConfigured = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.configured);
-  const filesystemCache = filesystemOperon?.state === "ready" && input.cacheReady &&
+  const filesystemSource = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.filesystemCache);
+  const filesystemCache = filesystemSource && input.cacheReady;
   const filesystemReady = filesystemConfigured && filesystemCache;
   // Without usable Operon settings the read tools still serve the canonical
   // fields decoded from the vault, with their freshness and limitations.
   const filesystemDegraded = !filesystemConfigured && filesystemCache;
-  const filesystemServes = filesystemReady || filesystemDegraded;
+  // A cache refresh that failed on listed notes leaves the cache in error, but
+  // reads whose scope excludes those notes still answer.
+  const filesystemScoped = filesystemOperon?.state === "ready" && !input.cacheReady &&
+    boolean(filesystemOperon.value.scopedReads);
+  const filesystemServes = filesystemReady || filesystemDegraded || filesystemScoped;
   const operonRead = filesystemOperon === undefined ? operon.read :
     entry(input, "operon-read", filesystemServes, filesystemServes,
-      filesystemReady ? "ready" : filesystemDegraded ? "operon_snapshot_fallback" :
+      filesystemReady ? "ready" : filesystemScoped ? "operon_notes_unreadable" :
+        filesystemDegraded ? "operon_settings_unavailable" :
         filesystemOperon.state === "timed_out" ? "probe_slow" :
         filesystemConfigured ? "vault_backend_unavailable" : "operon_read_capability_missing",
-      filesystemReady ? "none" : filesystemDegraded ? "load_or_update_operon" :
+      filesystemReady ? "none" : filesystemScoped ? "check_vault_filesystem" :
+        filesystemDegraded ? "load_or_update_operon" :
         filesystemOperon.state === "timed_out" ? "retry_capability_probe" :
         filesystemConfigured ? "refresh_vault_cache" : "check_vault_filesystem",
-      filesystemDegraded);
+      filesystemDegraded || filesystemScoped);
   const capabilities: CapabilityManifestEntry[] = [
     localRestCapability(input),
     vaultReadCapability(input),

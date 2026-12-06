@@ -855,6 +855,10 @@ try {
         assert.equal(errValidate.ok, false);
         assert.equal(errValidate.cacheStatus, "error");
         assert.ok(errValidate.violations.some(v => v.code === "unreadable_note" && v.path === "Locked.md"));
+        // The capability manifest reads the same rule: scoped reads remain only
+        // when every failed note is listed and the cache was not refreshed over REST.
+        assert.equal((await errorCache.configurationReadiness()).scopedReads, true);
+        assert.equal((await unreadableCache(300, ["Locked.md"]).configurationReadiness()).scopedReads, false);
       }
 
       // Decision 3: all 19 internal stored keys stripped, custom key `progress` and unmanaged file YAML `progress` preserved,

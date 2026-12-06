@@ -2,11 +2,13 @@ import "./test-support/isolated-state.mjs";
 
 // The capability manifest and the Operon read tools must agree on a headless
 // runtime. Three states are distinct: live (settings present, reads ready),
-// degraded (tasks served from the filesystem without Operon settings) and
-// unavailable (nothing served). A client that reads the manifest must never
-// find "unavailable" for a read tool that answers with tasks.
+// degraded (tasks served from the filesystem without Operon settings, or
+// served only for the scopes that exclude an unreadable note) and unavailable
+// (nothing served). A client that reads the manifest must never find
+// "unavailable" for a read tool that answers with tasks.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { withOperonClient, callOperon } from "./operon-headless-parity.mjs";
@@ -51,7 +53,73 @@ async function observe(options) {
 
 const served = list => !list.error && Array.isArray(list.tasks) && list.tasks.length > 0;
 
+// Makes one note unreadable to this process: mode 000 on Linux and macOS, a
+// read-data deny entry for Everyone on Windows, where chmod cannot remove read
+// access. The witness fails instead of skipping when the denial has no effect
+// (for example when it runs as root).
+async function denyRead(file) {
+  if (process.platform === "win32") execFileSync("icacls", [file, "/deny", "*S-1-1-0:(RD)"], { stdio: "ignore" });
+  else await chmod(file, 0o000);
+  const readable = await readFile(file, "utf8").then(() => true, () => false);
+  assert.equal(readable, false, "the witness needs a note this process cannot read; do not run it as root");
+}
+
+async function restoreRead(file) {
+  if (process.platform === "win32") execFileSync("icacls", [file, "/remove:d", "*S-1-1-0"], { stdio: "ignore" });
+  else await chmod(file, 0o644);
+}
+
+// One unreadable note: the cache refresh fails on it and reports status
+// "error", yet reads whose scope excludes that note still answer.
+async function observeUnreadable(name, withSettings) {
+  const { vault, cache } = await fixture(name, withSettings);
+  await mkdir(path.join(vault, "Ok"), { recursive: true });
+  await writeFile(path.join(vault, "Ok", "Open.md"), "- [ ] Readable {{operonId:: coh0003}}", "utf8");
+  const locked = path.join(vault, "Locked.md");
+  await writeFile(locked, "- [ ] Hidden {{operonId:: coh0004}}", "utf8");
+  await denyRead(locked);
+  try {
+    return await withOperonClient({ vault, cache, mode: "headless-readonly", profile: "full" }, async client => {
+      const scoped = await callOperon(client, "operon_query_tasks", { forceRefresh: true, pathIncludes: ["Ok/"] }, true);
+      const unscoped = await callOperon(client, "operon_query_tasks", { forceRefresh: true }, true);
+      const status = await callOperon(client, "obsidian_runtime_status");
+      const read = status.capabilityManifest.capabilities.find(row => row.id === "operon-read");
+      return { scoped, unscoped, cache: status.sharedCache, read };
+    });
+  } finally {
+    await restoreRead(locked);
+  }
+}
+
+function assertUnreadable(label, observed) {
+  console.log(JSON.stringify({ [label]: {
+    scopedServed: observed.scoped.tasks?.map(task => task.operonId) ?? null,
+    scopedError: observed.scoped.error?.details?.reasonCode ?? null,
+    unscopedError: observed.unscoped.error?.details?.reasonCode ?? null,
+    cache: { ready: observed.cache?.ready, status: observed.cache?.status },
+    manifest: { state: observed.read.state, available: observed.read.available,
+      reasonCode: observed.read.reasonCode, nextAction: observed.read.nextAction },
+  } }));
+  assert.deepEqual(observed.scoped.tasks?.map(task => task.operonId), ["coh0003"],
+    "a read whose scope excludes the unreadable note still answers");
+  assert.equal(observed.unscoped.error?.details?.reasonCode, "operon_filesystem_note_unreadable");
+  assert.equal(observed.cache?.status, "error");
+  assert.equal(observed.cache?.ready, false);
+  assert.notEqual(observed.read.state, "unavailable",
+    "manifest must not declare operon-read unavailable while scoped reads answer");
+  assert.equal(observed.read.available, true);
+  assert.equal(observed.read.state, "degraded");
+  assert.equal(observed.read.reasonCode, "operon_notes_unreadable");
+  assert.equal(observed.read.nextAction, "check_vault_filesystem");
+}
+
 try {
+  // Cache in error after one unreadable note, with and without Operon settings.
+  const unreadable = await observeUnreadable("unreadable", false);
+  assertUnreadable("unreadableWithoutSettings", unreadable);
+  const unreadableConfigured = await observeUnreadable("unreadable-configured", true);
+  assertUnreadable("unreadableWithSettings", unreadableConfigured);
+
   // Degraded: no Operon settings, tasks still decoded from the vault.
   const degraded = await observe(await fixture("degraded", false));
   console.log(JSON.stringify({ degradedObserved: {
@@ -66,7 +134,8 @@ try {
     "manifest must not declare operon-read unavailable while operon_list_tasks answers");
   assert.equal(degraded.read.available, true);
   assert.equal(degraded.read.state, "degraded");
-  assert.equal(degraded.read.reasonCode, "operon_snapshot_fallback");
+  assert.equal(degraded.read.reasonCode, "operon_settings_unavailable");
+  assert.equal(degraded.read.nextAction, "load_or_update_operon");
 
   // Live: settings present and the cache refreshed from the filesystem.
   const live = await observe(await fixture("live", true));
@@ -85,6 +154,8 @@ try {
     degraded: { served: degraded.list.tasks.length, freshness: degraded.list.freshness, manifest: degraded.read.state, reasonCode: degraded.read.reasonCode },
     live: { served: live.list.tasks.length, manifest: live.read.state },
     unavailable: { refusal: unavailable.list.error.details.reasonCode, manifest: unavailable.read.state },
+    unreadable: { manifest: unreadable.read.state, reasonCode: unreadable.read.reasonCode },
+    unreadableConfigured: { manifest: unreadableConfigured.read.state, reasonCode: unreadableConfigured.read.reasonCode },
   }));
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

@@ -104,6 +104,16 @@ export function filesystemOperonService(cache?: VaultCacheService): FilesystemOp
   return reader;
 }
 
+function failedFiles(stats: { lastRefreshFailedFiles?: unknown } | undefined): number {
+  const count = stats?.lastRefreshFailedFiles;
+  return typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 0;
+}
+
+/** A failed refresh lets a scope be compared only when every failed note is listed. */
+function failedNotesListed(failedFileCount: number, reportedPathCount: number): boolean {
+  return failedFileCount > 0 && reportedPathCount >= failedFileCount;
+}
+
 export class FilesystemOperonService {
   private files = new Map<string, ParsedFile>();
   private configurationSignature: string | null = null;
@@ -193,9 +203,16 @@ export class FilesystemOperonService {
 
   async configurationReadiness(): Promise<Record<string, unknown>> {
     const { data, legacyWithoutPipelines } = await this.readSettings();
+    const stats = this.cache?.getStats();
+    const cacheError = stats?.status === "error";
     return { configured: Boolean(data) && !legacyWithoutPipelines,
-      filesystemCache: this.cache?.getStats().refreshSource === "filesystem",
-      ...(legacyWithoutPipelines && { degraded: true }) };
+      filesystemCache: stats?.refreshSource === "filesystem",
+      ...(legacyWithoutPipelines && { degraded: true }),
+      // Same rules as read(): after a refresh that failed on listed notes, the
+      // reads whose scope excludes them still answer. A failed refresh does not
+      // record its source, so only a REST source is refused.
+      ...(cacheError && { scopedReads: stats.refreshSource !== "rest" && failedNotesListed(failedFiles(stats),
+        this.cache?.getLastRefreshFailedPaths?.().length ?? 0) }) };
   }
 
   private async read(forceRefresh: boolean) {
@@ -296,9 +313,7 @@ export class FilesystemOperonService {
     const cacheBuilding = provenance.cacheStatus === "empty" || provenance.cacheStatus === "building";
     const cacheError = !cacheBuilding && (provenance.cacheStatus === "error" || start.cacheStatus === "error");
     const transientCachePartial = cacheBuilding || cacheChangedDuringRead || (!cacheError && start.partial);
-    const failedFileCount = typeof endStats.lastRefreshFailedFiles === "number" &&
-      Number.isInteger(endStats.lastRefreshFailedFiles) && endStats.lastRefreshFailedFiles > 0
-      ? endStats.lastRefreshFailedFiles : 0;
+    const failedFileCount = failedFiles(endStats);
     // A custom exclusion pattern cannot be compared with a query scope: the
     // notes it hides may hold tasks in any scope, including any operonId.
     const customExclusions = config.obsidianVaultExcludePatterns.some(pattern =>
@@ -310,7 +325,7 @@ export class FilesystemOperonService {
       ? (this.cache.getLastRefreshFailedPaths?.() ?? []).map(path => path.replace(/^\/+/u, ""))
       : [];
     const unreadablePaths = reportedFailedPaths.filter(path => !outsideInventory(path));
-    const unreadableUnscoped = cacheError && (failedFileCount === 0 || reportedFailedPaths.length < failedFileCount);
+    const unreadableUnscoped = cacheError && !failedNotesListed(failedFileCount, reportedFailedPaths.length);
     const unreadableInventory = unreadableUnscoped || unreadablePaths.length > 0;
     const permanentInventoryIncomplete = customExclusions || invalidFrontmatter.length > 0 || unknownTaskInventory;
     const inventoryIncomplete = unreadableInventory || permanentInventoryIncomplete;

@@ -164,6 +164,36 @@ function capability(manifest, id) {
   return found;
 }
 
+// Headless filesystem Operon reads: the manifest follows what the read tools
+// serve. Scoped reads after a failed refresh and reads without Operon settings
+// are degraded; a cache error that leaves nothing served stays unavailable.
+function filesystemOperonRead({ cacheReady, readiness }) {
+  const projected = input({ cacheReady });
+  projected.filesystemOperonRead = { state: "ready", value: readiness };
+  return capability(projectCapabilityManifest(projected), "operon-read");
+}
+for (const [label, observed, expected] of [
+  ["configured", { cacheReady: true, readiness: { configured: true, filesystemCache: true } },
+    { state: "ready", available: true, reasonCode: "ready", nextAction: "none" }],
+  ["without settings", { cacheReady: true, readiness: { configured: false, filesystemCache: true } },
+    { state: "degraded", available: true, reasonCode: "operon_settings_unavailable", nextAction: "load_or_update_operon" }],
+  ["legacy settings", { cacheReady: true, readiness: { configured: false, filesystemCache: true, degraded: true } },
+    { state: "degraded", available: true, reasonCode: "operon_settings_unavailable", nextAction: "load_or_update_operon" }],
+  ["unreadable notes, configured", { cacheReady: false, readiness: { configured: true, filesystemCache: false, scopedReads: true } },
+    { state: "degraded", available: true, reasonCode: "operon_notes_unreadable", nextAction: "check_vault_filesystem" }],
+  ["unreadable notes, without settings", { cacheReady: false, readiness: { configured: false, filesystemCache: false, scopedReads: true } },
+    { state: "degraded", available: true, reasonCode: "operon_notes_unreadable", nextAction: "check_vault_filesystem" }],
+  ["cache error, nothing served, configured", { cacheReady: false, readiness: { configured: true, filesystemCache: true, scopedReads: false } },
+    { state: "unavailable", available: false, reasonCode: "vault_backend_unavailable", nextAction: "refresh_vault_cache" }],
+  ["cache error, nothing served, without settings", { cacheReady: false, readiness: { configured: false, filesystemCache: false, scopedReads: false } },
+    { state: "unavailable", available: false, reasonCode: "operon_read_capability_missing", nextAction: "check_vault_filesystem" }],
+]) {
+  const read = filesystemOperonRead(observed);
+  assert.deepEqual(
+    { state: read.state, available: read.available, reasonCode: read.reasonCode, nextAction: read.nextAction },
+    expected, `filesystem operon-read: ${label}`);
+}
+
 const ready = projectCapabilityManifest(input());
 assert.equal(ready.contractVersion, 1);
 assert.equal(ready.capabilities.length, 15);

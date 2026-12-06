@@ -66,11 +66,26 @@ its probe. A search issued during the load waits for it and answers.
 
 Operon cached reads are reported as `degraded` with
 `operon_snapshot_fallback`; cached state is never presented as proof that a
-mutation can run or was applied. A headless runtime that decodes tasks from
-the vault without Operon settings (`data.json` absent or without pipelines)
-reports the same `degraded` state with `load_or_update_operon`, because its
-read tools answer with filesystem provenance. `operon-read` is `unavailable`
-only when they serve nothing, for example without the shared cache.
+mutation can run or was applied.
+
+On a headless runtime, `operon-read` follows what the filesystem read tools
+serve:
+
+- Operon settings present and the shared cache ready: `ready`.
+- No usable Operon settings (`data.json` absent, or legacy data without a
+  pipeline list): `degraded` with `operon_settings_unavailable` and
+  `load_or_update_operon`. The tools decode the canonical fields from the
+  vault; workflow status, file checkbox state and saved filters need the
+  plugin settings.
+- The last cache refresh failed on some notes, for example a note the server
+  cannot read: `degraded` with `operon_notes_unreadable` and
+  `check_vault_filesystem`, with or without Operon settings. A read whose
+  scope can include an unreadable note is refused with
+  `operon_filesystem_note_unreadable`; the other reads answer.
+- Nothing served: `unavailable`. This happens without the shared cache, while
+  the cache is being built, with invalid Operon settings, or when a refresh
+  failed without listing every unreadable note (more than 200 notes, or a
+  failure not tied to a note).
 
 `operon-write.operations` projects every public mutation route separately.
 `operon_mutations_disabled` means the Bridge write switch is off.
