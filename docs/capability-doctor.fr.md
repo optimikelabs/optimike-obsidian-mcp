@@ -94,13 +94,37 @@ lecture filesystem :
   l’état du cache. Les notes exclues peuvent porter des tâches dans n’importe
   quelle portée : toute lecture de tâches est refusée avec
   `operon_filesystem_inventory_incomplete` ; le Desktop Bridge les sert.
+- Un fichier de configuration Operon chargé par les lectures est illisible
+  comme JSON (`data.json`, le `manifest.json` du plugin, ou
+  `state/pinned-tasks.json` quand `data.json` ne porte pas l’état des
+  épingles) : `unavailable` avec `operon_configuration_invalid` et
+  `check_vault_filesystem`, quel que soit l’état du cache. Toute lecture de
+  tâches est refusée avec `operon_filesystem_configuration_invalid`. Le
+  manifeste et les outils de lecture chargent et valident ces fichiers avec le
+  même code.
 - Aucune tâche servie : `unavailable`. C’est le cas sans cache partagé,
-  pendant la construction du cache, avec des réglages Operon invalides, avec
-  des exclusions personnalisées, ou quand un rafraîchissement a échoué sans
-  lister toutes les notes illisibles (plus de 200 notes, ou un échec qui ne
-  tient pas à une note). `operon_status`, `operon_get_configuration` et
-  `operon_validate` peuvent encore répondre, avec des compteurs, des réglages
-  ou des violations, mais aucune tâche.
+  pendant la construction du cache, avec un fichier de configuration Operon
+  invalide, avec des exclusions personnalisées, ou quand un rafraîchissement a
+  échoué sans lister toutes les notes illisibles (plus de 200 notes, ou un
+  échec qui ne tient pas à une note). `operon_status`,
+  `operon_get_configuration` et `operon_validate` peuvent encore répondre,
+  avec des compteurs, des réglages ou des violations, mais aucune tâche.
+
+Quand plusieurs de ces conditions sont réunies, les codes suivent un ordre
+fixe. Les outils de lecture vérifient, dans cet ordre : le cache partagé
+(absent : `operon_filesystem_cache_unavailable`), sa source (rafraîchi depuis
+Local REST : `operon_filesystem_cache_source_unverified`), les fichiers de
+configuration Operon (`operon_filesystem_configuration_invalid`), puis les
+exclusions personnalisées (`operon_filesystem_inventory_incomplete`) et les
+notes de la portée lue. Le manifeste signale d’abord un fichier de
+configuration illisible, puis les exclusions personnalisées, quel que soit
+l’état du cache, car les deux refusent encore toute lecture de tâches une fois
+le cache prêt. Ainsi, avec des exclusions personnalisées et sans cache
+partagé, le manifeste indique `operon_vault_exclusions_configured` et les
+outils répondent `operon_filesystem_cache_unavailable` ; avec des exclusions
+personnalisées et un `data.json` invalide, le manifeste indique
+`operon_configuration_invalid` et les outils répondent
+`operon_filesystem_configuration_invalid`.
 
 `operon-write.operations` projette séparément chaque route publique de
 mutation. `operon_mutations_disabled` signifie que le switch d’écriture du
