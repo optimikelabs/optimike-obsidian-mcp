@@ -71,7 +71,8 @@ mutation can run or was applied.
 On a headless runtime, `operon-read` follows what the filesystem read tools
 serve:
 
-- Operon settings present and the shared cache ready: `ready`.
+- Operon settings present, the shared cache ready and no custom vault
+  exclusion: `ready`.
 - No usable Operon settings (`data.json` absent, or legacy data without a
   pipeline list): `degraded` with `operon_settings_unavailable` and
   `load_or_update_operon`. The tools decode the canonical fields from the
@@ -82,10 +83,17 @@ serve:
   `check_vault_filesystem`, with or without Operon settings. A read whose
   scope can include an unreadable note is refused with
   `operon_filesystem_note_unreadable`; the other reads answer.
-- Nothing served: `unavailable`. This happens without the shared cache, while
-  the cache is being built, with invalid Operon settings, or when a refresh
-  failed without listing every unreadable note (more than 200 notes, or a
-  failure not tied to a note).
+- Custom vault exclusions (`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` beyond the
+  defaults): `unavailable` with `operon_vault_exclusions_configured` and
+  `use_live_runtime`, whatever the cache state. The excluded notes can hold
+  tasks in any scope, so every task read is refused with
+  `operon_filesystem_inventory_incomplete`; the Desktop Bridge serves them.
+- No task served: `unavailable`. This happens without the shared cache, while
+  the cache is being built, with invalid Operon settings, with custom vault
+  exclusions, or when a refresh failed without listing every unreadable note
+  (more than 200 notes, or a failure not tied to a note). `operon_status`,
+  `operon_get_configuration` and `operon_validate` can still answer, with
+  counts, settings or violations, but no task.
 
 `operon-write.operations` projects every public mutation route separately.
 `operon_mutations_disabled` means the Bridge write switch is off.

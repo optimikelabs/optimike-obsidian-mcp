@@ -47,6 +47,8 @@ for (const [label, document] of [
     "operon_settings_unavailable",
     "operon_notes_unreadable",
     "operon_filesystem_note_unreadable",
+    "operon_vault_exclusions_configured",
+    "operon_filesystem_inventory_incomplete",
     "operon_capability_not_advertised",
     "operon_partial_capabilities",
     "mcp_operon_mutations_disabled",

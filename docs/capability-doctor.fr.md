@@ -75,7 +75,8 @@ présenté comme preuve qu’une mutation peut s’exécuter ou a été appliqu�
 Sur un runtime headless, `operon-read` suit ce que servent les outils de
 lecture filesystem :
 
-- Réglages Operon présents et cache partagé prêt : `ready`.
+- Réglages Operon présents, cache partagé prêt et aucune exclusion
+  personnalisée du coffre : `ready`.
 - Pas de réglages Operon utilisables (`data.json` absent, ou anciennes
   données sans liste de pipelines) : `degraded` avec
   `operon_settings_unavailable` et `load_or_update_operon`. Les outils
@@ -87,10 +88,19 @@ lecture filesystem :
   `operon_notes_unreadable` et `check_vault_filesystem`, avec ou sans réglages
   Operon. Une lecture dont la portée peut inclure une note illisible est
   refusée avec `operon_filesystem_note_unreadable` ; les autres répondent.
-- Rien de servi : `unavailable`. C’est le cas sans cache partagé, pendant la
-  construction du cache, avec des réglages Operon invalides, ou quand un
-  rafraîchissement a échoué sans lister toutes les notes illisibles (plus de
-  200 notes, ou un échec qui ne tient pas à une note).
+- Exclusions personnalisées du coffre (`OBSIDIAN_VAULT_EXCLUDE_PATTERNS`
+  au-delà des motifs par défaut) : `unavailable` avec
+  `operon_vault_exclusions_configured` et `use_live_runtime`, quel que soit
+  l’état du cache. Les notes exclues peuvent porter des tâches dans n’importe
+  quelle portée : toute lecture de tâches est refusée avec
+  `operon_filesystem_inventory_incomplete` ; le Desktop Bridge les sert.
+- Aucune tâche servie : `unavailable`. C’est le cas sans cache partagé,
+  pendant la construction du cache, avec des réglages Operon invalides, avec
+  des exclusions personnalisées, ou quand un rafraîchissement a échoué sans
+  lister toutes les notes illisibles (plus de 200 notes, ou un échec qui ne
+  tient pas à une note). `operon_status`, `operon_get_configuration` et
+  `operon_validate` peuvent encore répondre, avec des compteurs, des réglages
+  ou des violations, mais aucune tâche.
 
 `operon-write.operations` projette séparément chaque route publique de
 mutation. `operon_mutations_disabled` signifie que le switch d’écriture du

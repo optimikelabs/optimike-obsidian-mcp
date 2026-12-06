@@ -14,6 +14,7 @@ on:
       - "src/services/obsidianRestAPI/methods/baseAtomicWriteMethods.ts"
       - "src/services/operon/service.ts"
       - "src/services/operon/filesystemService.ts"
+      - "src/services/obsidianRestAPI/vaultCache/service.ts"
       - "src/mcp-server/tools/runtimeTools/registration.ts"
       - "src/mcp-server/server.ts"
       - "scripts/test-capability-*.mjs"
