@@ -192,10 +192,11 @@ jobs:
       - run: npm run build
       - run: npm run test:shadow-parity
 
-  # The save journal plugin suite takes about seven minutes on Windows. It runs
-  # in its own job so that it no longer eats into the runtime job's budget.
-  # The job plays the suite and the R3 judge on two Node versions, hence 30
-  # minutes rather than 20.
+  # The save journal plugin suite runs in its own job so that it no longer eats
+  # into the runtime job's budget. On Windows the suite alone took 19 minutes
+  # (run 47678864995), so each job plays the suite and the R3 judge on one Node
+  # version: the current Node 22, or the exact Node 22.13.1 of the journal
+  # regression. Both install with Node 22 first, as before.
   save-journal:
     needs: changes
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -204,6 +205,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [22]
+        journal-node: ['22', '22.13.1']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -215,28 +217,27 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - uses: ./.github/actions/npm-ci
-      # Node expands the quoted pattern itself, on either shell: a new test file runs without
-      # being listed here.
-      - run: node --test "plugins/optimike-save-journal/test/*.test.cjs"
-      # The R3 judge fails unless the real journal loses no accepted version,
-      # and unless each deliberately faulty journal fails for its own cause.
-      # Bash stops at the first failing command; PowerShell would keep going.
-      - name: Judge the save journal (R3 corpus)
-        shell: bash
-        run: |
-          node scripts/r3-regression-corpus/selftest.mjs
-          node scripts/r3-regression-corpus/faulty-stores.mjs --purge . --check
-          node scripts/r3-regression-corpus/run.mjs --purge .
       # This exact node:sqlite version binds an empty binary value as NULL, and
       # binds positional arguments to anonymous parameters only.
       - name: Set up Node 22.13.1 for the journal regression
+        if: matrix.journal-node == '22.13.1'
         uses: actions/setup-node@v4
         with:
           node-version: '22.13.1'
           cache: npm
-      - name: Test the save journal on Node 22.13.1
+      # The regression job must not pass on another Node version by mistake.
+      - name: Check the Node version of the journal regression
+        if: matrix.journal-node == '22.13.1'
+        shell: bash
+        run: test "$(node --version)" = v22.13.1
+      # Node expands the quoted pattern itself, on either shell: a new test file runs without
+      # being listed here.
+      - name: Test the save journal on Node ${{ matrix.journal-node }}
         run: node --test "plugins/optimike-save-journal/test/*.test.cjs"
-      - name: Judge the save journal on Node 22.13.1 (R3 corpus)
+      # The R3 judge fails unless the real journal loses no accepted version,
+      # and unless each deliberately faulty journal fails for its own cause.
+      # Bash stops at the first failing command; PowerShell would keep going.
+      - name: Judge the save journal on Node ${{ matrix.journal-node }} (R3 corpus)
         shell: bash
         run: |
           node scripts/r3-regression-corpus/selftest.mjs
