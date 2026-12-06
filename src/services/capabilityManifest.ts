@@ -102,6 +102,10 @@ export type CapabilityReasonCode =
   | "operon_capability_not_advertised"
   | "operon_partial_capabilities"
   | "operon_snapshot_fallback"
+  | "operon_settings_unavailable"
+  | "operon_notes_unreadable"
+  | "operon_vault_exclusions_configured"
+  | "operon_configuration_invalid"
   | "operon_live_required";
 
 export type CapabilityNextAction =
@@ -1310,16 +1314,49 @@ export function projectCapabilityManifest(
 ): CapabilityManifest {
   const operon = operonCapabilities(input);
   const filesystemOperon = input.filesystemOperonRead;
+  // Custom vault exclusions make the read tools refuse every task read with
+  // operon_filesystem_inventory_incomplete, whatever the cache state.
+  const filesystemExcluded = filesystemOperon?.state === "ready" &&
+    boolean(filesystemOperon.value.customExclusions);
+  // An Operon configuration file the reads load (data.json, the plugin
+  // manifest.json, state/pinned-tasks.json) cannot be parsed: the read tools
+  // refuse every task read with operon_filesystem_configuration_invalid.
+  const filesystemInvalid = filesystemOperon?.state === "ready" &&
+    boolean(filesystemOperon.value.configurationInvalid);
   const filesystemConfigured = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.configured);
-  const filesystemReady = filesystemConfigured && input.cacheReady &&
-    filesystemOperon.state === "ready" && boolean(filesystemOperon.value.filesystemCache);
+  const filesystemSource = filesystemOperon?.state === "ready" &&
+    boolean(filesystemOperon.value.filesystemCache);
+  // The probe reads the cache readiness in the same observation as its source
+  // and failed notes; the runtime status, collected before the probe, is only
+  // a fallback for a probe that does not report it.
+  const operonCacheReady = filesystemOperon?.state === "ready" && typeof filesystemOperon.value.cacheReady === "boolean"
+    ? filesystemOperon.value.cacheReady : input.cacheReady;
+  const filesystemCache = !filesystemInvalid && !filesystemExcluded && filesystemSource && operonCacheReady;
+  const filesystemReady = filesystemConfigured && filesystemCache;
+  // Without usable Operon settings the read tools still serve the canonical
+  // fields decoded from the vault, with their freshness and limitations.
+  const filesystemDegraded = !filesystemConfigured && filesystemCache;
+  // A cache refresh that failed on listed notes leaves the cache in error, but
+  // reads whose scope excludes those notes still answer.
+  const filesystemScoped = filesystemOperon?.state === "ready" && !filesystemInvalid && !filesystemExcluded && !operonCacheReady &&
+    boolean(filesystemOperon.value.scopedReads);
+  const filesystemServes = filesystemReady || filesystemDegraded || filesystemScoped;
   const operonRead = filesystemOperon === undefined ? operon.read :
-    entry(input, "operon-read", filesystemReady, filesystemReady,
-      filesystemReady ? "ready" : filesystemOperon.state === "timed_out" ? "probe_slow" :
+    entry(input, "operon-read", filesystemServes, filesystemServes,
+      filesystemReady ? "ready" : filesystemScoped ? "operon_notes_unreadable" :
+        filesystemDegraded ? "operon_settings_unavailable" :
+        filesystemInvalid ? "operon_configuration_invalid" :
+        filesystemExcluded ? "operon_vault_exclusions_configured" :
+        filesystemOperon.state === "timed_out" ? "probe_slow" :
         filesystemConfigured ? "vault_backend_unavailable" : "operon_read_capability_missing",
-      filesystemReady ? "none" : filesystemOperon.state === "timed_out" ? "retry_capability_probe" :
-        filesystemConfigured ? "refresh_vault_cache" : "check_vault_filesystem");
+      filesystemReady ? "none" : filesystemScoped ? "check_vault_filesystem" :
+        filesystemDegraded ? "load_or_update_operon" :
+        filesystemInvalid ? "check_vault_filesystem" :
+        filesystemExcluded ? "use_live_runtime" :
+        filesystemOperon.state === "timed_out" ? "retry_capability_probe" :
+        filesystemConfigured ? "refresh_vault_cache" : "check_vault_filesystem",
+      filesystemDegraded || filesystemScoped);
   const capabilities: CapabilityManifestEntry[] = [
     localRestCapability(input),
     vaultReadCapability(input),

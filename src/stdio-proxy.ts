@@ -606,6 +606,14 @@ const HTTP_ADMISSION_ERROR_CODE = -32015;
 const MAX_HTTP_ADMISSION_ERROR_BODY_BYTES = 8 * 1024;
 const HTTP_ADMISSION_MESSAGE =
   "The service is temporarily unavailable. Retry later.";
+// A cancelled admission is final (retryable: false); the backend says so.
+const HTTP_ADMISSION_CANCELLED_MESSAGE =
+  "The request was cancelled before the server admitted it; it was not run.";
+function httpAdmissionMessage(admission: HttpAdmissionReason): string {
+  return admission === "cancelled"
+    ? HTTP_ADMISSION_CANCELLED_MESSAGE
+    : HTTP_ADMISSION_MESSAGE;
+}
 const HTTP_ADMISSION_REASONS = new Set<HttpAdmissionReason>([
   "queue-full",
   "identity-queue-full",
@@ -694,7 +702,12 @@ function parseHttpAdmissionError(
       !HTTP_ADMISSION_REASONS.has(
         body.error.data.admission as HttpAdmissionReason,
       ) ||
-      body.error.message !== HTTP_ADMISSION_MESSAGE ||
+      // A backend from before the cancelled-admission message still sends
+      // the generic one for a cancellation; accept both for that reason only.
+      (body.error.message !==
+        httpAdmissionMessage(body.error.data.admission as HttpAdmissionReason) &&
+        !(body.error.data.admission === "cancelled" &&
+          body.error.message === HTTP_ADMISSION_MESSAGE)) ||
       typeof body.error.data.retryable !== "boolean" ||
       body.error.data.retryable !==
         (body.error.data.admission !== "cancelled") ||
@@ -843,7 +856,7 @@ function backendApplicationError(error: unknown): Error {
     // The server transport adds a JSON-RPC envelope around thrown errors. Keep
     // this local error message catalogued so clients receive it once, then
     // construct their normal SDK McpError from the structured response.
-    return Object.assign(new Error(HTTP_ADMISSION_MESSAGE), {
+    return Object.assign(new Error(httpAdmissionMessage(admission.admission)), {
       code: HTTP_ADMISSION_ERROR_CODE,
       data: admission,
     });

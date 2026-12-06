@@ -92,11 +92,17 @@ attempt when reclassification occurs.
 
 Admission rejection returns HTTP `503` with:
 
-- `Retry-After`;
+- `Retry-After`, except for `cancelled`;
 - `X-Optimike-Backpressure`: `queue-full`, `identity-queue-full`, `timeout` or `cancelled`;
 - `X-Optimike-Operation-Class`: `standard`, `expensive` or `mutation`;
 - `X-Request-Id`;
 - a JSON-RPC error payload with `data.retryable` and `data.admission`.
+
+`queue-full`, `identity-queue-full` and `timeout` carry `data.retryable: true`
+and the message "The service is temporarily unavailable. Retry later."
+`cancelled` means the client cancelled the request while it waited: it carries
+`data.retryable: false`, no `Retry-After`, and the message "The request was
+cancelled before the server admitted it; it was not run."
 
 An admitted response exposes `X-Optimike-Operation-Class` and `X-Optimike-Queue-Wait-Ms`.
 
@@ -164,7 +170,7 @@ rejected by the exact JSON-RPC admission contract with
 `data.applicationCode: SERVICE_UNAVAILABLE`, no
 sibling reports `Connection closed`, and a following read still succeeds. It
 accepts only `queue-full`, `identity-queue-full`, `timeout` or `cancelled` in
-`data.admission`, with the public `SERVICE_UNAVAILABLE` message and the matching
+`data.admission`, with the public message of that reason and the matching
 `data.retryable` value. A
 generic `503`, an upstream failure or rate-limit `429` is not backpressure
 evidence. Connection, discovery, burst, follow-up and shutdown are all bounded

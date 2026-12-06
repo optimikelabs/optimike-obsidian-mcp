@@ -250,6 +250,24 @@ try {
   assert.equal(badArg.text.includes(marker), false);
   const err = JSON.parse(badArg.payload.result.content[0].text);
   assert.equal(err.requestId, badArg.response.headers.get("x-request-id"));
+  // A 4,097-character argument exhausts the caller-string scan: the server-owned
+  // request id and reason code still survive, the caller strings do not.
+  const longArg = await raw(
+    f.base,
+    envelope(
+      "tools/call",
+      { name: "obsidian_read_note", arguments: { filePath: { marker }, padding: "x".repeat(4097) } },
+      11,
+    ),
+    a,
+  );
+  assert.equal(longArg.payload.result.isError, true);
+  assert.equal(longArg.text.includes(marker), false);
+  assert.equal(longArg.text.includes("xxxx"), false);
+  const longErr = JSON.parse(longArg.payload.result.content[0].text);
+  assert.equal(longErr.requestId, longArg.response.headers.get("x-request-id"), "long argument keeps the HTTP request id");
+  assert.equal(longErr.error.details.requestId, longErr.requestId);
+  assert.equal(longErr.error.details.reasonCode, "invalid_tool_arguments", "long argument keeps reasonCode");
   const invalidJson = await fetch(f.base + "/mcp/full", {
     method: "POST",
     headers: headers(envelope("tools/list"), a),

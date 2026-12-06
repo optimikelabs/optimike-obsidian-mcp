@@ -305,9 +305,19 @@ export const processObsidianReadNote = async (
           reasonCode: "note_json_requires_obsidian",
         });
       }
-      const response = await readFromDisk(directReader, originalFilePath, true);
-      const sync = readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync();
-      return { ...response, headlessRead: directVaultFreshness(sync) };
+      const freshness = async () => directVaultFreshness(
+        readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync());
+      let response: ObsidianReadNoteResponse;
+      try {
+        response = await readFromDisk(directReader, originalFilePath, true);
+      } catch (error) {
+        // A note absent from this disk may not have been pulled yet: the miss
+        // carries the same Sync evidence as a read.
+        if (!shouldRetryNotFound(error)) throw error;
+        throw new McpError(BaseErrorCode.NOT_FOUND, (error as McpError).message,
+          { ...(error as McpError).details, headlessRead: await freshness() });
+      }
+      return { ...response, headlessRead: await freshness() };
     }
     let noteJson: NoteJson;
 

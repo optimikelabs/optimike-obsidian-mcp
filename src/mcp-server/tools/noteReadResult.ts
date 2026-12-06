@@ -16,14 +16,34 @@ type NoteReadPayload = {
   mtime?: number;
 };
 
+/** A direct read's NOT_FOUND carries the freshness of the disk it observed. */
+function directReadMiss(error: unknown) {
+  const headlessRead = error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND
+    ? error.details?.headlessRead : undefined;
+  return headlessRead && typeof headlessRead === "object"
+    ? headlessRead as ReturnType<typeof directVaultFreshness> : undefined;
+}
+
 export async function noteReadResult<T extends object>(
   read: (observation?: NoteReadObservation) => Promise<T>,
   cache: VaultCacheService | undefined,
   errorContext: Parameters<typeof publicMcpToolErrorPayload>[1],
 ) {
   if (!config.obsidianHeadlessReadProvenance) {
+    let payload: object;
+    try {
+      payload = await read();
+    } catch (error) {
+      const headlessRead = directReadMiss(error);
+      if (!headlessRead) throw error;
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(
+          { ...publicMcpToolErrorPayload(error, errorContext), headlessRead }, null, 2) }],
+        isError: true,
+      };
+    }
     return {
-      content: [{ type: "text" as const, text: JSON.stringify(await read(), null, 2) }],
+      content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
       isError: false,
     };
   }
@@ -35,11 +55,12 @@ export async function noteReadResult<T extends object>(
   try {
     payload = await read({ sync });
   } catch (error) {
-    if (!(error instanceof McpError) || (error.code !== BaseErrorCode.SERVICE_UNAVAILABLE &&
-        error.details?.reasonCode !== PATH_NORMALIZATION_COLLISION)) {
+    const headlessRead = directReadMiss(error);
+    if (!headlessRead && (!(error instanceof McpError) || (error.code !== BaseErrorCode.SERVICE_UNAVAILABLE &&
+        error.details?.reasonCode !== PATH_NORMALIZATION_COLLISION))) {
       throw error;
     }
-    payload = publicMcpToolErrorPayload(error, errorContext);
+    payload = { ...publicMcpToolErrorPayload(error, errorContext), ...(headlessRead && { headlessRead }) };
     isError = true;
   }
 
@@ -75,7 +96,8 @@ export async function noteReadResult<T extends object>(
     ...result,
     ...(headlessRead && { headlessRead: directVaultFreshness(evidence, cachedRead) }),
     provenance: {
-      source: isError ? "unknown" : direct ? "filesystem" : "shared-cache",
+      // A direct miss observed the disk: its answer is as fresh as a read.
+      source: direct ? "filesystem" : isError ? "unknown" : "shared-cache",
       ...evidence,
       ...(sync?.running && { syncRunning: true }),
       ...(refreshing && { refreshing: true }),

@@ -19,6 +19,13 @@ import {
 } from "./toolCallRefusals.js";
 import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
+import { deferToolInputValidation } from "./mcpSchema.js";
+import { parseToolInputAsync } from "../utils/internal/toolInputValidation.js";
+import { OPERON_PUBLIC_INPUT_MESSAGES } from "../services/operon/contract.js";
+
+// Messages a refused input may show: Zod's constant message for a missing
+// field and the closed author-written Operon messages. Others are replaced.
+const PUBLIC_TOOL_INPUT_MESSAGES: ReadonlySet<string> = new Set(["Required", ...OPERON_PUBLIC_INPUT_MESSAGES]);
 
 // These are request-local provenance flags, never protocol sessions or grants.
 const toolInvocation = new AsyncLocalStorage<{ applicationError: boolean }>();
@@ -183,10 +190,16 @@ export function installMcpToolPublicErrorBoundary(
   ) => {
     if (typeof callback !== "function")
       throw new Error("Invalid MCP tool callback.");
-    const handle: RegisteredTool = register(name, configuration, async (...args: any[]) => {
+    const input = deferToolInputValidation((configuration as { inputSchema?: unknown } | undefined)?.inputSchema);
+    const registered = input ? { ...(configuration as object), inputSchema: input.accepting } : configuration;
+    const handle: RegisteredTool = register(name, registered, async (...args: any[]) => {
       let result: any;
       try {
-        result = await withActiveToolName(name, () => callback(...args));
+        // With an input schema, the SDK passes (arguments, context).
+        const parsed = input && args.length > 1
+          ? [await parseToolInputAsync(input.schema, args[0], PUBLIC_TOOL_INPUT_MESSAGES), ...args.slice(1)]
+          : args;
+        result = await withActiveToolName(name, () => callback(...parsed));
       } catch (error) {
         result = {
           content: [
