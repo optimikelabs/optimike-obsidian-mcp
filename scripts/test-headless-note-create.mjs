@@ -1548,6 +1548,15 @@ try {
         await mkdir(dir);
         for (const name of await readdir(dir + "-old")) await rename(path.join(dir + "-old", name), path.join(dir, name));
       }, "failed", "publication_directory_moved", { note: "kept" }],
+      // "Published, then moved" with its directory needs the same accounting
+      // as a moved note: a third name outside the vault leaves it unconfirmed.
+      ["directory replaced, plus a third name outside the vault (nlink 3)", async target => {
+        const dir = path.dirname(target);
+        await rename(dir, dir + "-old");
+        await mkdir(dir);
+        for (const name of await readdir(dir + "-old")) await rename(path.join(dir + "-old", name), path.join(dir, name));
+        await link(target, path.join(scratch, "third-outside-dir.md"));
+      }, "failed", UNACCOUNTED, { note: "kept", noProof: true }],
       // A third name in the vault cannot be told apart from one made before the
       // link: it is reported as the private file in the vault, never committed.
       ["third name in the vault under another name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },

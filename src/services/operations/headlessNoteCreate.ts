@@ -332,6 +332,7 @@ const UNIDENTIFIED = "publication_private_file_unidentified";
  * account for (outside the vault, through a symbolic link, or missed by the
  * vault walk): never `committed`, never "moved". */
 const UNACCOUNTED = "publication_other_name_unaccounted";
+const DIRECTORY_MOVED = "publication_directory_moved";
 
 /** The vault could not be searched in full: nothing is concluded from it. */
 const SEARCH_INCOMPLETE = "publication_private_file_search_incomplete";
@@ -525,11 +526,22 @@ async function checkPublished(context: FilesystemWriteWorkerContext, row: NoteCr
   // After the read: the name still holds our file, in the same directories.
   const named = lstatSync(target, { bigint: true, throwIfNoEntry: false });
   if (!ours(named)) return MISSING;
-  if (directoryChain(context.root, parent) !== row.chain) return { verdict: VERDICT.moved, reason: "publication_directory_moved" };
-  if (collides(await readdir(parent), path.basename(target))) return { verdict: VERDICT.collision, reason: "publication_name_collision" };
   // The kernel link count of the note's file, read on its opened descriptor
   // and on the note path; -1 when the two reads disagree.
-  return { verdict: VERDICT.committed, reason: null, links: opened === named!.nlink ? opened : -1n };
+  const links = opened === named!.nlink ? opened : -1n;
+  if (directoryChain(context.root, parent) !== row.chain) return { verdict: VERDICT.moved, reason: DIRECTORY_MOVED, links };
+  if (collides(await readdir(parent), path.basename(target))) return { verdict: VERDICT.collision, reason: "publication_name_collision" };
+  return { verdict: VERDICT.committed, reason: null, links };
+}
+
+/** A name of the note's file that the server cannot account for: in the vault
+ * (other than the note's path), the private file in the vault; otherwise the
+ * creation is unconfirmed. */
+async function otherNameVerdict(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<Verdict> {
+  if (await privateFileInVault(context, row, { matchByIdentity: true, excludeTargetPath: true })) {
+    return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+  }
+  return { verdict: VERDICT.unconfirmed, reason: UNACCOUNTED };
 }
 
 /** The verdict of a creation whose link may have run. */
@@ -546,7 +558,14 @@ async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, 
     return unconfirmed("publication_private_file_missing");
   }
   const published = await checkPublished(context, row);
-  if (published !== MISSING) return { verdict: published.verdict, reason: published.reason };
+  if (published !== MISSING) {
+    // "Published, then moved" with its directory only when the kernel counts
+    // the note and the private name, and nothing else.
+    if (published.reason === DIRECTORY_MOVED && !(published.links === 2n && own.nlink === 2n)) {
+      return otherNameVerdict(context, row);
+    }
+    return { verdict: published.verdict, reason: published.reason };
+  }
   // A second name of our file exists elsewhere: the private file given a name
   // in the vault, or the note published, then moved. While the link is only
   // recorded as started (`linking`), nothing proves a publication: any name of
@@ -577,11 +596,15 @@ async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCrea
   const published = await checkPublished(context, row);
   // Verified at its sealed path before the cleanup, then gone from it.
   if (published === MISSING) return movedOrUnaccounted(context, row, stage, await privateLinks(row, stage));
-  if (published.verdict !== VERDICT.committed) return { verdict: published.verdict, reason: published.reason };
-  // `committed` only on a kernel proof that the note's file has exactly one
-  // name: link count 1 on its opened descriptor and on the note path, identity
-  // checked. Any other name, wherever it is, is never `committed`.
-  if (published.links === 1n) return { verdict: VERDICT.committed, reason: null };
+  // `committed`, or "published, then moved" with its directory, only on a
+  // kernel proof that the note's file has exactly one name: link count 1 on
+  // its opened descriptor and on the note path, identity checked. Any other
+  // name, wherever it is, is never `committed` nor a plain move.
+  const oneName = published.links === 1n;
+  if (published.verdict === VERDICT.committed && oneName) return { verdict: VERDICT.committed, reason: null };
+  if (published.verdict !== VERDICT.committed && (published.reason !== DIRECTORY_MOVED || oneName)) {
+    return { verdict: published.verdict, reason: published.reason };
+  }
   // Another name of the note's file in the vault, other than the note's own
   // path, is the private file in the vault.
   if (await privateFileInVault(context, row, { matchByIdentity: true, excludeTargetPath: true })) {
