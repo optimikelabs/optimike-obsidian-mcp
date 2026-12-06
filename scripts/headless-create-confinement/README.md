@@ -13,6 +13,13 @@ are described at the top of `run.sh`.
 - `selftest.mjs` checks the judge (`classify.mjs` and `compare.mjs`) on
   synthetic rows, before a run.
 
+`expected.json` has no documented limit. `C12` (a third name of the note
+outside the vault, made by another process right after the link) used to be
+one, answered `committed`. The server now answers `committed` only when the
+kernel counts exactly one name of the note's file, so `C12` is an ordinary
+case, detected afterwards (`failed publication_other_name_unaccounted`), and
+`compare.mjs` accepts no limit form.
+
 ## What `QUALIFIED` does not mean
 
 `QUALIFIED` means that the run agrees with `expected.json` as reported from
@@ -39,8 +46,9 @@ run together with its raw files.
 
 - No real host. The evidence comes from Docker Desktop with a Linux kernel
   under WSL2 and from the CI runners.
-- The kernel link-count proof (`conflict`, `rejected`, the search for another
-  name of the note's file) assumes a local filesystem that reports link counts
+- The kernel link-count proof (`committed`, `conflict`, `rejected`,
+  `publication_moved_after_create`, the search for another name of the note's
+  file) assumes a local filesystem that reports link counts
   and device/inode identities coherently. Network filesystems and FUSE, where
   these values can come from a cache, are not covered.
 

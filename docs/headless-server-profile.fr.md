@@ -565,24 +565,43 @@ insécable est donc retrouvé.
 
 | Issue | Sens |
 | --- | --- |
-| `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le fichier privé a disparu. Ceci a été vérifié après la suppression du fichier privé. |
+| `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le noyau ne lui compte qu’un seul nom : celui de la note. Ceci a été vérifié après la suppression du nom privé, par un nombre de liens de 1 lu sur le chemin de la note et sur son descripteur ouvert, tous deux avec le périphérique et l’inode enregistrés. |
 | `conflict` ou `rejected` | Le serveur n’a fait aucun lien, et le fichier privé qu’il a écrit, s’il en a écrit un, n’a plus aucun nom : il n’a jamais été écrit, ou le serveur l’a supprimé du dossier de préparation et le noyau a ensuite donné un nombre de liens de 0 sur son descripteur encore ouvert. Cela ne couvre que ce fichier. Cela ne dit pas que le coffre est inchangé : d’autres écrivains (Sync, autres appareils, autres processus) ont pu le modifier, et un nom que le fichier privé aurait eu un temps avant sa suppression n’est pas exclu. |
-| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (le fichier privé a quitté le dossier de préparation : le serveur ne peut pas prouver où il est), `publication_private_file_unidentified` (arrêt avant l’enregistrement de l’identité du fichier privé : le serveur ne peut pas prouver où est ce fichier, s’il a été écrit), `publication_private_file_unexpected` (avant tout lien, le fichier sous le nom privé a été remplacé ou avait un second nom hors du coffre ; il est gardé), `publication_private_file_in_vault` (le fichier privé, avec les octets de la note, a été trouvé dans le coffre), `publication_private_file_other_name` (avant tout lien, le fichier privé a reçu un autre nom avant que le serveur supprime son nom privé ; ce nom est peut-être dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour ces trois derniers, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
+| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (le fichier privé a quitté le dossier de préparation : le serveur ne peut pas prouver où il est), `publication_private_file_unidentified` (arrêt avant l’enregistrement de l’identité du fichier privé : le serveur ne peut pas prouver où est ce fichier, s’il a été écrit), `publication_private_file_unexpected` (avant tout lien, le fichier sous le nom privé a été remplacé ou avait un second nom hors du coffre ; il est gardé), `publication_private_file_in_vault` (le fichier privé a été trouvé dans le coffre par son périphérique et son inode, ou, pour une création arrêtée avant l’enregistrement de cette identité, comme un fichier qui contient les octets scellés), `publication_other_name_unaccounted` (le fichier de la note a un autre nom dont le serveur ne peut pas rendre compte : hors du coffre, atteint par un lien symbolique, ou manqué par la recherche dans le coffre ; `effectProof` donne un chemin de ce fichier dans le coffre trouvé par identité, s’il y en a un, et rien n’est à supprimer à la main), `publication_private_file_other_name` (avant tout lien, le fichier privé a reçu un autre nom avant que le serveur supprime son nom privé ; ce nom est peut-être dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour ces trois derniers, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
 | `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. `publication_private_file_search_incomplete` signifie qu’un dossier du coffre n’a pas pu être lu pendant que le serveur y cherchait le fichier privé. |
 
 Le statut règle une création interrompue à partir du journal privé. Il ne
 relance jamais la création et n’écrit jamais dans le coffre. Une clé
 d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
-supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
-existe, même si son dossier a été déplacé : quand la note a un autre nom, le
-serveur cherche ce nom dans le coffre, par le nom du fichier privé et par
-l’identité du fichier de la note (périphérique et inode), sous tout chemin autre
-que celui de la note. Un second nom du fichier de la note trouvé ainsi donne
-`publication_private_file_in_vault` avec son chemin dans `effectProof`, quel que
-soit ce nom ; un fichier qui a seulement les mêmes octets n’est pas pris pour
-lui. Sauf s’il a supprimé lui-même le nom privé, la note ne doit avoir aucun
-autre nom. S’il a supprimé lui-même le nom privé, un second nom hors du coffre
-n’est pas cherché : la note est alors `committed`.
+supprimée depuis.
+
+`committed` exige une preuve du noyau que le fichier de la note n’a qu’un seul
+nom : après le nettoyage privé, le nombre de liens lu sur le chemin de la note
+et sur son descripteur ouvert (tous deux avec le périphérique et l’inode
+enregistrés) vaut 1. Tout autre nom, où qu’il soit (dans le coffre, hors du
+coffre, atteint par un lien symbolique), exclut `committed`. Le serveur cherche
+alors ce nom dans le coffre par l’identité du fichier de la note (périphérique
+et inode), sous tout chemin autre que celui de la note, seulement pour le
+signaler : un second nom trouvé ainsi donne `publication_private_file_in_vault`
+avec son chemin dans `effectProof`, quel que soit ce nom. Un nom que le
+parcours ne trouve pas (hors du coffre, derrière un lien symbolique, ou manqué
+parce que le parcours n’est pas un instantané) donne `failed` avec
+`publication_other_name_unaccounted`, ou `publication_private_file_not_removed`
+quand le nom privé a été déplacé avant que le serveur puisse le supprimer. Un
+fichier qui a seulement les mêmes octets (un autre inode) n’est jamais pris
+pour le fichier privé une fois son identité enregistrée.
+
+`publication_moved_after_create` exige que le serveur ait prouvé son lien
+(enregistré comme fait) et que le compte du noyau soit entièrement expliqué :
+la recherche par identité trouve le fichier de la note sous exactement un autre
+chemin du coffre, et son nombre de liens égale les noms expliqués (ce chemin,
+plus le nom privé tant qu’il désigne encore le fichier). Sinon la réponse n’est
+pas « déplacée » : deux autres noms dans le coffre, ou un nom que la recherche
+ne trouve pas, donnent `publication_other_name_unaccounted` ; aucun nom dans le
+coffre et aucun autre nom compté donnent `publication_removed_or_replaced`.
+Tant que le lien est seulement enregistré comme commencé (interruption autour
+du lien), un second nom hors du coffre donne `publication_unconfirmed`, jamais
+« déplacée ».
 
 Avant tout lien, `conflict` ou `rejected` exige une preuve du noyau sur le
 fichier du serveur, jamais une recherche : le serveur ouvre le fichier privé
@@ -594,8 +613,10 @@ qu’on ne peut plus lui en donner. Sans cette preuve (le fichier privé n’est
 dans le dossier de préparation, c’est un autre fichier, il a reçu un autre nom,
 ou son identité n’a jamais été enregistrée), la réponse est `failed` ou
 `outcome_unknown`, jamais `conflict` ni `rejected`. Le serveur parcourt alors
-le coffre à la recherche du fichier privé (nom, identité `périphérique:inode`,
-SHA-256 du contenu scellé jusqu’à 16 Mio), seulement pour dire où il l’a vu
+le coffre à la recherche du fichier privé par son identité
+`périphérique:inode` (par nom et SHA-256 du contenu scellé jusqu’à 16 Mio
+seulement pour une création arrêtée avant l’enregistrement de cette identité),
+seulement pour dire où il l’a vu
 (`publication_private_file_in_vault`, chemin dans `effectProof`). Ce parcours
 n’est pas un instantané : un fichier déplacé d’un dossier pas encore lu vers un
 dossier déjà lu n’est pas vu, sans aucune erreur de lecture. Ne pas le trouver

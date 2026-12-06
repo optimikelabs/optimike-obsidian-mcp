@@ -328,6 +328,10 @@ const NOT_REMOVED = "publication_private_file_not_removed";
 const OTHER_NAME = "publication_private_file_other_name";
 /** Stopped before the private file's identity was recorded: where that file is cannot be proven. */
 const UNIDENTIFIED = "publication_private_file_unidentified";
+/** The kernel counts a name of the note's file that the server could not
+ * account for (outside the vault, through a symbolic link, or missed by the
+ * vault walk): never `committed`, never "moved". */
+const UNACCOUNTED = "publication_other_name_unaccounted";
 
 /** The vault could not be searched in full: nothing is concluded from it. */
 const SEARCH_INCOMPLETE = "publication_private_file_search_incomplete";
@@ -337,6 +341,9 @@ const MAX_SEALED_SCAN_BYTES = 16 * 1024 * 1024;
 /**
  * `matchByIdentity`: also match by filesystem identity (device + inode) only,
  * never by content: a file with the same bytes is not another name of ours.
+ * `matchByIdentityAndContent`: also match by sealed content, but only for a
+ * creation whose private file identity was never recorded (a copy is never
+ * the private file once its identity is known).
  */
 type VaultSearchOptions = { matchByIdentityAndContent?: boolean; matchByIdentity?: boolean; excludeTargetPath?: boolean };
 
@@ -400,6 +407,10 @@ async function privateFileInVault(
     const entry = await lstat(filename, { bigint: true }).catch(incomplete);
     if (!entry.isFile()) continue;
     const identityMatches = row.stageIdentity !== null && filesystemIdentity(entry) === row.stageIdentity;
+    // Once the private file's identity is recorded, only that identity ties a
+    // vault file to it: a file with its name or its bytes and another inode is
+    // a copy, never the private file.
+    if (row.stageIdentity !== null && !identityMatches) continue;
     if (!nameMatches && !identityMatches && !matchByIdentityAndContent) continue;
     if (!nameMatches && !identityMatches && entry.size > BigInt(MAX_SEALED_SCAN_BYTES)) continue;
     const file = await open(filename, READ_NOTE).catch(incomplete);
@@ -410,7 +421,7 @@ async function privateFileInVault(
       const bytes = await file.readFile().catch(incomplete);
       digest = sha256(bytes);
     } finally { await file.close(); }
-    const contentMatches = matchByIdentityAndContent && digest === row.afterSha256;
+    const contentMatches = matchByIdentityAndContent && row.stageIdentity === null && digest === row.afterSha256;
     if (nameMatches) return { name: row.stageName, path: rel, sha256: digest };
     if (identityMatches || contentMatches) {
       const hit: PrivateFile = { name: row.stageName, path: rel, sha256: digest };
@@ -423,6 +434,66 @@ async function privateFileInVault(
   }
   return byIdentity ?? byContent ?? atTargetPath;
 }
+type VaultName = { path: string; sha256: string; nlink: bigint };
+/**
+ * Every vault name of the note's file found by identity (device + inode), with
+ * the link count read on its opened descriptor. Never by name or content. The
+ * walk is not a snapshot: it can miss a name, so its result only ever lowers
+ * an answer (never `committed` from it). Throws SearchIncomplete.
+ */
+async function vaultNames(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<VaultName[]> {
+  if (row.stageIdentity === null) return [];
+  const incomplete = (): never => { throw new SearchIncomplete(); };
+  const names: VaultName[] = [];
+  for (const filename of await listVaultFiles(context.root)) {
+    const entry = await lstat(filename, { bigint: true }).catch(incomplete);
+    if (!entry.isFile() || filesystemIdentity(entry) !== row.stageIdentity) continue;
+    const file = await open(filename, READ_NOTE).catch(incomplete);
+    try {
+      const opened = await file.stat({ bigint: true }).catch(incomplete);
+      if (!opened.isFile() || filesystemIdentity(opened) !== row.stageIdentity) throw new SearchIncomplete();
+      names.push({ path: path.relative(context.root, filename).split(path.sep).join("/"),
+        sha256: sha256(await file.readFile().catch(incomplete)), nlink: opened.nlink });
+    } finally { await file.close(); }
+  }
+  return names;
+}
+
+/** The link count of the private file under its private name, identity checked; 0 when that name does not hold it. */
+async function privateLinks(row: NoteCreation, stage: string | undefined) {
+  if (!stage || row.stageIdentity === null) return 0n;
+  const entry = await lstat(stage, { bigint: true }).catch(error => {
+    if (errno(error) === "ENOENT") return undefined;
+    throw error;
+  });
+  return entry?.isFile() && filesystemIdentity(entry) === row.stageIdentity ? entry.nlink : 0n;
+}
+
+/**
+ * The note left its sealed path. "Published, then moved" only when the kernel
+ * count is fully accounted for: the identity search finds the note's file
+ * under exactly one other vault path, and its link count (read on that name's
+ * descriptor, and again on the private name if it still holds the file)
+ * equals that path plus the private name. Otherwise the publication is
+ * unconfirmed, never a success.
+ */
+async function movedOrUnaccounted(context: FilesystemWriteWorkerContext, row: NoteCreation, stage: string | undefined,
+  privateBefore: bigint): Promise<Verdict> {
+  const names = await vaultNames(context, row);
+  const privateAfter = await privateLinks(row, stage);
+  const privateNamed = privateAfter > 0n ? 1n : 0n;
+  const expected = 1n + privateNamed;
+  if (names.length === 1 && names[0]!.path !== row.path && names[0]!.nlink === expected
+    && privateAfter === privateBefore && (privateNamed === 0n || privateAfter === expected)) {
+    return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
+  }
+  if (!names.length && privateBefore <= 1n && privateAfter <= 1n) {
+    // No other name of the file is known to exist: removed (or replaced) after the link.
+    return { verdict: VERDICT.unconfirmed, reason: "publication_removed_or_replaced" };
+  }
+  return { verdict: VERDICT.unconfirmed, reason: UNACCOUNTED };
+}
+
 /**
  * The one check of a published note, run after the link and again before any
  * `committed`: under its recorded path, the file we linked (device and inode),
@@ -430,7 +501,7 @@ async function privateFileInVault(
  * the recorded directories, and no sibling that Obsidian cannot tell apart.
  * Opens the note for reading only. `missing`: our file is not under this name.
  */
-async function checkPublished(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<Verdict | typeof MISSING> {
+async function checkPublished(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<(Verdict & { links?: bigint }) | typeof MISSING> {
   const target = path.join(context.root, ...row.path.split("/"));
   const parent = path.dirname(target);
   const ours = (entry?: BigIntStats) => Boolean(entry?.isFile() && row.stageIdentity && filesystemIdentity(entry) === row.stageIdentity);
@@ -440,6 +511,7 @@ async function checkPublished(context: FilesystemWriteWorkerContext, row: NoteCr
     if (["ENOENT", "ENOTDIR", "ELOOP", "EISDIR"].includes(errno(error) ?? "")) return MISSING;
     throw error;
   }
+  let opened: bigint;
   try {
     const before = await file.stat({ bigint: true });
     if (!ours(before)) return MISSING;
@@ -448,12 +520,16 @@ async function checkPublished(context: FilesystemWriteWorkerContext, row: NoteCr
     if (version(before) !== row.stageVersion || version(after) !== row.stageVersion || sha256(bytes) !== row.afterSha256) {
       return { verdict: VERDICT.modified, reason: "publication_modified_before_verification" };
     }
+    opened = after.nlink;
   } finally { await file.close(); }
   // After the read: the name still holds our file, in the same directories.
-  if (!ours(lstatSync(target, { bigint: true, throwIfNoEntry: false }))) return MISSING;
+  const named = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+  if (!ours(named)) return MISSING;
   if (directoryChain(context.root, parent) !== row.chain) return { verdict: VERDICT.moved, reason: "publication_directory_moved" };
   if (collides(await readdir(parent), path.basename(target))) return { verdict: VERDICT.collision, reason: "publication_name_collision" };
-  return { verdict: VERDICT.committed, reason: null };
+  // The kernel link count of the note's file, read on its opened descriptor
+  // and on the note path; -1 when the two reads disagree.
+  return { verdict: VERDICT.committed, reason: null, links: opened === named!.nlink ? opened : -1n };
 }
 
 /** The verdict of a creation whose link may have run. */
@@ -470,48 +546,63 @@ async function verify(context: FilesystemWriteWorkerContext, row: NoteCreation, 
     return unconfirmed("publication_private_file_missing");
   }
   const published = await checkPublished(context, row);
-  if (published !== MISSING) return published;
+  if (published !== MISSING) return { verdict: published.verdict, reason: published.reason };
   // A second name of our file exists elsewhere: the private file given a name
   // in the vault, or the note published, then moved. While the link is only
   // recorded as started (`linking`), nothing proves a publication: any name of
-  // the file in the vault, under any name, is the private file in the vault.
-  // Once the link is recorded as done (`linked`), only the private name counts.
+  // the file in the vault, under any name, is the private file in the vault,
+  // and a name elsewhere is unconfirmed, never "moved".
   if (own.nlink >= 2n) {
-    const linking = row.state === "linking";
-    if (await privateFileInVault(context, row, { matchByIdentity: linking, excludeTargetPath: linking })) {
-      return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+    if (row.state === "linking") {
+      if (await privateFileInVault(context, row, { matchByIdentity: true, excludeTargetPath: true })) {
+        return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+      }
+      return unconfirmed("publication_unconfirmed");
     }
-    return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
+    // Linked: the private name in the vault is the private file left there.
+    if (await privateFileInVault(context, row)) return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
+    return movedOrUnaccounted(context, row, stage, own.nlink);
   }
   return unconfirmed(row.state === "linking" ? "publication_unconfirmed" : "publication_removed_or_replaced");
 }
 
 /** After the private cleanup: the same check, before the verdict is final.
- * A note with another name is searched for its private file in the vault,
- * even after this worker removed the private name: a second name of the
- * private file may have been made in the vault before that. Unless this worker
- * removed the private name itself, the other name may also be the private file
- * moved away with its directory. */
+ * `committed` only when the kernel counts exactly one name of the note's file
+ * (see checkPublished). Any other name is then searched for in the vault by
+ * identity, only to report it: the private file in the vault, the private file
+ * moved away with its directory, or a name the server cannot account for. */
 async function finalVerdict(context: FilesystemWriteWorkerContext, row: NoteCreation,
-  removal: "removed" | "named" | "absent" | "kept"): Promise<Verdict> {
+  removal: "removed" | "named" | "absent" | "kept", stage: string | undefined): Promise<Verdict> {
   if (row.verdict !== VERDICT.committed) return { verdict: row.verdict!, reason: row.reason };
   const published = await checkPublished(context, row);
-  if (published === MISSING) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
-  if (published.verdict !== VERDICT.committed) return published;
-  const note = lstatSync(path.join(context.root, ...row.path.split("/")), { bigint: true, throwIfNoEntry: false });
-  // The name read just before must still hold our file.
-  if (!note?.isFile() || filesystemIdentity(note) !== row.stageIdentity) return { verdict: VERDICT.moved, reason: "publication_moved_after_create" };
-  if (note.nlink === 1n) return published;
-  // Another name of the note's file, under any name in the vault other than the
-  // note's own path, is the private file in the vault: never `committed`.
+  // Verified at its sealed path before the cleanup, then gone from it.
+  if (published === MISSING) return movedOrUnaccounted(context, row, stage, await privateLinks(row, stage));
+  if (published.verdict !== VERDICT.committed) return { verdict: published.verdict, reason: published.reason };
+  // `committed` only on a kernel proof that the note's file has exactly one
+  // name: link count 1 on its opened descriptor and on the note path, identity
+  // checked. Any other name, wherever it is, is never `committed`.
+  if (published.links === 1n) return { verdict: VERDICT.committed, reason: null };
+  // Another name of the note's file in the vault, other than the note's own
+  // path, is the private file in the vault.
   if (await privateFileInVault(context, row, { matchByIdentity: true, excludeTargetPath: true })) {
     return { verdict: VERDICT.leftBehind, reason: IN_VAULT };
   }
-  return removal === "removed" ? published : { verdict: VERDICT.leftBehind, reason: NOT_REMOVED };
+  // The private name was moved away before this worker could remove it.
+  if (removal !== "removed") return { verdict: VERDICT.leftBehind, reason: NOT_REMOVED };
+  // A name the vault walk did not find: outside the vault, through a symbolic
+  // link, or missed by the walk (it is not a snapshot).
+  return { verdict: VERDICT.unconfirmed, reason: UNACCOUNTED };
 }
 
 /** What was left behind, for a creation settled with a private file left. */
 async function leftBehind(context: FilesystemWriteWorkerContext, row: NoteCreation): Promise<PrivateFile | undefined> {
+  if (row.reason === UNACCOUNTED) {
+    // Another vault name of the note's file than its sealed path, found by
+    // identity (first in path order), or no proof at all.
+    const [found] = (await vaultNames(context, row)).filter(name => name.path !== row.path)
+      .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    return found && { name: row.stageName, path: found.path, sha256: found.sha256 };
+  }
   if (row.reason !== IN_VAULT && row.reason !== NOT_REMOVED && row.reason !== OTHER_NAME) return undefined;
   return await privateFileInVault(context, row, { matchByIdentityAndContent: row.reason !== NOT_REMOVED, excludeTargetPath: false })
     ?? { name: row.stageName, path: null, sha256: row.afterSha256 };
@@ -612,7 +703,7 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
   if (removal === "pending") return result(row);
   crashAt("after_cleanup");
   // `kept` is an unrelated file under the private name: finalVerdict looks for ours.
-  return result(advance(context, row, "settled", await finalVerdict(context, row, removal)));
+  return result(advance(context, row, "settled", await finalVerdict(context, row, removal, stage)));
 }
 
 async function settleUnsettled(context: FilesystemWriteWorkerContext, except?: string) {

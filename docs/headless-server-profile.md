@@ -516,24 +516,39 @@ named in NFD or with a non-breaking space is found again.
 
 | Outcome | Meaning |
 | --- | --- |
-| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
+| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the kernel counts exactly one name for it: the note's own. This was checked after the private name was removed, by a link count of 1 read on the note path and on its opened descriptor, both with the recorded device and inode. |
 | `conflict` or `rejected` | The server made no link, and the private file it wrote, if any, has no name left: it was never written, or the server removed it from the staging directory and the kernel then reported a link count of 0 on its still-open descriptor. This covers that one file only. It does not say that the vault is unchanged: other writers (Sync, other devices, other processes) may have changed it, and a name that the private file had for a while before its removal is not excluded. |
-| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (the private file left the staging directory: the server cannot prove where it is), `publication_private_file_unidentified` (stopped before the private file's identity was recorded: the server cannot prove where that file is, if it was written), `publication_private_file_unexpected` (before any link, the file under the private name was replaced or had a second name outside the vault; it is kept), `publication_private_file_in_vault` (the private file, with the note's bytes, was found in the vault), `publication_private_file_other_name` (before any link, the private file was given another name before the server removed its private name; that name may be in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For the last three, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
+| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (the private file left the staging directory: the server cannot prove where it is), `publication_private_file_unidentified` (stopped before the private file's identity was recorded: the server cannot prove where that file is, if it was written), `publication_private_file_unexpected` (before any link, the file under the private name was replaced or had a second name outside the vault; it is kept), `publication_private_file_in_vault` (the private file was found in the vault by its device and inode, or, for a creation stopped before that identity was recorded, as a file holding the sealed bytes), `publication_other_name_unaccounted` (the note's file has another name that the server could not account for: outside the vault, reached through a symbolic link, or missed by the vault search; `effectProof` gives a vault path of that file found by identity, if any, and nothing is to be removed by hand), `publication_private_file_other_name` (before any link, the private file was given another name before the server removed its private name; that name may be in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For the last three, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
 | `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. `publication_private_file_search_incomplete` means that a vault directory could not be read while the server looked for the private file there. |
 
 Status settles an interrupted creation from the private journal. It never runs
 the creation again and never writes to the vault. A settled idempotency key
 returns its recorded outcome, even if the note was deleted since.
-`committed` is never returned while the private file still exists, even if its
-directory was moved: when the note has another name, the server searches the
-vault for that name, by the private file's name and by the note's file identity
-(device and inode), under any path other than the note's own. A second name of
-the note's file found that way gives `publication_private_file_in_vault` with
-its path in `effectProof`, whatever it is called; a file that only has the same
-bytes is not taken for it. Unless the server removed the private name itself,
-the note must have no other name. When it removed the private name itself, a
-second name outside the vault is not searched for: the note is then
-`committed`.
+`committed` requires a kernel proof that the note's file has exactly one name:
+after the private cleanup, the link count read on the note path and on its
+opened descriptor (both with the recorded device and inode) is 1. Any other
+name, wherever it is (in the vault, outside it, reached through a symbolic
+link), means the answer is never `committed`. The server then searches the
+vault for that name by the note's file identity (device and inode), under any
+path other than the note's own, only to report it: a second name found that
+way gives `publication_private_file_in_vault` with its path in `effectProof`,
+whatever it is called. A name that the walk does not find (outside the vault,
+behind a symbolic link, or missed because the walk is not a snapshot) gives
+`failed` with `publication_other_name_unaccounted`, or
+`publication_private_file_not_removed` when the private name was moved away
+before the server could remove it. A file that only has the same bytes (another
+inode) is never taken for the private file once its identity is recorded.
+
+`publication_moved_after_create` requires that the server proved its link
+(recorded as done) and that the kernel count is fully accounted for: the search
+by identity finds the note's file under exactly one other vault path, and its
+link count equals the names accounted for (that path, plus the private name
+while it still holds the file). Otherwise the answer is not "moved": two other
+vault names, or a name the search cannot find, give
+`publication_other_name_unaccounted`; no vault name at all and no other name
+counted gives `publication_removed_or_replaced`. While the link is only
+recorded as started (interrupted around the link), a second name outside the
+vault gives `publication_unconfirmed`, never "moved".
 
 Before any link, `conflict` or `rejected` requires a kernel proof about the
 server's own file, never a search: the server opens the private file in the
@@ -544,8 +559,9 @@ volume, in the vault or elsewhere, and none can be given to it again. Without
 that proof (the private file is not in the staging directory, it is another
 file, it gained another name, or its identity was never recorded), the answer
 is `failed` or `outcome_unknown`, never `conflict` or `rejected`. The server
-then walks the vault for the private file by name, device/inode identity and
-sealed content SHA-256 (up to 16 MiB), only to report where it was seen
+then walks the vault for the private file by its device/inode identity (by
+name and sealed content SHA-256, up to 16 MiB, only for a creation stopped
+before that identity was recorded), only to report where it was seen
 (`publication_private_file_in_vault` with its path in `effectProof`). That walk
 is not a snapshot: a file moved from a directory not yet read to one already
 read is not seen, without any read error. Not finding the file proves nothing,
