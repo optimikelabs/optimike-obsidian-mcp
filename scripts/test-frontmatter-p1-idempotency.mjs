@@ -44,7 +44,8 @@ function spawnCreateWorker(config) {
   return {
     completion: new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (code) => {
+      // "close", not "exit": stdout may still hold unread output at exit.
+      child.once("close", (code) => {
         if (code !== 0) {
           reject(new Error(stderr || stdout || `worker exited ${code}`));
           return;
