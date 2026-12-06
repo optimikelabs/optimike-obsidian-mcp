@@ -24,7 +24,29 @@ const REFUSAL_RESERVE_PAGES = 8;
 // It stays byte for byte where it is, reader.cjs reads it (--file), and a lasting notice names it.
 // A new journal in this format starts beside it.
 const FORMAT = 4;
-const DB_NAME = "journal-format-" + FORMAT + ".sqlite";
+// Generation contract (prototype R3 of 06/12). Each published generation of this extension starts its
+// own journal on its first activation (journal-generation-<n>.sqlite, created in schema SCHEMA: no in-place
+// migration); earlier journals stay byte for byte where they are and readable (reader.cjs --file).
+// Generations of one vault share one authority file beside their journals (generation-authority.sqlite).
+// Every write transaction of a journal attaches it, so BEGIN IMMEDIATE takes the authority's write lock
+// too: the retirement of generation N, recorded by N+1 under that lock, and N's admission (the receipt,
+// decided in preparePublication's transaction) are serialized. The journal N itself is never written by N+1.
+// N+1 admits nothing until N is retired, N's admitted plans are settled (published or abandoned) and the
+// active refusal causes N left are lifted (in N, or by a person from N+1). Every admission (a replay too)
+// is recorded in the authority, so a storage that cannot record it gives no receipt.
+const GENERATION = 1;
+const AUTHORITY_NAME = "generation-authority.sqlite";
+const journalName = generation => "journal-generation-" + generation + ".sqlite";
+const DB_NAME = journalName(GENERATION);
+const AUTHORITY_TABLES = `CREATE TABLE IF NOT EXISTS authority.generations (generation INTEGER PRIMARY KEY, journal TEXT NOT NULL,
+  installedMs INTEGER NOT NULL, retiredMs INTEGER, retiredBy INTEGER, activatedMs INTEGER);
+  CREATE TABLE IF NOT EXISTS authority.admissions (planId TEXT NOT NULL, generation INTEGER NOT NULL, firstMs INTEGER NOT NULL,
+  lastMs INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (planId, generation));
+  CREATE TABLE IF NOT EXISTS authority.inherited_lifts (generation INTEGER NOT NULL, causeId INTEGER NOT NULL,
+  liftedMs INTEGER NOT NULL, liftedBy INTEGER NOT NULL, resolution TEXT NOT NULL, PRIMARY KEY (generation, causeId));`;
+function generationError(code, message, extra = {}) {
+  return Object.assign(new Error(message), { code, ...extra });
+}
 // Boundary of 05/12 (CR1). The file keeps its name and its bytes, but its schema version
 // (PRAGMA user_version) becomes SCHEMA: a build that knows only format 4 (refused_error, no
 // refusal_causes) refuses to open it ("not in format 4; it was left unchanged") and so cannot
@@ -198,7 +220,22 @@ function saturatedError() {
     { code: "JOURNAL_SATURATED" });
 }
 
-function openJournal({ root, vault, syncRoots, settings, now = Date.now, monotonicNow = () => performance.now() }) {
+// What a person sees when a generation cannot open on a full storage: the switch is named, nothing was written.
+function openJournal(options) {
+  const generation = options.generation ?? GENERATION;
+  try {
+    return openGeneration({ ...options, generation });
+  } catch (error) {
+    if (error.errcode === 13 || error.code === "ENOSPC" || error.code === "JOURNAL_CAPACITY") {
+      throw generationError("GENERATION_NOT_WRITABLE", "Save journal generation " + generation + " is installed but cannot " +
+        "become writable: the storage is full (" + error.message + "). No generation admits agent writes until there is room; " +
+        "earlier journals were left unchanged.", { errcode: 13, generation, cause: error });
+    }
+    throw error;
+  }
+}
+function openGeneration({ root, vault, syncRoots, settings, generation: journalGeneration, now = Date.now, monotonicNow = () => performance.now() }) {
+  if (!Number.isSafeInteger(journalGeneration) || journalGeneration < 1) throw new Error("A journal generation is a positive integer");
   root = validateLocation(root, vault, syncRoots);
   const vaultId = vaultIdFor(vault);
   const foldNames = caseInsensitiveVault(vault);
@@ -221,8 +258,28 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const localActor = configuredActor ?? device.prepare("SELECT actorId FROM device WHERE slot = 1").get().actorId;
     const nextSequence = device.prepare("UPDATE device SET seq = seq + 1 WHERE slot = 1 RETURNING id, seq");
 
-    db = openDurable(safeFile(directory, DB_NAME));
+    const ownName = journalName(journalGeneration);
+    db = openDurable(safeFile(directory, ownName));
     db.function(WRITER_FUNCTION, () => 1);
+    db.prepare("ATTACH DATABASE ? AS authority").run(safeFile(directory, AUTHORITY_NAME));
+    db.exec("PRAGMA authority.synchronous = EXTRA;");
+    if (db.prepare("PRAGMA authority.journal_mode").get().journal_mode !== "delete") throw new Error("Expected SQLite rollback journal mode");
+    // Install this generation. A newer one retires every older one still serving, in this transaction,
+    // under the write lock every admission takes; an older one opened late is retired at once.
+    transaction(db, () => {
+      db.exec(AUTHORITY_TABLES);
+      const at = now();
+      db.prepare("INSERT OR IGNORE INTO authority.generations (generation, journal, installedMs) VALUES (?, ?, ?)")
+        .run(journalGeneration, ownName, at);
+      db.prepare("UPDATE authority.generations SET retiredMs = ?, retiredBy = ? WHERE generation < ? AND retiredMs IS NULL")
+        .run(at, journalGeneration, journalGeneration);
+      db.prepare(`UPDATE authority.generations SET retiredMs = ?, retiredBy = (SELECT max(generation) FROM authority.generations)
+        WHERE generation = ? AND retiredMs IS NULL AND EXISTS (SELECT 1 FROM authority.generations WHERE generation > ?)`)
+        .run(at, journalGeneration, journalGeneration);
+      if (!db.prepare("SELECT 1 FROM authority.generations WHERE generation <> ?").get(journalGeneration)) {
+        db.prepare("UPDATE authority.generations SET activatedMs = coalesce(activatedMs, ?) WHERE generation = ?").run(at, journalGeneration);
+      }
+    });
     db.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA foreign_keys = ON;");
     // A new file gets the whole schema at once. A file at this name in another format is left as is.
     // Format 4 (an earlier build's) is migrated in place below, by addition only (see SCHEMA).
@@ -297,7 +354,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           CREATE INDEX disappearances_trigger ON disappearances(triggerSeq);
         `);
         if (foldNames) db.exec("CREATE TABLE note_names (key TEXT PRIMARY KEY, path TEXT NOT NULL) WITHOUT ROWID");
-        db.exec("PRAGMA user_version = " + FORMAT);
+        db.exec(`${PLAN_PLACEHOLDER};
+          CREATE TABLE refused_error (slot INTEGER PRIMARY KEY CHECK (slot = 1), bytes INTEGER, generation INTEGER NOT NULL DEFAULT 0);
+          CREATE TRIGGER schema5_earlier_size BEFORE UPDATE OF bytes ON refused_error
+            WHEN NEW.bytes IS NULL AND OLD.bytes IS NOT NULL BEGIN SELECT RAISE(IGNORE); END;
+          PRAGMA user_version = ${SCHEMA};`);
       });
     }
     const pageSize = db.prepare("PRAGMA page_size").get().page_size;
@@ -644,7 +705,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     // handles it; handling it closes the notice (kept as history) and never touches the file.
     const earlierNotices = (() => {
       const found = [];
-      for (const [folder, pattern, current] of [[root, EARLIER_DEVICE, DEVICE_NAME], [directory, EARLIER_JOURNAL, DB_NAME]]) {
+      for (const [folder, pattern, current] of [[root, EARLIER_DEVICE, DEVICE_NAME], [directory, EARLIER_JOURNAL, ownName]]) {
         for (const name of fs.readdirSync(folder)) {
           if (name === current || !pattern.test(name)) continue;
           const stat = fs.lstatSync(path.join(folder, name));
@@ -1086,6 +1147,96 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (citingEntry.get(row.sha256)) recordRepair(row.sha256, row.publishedSeq, new Date(now()).toISOString());
       return null;
     }
+    // What the generations before this one left: plans admitted and not settled, and active refusal causes
+    // not lifted by a person from a later generation. Read from their journals, read-only (never written).
+    function predecessors() {
+      const lifted = new Set(db.prepare("SELECT generation || ':' || causeId AS k FROM authority.inherited_lifts").all().map(row => row.k));
+      const out = { unsettled: [], causes: [] };
+      for (const row of db.prepare("SELECT generation, journal FROM authority.generations WHERE generation < ? ORDER BY generation")
+        .all(journalGeneration)) {
+        const file = path.join(directory, row.journal);
+        if (!fs.existsSync(file)) continue;
+        const other = new DatabaseSync(file, { readOnly: true });
+        try {
+          other.exec("PRAGMA busy_timeout = 5000");
+          const table = name => other.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name);
+          if (table("prepared_versions")) {
+            const abandonable = other.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'abandonedMs'").get();
+            for (const plan of other.prepare(`SELECT planId, path, sha256 FROM prepared_versions WHERE publishedSeq IS NULL
+              ${abandonable ? "AND abandonedMs IS NULL" : ""}`).all()) out.unsettled.push({ generation: row.generation, ...plan });
+          }
+          if (table("refusal_causes")) {
+            for (const cause of other.prepare("SELECT id, kind, path, planId, sha256, refusedMs, liftedMs FROM refusal_causes ORDER BY id").all()) {
+              const active = cause.liftedMs === null && !lifted.has(row.generation + ":" + cause.id);
+              out.causes.push({ generation: row.generation, ...cause, active });
+            }
+          }
+        } finally { other.close(); }
+      }
+      return out;
+    }
+    function ownGeneration() {
+      return db.prepare("SELECT generation, journal, installedMs, retiredMs, retiredBy, activatedMs FROM authority.generations WHERE generation = ?")
+        .get(journalGeneration);
+    }
+    // Inside the admission's write transaction (authority locked): a retired generation admits nothing;
+    // a generation not active yet becomes active only once its predecessors left nothing to settle.
+    function admitGeneration() {
+      const me = ownGeneration();
+      if (!me) throw generationError("GENERATION_NOT_INSTALLED", "Generation " + journalGeneration + " is not installed; nothing was written");
+      if (me.retiredMs !== null) {
+        throw generationError("GENERATION_RETIRED", "Generation " + journalGeneration + " of the save journal was retired by generation " +
+          me.retiredBy + " on " + new Date(me.retiredMs).toISOString() + "; it admits no publication, nothing was written",
+          { generation: journalGeneration, retiredBy: me.retiredBy });
+      }
+      if (me.activatedMs !== null) return;
+      const left = predecessors();
+      if (left.unsettled.length) {
+        throw generationError("GENERATION_WAITING", "Generation " + journalGeneration + " waits until the plans an earlier generation " +
+          "admitted are settled; nothing was written", { waitingFor: left.unsettled.map(({ generation, planId }) => ({ generation, planId })) });
+      }
+      const active = left.causes.filter(cause => cause.active);
+      if (active.length) {
+        throw generationError("GENERATION_SUSPENDED", "Generation " + journalGeneration + " waits until a person lifts the refusal causes " +
+          "an earlier generation left active; nothing was written", { causes: active.map(({ generation, id }) => ({ generation, id })) });
+      }
+      db.prepare("UPDATE authority.generations SET activatedMs = ? WHERE generation = ? AND activatedMs IS NULL").run(now(), journalGeneration);
+    }
+    function generationStatus() {
+      const me = ownGeneration();
+      const status = { generation: journalGeneration, journal: me?.journal ?? null, installedAt: me ? new Date(me.installedMs).toISOString() : null };
+      if (!me) return { ...status, writable: false, notice: "Save journal generation " + journalGeneration + " is not installed." };
+      if (me.retiredMs !== null) {
+        return { ...status, writable: false, retiredBy: me.retiredBy, retiredAt: new Date(me.retiredMs).toISOString(),
+          notice: "This save journal generation (" + journalGeneration + ") was replaced by generation " + me.retiredBy +
+            ": it admits no agent write. Its journal stays readable." };
+      }
+      if (me.activatedMs !== null) return { ...status, writable: true, activatedAt: new Date(me.activatedMs).toISOString(), notice: null };
+      const left = predecessors();
+      const waitingFor = left.unsettled.map(({ generation, planId }) => ({ generation, planId }));
+      const causes = left.causes.filter(cause => cause.active).map(({ generation, id, kind, path: name }) => ({ generation, id, kind, path: name }));
+      return { ...status, writable: false, waitingFor, causes,
+        notice: "Save journal generation " + journalGeneration + " is installed and not active yet: " +
+          (waitingFor.length ? waitingFor.length + " plan(s) of an earlier generation are not settled; " : "") +
+          (causes.length ? causes.length + " refusal cause(s) of an earlier generation are active (a person can lift them here); " : "") +
+          "it admits agent writes once nothing is left to settle." };
+    }
+    function inheritedCauses() {
+      return predecessors().causes;
+    }
+    // A person's decision, from this generation, on a cause an earlier generation left: recorded in the
+    // authority (the earlier journal is not written). The cause and its history stay in that journal.
+    function liftInheritedCause(generation, id, resolution) {
+      if (typeof resolution !== "string" || !resolution) throw new Error("A person's decision names its resolution");
+      return transaction(db, () => {
+        const cause = predecessors().causes.find(item => item.generation === generation && item.id === id);
+        if (!cause) throw new Error("No cause " + id + " of generation " + generation);
+        if (!cause.active) return { generation, id, lifted: false, already: true };
+        db.prepare("INSERT INTO authority.inherited_lifts (generation, causeId, liftedMs, liftedBy, resolution) VALUES (?, ?, ?, ?, ?)")
+          .run(generation, id, now(), journalGeneration, resolution);
+        return { generation, id, lifted: true, resolution };
+      });
+    }
     function preparedReceipt({ planId, vaultId: id, path: name, sha256: hash, size, preparedMs }) {
       return { planId, vaultId: id, path: name, sha256: hash, size, preparedAt: new Date(preparedMs).toISOString() };
     }
@@ -1105,6 +1256,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       let observedErrorGeneration = null;
       try {
         result = transaction(db, () => {
+          admitGeneration();
+          db.prepare(`INSERT INTO authority.admissions (planId, generation, firstMs, lastMs) VALUES (?1, ?2, ?3, ?3)
+            ON CONFLICT (planId, generation) DO UPDATE SET lastMs = excluded.lastMs, count = count + 1`).run(planId, journalGeneration, now());
           observedErrorGeneration = errorRow ? errorRow.read.get()?.generation ?? null : null;
           const observedCause = lastCause();
           blobBytesWritten = 0;
@@ -2536,6 +2690,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
+      generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
       publicationsToVerify: ({ closed = false } = {}) => publicationNotices(closed ? "closed" : "open"),
       waitingChecks: () => waitingChecks.map(check => ({ ...check })),
@@ -2561,4 +2716,4 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
   }
 }
 
-module.exports = { DB_NAME, DEVICE_NAME, FORMAT, openJournal, preparePortable, preparePortably };
+module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, preparePortable, preparePortably };
