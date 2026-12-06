@@ -713,6 +713,30 @@ So `committed` means "published and verified on this device at that moment",
 never "kept after the next Sync pass". Creation-only does not prevent a loss
 by collision when other devices can create the same paths.
 
+**Optional copy before publication: `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`.**
+Absent by default; without it, nothing below applies. Set to an absolute
+directory outside the vault, it makes the server keep the exact bytes of each
+creation in this device's save journal, and read that copy back, before any
+effect on the vault. The journal module is this repository's
+`plugins/optimike-save-journal/store.cjs`; it cannot be configured.
+
+- If the journal cannot open (for example the directory is inside the vault),
+  is full, or refuses the plan, the creation is `rejected` with
+  `save_journal_prepare_refused` and nothing is written. If its answer is
+  uncertain, the plan stays `planned` and nothing is written.
+- The server passes no sync folders to the journal: it refuses a directory
+  inside the vault, but does not detect other synced folders. Do not put the
+  directory in a synced folder.
+- With it, `committed` means "published and verified on this device; a copy
+  is kept in this device's save journal", never "synchronized".
+  `effectProof.details` gives the copy's `saveJournalPlanId` and
+  `saveJournalSha256`.
+- A kept copy does not signal a loss. After a Sync collision, status still
+  returns `committed` and nothing alerts; the copy can be restored from the
+  journal by its SHA-256. No reconciliation runs on the server.
+- The npm package does not include `plugins/optimike-save-journal`. With this
+  variable set, a server installed from the package refuses every creation.
+
 **Also required with `linux-mount`.**
 
 - Dedicate the work volume to the allowed-directory sources and the server's

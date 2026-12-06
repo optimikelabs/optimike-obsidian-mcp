@@ -383,7 +383,11 @@ try {
     const { openReader } = localRequire(path.join(r3Plugin, "reader.cjs"));
     const r3Root = path.join(scratch, "r3");
     await mkdir(r3Root, {recursive:true});
-    const settings = { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs"), OPTIMIKE_TEST_R3_ROOT:r3Root };
+    // The server reaches the save journal by the production variable (this repository's store, root given here).
+    // --r3-via=test-module replays the earlier test-only path (OPTIMIKE_TEST_R3_MODULE and _ROOT) instead.
+    const viaTestModule = argument("r3-via") === "test-module";
+    const rootKey = viaTestModule ? "OPTIMIKE_TEST_R3_ROOT" : "OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR";
+    const settings = { ...(viaTestModule ? { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs") } : {}), [rootKey]:r3Root };
     const operationId = planned => planned.planRef.split(":").at(-1);
     const r3State = planned => {
       const j = openJournal({root:r3Root,vault,syncRoots:[]});
@@ -419,6 +423,10 @@ try {
         const answer=(await apply(resumed,copyPlan,id)).body;
         assert.equal(answer.outcome,"committed",JSON.stringify(answer));
         assert.equal(r3State(copyPlan).state,"published");
+        // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
+        const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
+        assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
+        assert.equal(kept?.saveJournalSha256,copyPlan.expectedContentSha256,JSON.stringify(kept));
         assert.equal(linksFor(relative),1);
       } finally { await resumed.close(); }
     });
@@ -435,7 +443,7 @@ try {
         assert.equal(refused,true,"the real SQLite page ceiling was reached");
         assert.equal(fill.capacityStatus().saturated,true);
       } finally { fill.close(); }
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      await freshReceipt();const instance=await server({...settings,[rootKey]:fullRoot});
       const relative="Allowed/R3-full.md",id=key("r3-full");
       try {
         const planned=(await plan(instance,relative,id,"Normal small note, journal full.\n")).body;
@@ -614,7 +622,7 @@ try {
         finally { DatabaseSync.prototype.exec=exec; }
         assert.equal(plugin.capacityStatus().causes.refusedCapture,"error");
       } finally { plugin.close(); }
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:satRoot});
+      await freshReceipt();const instance=await server({...settings,[rootKey]:satRoot});
       const relative="Allowed/R3-saturated.md",id=key("r3-saturated");
       try {
         const planned=(await plan(instance,relative,id,"Small note, journal saturated."+"\n")).body;
@@ -659,7 +667,7 @@ module.exports={...store,openJournal(config){
 }};
 `);
       await writeFile(armed,"armed\n");
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:lateRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:lateRoot});
       const relative="Allowed/R3-late-saturation.md",id=key("r3-late-saturation");
       try {
         const planned=(await plan(instance,relative,id,"Small note, saturated after the read."+"\n")).body;
@@ -686,7 +694,7 @@ module.exports={...store,openJournal(config){
       const first=openJournal({root:a3bRoot,vault,syncRoots:[]});const directory=first.directory;first.close();
       await writeFile(path.join(directory,"journal-generation-2.sqlite"),Buffer.alloc(300*1024));
       assert.throws(()=>openJournal({root:a3bRoot,vault,syncRoots:[]}),{code:"GENERATION_NOT_WRITABLE"});
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:a3bRoot});
+      await freshReceipt();const instance=await server({...settings,[rootKey]:a3bRoot});
       const relative="Allowed/R3-a3b.md",id=key("r3-a3b");
       try {
         const planned=(await plan(instance,relative,id,"Small note, the journal cannot open.\n")).body;
@@ -712,7 +720,7 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
       const closeRoot=path.join(scratch,"r3-close-busy");await mkdir(closeRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-close-busy",
         `close(){journal.close();if(fire())throw Object.assign(new Error("database is locked"),{code:"ERR_SQLITE_ERROR",errcode:5});}`);
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:closeRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:closeRoot});
       const relative="Allowed/R3-close-busy.md",id=key("r3-close-busy");
       try {
         const planned=(await plan(instance,relative,id,"Small note, close fails after the receipt.\n")).body;
@@ -732,7 +740,7 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
       const unsureRoot=path.join(scratch,"r3-uncertain");await mkdir(unsureRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-uncertain",
         `preparePublication(request){const kept=journal.preparePublication(request);if(fire())throw new Error("lost after the commit");return kept;}`);
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:unsureRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:unsureRoot});
       const relative="Allowed/R3-uncertain.md",id=key("r3-uncertain");
       try {
         const planned=(await plan(instance,relative,id,"Small note, receipt uncertain.\n")).body;
@@ -761,7 +769,7 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
 const {DatabaseSync}=require("node:sqlite");const exec=DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec=function(sql){if(sql==="BEGIN IMMEDIATE")throw Object.assign(new Error("synthetic SQLITE_FULL during the replay"),{errcode:13});return exec.call(this,sql);};
 try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.exec=exec;}}`);
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:fullRoot});
       const relative="Allowed/R3-replay-full.md",id=key("r3-replay-full");
       try {
         const planned=(await plan(instance,relative,id,"Small note, the replay meets a full disk.\n")).body;
