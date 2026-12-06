@@ -422,6 +422,38 @@ async function testRealMiddlewareResponses() {
   assert.equal(rejectedBody.error.code, -32015);
   assert.equal(rejectedBody.error.data.applicationCode, "SERVICE_UNAVAILABLE");
   assert.equal(rejectedBody.error.data.retryable, true);
+  assert.equal(
+    rejectedBody.error.message,
+    "The service is temporarily unavailable. Retry later.",
+  );
+
+  // A request cancelled while it waits for admission gets a final answer:
+  // retryable false, no Retry-After, and no "retry later" in the message.
+  const abort = new AbortController();
+  const queuedThenCancelled = app.request("http://test/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-test-identity": "b",
+      "x-test-delay-ms": "0",
+    },
+    body: mutationBody,
+    signal: abort.signal,
+  });
+  await sleep(5);
+  abort.abort();
+  const cancelled = await queuedThenCancelled;
+  assert.equal(cancelled.status, 503);
+  assert.equal(cancelled.headers.get("retry-after"), null);
+  assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
+  const cancelledBody = await cancelled.json();
+  assert.equal(cancelledBody.error.data.admission, "cancelled");
+  assert.equal(cancelledBody.error.data.retryable, false);
+  assert.equal(
+    cancelledBody.error.message,
+    "The request was cancelled before the server admitted it; it was not run.",
+  );
+  assert.doesNotMatch(cancelledBody.error.message, /retry later/iu);
   const admittedFirst = await first;
   assert.equal(admittedFirst.status, 200);
   await admittedFirst.arrayBuffer();

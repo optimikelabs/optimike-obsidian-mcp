@@ -114,29 +114,36 @@ const ADMISSION_REQUEST_ID = "fd369d0a-631a-4d48-8a8a-dba7f9a3ed19";
 const ADMISSION_REQUEST_ID_SECRET = "fixture-admission-request-id-secret";
 const ADMISSION_MESSAGE =
   "The service is temporarily unavailable. Retry later.";
+// A cancelled admission is final: its message never asks for a retry.
+const ADMISSION_CANCELLED_MESSAGE =
+  "The request was cancelled before the server admitted it; it was not run.";
 const ADMISSION_CASES = [
   {
     reason: "queue-full",
     retryable: true,
+    message: ADMISSION_MESSAGE,
   },
   {
     reason: "identity-queue-full",
     retryable: true,
+    message: ADMISSION_MESSAGE,
   },
   {
     reason: "timeout",
     retryable: true,
+    message: ADMISSION_MESSAGE,
   },
   {
     reason: "cancelled",
     retryable: false,
+    message: ADMISSION_CANCELLED_MESSAGE,
   },
 ];
 
 function assertProjectedAdmission(error, admission) {
   assert.ok(error instanceof McpError);
   assert.equal(error.code, -32015);
-  assert.equal(error.message, `MCP error -32015: ${ADMISSION_MESSAGE}`);
+  assert.equal(error.message, `MCP error -32015: ${admission.message}`);
   assert.deepEqual(error.data, {
     applicationCode: "SERVICE_UNAVAILABLE",
     admission: admission.reason,
@@ -313,7 +320,11 @@ const backend = createServer(async (request, response) => {
       jsonrpc: "2.0",
       error: {
         code: -32015,
-        message: ADMISSION_MESSAGE,
+        // A backend from before the cancelled-admission message sends the
+        // generic one for every reason.
+        message: args.legacyAdmissionMessage
+          ? ADMISSION_MESSAGE
+          : admission.message,
         data: {
           applicationCode: "SERVICE_UNAVAILABLE",
           admission: admission.reason,
@@ -629,6 +640,23 @@ try {
     }
     assertProjectedAdmission(failure, admission);
   }
+  // An older backend's generic message for a cancellation is still read as a
+  // cancelled admission, and the proxy gives the client the final message.
+  let legacyCancelledFailure;
+  try {
+    await client.callTool({
+      name: "read_probe",
+      arguments: {
+        admissionError: true,
+        admissionReason: "cancelled",
+        legacyAdmissionMessage: true,
+      },
+    });
+    assert.fail("legacy cancelled admission fixture must reject");
+  } catch (error) {
+    legacyCancelledFailure = error;
+  }
+  assertProjectedAdmission(legacyCancelledFailure, ADMISSION_CASES[3]);
   assert.equal(
     state.initializeCount,
     initializeBeforeRemainingAdmissionCatalog,

@@ -67,6 +67,9 @@ const ADMISSION_REASONS = new Set([
 ]);
 const ADMISSION_MESSAGE =
   "The service is temporarily unavailable. Retry later.";
+// A cancelled admission is final: its message never asks for a retry.
+const ADMISSION_CANCELLED_MESSAGE =
+  "The request was cancelled before the server admitted it; it was not run.";
 function admissionReason(error) {
   const data = error?.data;
   if (
@@ -82,7 +85,12 @@ function admissionReason(error) {
     data.applicationCode === "SERVICE_UNAVAILABLE" &&
     typeof data.admission === "string" &&
     ADMISSION_REASONS.has(data.admission) &&
-    error.message === `MCP error -32015: ${ADMISSION_MESSAGE}` &&
+    error.message ===
+      `MCP error -32015: ${
+        data.admission === "cancelled"
+          ? ADMISSION_CANCELLED_MESSAGE
+          : ADMISSION_MESSAGE
+      }` &&
     data.retryable === (data.admission !== "cancelled")
   ) {
     return data.admission;
