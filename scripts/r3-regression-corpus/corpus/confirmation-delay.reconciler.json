@@ -1,0 +1,106 @@
+[
+  {
+    "id": "285-v11-K1n-non-confirmee-regroupee",
+    "class": "confirmation-delay",
+    "title": "An unconfirmed write lost later is grouped instead of notified",
+    "sources": [
+      "review contre-285-v11/VERDICT.md §Défauts (K1, K1n, K2, M1, C2)",
+      "v13 X4n, X1n, X3n"
+    ],
+    "decisions": [
+      "2026-12-03/real-loss-immediate"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs an expired lease, writer clock skew or a parallel old instance (intent lifecycle)",
+    "reviewerVerdict": "Vraie perte sans notification ; la confirmation doit lever unconfirmed et une perte publication_unconfirmed doit notifier sans regroupement.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note.\nAutre texte.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 301000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v13-S1-ecriture-lente",
+    "class": "confirmation-delay",
+    "title": "A slow write is published 190 s after its intent",
+    "sources": [
+      "review contre-285-v13/VERDICT.md §Défauts (S1, S4, F1, F1c, F1d, F2)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a live in-flight owner (intent lifecycle)",
+    "reviewerVerdict": "Bruit à éviter (aucune alerte tant que l'écriture est en vol et son propriétaire vivant) ; la perte à +600 s doit notifier.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 190000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 200000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 201000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  }
+]

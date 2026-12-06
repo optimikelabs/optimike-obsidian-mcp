@@ -75,7 +75,7 @@ const defaultCrossRuntimeNames = new Set(registrationModes.flatMap(registrationM
   compileToolNames({ registrationMode }),
 ));
 const configuredCrossRuntimeNames = new Set(registrationModes.flatMap(registrationMode =>
-  compileToolNames({ registrationMode, availableStaticRequirements: ["vault-cache", "asset-policy"] }),
+  compileToolNames({ registrationMode, availableStaticRequirements: ["vault-cache", "asset-policy", "save-journal"] }),
 ));
 assert.equal(cycle.expectedSurface.crossRuntime, defaultCrossRuntimeNames.size,
   "Cycle surface records the default-off cross-runtime contract");
@@ -83,8 +83,8 @@ assert.equal(TOOL_SURFACE_REGISTRY.length, configuredCrossRuntimeNames.size,
   "Conditional registry union must remain exhaustively reachable when optional requirements are present");
 assert.deepEqual(
   [...configuredCrossRuntimeNames].filter(name => !defaultCrossRuntimeNames.has(name)).sort(),
-  ["asset_import_apply", "asset_import_plan", "asset_import_status"],
-  "Only the optional asset family may extend the default-off cycle surface",
+  ["asset_import_apply", "asset_import_plan", "asset_import_status", "obsidian_save_journal_alerts"],
+  "Only the optional asset family and the save journal alerts may extend the default-off cycle surface",
 );
 const requiredLiveProfiles = ["standard", "authoring", "tasks", "full", "operational"];
 assert.deepEqual(Object.keys(cycle.expectedSurface.liveProfiles).sort(), [...requiredLiveProfiles].sort());

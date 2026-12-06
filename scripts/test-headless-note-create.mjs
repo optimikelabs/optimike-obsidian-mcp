@@ -79,6 +79,9 @@ const write = (to, text) => spawnSync(process.execPath, ["-e", "require('fs').wr
 const dir = process.env.FAULT_DIR;
 const take = name => { try { const value = read(path.join(dir, name), "utf8"); remove(path.join(dir, name)); return value; } catch { return undefined; } };
 const peek = name => { try { return read(path.join(dir, name), "utf8"); } catch { return undefined; } };
+// The write worker (forked by the server): faults that stand for another process acting between the
+// server's admission and the worker's own checks.
+const worker = /headlessWriteAuthorityWorker\.js$/.test(process.argv[1] ?? "");
 if (dir) {
   const link = fs.promises.link;
   fs.promises.link = async (from, to) => {
@@ -108,6 +111,11 @@ if (dir) {
     if (enoent && path.resolve(String(directory)) === path.resolve(enoent)) {
       take("readdir-enoent");
       throw Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
+    }
+    const competitor = worker && peek("readdir-competitor");
+    if (competitor) {
+      const spec = JSON.parse(competitor);
+      if (path.resolve(String(directory)) === path.resolve(spec.dir)) { take("readdir-competitor"); write(spec.to, spec.text); }
     }
     // Stands for a vault walk that misses a directory, as an entry moved
     // concurrently between two directories is missed (A4): an empty listing.
@@ -366,6 +374,357 @@ try {
   await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
   await writeFile(path.join(vault, "Allowed/Existing.md"), "Existing.\n");
   await freshReceipt();
+
+  if (wanted("r3-integration") || wanted("r3-refusal")) {
+    const r3Plugin = fileURLToPath(new URL("../plugins/optimike-save-journal/", import.meta.url));
+    const { createRequire } = await import("node:module");
+    const localRequire = createRequire(import.meta.url);
+    const { openJournal, DB_NAME: r3DbName } = localRequire(path.join(r3Plugin, "store.cjs"));
+    const { openReader } = localRequire(path.join(r3Plugin, "reader.cjs"));
+    const r3Root = path.join(scratch, "r3");
+    await mkdir(r3Root, {recursive:true});
+    const settings = { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs"), OPTIMIKE_TEST_R3_ROOT:r3Root };
+    const operationId = planned => planned.planRef.split(":").at(-1);
+    const r3State = planned => {
+      const j = openJournal({root:r3Root,vault,syncRoots:[]});
+      try {
+        const state = j.preparedStatus(operationId(planned));
+        const reader = openReader(j.directory);
+        try { return { ...state, restoredSha256: sha(reader.restore(state.sha256)) }; }
+        finally { reader.close(); }
+      } finally { j.close(); }
+    };
+    const linksFor = relative => readFileSync(auditLog,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse)
+      .filter(row=>row.op==="link" && row.args[1]===path.join(vault,relative)).length;
+    const clockFile = path.join(scratch,"advance-clock.mjs");
+    await writeFile(clockFile,"const before=Date.now.bind(Date);Date.now=()=>before()+60000;\n");
+    const recovered = () => server({...settings,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href});
+    let copyPlan;
+    if (wanted("r3-integration")) await check("R3 actual MCP: durable prepared copy exists before any vault effect", async()=>{
+      await freshReceipt();
+      const instance = await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_prepare"});
+      const id=key("r3-before"), relative="Allowed/R3-before.md";
+      try {
+        copyPlan=(await plan(instance,relative,id,"Prepared before any effect.\n")).body;
+        assert.ok(copyPlan.planRef,JSON.stringify(copyPlan));
+        await assert.rejects(apply(instance,copyPlan,id));
+      } finally { await instance.close(); }
+      assert.equal(await bytes(relative),undefined);
+      const saved=r3State(copyPlan);
+      assert.equal(saved.state,"prepared");assert.equal(saved.copy,"intact");
+      assert.equal(saved.restoredSha256,copyPlan.expectedContentSha256);
+      assert.equal(linksFor(relative),0);
+      const resumed=await server(settings);
+      try {
+        const answer=(await apply(resumed,copyPlan,id)).body;
+        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+        assert.equal(r3State(copyPlan).state,"published");
+        assert.equal(linksFor(relative),1);
+      } finally { await resumed.close(); }
+    });
+    if (wanted("r3-integration")) await check("R3 actual MCP: full journal refuses preparation with no vault effect",async()=>{
+      const fullRoot=path.join(scratch,"r3-full");await mkdir(fullRoot);
+      await writeFile(path.join(fullRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
+      const fill=openJournal({root:fullRoot,vault,syncRoots:[]});
+      let refused=false;
+      try {
+        for(let i=0;i<100;i++) {
+          try { fill.append({path:`Filler/${i}.md`,event:"create",origin:"editor-save",bytes:Buffer.from(("capacity filler "+i+"\n").repeat(1000)),observedMs:Date.now()}); }
+          catch(error) { assert.equal(error.code,"JOURNAL_CAPACITY"); refused=true; break; }
+        }
+        assert.equal(refused,true,"the real SQLite page ceiling was reached");
+        assert.equal(fill.capacityStatus().saturated,true);
+      } finally { fill.close(); }
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      const relative="Allowed/R3-full.md",id=key("r3-full");
+      try {
+        const planned=(await plan(instance,relative,id,"Normal small note, journal full.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+      } finally { await instance.close(); }
+    });
+    if (wanted("r3-integration")) await check("R3 actual MCP: crash after publication recovers the same plan without another vault effect",async()=>{
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
+      const relative="Allowed/R3-after.md",id=key("r3-after");let planned;
+      try {
+        planned=(await plan(instance,relative,id,"Published but not confirmed.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await assert.rejects(apply(instance,planned,id));
+      } finally { await instance.close(); }
+      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      assert.equal(r3State(planned).state,"prepared");assert.equal(linksFor(relative),1);
+      const fresh=await recovered();
+      try {
+        const answer=(await status(fresh,planned)).body;
+        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+        assert.equal(r3State(planned).state,"published");
+        assert.equal((await apply(fresh,planned,id)).body.outcome,"committed");
+        assert.equal(linksFor(relative),1,"status and replay made no new link");
+      } finally { await fresh.close(); }
+    });
+    if (wanted("r3-integration")) await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
+      const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
+      try {
+        planned=(await plan(instance,relative,id,"Agent original durable body.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await assert.rejects(apply(instance,planned,id));
+      } finally { await instance.close(); }
+      const planId=operationId(planned),expected=planned.expectedContentSha256;
+      assert.equal(sha(await bytes(relative)),expected);
+      // Controlled external writer, after actual server termination, before recovery.
+      await writeFile(path.join(vault,relative),"External replacement before confirmation.\n");
+      // A second connection to the save journal (it stands for the plugin's worker) stays open during the
+      // recovery: it observes the external bytes before the recovered server reads the plan.
+      const watcher=openJournal({root:r3Root,vault,syncRoots:[]});
+      const journalDir=watcher.directory;
+      try {
+        watcher.reconcile(relative,await bytes(relative));
+        const fresh=await recovered();
+        try {
+          const first=(await status(fresh,planned)).body;
+          const second=(await status(fresh,planned)).body;
+          assert.equal(first.outcome,"outcome_unknown",JSON.stringify(first));
+          assert.equal(second.outcome,"outcome_unknown",JSON.stringify(second));
+          // The recovered server names the kept copy: plan, version digest, and the same status action.
+          const proof=[first.effectProof,first.refusal?.effectProof].flat().filter(Boolean).find(item=>item.kind==="save-journal-prepared-copy");
+          assert.ok(proof,"status names the kept copy: "+JSON.stringify(first));
+          assert.equal(proof.digest,expected);assert.equal(proof.details.planId,planId);
+          assert.equal(first.refusal?.reasonCode,"save_journal_publication_pending",JSON.stringify(first));
+        } finally { await fresh.close(); }
+        // Never a false "published" nor a false "never published", and no second write.
+        const kept=watcher.preparedStatus(planId);
+        assert.equal(kept.state,"diverged");assert.equal(kept.copy,"intact");
+        assert.equal(kept.publishedSeq,undefined);assert.equal(kept.abandonedAt,undefined);
+        assert.equal(linksFor(relative),1);
+        // On the other connection: the loss checks invent no alert and wait on nothing; the plan is read
+        // as a publication to verify.
+        assert.equal(watcher.checkDisappearances().filter(f=>f.planId===planId).length,0);
+        const announced=watcher.publicationsToVerify().filter(f=>f.planId===planId);
+        assert.equal(announced.length,1,JSON.stringify(announced));
+        const notice=announced[0];
+        assert.equal(notice.reasonCode,"publication-unverified");assert.equal(notice.author,"agent");
+        assert.equal(notice.path,relative);assert.equal(notice.sha256,expected);assert.equal(notice.state,"diverged");
+        assert.match(notice.reason,/obsidian_note_create_status/);
+        const queued=new DatabaseSync(path.join(journalDir,r3DbName),{readOnly:true});
+        try { assert.equal(queued.prepare("SELECT count(*) AS n FROM disappearance_checks").get().n,0,"no check waits on the plan"); }
+        finally { queued.close(); }
+        // Restored through the existing alert path, exact bytes.
+        assert.equal(sha(watcher.restoreDisappearance(notice.seq,notice.triggerSeq)),expected);
+        // A reader in another process sees the same state, then gets the exact bytes.
+        const readerCli=path.join(r3Plugin,"reader.cjs");
+        const listed=spawnSync(process.execPath,[readerCli,"publications",journalDir],{encoding:"utf8"});
+        assert.equal(listed.status,0,listed.stderr);
+        const rows=listed.stdout.trim().split("\n").filter(Boolean).map(JSON.parse).filter(row=>row.planId===planId);
+        assert.equal(rows.length,1,listed.stdout);
+        assert.equal(rows[0].state,"diverged");assert.equal(rows[0].copy,"intact");assert.equal(rows[0].sha256,expected);
+        assert.equal(rows[0].notifiedAt,null);
+        const got=spawnSync(process.execPath,[readerCli,"get",journalDir,expected]);
+        assert.equal(got.status,0,String(got.stderr));assert.equal(sha(got.stdout),expected);
+        // Shown once acknowledged, kept open: no automatic closure.
+        watcher.markNotified([notice]);
+        const open=watcher.publicationsToVerify().filter(f=>f.planId===planId);
+        assert.equal(open.length,1);assert.ok(open[0].notifiedAt);
+        // Retention releases nothing while it is open.
+        assert.equal(watcher.prune().purged,0);
+        assert.equal(sha(watcher.restoreDisappearance(notice.seq,notice.triggerSeq)),expected);
+      } finally { watcher.close(); }
+      // The link does not depend on the operations journal: the save journal alone, copied where no
+      // operations journal exists, still names the plan and gives back its exact bytes.
+      const alone=path.join(scratch,"r3-alone");await mkdir(alone,{recursive:true});
+      for (const name of await readdir(journalDir)) await writeFile(path.join(alone,name),await readFile(path.join(journalDir,name)));
+      const readerCli=path.join(r3Plugin,"reader.cjs");
+      const listed=spawnSync(process.execPath,[readerCli,"publications",alone],{encoding:"utf8",env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot??""}});
+      assert.equal(listed.status,0,listed.stderr);
+      const row=listed.stdout.trim().split("\n").filter(Boolean).map(JSON.parse).find(item=>item.planId===planId);
+      assert.ok(row&&row.notifiedAt&&row.sha256===expected,listed.stdout);
+      const got=spawnSync(process.execPath,[readerCli,"get",alone,expected]);
+      assert.equal(sha(got.stdout),expected);
+      const reopened=openJournal({root:r3Root,vault,syncRoots:[]});
+      try { assert.equal(reopened.publicationsToVerify().filter(f=>f.planId===planId).length,1,"still open after a restart"); }
+      finally { reopened.close(); }
+      console.log('GUARANTEE '+JSON.stringify({case:'publication-overtaken-before-confirmation',outcome:'outcome_unknown',state:'diverged',copy:'intact',notice:'publication-unverified',secondPublication:false}));
+    });
+    // Contre-revue du 05/12 (I2): the worker refuses with proof of no effect (the target appeared after the
+    // server's admission, before the worker's check); the server answers conflict. Its prepared plan must
+    // be settled (abandoned), or the save journal shows a publication to verify that never happened.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a refusal proven without effect abandons the prepared plan",async()=>{
+      await freshReceipt();const instance=await server(settings);
+      const relative="Allowed/R3-refused.md",id=key("r3-refused"),fault=path.join(faults,"readdir-competitor");
+      try {
+        const planned=(await plan(instance,relative,id,"Refused after admission.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await writeFile(fault,JSON.stringify({dir:path.join(vault,"Allowed"),to:path.join(vault,relative),text:"Competitor.\n"}));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(fault),false,"the fault ran in the worker");
+        assert.equal(answer.outcome,"conflict",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"headless_create_target_exists");
+        assert.equal((await bytes(relative)).toString(),"Competitor.\n","the competitor's note is untouched");
+        assert.equal(linksFor(relative),0);
+        const kept=r3State(planned);
+        assert.equal(kept.copy,"intact");assert.equal(kept.publishedSeq,undefined);
+        assert.ok(kept.abandonedAt,"no effect is proven: the prepared plan is abandoned, so it never becomes a publication to verify: "+JSON.stringify(kept));
+      } finally { await rm(fault,{force:true}); await instance.close(); }
+    });
+    // Contre-revue du 05/12 (B3): an unexplained storage error, persisted by another connection (the
+    // plugin's), saturates the save journal; the server's trial, which opens a fresh connection, must
+    // then refuse to prepare, so no agent write starts.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a journal saturated by an unexplained storage error refuses preparation with no vault effect",async()=>{
+      const satRoot=path.join(scratch,"r3-saturated");await mkdir(satRoot,{recursive:true});
+      const plugin=openJournal({root:satRoot,vault,syncRoots:[]});
+      try {
+        const exec=DatabaseSync.prototype.exec;
+        DatabaseSync.prototype.exec=function(sql){
+          if(sql==="BEGIN IMMEDIATE"){DatabaseSync.prototype.exec=exec;throw Object.assign(new Error("database or disk is full"),{errcode:13});}
+          return exec.call(this,sql);
+        };
+        try { assert.throws(()=>plugin.append({path:"Big.md",event:"create",origin:"editor-save",bytes:Buffer.from("y".repeat(60_000)),observedMs:Date.now()}),{code:"JOURNAL_CAPACITY"}); }
+        finally { DatabaseSync.prototype.exec=exec; }
+        assert.equal(plugin.capacityStatus().causes.refusedCapture,"error");
+      } finally { plugin.close(); }
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:satRoot});
+      const relative="Allowed/R3-saturated.md",id=key("r3-saturated");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, journal saturated."+"\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:satRoot,vault,syncRoots:[]});
+        try { assert.equal(j.preparedStatus(operationId(planned)),null,"no receipt was given"); } finally { j.close(); }
+      } finally { await instance.close(); }
+    });
+    // Règle 2 du 05/12 (W8): the saturation arrives after the server's trial read capacityStatus and before it
+    // prepares. The seam lives here only: the server loads this wrapper as its journal module (the test-only
+    // OPTIMIKE_TEST_R3_MODULE), which, once armed by a fault file, lets another connection persist an
+    // unexplained storage refusal right after returning the trial's read. The journal itself must refuse.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a saturation arriving after the server's read is refused by the journal itself",async()=>{
+      const lateRoot=path.join(scratch,"r3-late-saturation");await mkdir(lateRoot,{recursive:true});
+      const wrapper=path.join(scratch,"r3-late-saturation.cjs"),armed=path.join(faults,"r3-saturate-after-read"),seen=path.join(scratch,"r3-late-read.json");
+      await writeFile(wrapper,`const fs=require("node:fs");const { DatabaseSync }=require("node:sqlite");
+const store=require(${JSON.stringify(path.join(r3Plugin,"store.cjs"))});
+function saturate(config){
+  const other=store.openJournal(config);
+  try {
+    const exec=DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec=function(sql){
+      if(sql==="BEGIN IMMEDIATE"){DatabaseSync.prototype.exec=exec;throw Object.assign(new Error("database or disk is full"),{errcode:13});}
+      return exec.call(this,sql);
+    };
+    try { other.append({path:"Late.md",event:"create",origin:"editor-save",bytes:Buffer.from("y".repeat(60000)),observedMs:Date.now()}); }
+    catch(error){ if(error.code!=="JOURNAL_CAPACITY") throw error; }
+    finally { DatabaseSync.prototype.exec=exec; }
+  } finally { other.close(); }
+}
+module.exports={...store,openJournal(config){
+  const journal=store.openJournal(config);
+  return {...journal,capacityStatus(){
+    const status=journal.capacityStatus();
+    if(fs.existsSync(${JSON.stringify(armed)})){fs.unlinkSync(${JSON.stringify(armed)});fs.writeFileSync(${JSON.stringify(seen)},JSON.stringify(status));saturate(config);}
+    return status;
+  }};
+}};
+`);
+      await writeFile(armed,"armed\n");
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:lateRoot});
+      const relative="Allowed/R3-late-saturation.md",id=key("r3-late-saturation");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, saturated after the read."+"\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(JSON.parse(readFileSync(seen,"utf8")).saturated,false,"the server's read saw no saturation");
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:lateRoot,vault,syncRoots:[]});
+        try {
+          assert.equal(j.preparedStatus(operationId(planned)),null,"no receipt was given");
+          assert.equal(j.capacityStatus().causes.refusedCapture,"error","the saturation the journal refused on");
+        } finally { j.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
+    // Item 5 (06/12): opening the journal is part of the preparation. A generation that cannot become writable
+    // (A3b: another generation's journal takes the shared maxBytes budget) refuses before any effect, instead of
+    // an internal error. Real store and real refusal: another generation's journal file fills the budget.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a journal that cannot open (A3b) refuses preparation with no vault effect",async()=>{
+      const a3bRoot=path.join(scratch,"r3-a3b");await mkdir(a3bRoot,{recursive:true});
+      await writeFile(path.join(a3bRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
+      const first=openJournal({root:a3bRoot,vault,syncRoots:[]});const directory=first.directory;first.close();
+      await writeFile(path.join(directory,"journal-generation-2.sqlite"),Buffer.alloc(300*1024));
+      assert.throws(()=>openJournal({root:a3bRoot,vault,syncRoots:[]}),{code:"GENERATION_NOT_WRITABLE"});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:a3bRoot});
+      const relative="Allowed/R3-a3b.md",id=key("r3-a3b");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, the journal cannot open.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(answer?.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer?.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+      } finally { await instance.close(); }
+    });
+    // Item 5: close() records a clock sample and can fail (SQLITE_BUSY) after the receipt is durable. The receipt
+    // stands: the creation proceeds once, and the journal confirms it. The seam fails the first close once.
+    const failingJournal=async(name,body)=>{
+      const wrapper=path.join(scratch,name+".cjs"),armed=path.join(faults,name);
+      await writeFile(wrapper,`const fs=require("node:fs");const store=require(${JSON.stringify(path.join(r3Plugin,"store.cjs"))});
+const armed=${JSON.stringify(armed)};const fire=()=>{if(!fs.existsSync(armed))return false;fs.unlinkSync(armed);return true;};
+module.exports={...store,openJournal(config){const journal=store.openJournal(config);return {...journal,${body}};}};
+`);
+      await writeFile(armed,"armed\n");
+      return {wrapper,armed};
+    };
+    if (wanted("r3-refusal")) await check("R3 actual MCP: close() failing after a durable receipt keeps the receipt, and the creation proceeds once",async()=>{
+      const closeRoot=path.join(scratch,"r3-close-busy");await mkdir(closeRoot,{recursive:true});
+      const {wrapper,armed}=await failingJournal("r3-close-busy",
+        `close(){journal.close();if(fire())throw Object.assign(new Error("database is locked"),{code:"ERR_SQLITE_ERROR",errcode:5});}`);
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:closeRoot});
+      const relative="Allowed/R3-close-busy.md",id=key("r3-close-busy");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, close fails after the receipt.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(answer?.outcome,"committed",JSON.stringify(answer));
+        assert.ok(await bytes(relative));assert.equal(linksFor(relative),1);
+        const j=openJournal({root:closeRoot,vault,syncRoots:[]});
+        try { assert.equal(j.preparedStatus(operationId(planned)).state,"published"); } finally { j.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
+    // Item 5: a preparation that fails without one of the journal's refusals, after its receipt became durable,
+    // is neither a refusal nor a receipt for the server: nothing is written, the plan stays applicable, and the
+    // same apply settles it (the journal accepts the exact replay of the plan it kept).
+    if (wanted("r3-refusal")) await check("R3 actual MCP: an uncertain preparation writes nothing and the same apply resumes it",async()=>{
+      const unsureRoot=path.join(scratch,"r3-uncertain");await mkdir(unsureRoot,{recursive:true});
+      const {wrapper,armed}=await failingJournal("r3-uncertain",
+        `preparePublication(request){const kept=journal.preparePublication(request);if(fire())throw new Error("lost after the commit");return kept;}`);
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:unsureRoot});
+      const relative="Allowed/R3-uncertain.md",id=key("r3-uncertain");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, receipt uncertain.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const first=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(first?.outcome,null,JSON.stringify(first));
+        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_uncertain");
+        assert.equal(first?.refusal?.mutationMayHaveApplied,false);
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:unsureRoot,vault,syncRoots:[]});
+        try { assert.equal(j.preparedStatus(operationId(planned)).state,"prepared","the receipt was durable"); } finally { j.close(); }
+        const again=(await apply(instance,planned,id)).body;
+        assert.equal(again?.outcome,"committed",JSON.stringify(again));
+        assert.equal(linksFor(relative),1);
+        const k=openJournal({root:unsureRoot,vault,syncRoots:[]});
+        try { assert.equal(k.preparedStatus(operationId(planned)).state,"published"); } finally { k.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
+  }
+
 
   if (wanted("audit-control")) await check("the audit sees promise, callback and synchronous calls on vault paths", async () => {
     const canary = path.join(vault, "Outside/Canary.md");

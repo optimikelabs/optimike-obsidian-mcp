@@ -42,6 +42,7 @@ import { registerGovernedCanvasTools } from "../governedCanvasTools/index.js";
 import { configuredFilesystemOperonReads, filesystemOperonService } from "../../../services/operon/filesystemService.js";
 import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
+import { registerSaveJournalAlertsTool } from "../saveJournalAlertsTool/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { headlessSearchEnabled } from "../../../services/headlessVaultSearch.js";
@@ -204,6 +205,7 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources);
+  registerSaveJournalAlertsTool(server);
   registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 
   const headlessFamilies = configuredHeadlessMarkdownPlans();

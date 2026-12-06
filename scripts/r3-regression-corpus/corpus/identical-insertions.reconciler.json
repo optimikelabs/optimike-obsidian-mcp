@@ -1,0 +1,1378 @@
+[
+  {
+    "id": "revue335-D1-trois-insertions",
+    "class": "identical-insertions",
+    "title": "The server adds R once; a person who has not received it types R twice with an annotation: Sync keeps 2 of 3 copies",
+    "sources": [
+      "review recheck-333-335/revue-335/VERDICT.md §Défauts D1 (témoin temoins/V1-trois-insertions.json)",
+      "repris par review recheck-r3-gemini/VERDICT-333-335.md §1 (D1 sur toute la fenêtre)",
+      "review recheck-333-335/revue-335/temoins/fixture-voisins.mjs (one event per minute; receive after preserve)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Alerte attendue : dans la fenêtre de 12 s rien ne prouve la réception ; une version qui tient plus de copies que le serveur, et dont la version précédente n'en tenait aucune, doit rester reception_not_proven (une citation par copie perdue). Relecteur : « dans le doute, on alerte ».",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nReserve the training room.\nHuman annotation.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 360000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "revue335-D3-version-antidatee",
+    "class": "identical-insertions",
+    "title": "A person's version reaches the history after the reconciler read it, still timestamped at the server's upload",
+    "sources": [
+      "review recheck-333-335/revue-335/VERDICT.md §Défauts D3",
+      "corrigé dans PR #333 (D3 strict >)",
+      "contre-vérifié dans review recheck-r3-gemini/VERDICT-333-335.md §1"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a Sync history whose versions arrive after their own timestamp; the fixtures list versions by timestamp",
+    "reviewerVerdict": "Impact observé nul (même verdict sur les 14 voisins avec la variante réaliste REALISTIC=1). Correction : réserver simultaneous aux épisodes sans passage en ligne depuis le send, ou cacher l'envoi dans la fixture.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nHuman annotation.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 181000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "revue335-D4-oracle-I8-permissif",
+    "class": "identical-insertions",
+    "title": "The server writes two copies; a person who has not received them types the line four times with an annotation; Sync keeps 4 of 6 copies and the server receives the merge",
+    "sources": [
+      "review recheck-333-335/revue-335/VERDICT.md §Défauts D4",
+      "corrigé dans PR #333 (oracle I8)",
+      "vérifié dans review recheck-r3-gemini/VERDICT-333-335.md §1",
+      "review recheck-333-335/revue-335/VERDICT.md §Défauts D1 (« même silence quand le serveur écrit 2 copies et la personne en tape 4 »)",
+      "PR #335 description §Verification (two server copies against four)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Correction : compter seulement les citations server_content_missing des opérations propriétaires et exiger au moins le nombre de copies perdues.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nReserve the training room.\nReserve the training room.\nReserve the training room.\nHuman annotation.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 360000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "335-copies-separees-R-Note-R",
+    "class": "identical-insertions",
+    "title": "Copies split by another line (R / Note. / R) after a server write of R",
+    "sources": [
+      "PR #335 description (Summary, « Copies split by another line »)",
+      "review recheck-r3-gemini/VERDICT-333-335.md §1 Important 2",
+      "review recheck-r3-gemini/probe-333-335.mjs test 5"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-04/additions-preserved",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Silencieux, conforme à la documentation. Alerter sur ce cas est laissé à une décision produit ; un mutant qui alerte ajoute 5 (50) et 10 (50) propositions notifiées à 8 s sur les bancs de bruit, 0 à 30 s.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nNote.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 30000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "w1"
+        }
+      },
+      {
+        "at": 31000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 31000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 32000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "revue335-edition-active-8s",
+    "class": "identical-insertions",
+    "title": "A person receives the server's line and types a copy just below it 8 s later",
+    "sources": [
+      "review recheck-333-335/revue-335/VERDICT.md §« Les 30 constats de la variante mixte » (banc temoins/nominal-actif.mjs)",
+      "PR #335 description §Noise"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "A copy typed 8 s after the server's line arrives, under the 12 s window: nothing saved is gone, but the Sync history cannot tell it from an offline edit overwriting that line. Does a significant ambiguity remain (04/12, general principle), and what noise is acceptable while residual windows are under separate study (04/12, Q5)?",
+    "pendingTheme": "documented-limit",
+    "reviewerVerdict": "Fausses alertes : 5 ouvertes pour 50 éditions actives, identiques sur les deux têtes. C'est le coût documenté de la règle de #285, pas un ajout de #335 (les +30 constats de #335 sont des lignes de plus dans des propositions déjà notifiées).",
+    "versions": {
+      "v1": "Note Projet 0.\nLigne humaine d'origine.\n",
+      "v2": "Note Projet 0.\nLigne humaine d'origine.\nReserve the training room.\n",
+      "v3": "Note Projet 0.\nLigne humaine d'origine.\nReserve the training room.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 18000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 19000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "gemini-N1a-carrier-ligne-S",
+    "class": "identical-insertions",
+    "title": "An unconfirmed write's line reaches Sync inside a confirmed write's upload; the person edits only the title",
+    "sources": [
+      "review recheck-r3-gemini/VERDICT-333-335.md §2 N1 scénario A (E2E_SUSPECT_B)",
+      "review recheck-r3-gemini/probe-333-335.mjs SUSPECT_B",
+      "PR #335 « Follow-up: review of be7e197a » scénario A"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Aucune alerte attendue (faux positif, gravité haute, bloquant). Correction : comparer avec published.text (pubText) comme mergedInsertions.",
+    "versions": {
+      "v1": "Title: Weekly plan\n\nSection A\nProject inventory.\n",
+      "v2": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\n",
+      "v3": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReview the delivery schedule.\n",
+      "v4": "Title: Weekly plan (edited)\n\nSection A\nProject inventory.\nReserve the training room.\nReview the delivery schedule.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 30000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "w1-unconfirmed",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 35000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "w2-confirmed"
+        }
+      },
+      {
+        "at": 40000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 45000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 46000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "gemini-N1b-carrier-deuxieme-copie",
+    "class": "identical-insertions",
+    "title": "Same as N1a with a second copy of the line in the carrier upload",
+    "sources": [
+      "review recheck-r3-gemini/VERDICT-333-335.md §2 N1 scénario B (E2E_SUSPECT_A)",
+      "review recheck-r3-gemini/probe-333-335.mjs SUSPECT_A",
+      "PR #335 « Follow-up: review of be7e197a » scénario B"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Aucune alerte attendue ; régression directe a8e5b66 → be7e197a.",
+    "versions": {
+      "v1": "Title: Weekly plan\n\nSection A\nProject inventory.\n",
+      "v2": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\n",
+      "v3": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReserve the training room.\n",
+      "v4": "Title: Weekly plan (edited)\n\nSection A\nProject inventory.\nReserve the training room.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 30000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "w1-unconfirmed",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 35000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "w2-confirmed"
+        }
+      },
+      {
+        "at": 40000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 45000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 46000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "gemini-N3-previous-positif",
+    "class": "identical-insertions",
+    "title": "The person's previous version already held the line; the server adds a second copy and the person types more",
+    "sources": [
+      "review recheck-r3-gemini/VERDICT-333-335.md §2 N3",
+      "review recheck-r3-gemini/probe-333-335.mjs test 4 (EDGE_previous_gt_0_repeated)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-02/residual-windows"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Is a copy lost in silence because 'the person's previous version held none there' an accepted residual window reported with its measurement, or must it alert?",
+    "pendingTheme": "documented-limit",
+    "reviewerVerdict": "Gravité faible : la perte est ignorée (previous > 0) même avec annotation, mais c'est conforme à la formulation d'OPERATIONS.md (« the person's previous version held none there »). Non bloquant.",
+    "versions": {
+      "v1": "Project inventory.\nReserve the training room.\n",
+      "v2": "Project inventory.\nReserve the training room.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nReserve the training room.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 30000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "w1"
+        }
+      },
+      {
+        "at": 31000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 34000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 35000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "r3-F1-carrier-non-confirme",
+    "class": "identical-insertions",
+    "title": "A confirmed write adds R without upload; an unconfirmed write carries it to Sync; a person types R with a note and Sync drops a copy",
+    "sources": [
+      "review recheck-r3-fixes/VERDICT.md §1.2 F1",
+      "review recheck-r3-fixes/adversarial-335.mjs ADV1a",
+      "witness-335-e2e.mjs E2E_ADV1a",
+      "PR #335 « Follow-up: review of 72f76a86 » F1"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "1 alerte server_content_missing sur op1 attendue à toutes les positions de la fenêtre, comme quand W2 est confirmée (contrôle ADV1d : 1 alerte partout). Gravité haute, bloquante.",
+    "versions": {
+      "v1": "Title: Weekly plan\n\nSection A\nProject inventory.\n",
+      "v2": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\n",
+      "v3": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReview the delivery schedule.\n",
+      "v4": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nHuman note.\n",
+      "v5": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReview the delivery schedule.\nHuman note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 10000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 20000,
+        "upload": "v5",
+        "device": "server"
+      },
+      {
+        "at": 21000,
+        "device": "server",
+        "write": "v5",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "r3-ADV7-carrier-S-au-dessus",
+    "class": "identical-insertions",
+    "title": "Same as F1 with the carrier line written above R",
+    "sources": [
+      "review recheck-r3-fixes/adversarial-335.mjs ADV7",
+      "review recheck-r3-fixes/VERDICT.md §1.2 F1 (détecteur, ADV7_skew0)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Alerte attendue sur R.",
+    "versions": {
+      "v1": "Title: Plan\n\nAlpha.\nBeta.\n",
+      "v2": "Title: Plan\n\nAlpha.\nReserve the training room.\nBeta.\n",
+      "v3": "Title: Plan\n\nAlpha.\nReview the delivery schedule.\nReserve the training room.\nBeta.\n",
+      "v4": "Title: Plan (v2)\n\nAlpha.\nReserve the training room.\nBeta.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 10000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 11000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "r3-ADV8-chaine-trois-ecritures",
+    "class": "identical-insertions",
+    "title": "A chain of three server writes whose last, unconfirmed, carries the other two; a person types R",
+    "sources": [
+      "review recheck-r3-fixes/adversarial-335.mjs ADV8"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Alerte attendue sur R.",
+    "versions": {
+      "v1": "Title: Weekly plan\n\nSection A\nProject inventory.\n",
+      "v2": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\n",
+      "v3": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReview the delivery schedule.\n",
+      "v4": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReview the delivery schedule.\nThird line.\n",
+      "v5": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nHuman note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 3000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 6000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "op3",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 10000,
+        "upload": "v5",
+        "device": "phone"
+      },
+      {
+        "at": 11000,
+        "device": "server",
+        "write": "v5",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "r3-F3-porteuse-encadre-R",
+    "class": "identical-insertions",
+    "title": "The carrier write frames R with two new lines; a concurrent version types R; the merge drops a copy",
+    "sources": [
+      "review recheck-r3-fixes/VERDICT.md §1.2 F3",
+      "review recheck-r3-fixes/adversarial-335.mjs ADV2",
+      "PR #335 « Follow-up: review of 72f76a86 » F3"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Alerte attendue sur R ; à corriger (repli sur la place d'origine quand les deux nouvelles ancres manquent) ou à documenter comme limite. Gravité moyenne ; le cas confirmé était déjà muet (limite non documentée).",
+    "versions": {
+      "v1": "Title: Plan\n\nAlpha.\nBeta.\n",
+      "v2": "Title: Plan\n\nAlpha.\nReserve the training room.\nBeta.\n",
+      "v3": "Title: Plan\n\nAlpha.\nIntro line before room.\nReserve the training room.\nOutro line after room.\nBeta.\n",
+      "v4": "Title: Plan\n\nAlpha.\nReserve the training room.\nHuman note.\nBeta.\n",
+      "v5": "Title: Plan\n\nAlpha.\nIntro line before room.\nReserve the training room.\nHuman note.\nOutro line after room.\nBeta.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 15000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 25000,
+        "upload": "v5",
+        "device": "server"
+      },
+      {
+        "at": 26000,
+        "device": "server",
+        "write": "v5",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "r3-ADV4-fusion-meme-horodatage",
+    "class": "identical-insertions",
+    "title": "A human version and the server's merged upload share one timestamp",
+    "sources": [
+      "review recheck-r3-fixes/adversarial-335.mjs ADV4",
+      "review recheck-r3-fixes/VERDICT.md §1.1"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Doit alerter (garde-fou de non-régression pour v.uid < merged.uid).",
+    "versions": {
+      "v1": "Title: Weekly plan\n\nSection A\nProject inventory.\n",
+      "v2": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\n",
+      "v3": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nHuman note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 11000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "r3-ADV5-CW-egalite-recu",
+    "class": "identical-insertions",
+    "title": "A person receives the carrier write and adds a heading at the same timestamp",
+    "sources": [
+      "review recheck-r3-fixes/adversarial-335.mjs ADV5",
+      "review recheck-r3-fixes/VERDICT.md §1.1 (carried-window-tie)",
+      "PR #335 « Follow-up: review of be7e197a » (préexistant, graine 7303737)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Aucune alerte (invariant I7).",
+    "versions": {
+      "v1": "Title: Weekly plan\n\nSection A\nProject inventory.\n",
+      "v2": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\n",
+      "v3": "Title: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReserve the training room.\n",
+      "v4": "Human heading.\nTitle: Weekly plan\n\nSection A\nProject inventory.\nReserve the training room.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 10000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 11000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "r3-ADV6-porteuse-confirmee-S-au-dessus",
+    "class": "identical-insertions",
+    "title": "Confirmed carrier with S above R; the person has not received it and types R (6b)",
+    "sources": [
+      "review recheck-r3-fixes/adversarial-335.mjs ADV6a/ADV6b"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "6a sans alerte, 6b avec alerte sur R.",
+    "versions": {
+      "v1": "Title: Plan\n\nAlpha.\nBeta.\n",
+      "v2": "Title: Plan\n\nAlpha.\nReserve the training room.\nBeta.\n",
+      "v3": "Title: Plan\n\nAlpha.\nReview the delivery schedule.\nReserve the training room.\nBeta.\n",
+      "v4": "Title: Plan (v2)\n\nAlpha.\nReserve the training room.\nBeta.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 15000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 16000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "335-limite-memes-octets",
+    "class": "identical-insertions",
+    "title": "A person uploads exactly the server's bytes 1 ms after the server's upload",
+    "sources": [
+      "PR #335 description (Limits : exact same bytes)",
+      "PR #333 (indistinguishable_upload)",
+      "cas rejoué « same-bytes » dans scripts/test-support/sync-reconciler-identical-cases.mjs"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-02/residual-windows",
+      "2026-12-04-0505/q3-same-bytes-impossibility",
+      "2026-12-04-0505/choice-B-same-line-two-authors",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Limite documentée (known limit I8 indistinguishable_upload).",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 180001,
+        "upload": "v2",
+        "device": "phone"
+      },
+      {
+        "at": 181001,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Impossibilité d'observation affichée comme telle (Q3, Q5 et choix B) : deux appareils hors ligne qui tapent exactement les mêmes octets."
+    },
+    "documentary": "impossibilité d'observation : deux appareils hors ligne qui tapent exactement les mêmes octets produisent une version indiscernable dans l'historique Sync",
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Deux appareils hors ligne qui tapent exactement les mêmes octets (même empreinte) à 1 ms d'écart sont indiscernables dans l'historique Sync seul (25 à 26 cas sur 512 graines générateur).",
+      "retryCondition": "Disposer d'un journal local ou d'un identifiant de causalité par appareil (horloge vectorielle / journal mobile) distinguant deux saisies indépendantes de contenu identique."
+    }
+  },
+  {
+    "id": "335-limite-ancre-deplacee",
+    "class": "identical-insertions",
+    "title": "The person moves the anchor line while typing R; the publication is still in flight",
+    "sources": [
+      "PR #335 description (Limits : a moved anchor)",
+      "cas « moved-insertion-anchor »",
+      "review recheck-333-335/revue-335/VERDICT.md §Ce qui tient (voisin déplacement)",
+      "scripts/test-support/sync-reconciler-identical-cases.mjs (moved-insertion-anchor: confirm and receive removed)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-02/residual-windows"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Is the moved-anchor limit of identical insertions accepted as a reported residual window, or must it alert?",
+    "pendingTheme": "documented-limit",
+    "reviewerVerdict": "Limite documentée identical_insertion_place_moved.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Reserve the training room.\nProject inventory.\nHuman annotation.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 120000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 120001,
+        "upload": "v3",
+        "device": "phone"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "285-v2-P1-lignes-repetees",
+    "class": "identical-insertions",
+    "title": "Repeated lines: a server copy at the top of a section is lost while the person's copy sits below",
+    "sources": [
+      "review contre-285-v2/VERDICT.md §2 P1 à P3 (course 5, conflict)",
+      "v1 D2"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte serveur manquée : la baisse doit se compter par place, pas par section ni par ensemble de lignes.",
+    "versions": {
+      "v1": "## B\nbeta\n## C\n",
+      "v2": "## B\n- Même texte\nbeta\n## C\n",
+      "v3": "## B\nbeta\n- Même texte\n## C\n",
+      "v4": "## B\n- Même texte\nbeta\n- Même texte\n## C\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 9000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "c372348f"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 10500,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 11500,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      },
+      {
+        "at": 30000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "5927b541"
+        }
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "- Même texte"
+      ]
+    }
+  },
+  {
+    "id": "285-v3-debut-insertions-identiques-vrai-sync",
+    "class": "identical-insertions",
+    "title": "On real Sync the person's own addition is replaced by the server's version with no trace in the history",
+    "sources": [
+      "review contre-285-v3/VERDICT.md §3 (debut-0, debut-2)",
+      "requalifié par review contre-285-v4/VERDICT.md §1 (lignes 12 à 16)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-04-0505/q5-rename-and-disk-races",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "the person's lost save never reaches the history; only a journal on the person's device could see it",
+    "reviewerVerdict": "v3 : ambigu et silencieux, devait sortir en ambiguous_occurrence. v4 : la perte est humaine (0/22 ambiguës prouvées serveur sur le contenu).",
+    "versions": {
+      "v1": "# debut-x\n",
+      "v2": "- À relire\n# debut-x\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 4000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 5000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 6000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Impossibilité d'observation côté serveur (Q5) : sans trace dans l'historique Sync, seul un journal sur l'appareil peut observer cette sauvegarde."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Côté serveur (réconciliateur Sync seul), une sauvegarde humaine qui n'a jamais atteint l'historique Sync ne laisse aucune trace observable par le serveur.",
+      "retryCondition": "Disposer d'un journal local sur l'appareil qui a effectué la sauvegarde (ou d'un protocole Sync conservant les versions locales remplacées avant envoi)."
+    }
+  },
+  {
+    "id": "r3-ADV6a-porteuse-recue",
+    "class": "identical-insertions",
+    "title": "Confirmed carrier with S above R; the person has received it and edits only the title (6a)",
+    "sources": [
+      "review recheck-r3-fixes/adversarial-335.mjs ADV6a/ADV6b"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "6a sans alerte, 6b avec alerte sur R.",
+    "versions": {
+      "v1": "Title: Plan\n\nAlpha.\nBeta.\n",
+      "v2": "Title: Plan\n\nAlpha.\nReserve the training room.\nBeta.\n",
+      "v3": "Title: Plan\n\nAlpha.\nReview the delivery schedule.\nReserve the training room.\nBeta.\n",
+      "v4": "Title: Plan (v2)\n\nAlpha.\nReview the delivery schedule.\nReserve the training room.\nBeta.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 15000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 16000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "cal-identical-received-then-dropped",
+    "class": "identical-insertions",
+    "title": "Calibration: the person received both server copies of R and later keeps only one",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "calibration": true,
+    "reviewerVerdict": "Calibration: a plain loss every comparator must see.",
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nReserve the training room.\nReserve the training room.\n",
+      "v3": "Intro.\nReserve the training room.\nTyped later.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 301000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  }
+]
