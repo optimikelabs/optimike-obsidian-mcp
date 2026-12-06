@@ -156,7 +156,7 @@ export interface HeadlessSearchMetadata {
 
 export interface PartialSearchCoverage {
   partial: true;
-  reason: "time_budget" | "candidate_limit";
+  reason: "time_budget" | "candidate_limit" | "result_limit" | "file_scan_incomplete";
   source: "live" | "shared-cache";
   phase: "candidate_discovery" | "file_scan";
   candidatesScanned: number;
@@ -167,6 +167,7 @@ export interface PartialSearchCoverage {
 export interface ObsidianGlobalSearchResponse extends Partial<HeadlessSearchMetadata> {
   success: boolean;
   message: string;
+  source?: PartialSearchCoverage["source"];
   results: Array<GlobalSearchResult | CompactGlobalSearchResult>;
   totalFilesFound: number; // Total files matching query *before* pagination
   totalMatchesFound: number; // Total matches across all found files *before* pagination
@@ -243,7 +244,8 @@ function findMatchesInContent(
 // ====================================================================================
 const API_SEARCH_TIMEOUT_MS = config.obsidianApiSearchTimeoutMs;
 const GLOBAL_SEARCH_BUDGET_MS = 40_000;
-const MAX_SEARCH_CANDIDATES = 1_000;
+const MAX_LIVE_SEARCH_CANDIDATES = 1_000;
+const MAX_CACHE_MATCHING_FILES = 1_000;
 
 const budgetExpired = new Error("Global search time budget expired");
 
@@ -347,7 +349,8 @@ export const processObsidianGlobalSearch = async (
     candidatesKnown: null,
   };
 
-  let reachedCandidateLimit = false;
+  let reachedLimit: "candidate_limit" | "result_limit" | undefined;
+  let skippedCandidate = false;
 
   function respond(reason?: PartialSearchCoverage["reason"]) {
     allFilteredResults.sort((a, b) => {
@@ -356,13 +359,13 @@ export const processObsidianGlobalSearch = async (
     const coverage = reason && { ...progress, reason, partial: true as const };
     const response = projectSearchResponse(params, allFilteredResults, totalMatchesCount, strategyMessage, undefined, coverage || undefined);
     logger.info(`Global search processing completed. ${response.message}`, opContext);
-    return response;
+    return { ...response, source: progress.source };
   }
 
   try {
     checkBudget();
     await scan();
-    return respond(reachedCandidateLimit ? "candidate_limit" : undefined);
+    return respond(reachedLimit ?? (skippedCandidate ? "file_scan_incomplete" : undefined));
   } catch (error) {
     if (signal?.aborted) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Global search cancelled.", { reasonCode: "cancelled" });
@@ -416,7 +419,7 @@ export const processObsidianGlobalSearch = async (
           for (const name of names) {
             checkBudget();
             attemptSignal.throwIfAborted();
-            if (candidates.length > MAX_SEARCH_CANDIDATES) return;
+            if (candidates.length > MAX_LIVE_SEARCH_CANDIDATES) return;
             const filename = path.join(directory === "/" ? "" : directory, name);
             if (name.endsWith("/")) await visit(filename);
             else if (name.toLowerCase().endsWith(".md")) {
@@ -447,13 +450,17 @@ export const processObsidianGlobalSearch = async (
     progress.phase = "file_scan";
     progress.candidatesDiscovered = candidates.length;
     // Enumeration stops as soon as it proves there is a candidate beyond the cap.
-    progress.candidatesKnown = (params.useRegex || params.caseSensitive) && candidates.length > MAX_SEARCH_CANDIDATES
+    progress.candidatesKnown = (params.useRegex || params.caseSensitive) && candidates.length > MAX_LIVE_SEARCH_CANDIDATES
       ? null : candidates.length;
-    strategyMessage += `API search discovered ${candidates.length} potential files. `;
+    strategyMessage += `API search successful, returned ${candidates.length} potential files. `;
     const fetchContext = { ...opContext, subOperation: "fetchStatsForApiResults" };
 
     for (const { filename } of candidates) {
-      if (!startCandidate()) break;
+      checkBudget();
+      if (progress.candidatesScanned === MAX_LIVE_SEARCH_CANDIDATES) {
+        reachedLimit = "candidate_limit";
+        break;
+      }
       let content: string;
       let mtime: number;
       let ctime: number;
@@ -467,6 +474,7 @@ export const processObsidianGlobalSearch = async (
         ({ mtime, ctime } = note.stat);
       } catch (error) {
         checkBudget();
+        skippedCandidate = true;
         progress.candidatesScanned++;
         logger.warning("Failed to fetch file stats. Skipping file.", {
           ...fetchContext,
@@ -489,13 +497,19 @@ export const processObsidianGlobalSearch = async (
     progress.candidatesScanned = 0;
     allFilteredResults = [];
     totalMatchesCount = 0;
+    reachedLimit = undefined;
+    skippedCandidate = false;
     checkBudget();
     validateCacheOrHeadlessDates();
 
-    if (vaultCacheService && !vaultCacheService.isReady() && vaultCacheService.getReadinessStatus() === "building") {
-      // Runtime startup owns the shared build. A search can wait for it with
-      // its own deadline, but does not start a build that outlives the request.
-      await vaultCacheService.waitUntilReady(budgetMs, searchSignal);
+    if (vaultCacheService && !vaultCacheService.isReady()) {
+      // The refresh belongs to the shared cache. Only this caller's wait is cancelled.
+      if (vaultCacheService.getReadinessStatus() !== "building") {
+        await withSearchSignal(vaultCacheService.buildVaultCache(), searchSignal);
+      }
+      if (vaultCacheService.getReadinessStatus() === "building") {
+        await vaultCacheService.waitUntilReady(budgetMs, searchSignal);
+      }
     }
     checkBudget();
 
@@ -518,7 +532,7 @@ export const processObsidianGlobalSearch = async (
     progress.candidatesDiscovered = entries.length;
 
     for (const entry of entries) {
-      if (!startCandidate()) break;
+      checkBudget();
       if (matchesDateFilter(entry.mtime)) {
         try {
           const cached = await withSearchSignal(vaultCacheService.getEntry(entry.path), searchSignal);
@@ -528,10 +542,15 @@ export const processObsidianGlobalSearch = async (
           if (cached && (!config.obsidianHeadlessReadProvenance ||
               (cached.hash === entry.hash && cached.mtime === entry.mtime &&
                 cached.ctime === entry.ctime && cached.size === entry.size))) {
-            collectMatches(entry.path, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, true);
+            // Cache keys have a leading slash. Public search paths are vault-relative.
+            const filePath = entry.path.replace(/^\//u, "");
+            collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, true);
+          } else {
+            skippedCandidate = true;
           }
         } catch (error) {
           checkBudget();
+          skippedCandidate = true;
           logger.warning("Cached file matching failed. Skipping file.", {
             ...cacheContext,
             failureCategory: error instanceof McpError ? error.code : "unknown",
@@ -539,6 +558,7 @@ export const processObsidianGlobalSearch = async (
         }
       }
       progress.candidatesScanned++;
+      if (reachedLimit) break;
     }
     strategyMessage += `Searched ${progress.candidatesScanned} cached files, processed ${allFilteredResults.length} matching all filters. `;
   }
@@ -546,13 +566,6 @@ export const processObsidianGlobalSearch = async (
   function matchesDateFilter(mtime: number): boolean {
     return !(sinceDate && mtime < sinceDate.getTime()) &&
       !(untilDate && mtime > untilDate.getTime());
-  }
-
-  function startCandidate(): boolean {
-    checkBudget();
-    if (progress.candidatesScanned < MAX_SEARCH_CANDIDATES) return true;
-    reachedCandidateLimit = true;
-    return false;
   }
 
   function collectMatches(
@@ -568,6 +581,10 @@ export const processObsidianGlobalSearch = async (
     checkBudget();
     const limitedMatches = matches.slice(0, params.maxMatchesPerFile);
     if (!limitedMatches.length) return;
+    if (progress.source === "shared-cache" && allFilteredResults.length === MAX_CACHE_MATCHING_FILES) {
+      reachedLimit = "result_limit";
+      return;
+    }
     allFilteredResults.push({
       path: filePath,
       filename: path.basename(filePath),

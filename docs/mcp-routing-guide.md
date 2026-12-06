@@ -40,12 +40,18 @@ explicit complete/admin surface. See [Tool Surface Profiles](tool-surface-profil
 
 ## Text search coverage
 
-For live and shared-cache text search, `obsidian_global_search` has a 40-second
-search budget and scans at most 1,000 in-scope candidates per call. When a limit
-is reached, `coverage.partial` is true and `coverage` reports the reason, the
-source, the phase and the candidates discovered and scanned. Counts, sorting
-and pagination then cover only the scanned candidates. Narrow `searchInPath`
-or the query for complete coverage.
+Live and shared-cache text searches with `obsidian_global_search` have a
+40-second budget per call.
+Live search scans at most 1,000 in-scope candidates. Shared-cache search
+scans within the time budget and keeps at most 1,000 matching notes.
+An empty or failed cache can start a shared refresh within the request.
+The refresh can finish after the request deadline.
+
+The `source` field identifies the backend. A limit or an unreadable candidate
+sets `coverage.partial` to true. Coverage reports the reason, phase and counts
+of candidates discovered and scanned. Search counts, sorting and pagination
+then cover only the collected results. Narrow `searchInPath` or the query
+if a search reaches a limit. External-move inventory refuses partial results.
 
 ## Local REST API 5.x targeting
 

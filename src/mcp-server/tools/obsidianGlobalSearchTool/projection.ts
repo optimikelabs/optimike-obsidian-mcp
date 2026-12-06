@@ -3,6 +3,13 @@ import type {
   PartialSearchCoverage,
 } from "./logic.js";
 
+const partialReasons: Record<PartialSearchCoverage["reason"], string> = {
+  time_budget: "time budget reached",
+  candidate_limit: "candidate limit reached",
+  result_limit: "matching file limit reached",
+  file_scan_incomplete: "one or more candidate files could not be scanned",
+};
+
 export function projectSearchResponse(
   params: ObsidianGlobalSearchInput,
   allFilteredResults: GlobalSearchResult[],
@@ -44,9 +51,9 @@ export function projectSearchResponse(
   // 6. Construct Final Response
   const sortDescription = metadata?.mode === "ranked" ? "relevance (highest first)" : "modification date (newest first)";
   const partialMessage = coverage
-    ? `Partial results: ${coverage.reason === "time_budget" ? "time budget reached" : "candidate limit reached"}. ` +
+    ? `Partial results: ${partialReasons[coverage.reason]}. ` +
       `Scanned ${coverage.candidatesScanned} of ${coverage.candidatesKnown ?? `at least ${coverage.candidatesDiscovered}`} candidates from ${coverage.source}. ` +
-      "Counts, ordering and pages cover only scanned candidates. Narrow the query or directory for complete coverage. "
+      "Counts, ordering and pages cover only collected results. "
     : "";
   const finalMessage = `${partialMessage}${strategyMessage}Found ${totalMatchesCount} matches across ${totalFilesFound} files matching all criteria. Returning page ${currentPage} of ${totalPages} (${paginatedResults.length} files on this page, page size ${pageSize}, max matches per file ${params.maxMatchesPerFile}). Results sorted by ${sortDescription}.`;
 
