@@ -481,11 +481,14 @@ Les reçus v2 et v3 doivent être liés au coffre configuré. L'âge maximal aff
 part du début du pull (180 secondes pour `current`, au-delà `lagging`). Un
 reçu dont le dernier état est `error` donne `error`. `stalled` signifie que le
 producteur lui-même a cessé d'écrire : le `heartbeatAt` du reçu date de plus de
-600 secondes, quel que soit son état. Une panne réseau seule ne mène pas à
-`stalled` : tant que le producteur tourne, chaque passage échoué réécrit le
-reçu (`running`, puis `error`) ; l'état alterne alors entre `lagging` (ou
-`current`) et `error`, et `lagSecondsUpperBound` continue de croître depuis le
-dernier pull réussi. `stalled` apparaît quand le planificateur ou sa machine
+600 secondes, quel que soit son état. Un premier passage qui échoue avant tout
+pull réussi donne `unknown` pendant qu'il tourne, puis `error` avec
+`lagSecondsUpperBound: null`. Une panne réseau seule ne mène pas à `stalled` :
+tant que le producteur tourne, chaque passage échoué réécrit le reçu
+(`running`, puis `error`). Après au moins un pull réussi, et tant que le reçu a
+au plus 600 secondes, l'état alterne donc entre `lagging` (ou `current`)
+pendant un passage et `error` après lui, et `lagSecondsUpperBound` continue de
+croître depuis le dernier pull réussi. `stalled` apparaît quand le planificateur ou sa machine
 s'arrête, ou quand un seul passage dure plus de 600 secondes (par exemple
 `--timeout-seconds` au-delà de 600). Un pull en cours conserve le dernier succès.
 Un reçu illisible, invalide ou trop lent donne `unknown`.

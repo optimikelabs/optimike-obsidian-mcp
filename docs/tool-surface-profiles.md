@@ -173,8 +173,12 @@ In every mode, a call whose arguments do not match the tool's input schema (a
 missing required field, a wrong type or value) returns `VALIDATION_ERROR` with
 `reasonCode: "invalid_tool_arguments"` and `validationIssues`. Each issue gives
 the field `path` (free-form object keys and array indexes appear as `*`) and a
-closed `message`: `Required` for a missing field, an author-written message
-where the schema has one, otherwise `Invalid value for this field.`. Received
+closed `message`: `Required` for a missing field, a message from a closed
+allowlist of author-written messages (today the Operon input messages, such as
+`Operon ids must contain exactly seven lowercase letters or digits.`), otherwise
+`Invalid value for this field.`. Any other schema message, even one written by
+the authors (for example a minimum query length), is replaced by that generic
+text, because a schema message may interpolate the received value. Received
 values are never echoed. Fix the arguments rather than retrying the same call.
 
 In headless modes, `obsidian_runtime_status` reports

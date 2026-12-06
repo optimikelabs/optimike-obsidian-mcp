@@ -437,11 +437,14 @@ Version 2 and 3 receipts must be bound to the configured vault. The observation
 uses the pull start for the age bound (180 seconds for `current`, older is
 `lagging`). A receipt whose last state is `error` reports `error`. `stalled`
 means that the producer itself stopped writing: the receipt's `heartbeatAt` is
-more than 600 seconds old, whatever its state. A network outage alone does not
-lead to `stalled`: while the producer keeps running, each failed run rewrites
-the receipt (`running`, then `error`), so the state alternates between
-`lagging` (or `current`) and `error` while `lagSecondsUpperBound` keeps growing
-from the last successful pull. `stalled` appears when the scheduler or its host
+more than 600 seconds old, whatever its state. A first run that fails before
+any successful pull reports `unknown` while it runs, then `error` with
+`lagSecondsUpperBound: null`. A network outage alone does not lead to
+`stalled`: while the producer keeps running, each failed run rewrites the
+receipt (`running`, then `error`). After at least one successful pull, and while
+the receipt is at most 600 seconds old, the state therefore alternates between
+`lagging` (or `current`) during a run and `error` after it, while
+`lagSecondsUpperBound` keeps growing from the last successful pull. `stalled` appears when the scheduler or its host
 stops, or when a single run outlasts 600 seconds (for example
 `--timeout-seconds` above 600). A pull in progress preserves the last
 successful pull. An unreadable, invalid or slow receipt reports `unknown`.

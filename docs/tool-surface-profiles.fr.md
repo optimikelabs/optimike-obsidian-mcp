@@ -167,9 +167,13 @@ d’entrée de l’outil (champ obligatoire absent, type ou valeur invalide)
 renvoie `VALIDATION_ERROR` avec `reasonCode: "invalid_tool_arguments"` et
 `validationIssues`. Chaque problème donne le chemin du champ `path` (les clés
 d’objets libres et les indices de listes apparaissent en `*`) et un `message`
-fermé : `Required` pour un champ absent, le message écrit par les auteurs quand
-le schéma en a un, sinon `Invalid value for this field.`. Les valeurs reçues ne
-sont jamais renvoyées. Corriger les arguments plutôt que relancer le même appel.
+fermé : `Required` pour un champ absent, un message tiré d’une liste fermée de
+messages écrits par les auteurs (aujourd’hui les messages d’entrée Operon, comme
+`Operon ids must contain exactly seven lowercase letters or digits.`), sinon
+`Invalid value for this field.`. Tout autre message du schéma, même écrit par
+les auteurs (par exemple une longueur minimale de requête), est remplacé par ce
+texte générique, car un message de schéma peut reprendre la valeur reçue. Les
+valeurs reçues ne sont jamais renvoyées. Corriger les arguments plutôt que relancer le même appel.
 
 En mode sans Obsidian, `obsidian_runtime_status` indique
 `local_rest_not_used_headless` pour Local REST dans le manifeste des
