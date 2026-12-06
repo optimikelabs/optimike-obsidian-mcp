@@ -1209,19 +1209,25 @@ try {
   if (wanted("a4")) await check("A4 (real race, no hook): another process moving the private file between two vault directories never gets not_published", async () => {
     const { root, staged, settle, inVault } = await a4("a4-race", windows ? 2000 : 3000);
     const trials = Number(process.env.A4_TRIALS ?? 40);
+    // The racer tells the test after its first successful move, so settlement
+    // starts while the file is already moving (docs/testing.md rule 6: no sleep).
     const racer = String.raw`const fs = require("fs"); const [a, z, stop] = process.argv.slice(1); let moves = 0;
-      while (!fs.existsSync(stop)) { try { fs.renameSync(a, z); moves++; } catch {} try { fs.renameSync(z, a); moves++; } catch {} }
-      fs.writeFileSync(stop + ".moves", String(moves));`;
+      const moved = () => { if (++moves === 1) process.send("moving"); };
+      while (!fs.existsSync(stop)) { try { fs.renameSync(a, z); moved(); } catch {} try { fs.renameSync(z, a); moved(); } catch {} }
+      fs.writeFileSync(stop + ".moves", String(moves)); process.disconnect();`;
     const { spawn } = await import("node:child_process");
+    const { once } = await import("node:events");
     const tally = {};
     let unpublishedWithEffect = 0;
     for (let trial = 0; trial < trials; trial++) {
       const { id, stageName, sealed } = await staged();
       const stop = path.join(scratch, `a4-stop-${trial}`);
       const child = spawn(process.execPath, ["-e", racer, path.join(root, "Allowed", "A-early", stageName), path.join(root, "Allowed", "Z-late", stageName), stop],
-        { stdio: "ignore", env: { ...process.env, NODE_OPTIONS: "" } });
+        { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, NODE_OPTIONS: "" } });
       const exited = new Promise(resolve => child.on("exit", resolve));
-      await delay(30);
+      // Watchdog only for a hung fixture: the first move needs no other event.
+      const [ready] = await once(child, "message", { signal: AbortSignal.timeout(60_000) });
+      assert.equal(ready, "moving", `trial ${trial}: the racer started moving the private file`);
       const answer = await settle(id);
       await writeFile(stop, "");
       await exited;
