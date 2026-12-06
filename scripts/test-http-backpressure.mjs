@@ -489,7 +489,15 @@ async function testRealMiddlewareResponses() {
     const abort = new AbortController();
     try {
       const holder = send("a");
-      await step("waiting for the first request to hold its slot", holding);
+      await step(
+        "waiting for the first request to hold its slot",
+        Promise.race([
+          holding,
+          holder.then(() => {
+            throw new Error("the first request settled before it held its slot");
+          }),
+        ]),
+      );
       const waiting = send("b", abort.signal);
       const firstEvent = await step(
         "waiting for the second request to be queued",
@@ -505,11 +513,11 @@ async function testRealMiddlewareResponses() {
       release();
       const admitted = await step("waiting for the first request to finish", holder);
       assert.equal(admitted.status, 200);
-      await admitted.arrayBuffer();
+      await step("reading the first response body", admitted.arrayBuffer());
       assert.equal(cancelled.status, 503);
       assert.equal(cancelled.headers.get("retry-after"), null);
       assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
-      const cancelledBody = await cancelled.json();
+      const cancelledBody = await step("reading the cancelled response body", cancelled.json());
       assert.equal(cancelledBody.error.data.admission, "cancelled");
       assert.equal(cancelledBody.error.data.retryable, false);
       assert.equal(
