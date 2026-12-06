@@ -70,6 +70,11 @@ const ADMISSION_MESSAGE =
 // A cancelled admission is final: its message never asks for a retry.
 const ADMISSION_CANCELLED_MESSAGE =
   "The request was cancelled before the server admitted it; it was not run.";
+// The client keeps the server message as is and carries -32015 in
+// error.code; an older client prefixed the message with "MCP error -32015: ".
+function admissionMessageMatches(message, expected) {
+  return message === expected || message === `MCP error -32015: ${expected}`;
+}
 function admissionReason(error) {
   const data = error?.data;
   if (
@@ -85,12 +90,12 @@ function admissionReason(error) {
     data.applicationCode === "SERVICE_UNAVAILABLE" &&
     typeof data.admission === "string" &&
     ADMISSION_REASONS.has(data.admission) &&
-    error.message ===
-      `MCP error -32015: ${
-        data.admission === "cancelled"
-          ? ADMISSION_CANCELLED_MESSAGE
-          : ADMISSION_MESSAGE
-      }` &&
+    admissionMessageMatches(
+      error.message,
+      data.admission === "cancelled"
+        ? ADMISSION_CANCELLED_MESSAGE
+        : ADMISSION_MESSAGE,
+    ) &&
     data.retryable === (data.admission !== "cancelled")
   ) {
     return data.admission;
