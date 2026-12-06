@@ -1056,6 +1056,30 @@ test("a capture refused for a storage error names that reason and its action, in
   assert.match(plugin.capacityNotice.noticeEl.textContent, /storage refused/);
 });
 
+// X7 (R3 lot IV): a person's lift refused because the display is stale (CAUSE_STALE) reaches the extension as a
+// 'disappearance-error'. Its notice is its own: never framed as a failed disappearance check, and it gives the
+// dedicated reason (the cause changed since it was displayed), not the generic failure, which also says
+// "suspension" and "revue". Both forms of the worker message: with its code, and by its text alone.
+test("X7: a refused lift on a stale display gives the dedicated reason, in French when the interface is French", t => {
+  const message = "Cause 1 changed since it was displayed (a new refusal or a new recovery): nothing was lifted; review it again";
+  for (const sent of [{ code: "CAUSE_STALE" }, {}]) {
+    for (const french of [true, false]) {
+      const { create, notices } = pluginFixture(fixture(t));
+      const plugin = create();
+      Object.assign(plugin, { closing: false, checkNotices: new Map() });
+      plugin.french = () => french;
+      plugin.onWorkerMessage({ type: "disappearance-error", path: "agent write suspension", message, ...sent });
+      const label = JSON.stringify({ ...sent, french }) + " " + JSON.stringify(notices);
+      assert.equal(notices.length, 1, "one notice: " + label);
+      assert.doesNotMatch(notices[0], /^Could not check save disappearances/, label);
+      assert.match(notices[0], french ? /suspension|levée|revue/i : /suspension/i, label);
+      assert.match(notices[0], french ? /rien n'a été levé, car la cause a changé depuis son affichage/
+        : /nothing was lifted, because the cause changed since it was displayed/, "the dedicated reason: " + label);
+      assert.doesNotMatch(notices[0], french ? /l'action n'a pas abouti/ : /the action did not go through/, "not the generic failure: " + label);
+    }
+  }
+});
+
 // The native save hook calls capture.submit, which is plugin.submit, right after Obsidian's
 // own write. A full journal must not throw there nor hold the save.
 test("a full journal never blocks, delays or fails a human save in Obsidian", async t => {
