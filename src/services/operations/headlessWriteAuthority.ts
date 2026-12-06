@@ -78,6 +78,8 @@ export type NoteCreationCommand = {
 /** `settled` carries the final verdict; `pending` asks for status again. */
 export type NoteCreationResult = {
   operationId: string; state: "settled" | "pending" | "absent"; verdict?: string; reason?: string;
+  /** A private file left behind: its name, its vault path if it is in the vault, and its SHA-256. */
+  privateFile?: { name: string; path: string | null; sha256: string };
 };
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string }
