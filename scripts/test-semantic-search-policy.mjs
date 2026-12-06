@@ -478,10 +478,10 @@ test("direct search identifies the source and separates hash freshness from enco
     assert.equal(unverified.isError, false);
     assert.equal(unverified.value.freshness_basis, "smart_connections_read_hash32_low_byte");
     assert.equal(unverified.value.compatibility_basis, "unverified");
-    assert.deepEqual(unverified.value.result_freshness, { fresh: 1, stale: 1, unknown: 1 });
+    assert.deepEqual(unverified.value.result_freshness, { read_hash_match_unverified: 1, stale: 1, unknown: 1 });
     assert.match(unverified.value.freshness_warning, /must not be presented as freshly indexed/);
     const byPath = Object.fromEntries(unverified.value.results.map((hit) => [hit.path, hit]));
-    assert.equal(byPath["Fresh.md"].vector_freshness, "fresh");
+    assert.equal(byPath["Fresh.md"].vector_freshness, "read_hash_match_unverified");
     assert.equal(byPath["Stale.md"].vector_freshness, "stale");
     assert.equal(byPath["Unknown.md"].vector_freshness, "unknown");
     for (const result of unverified.value.results) {
