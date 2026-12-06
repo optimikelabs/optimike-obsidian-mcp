@@ -2,6 +2,7 @@
 // R3 increment (06/12), A3b: a saturated journal whose generation cannot be opened for writing still gives back
 // every version it kept, through the existing reader, without raising maxBytes and without repairing anything.
 // The reader restores kept copies only: a version the journal never captured is not reconstructed here.
+require("./monotonic-oracle.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

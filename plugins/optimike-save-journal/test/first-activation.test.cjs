@@ -2,6 +2,7 @@
 // R3 increment (06/12): cold first activation. One installed generation, one installer, writers stopped.
 // A transition to another generation is refused before anything is installed or retired; recovery after a
 // crash during the first installation still works (an empty authority, and a hot SQLite rollback journal).
+require("./monotonic-oracle.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -11,6 +12,7 @@ const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
 const { openJournal, AUTHORITY_NAME, journalName } = require("../store.cjs");
+const { vaultIdFor } = require("../paths.cjs");
 
 const sha = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 function setup(t) {
@@ -20,6 +22,13 @@ function setup(t) {
   const root = path.join(base, "journal");
   fs.mkdirSync(vault); fs.mkdirSync(root);
   return { vault, root, open: generation => openJournal({ root, vault, syncRoots: [], ...(generation ? { generation } : {}) }) };
+}
+// The vault's journal folder, made without opening the journal: no journal file was ever in it (the oracle
+// counts a removed journal file as a loss, so an interrupted first installation is staged in a fresh folder).
+function freshFolder(s) {
+  const directory = path.join(fs.realpathSync.native(s.root), vaultIdFor(s.vault));
+  fs.mkdirSync(directory);
+  return directory;
 }
 // Every file of the vault's journal folder with its digest: what "left unchanged" means here.
 function folder(directory) {
@@ -77,14 +86,14 @@ test("an older generation opened late is refused before retirement, not retired 
 test("recovery after an interrupted first installation: an empty authority and a hot rollback journal both reopen", t => {
   // (a) ATTACH created the authority file, then the process stopped before the installation transaction.
   const s = setup(t);
-  const probe = s.open();
-  const directory = probe.directory;
-  probe.close();
-  for (const name of fs.readdirSync(directory)) fs.rmSync(path.join(directory, name));
+  const directory = freshFolder(s);
   new DatabaseSync(path.join(directory, AUTHORITY_NAME)).close();
   assert.equal(fs.statSync(path.join(directory, AUTHORITY_NAME)).size, 0);
   const bootstrap = s.open();
-  try { assert.equal(bootstrap.generationStatus().writable, true, "an empty authority is a bootstrap"); } finally { bootstrap.close(); }
+  try {
+    assert.equal(bootstrap.directory, directory, "the folder staged is the journal's");
+    assert.equal(bootstrap.generationStatus().writable, true, "an empty authority is a bootstrap");
+  } finally { bootstrap.close(); }
   // (b) A process killed inside an authority write transaction leaves a hot rollback journal. The rows it was
   // writing (another generation, 3 000 admissions) must not be read as installed: SQLite rolls them back.
   const authority = path.join(directory, AUTHORITY_NAME);
@@ -106,10 +115,7 @@ test("recovery after an interrupted first installation: an empty authority and a
 
 test("an authority with tables but no generation registry is not adopted", t => {
   const s = setup(t);
-  const probe = s.open();
-  const directory = probe.directory;
-  probe.close();
-  for (const name of fs.readdirSync(directory)) fs.rmSync(path.join(directory, name));
+  const directory = freshFolder(s);
   const foreign = new DatabaseSync(path.join(directory, AUTHORITY_NAME));
   foreign.exec("CREATE TABLE something (x INTEGER)"); foreign.close();
   const before = folder(directory);

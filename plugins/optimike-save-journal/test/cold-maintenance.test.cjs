@@ -5,6 +5,7 @@
 // reachable. The closure is stored as the retirement every build since lot IV honours (retiredMs, retiredBy 0).
 // What this journal cannot check: that every process of the deployment, workers waiting for the vault lock
 // included, is stopped before the constat; the server takes the vault lock around it (underVaultEffectLock).
+const { rebaseline } = require("./monotonic-oracle.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -79,6 +80,7 @@ test("cold maintenance: a kept copy that is no longer restorable keeps admission
     journal.closeAdmissions();
     const raw = new DatabaseSync(path.join(directory, "journal-generation-1.sqlite"));
     try { raw.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("damaged"), old.sha256); } finally { raw.close(); }
+    rebaseline(); // the kept copy is damaged on purpose
     assert.throws(() => journal.reopenAdmissions(), error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("recovery"));
     assert.equal(journal.generationStatus().maintenance, true, "still closed");
     assert.throws(() => journal.preparePublication(plan("new-plan", "Allowed/New.md", "After.\n")), { code: "GENERATION_MAINTENANCE" });
