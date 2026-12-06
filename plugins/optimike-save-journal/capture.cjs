@@ -949,25 +949,34 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
 
   const hooks = [];
   let enabled = true;
-  function guard(target, method) {
-    if (typeof target?.[method] !== "function") return;
-    const entry = { target, method, original: target[method], own: Object.hasOwn(target, method) };
-    entry.hook = function agentWriteGate(file, ...args) {
-      if (!enabled) return entry.original.call(this, file, ...args);
+  // One gate layer calls the method it was put over, and only that one. A repair adds a new layer over
+  // a wrapper instead of pointing the old layer at it: a wrapper that still calls the old layer then
+  // goes down to the method below it, never back up to the wrapper.
+  function layer(entry, original) {
+    const hook = function agentWriteGate(file, ...args) {
+      if (!enabled) return original.call(this, file, ...args);
+      const method = entry.method;
       const targets = [nameOf(file), typeof args[0] === "string" && /rename|copy/i.test(method) ? args[0] : undefined];
       if (targets.some(guarded)) {
         const reason = suspended();
-        const agent = reason && agentCaller(entry.hook);
+        const agent = reason && agentCaller(hook);
         if (agent) {
           const error = agentWriteError(reason, agent);
           try { onRefused({ agent, method, path: targets.find(guarded), reason }); } catch { /* the refusal stands */ }
           return Promise.reject(error);
         }
       }
-      return entry.original.call(this, file, ...args);
+      return original.call(this, file, ...args);
     };
-    AGENT_GATE_HOOKS.add(entry.hook);
-    target[method] = entry.hook;
+    AGENT_GATE_HOOKS.add(hook);
+    entry.original = original;
+    entry.hook = hook;
+    return hook;
+  }
+  function guard(target, method) {
+    if (typeof target?.[method] !== "function") return;
+    const entry = { target, method, own: Object.hasOwn(target, method) };
+    target[method] = layer(entry, target[method]);
     hooks.push(entry);
   }
   for (const method of AGENT_GATED.vault) guard(vault, method);
@@ -984,9 +993,8 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
         const current = entry.target[entry.method];
         if (current === entry.hook || JOURNAL_HOOKS.has(current) || AGENT_GATE_HOOKS.has(current)) continue;
         if (typeof current !== "function") continue;
-        entry.original = current;
         entry.own = Object.hasOwn(entry.target, entry.method);
-        entry.target[entry.method] = entry.hook;
+        entry.target[entry.method] = layer(entry, current);
         repaired = true;
       }
       return repaired;

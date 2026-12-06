@@ -1190,6 +1190,79 @@ test("agent writes to notes are refused while captures are not guaranteed, never
   assert.equal(gate.repair(), false, "nothing left to repair");
 });
 
+// P1: another plugin wraps a gated method and keeps calling the gate underneath. The periodic repair
+// puts the gate back on top; a save must then reach the disk exactly once, through the wrapper, with
+// no gate → wrapper → gate loop, and agents stay refused.
+test("a wrapper another plugin puts over the agent gate is repaired without a loop: one human write, agents still refused", async t => {
+  const { installAgentGate, AGENT_WRITES_SUSPENDED } = require("../capture.cjs");
+  const writes = [];
+  const adapter = {
+    files: { "Note.md": { type: "file" } },
+    async write(name, data) { writes.push([name, data]); },
+  };
+  const vault = { adapter, configDir: ".obsidian", modify(file, data) { return adapter.write(file.path, data); } };
+  const reason = "the save journal is full: a capture or a check could not be recorded";
+  const gate = installAgentGate(vault, undefined, { suspended: () => reason });
+  t.after(() => gate.uninstall());
+  const file = { path: "Note.md" };
+  const as = (caller, source) =>
+    new Function("vault", "adapter", "file", source + "\n//# sourceURL=" + caller)(vault, adapter, file);
+  const agent = source => as("plugin:obsidian-local-rest-api", source);
+  const suspended = error => error.code === AGENT_WRITES_SUSPENDED;
+  // Each wrapper counts its calls and stops a loop itself, so a regression fails instead of hanging.
+  const wrap = (name, asynchronous) => {
+    const below = adapter.write;
+    const calls = { name, count: 0 };
+    adapter.write = asynchronous
+      ? async function (...args) {
+        if (++calls.count > 20) throw new Error(name + " re-entered: the gate loops through the wrapper");
+        await null;
+        return below.apply(this, args);
+      }
+      : function (...args) {
+        if (++calls.count > 20) throw new Error(name + " re-entered: the gate loops through the wrapper");
+        return below.apply(this, args);
+      };
+    return calls;
+  };
+
+  const sync = wrap("sync-wrapper", false);
+  assert.equal(gate.repair(), true, "the gate goes back on top of the wrapper");
+  await as("app.js", 'return vault.modify(file, "Human 1.\\n");');
+  assert.deepEqual(writes, [["Note.md", "Human 1.\n"]], "one human write reaches the disk");
+  assert.equal(sync.count, 1, "the wrapper ran once");
+  await assert.rejects(agent('return adapter.write("Note.md", "Agent.\\n");'), suspended);
+  assert.equal(writes.length, 1, "the agent write did not reach the disk");
+  assert.equal(gate.repair(), false, "nothing left to repair");
+  await as("app.js", 'return vault.modify(file, "Human 2.\\n");');
+  assert.deepEqual(writes.at(-1), ["Note.md", "Human 2.\n"]);
+  assert.equal(writes.length, 2);
+
+  // A second wrapper, asynchronous this time, over the repaired gate.
+  const late = wrap("async-wrapper", true);
+  assert.equal(gate.repair(), true);
+  sync.count = 0;
+  await as("app.js", 'return vault.modify(file, "Human 3.\\n");');
+  assert.deepEqual(writes.slice(2), [["Note.md", "Human 3.\n"]], "one human write through both wrappers");
+  assert.deepEqual([sync.count, late.count], [1, 1]);
+  await assert.rejects(agent('return adapter.write("Note.md", "Agent.\\n");'), suspended);
+  await assert.rejects(agent('return vault.modify(file, "Agent.\\n");'), suspended);
+  assert.equal(writes.length, 3, "agents are still refused");
+  assert.equal(gate.repair(), false, "nothing left to repair");
+
+  // A replacement that drops the gate is still detected and gated again.
+  adapter.write = async function replaced(name, data) { writes.push([name, data]); };
+  assert.equal(gate.repair(), true, "a removed gate is detected");
+  await assert.rejects(agent('return adapter.write("Note.md", "Agent.\\n");'), suspended);
+  await as("app.js", 'return vault.modify(file, "Human 4.\\n");');
+  assert.deepEqual(writes.slice(3), [["Note.md", "Human 4.\n"]]);
+
+  // Uninstalled, every layer only passes through: one write.
+  gate.uninstall();
+  await agent('return adapter.write("Note.md", "Agent after.\\n");');
+  assert.deepEqual(writes.slice(4), [["Note.md", "Agent after.\n"]]);
+});
+
 test("each lost capture guarantee suspends agent writes with its own reason", t => {
   const { create } = pluginFixture(fixture(t));
   const plugin = create();
