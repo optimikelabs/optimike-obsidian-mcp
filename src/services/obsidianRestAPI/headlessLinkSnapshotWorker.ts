@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "../vaultExclusions.js";
+import { rowsOf } from "../sqliteRows.js";
 import type { HeadlessNoteLinksResponse, LinkSnapshotQuery, LinkSnapshotResult } from "./headlessNoteLinks.js";
 import { indexVersionRelation, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
 import { attachment, attachmentExtensions, folded, preferredAttachment } from "./headlessLinkAttachments.js";
@@ -49,7 +50,7 @@ function freshness(db: DatabaseSync, collisions: string[]) {
     + " FROM file_cache f LEFT JOIN headless_link_sources s ON s.path=f.path"
     + " WHERE " + VISIBLE_NOTE + " AND (s.hash IS NULL OR s.hash<>f.hash OR s.reason IS NOT NULL) ORDER BY f.path");
   let lagNotes = 0;
-  for (const row of rows.iterate()) {
+  for (const row of rowsOf(rows)) {
     const reason = String(row.reason);
     if (reason === "pending") lagNotes++;
     if (!incomplete.has(String(row.path))) incomplete.set(String(row.path), reason);
@@ -141,7 +142,7 @@ export class LinkSnapshot {
       let unresolvedAttachment = false;
       const outgoingRows = db.prepare("SELECT r.payload FROM headless_link_refs r JOIN headless_link_sources s ON s.path=r.path"
         + " JOIN file_cache f ON f.path=r.path AND f.hash=s.hash WHERE r.path=? ORDER BY r.ordinal");
-      for (const row of outgoingRows.iterate(physical)) {
+      for (const row of rowsOf(outgoingRows, physical)) {
         let display: Reference;
         try { display = JSON.parse(String(row.payload)); }
         catch { return { error: "corrupt" }; }
@@ -199,7 +200,7 @@ export class LinkSnapshot {
       let backlinkCount = 0;
       let previousSource: string | undefined;
       let previousReturned: HeadlessNoteLinksResponse["backlinks"][number] | undefined;
-      for (const row of incomingRows.iterate(basenameKey(target), physical)) {
+      for (const row of rowsOf(incomingRows, basenameKey(target), physical)) {
         const source = canonical(String(row.path));
         if (collides(source)) continue;
         const chosen = resolver.resolve(source, String(row.link_path));

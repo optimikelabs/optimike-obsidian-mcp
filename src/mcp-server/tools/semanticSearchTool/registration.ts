@@ -9,7 +9,11 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import path from "path";
-import { config } from "../../../config/index.js";
+import { HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
+import type { VaultFileObservation } from "../../../services/headlessVaultFilesystem.js";
+import { normalizeVaultPathIdentity } from "../../../services/vaultPathIdentity.js";
+import { logger } from "../../../utils/internal/logger.js";
+import { requestContextService } from "../../../utils/internal/requestContext.js";
 import { type SmartVec } from "../../../services/smartEnv.js";
 import {
   getSemanticCacheService,
@@ -17,9 +21,21 @@ import {
 } from "../../../services/semanticCache.js";
 import {
   detectSmartEnvQueryProvider,
+  readSmartEnvV3Model,
+  smartModelFingerprint,
   smartTextHash,
   type SmartBlockRef,
 } from "../../../services/smartEnvV3.js";
+import {
+  buildQueryCompatibilityContext,
+  evaluateVectorCompatibility,
+  probeEncoderHealth,
+  publicVectorFile,
+  verifyCanaryCompatibility,
+  type CompatibilityBasis,
+  type IncompatibleReason,
+  type StoreModelMeta,
+} from "./compatibility.js";
 import { getQueryEmbedder } from "../../../adapters/embed/index.js";
 import {
   detectOllamaBaseUrlFromSmartEnv,
@@ -52,7 +68,12 @@ import { mcpSchema } from "../../mcpSchema.js";
 const In = z.object({
   query: z.string().min(2, "query too short"),
   top_k: z.number().min(1).max(100).default(20),
-  folders: z.array(z.string()).optional(),
+  folders: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "Vault-relative folder prefixes; matches whole path segments (e.g. 'Projects' covers 'Projects/a.md', not 'ProjectsOld/a.md').",
+    ),
   tags: z.array(z.string()).optional(),
   with_snippets: z.boolean().default(true),
   granularity: z
@@ -72,7 +93,33 @@ const changeMethod = z.enum([
   "missing",
   "unavailable",
 ]);
+const vectorFreshness = z.enum(["fresh", "stale", "unknown"]);
+const vectorCompatibility = z.enum(["compatible", "incompatible", "unknown"]);
+const compatibilityBasis = z.enum([
+  "canary_vector_match",
+  "encoder_health_fingerprint",
+  "builtin_profile_fingerprint",
+  "unverified",
+]);
+const incompatibleReason = z.enum([
+  "dimension_mismatch",
+  "provider_mismatch",
+  "model_mismatch",
+  "max_tokens_mismatch",
+  "fingerprint_mismatch",
+  "canary_vector_mismatch",
+]);
+const FRESHNESS_BASIS = "smart_connections_read_hash32_low_byte" as const;
+
 const Out = z.object({
+  freshness_basis: z.literal(FRESHNESS_BASIS).optional(),
+  query_model_fingerprint: z.string().nullable().optional(),
+  compatibility_basis: compatibilityBasis.optional(),
+  result_freshness: z.object({ fresh: z.number(), stale: z.number(), unknown: z.number() }).optional(),
+  incompatible_vectors_excluded: z.number().optional(),
+  incompatible_exclusion_reasons: z.array(incompatibleReason).optional(),
+  compatibility_warning: z.string().optional(),
+  freshness_warning: z.string().optional(),
   indexFreshness: z.union([
     z.object({ freshness: z.literal("not_queried") }),
     z.object({
@@ -109,6 +156,7 @@ const Out = z.object({
       filter: z.number().optional(),
       ranking: z.number().optional(),
       section_ranking: z.number().optional(),
+      identity_check: z.number().optional(),
       index_freshness: z.number().optional(),
       snippets: z.number().optional(),
     })
@@ -125,6 +173,13 @@ const Out = z.object({
       lines: z.tuple([z.number(), z.number()]).optional(),
       lines_verified: z.boolean().optional(),
       snippet: z.string().optional(),
+      vector_provenance: z.object({
+        store: z.literal("smart_connections"),
+        file: z.string().nullable(),
+        model_fingerprint: z.string().nullable(),
+      }),
+      vector_freshness: vectorFreshness,
+      vector_compatibility: vectorCompatibility,
       vector_at: z.string().nullable(),
       changed_since_vector: z.boolean().nullable(),
       change_method: changeMethod,
@@ -135,6 +190,12 @@ const Out = z.object({
     }),
   ),
 });
+
+function freshnessFromChange(change: ReturnType<typeof contentChange>): z.infer<typeof vectorFreshness> {
+  if (change.change_method !== "read_hash") return "unknown";
+  return change.changed_since_vector === false ? "fresh" :
+    change.changed_since_vector === true ? "stale" : "unknown";
+}
 
 type InType = z.infer<typeof In>;
 type OutType = z.infer<typeof Out>;
@@ -153,13 +214,16 @@ function getEnv() {
   const OPENAI_API_KEY = env.OPENAI_API_KEY;
   const OPENAI_BASE_URL = env.OPENAI_BASE_URL;
   const OPENAI_EMBEDDING_DIMENSIONS = env.OPENAI_EMBEDDING_DIMENSIONS;
-  const OBSIDIAN_VAULT =
-    env.OBSIDIAN_VAULT ??
-    SMART_ENV_DIR?.replace(/[/\\]\.smart-env.*/u, "") ??
-    "";
+  const smartEnvVault =
+    SMART_ENV_DIR && /[/\\]\.smart-env(?:[/\\].*)?$/u.test(SMART_ENV_DIR)
+      ? SMART_ENV_DIR.replace(/[/\\]\.smart-env(?:[/\\].*)?$/u, "")
+      : "";
+  const OBSIDIAN_VAULT = env.OBSIDIAN_VAULT?.trim() || smartEnvVault;
   const CACHE_TTL = Number.isFinite(Number(env.SMART_ENV_CACHE_TTL_MS))
     ? Number(env.SMART_ENV_CACHE_TTL_MS)
     : 60000;
+  const SMART_ENV_COMPATIBILITY_CANARY =
+    (env.SMART_ENV_COMPATIBILITY_CANARY ?? "false").toLowerCase() === "true";
   const SEMANTIC_SEARCH_PREWARM_TEXT =
     env.SEMANTIC_SEARCH_PREWARM_TEXT?.trim() ||
     "optimike semantic search warmup";
@@ -176,6 +240,7 @@ function getEnv() {
     OPENAI_EMBEDDING_DIMENSIONS,
     OBSIDIAN_VAULT,
     CACHE_TTL,
+    SMART_ENV_COMPATIBILITY_CANARY,
     SEMANTIC_SEARCH_PREWARM_TEXT,
   };
 }
@@ -313,50 +378,92 @@ function locateSection(
   return undefined;
 }
 
+/** A folder matches whole path segments: "A" covers "A/x.md", not "AB/x.md". */
+function inFolder(notePath: string, folder: string): boolean {
+  const prefix = normalizeVaultPathIdentity(
+    folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""),
+  );
+  return !prefix || normalizeVaultPathIdentity(notePath).startsWith(prefix + "/");
+}
+
 function matchesFilters(
   input: InType,
   notePath: string,
   tags: readonly string[] | undefined,
 ): boolean {
   const folderOk =
-    !input.folders || input.folders.some((folder) => notePath.startsWith(folder));
+    !input.folders || input.folders.some((folder) => inFolder(notePath, folder));
   const tagsOk =
     !input.tags || (tags ?? []).some((tag) => input.tags?.includes(tag));
   return folderOk && tagsOk;
 }
 
-function rankSections(
+// Above this many ranks, sorting every score is cheaper than inserting.
+const INSERTION_RANK_LIMIT = 256;
+
+/** The best `limit` entries, ties kept in input order. */
+function bestRanked<T>(
+  scored: Array<{ item: T; score: number }>,
+  limit: number,
+): Array<{ item: T; score: number }> {
+  if (limit > INSERTION_RANK_LIMIT || limit >= scored.length)
+    return [...scored].sort((left, right) => right.score - left.score).slice(0, limit);
+  const ranked: Array<{ item: T; score: number }> = [];
+  for (const candidate of scored) insertRankedTopK(ranked, candidate, limit);
+  return ranked;
+}
+
+let identityReader: { vault: string; reader: HeadlessVaultReader } | undefined;
+
+/** The direct-read path policy, with the configured MCP exclusions. */
+function semanticIdentityReader(vault: string): HeadlessVaultReader {
+  if (identityReader?.vault !== vault) {
+    identityReader = { vault, reader: new HeadlessVaultReader(vault) };
+  }
+  return identityReader.reader;
+}
+
+function scoreSections(
   sections: SemanticSectionSnapshot,
   input: InType,
   queryVector: number[],
   queryNorm: number,
-): { ranked: Array<{ item: number; score: number }>; filteredCount: number } {
+  isAllowed: (notePath: string) => boolean,
+  scoreCompatibleSections: boolean,
+): { scored: Array<{ item: number; score: number }>; policyCount: number; filteredCount: number } {
   const { refs, vectors, norms, dimensions, tagsByNote } = sections;
   const query = Float64Array.from(queryVector);
-  const ranked: Array<{ item: number; score: number }> = [];
+  const scored: Array<{ item: number; score: number }> = [];
+  let policyCount = 0;
   let filteredCount = 0;
   let lastPath: string | undefined;
+  let lastAllowed = false;
   let lastMatch = false;
   for (let row = 0; row < refs.length; row++) {
     const notePath = refs[row]!.notePath;
     if (notePath !== lastPath) {
       lastPath = notePath;
-      lastMatch = matchesFilters(input, notePath, tagsByNote.get(notePath));
+      lastAllowed = isAllowed(notePath);
+      lastMatch = lastAllowed && matchesFilters(input, notePath, tagsByNote.get(notePath));
     }
+    if (!lastAllowed) continue;
+    policyCount += 1;
     if (!lastMatch) continue;
     filteredCount += 1;
+    if (!scoreCompatibleSections) continue;
     const norm = norms[row]!;
     let dot = 0;
     const offset = row * dimensions;
     for (let i = 0; i < dimensions; i++) dot += query[i]! * vectors[offset + i]!;
     const score = queryNorm && norm ? dot / (queryNorm * norm) : 0;
-    insertRankedTopK(ranked, { item: row, score }, input.top_k);
+    scored.push({ item: row, score });
   }
-  return { ranked, filteredCount };
+  return { scored, policyCount, filteredCount };
 }
 
 function makeSuccessResult(payload: OutType) {
   return {
+    structuredContent: payload,
     content: [
       {
         type: "text" as const,
@@ -411,6 +518,8 @@ async function performSearch(input: InType): Promise<OutType> {
     OPENAI_BASE_URL,
     OPENAI_EMBEDDING_DIMENSIONS,
     OBSIDIAN_VAULT,
+    CACHE_TTL,
+    SMART_ENV_COMPATIBILITY_CANARY,
   } = getEnv();
 
   if (!SMART_ENV_DIR) {
@@ -466,6 +575,12 @@ async function performSearch(input: InType): Promise<OutType> {
   }
 
   const itemsWithDim = items.filter((item) => item.vec?.length === dimension);
+  // A note not encoded yet (empty vector) is neither compatible nor incompatible:
+  // it has no vector to judge, as before provenance reporting.
+  const itemsOtherDim = items.filter((item) => {
+    const length = item.vec?.length ?? 0;
+    return length > 0 && length !== dimension;
+  });
   const model = snapshot.dominantModel ?? pickDominantModel(itemsWithDim);
 
   // Refuse before embedding the query: sections need block vectors of the
@@ -483,6 +598,17 @@ async function performSearch(input: InType): Promise<OutType> {
     );
   }
 
+  // Every result must be a note the vault read policy serves: without the
+  // vault, no indexed path can be checked.
+  const identities = OBSIDIAN_VAULT ? semanticIdentityReader(OBSIDIAN_VAULT) : undefined;
+  if (!identities || !(await identities.isAvailable())) {
+    throw new McpError(
+      BaseErrorCode.SERVICE_UNAVAILABLE,
+      "The vault is unavailable to check semantic results.",
+      { reasonCode: "semantic_vault_unavailable" },
+    );
+  }
+
   const openaiDimensions = Number.isFinite(Number(OPENAI_EMBEDDING_DIMENSIONS))
     ? Number(OPENAI_EMBEDDING_DIMENSIONS)
     : undefined;
@@ -490,6 +616,18 @@ async function performSearch(input: InType): Promise<OutType> {
   const inferredOllamaBaseUrl =
     OLLAMA_BASE_URL?.trim() ||
     (await detectOllamaBaseUrlFromSmartEnv(SMART_ENV_DIR, model));
+
+  const rawStoreModel = await readSmartEnvV3Model(SMART_ENV_DIR);
+  const storeModelDims = Number(rawStoreModel?.dims || rawStoreModel?.dimensions || 0);
+  const storeModel: StoreModelMeta | null = rawStoreModel
+    ? {
+        providerKey: rawStoreModel.provider_key,
+        modelKey: rawStoreModel.model_key,
+        dimensions: Number.isInteger(storeModelDims) && storeModelDims > 0 ? storeModelDims : undefined,
+        maxTokens: Number(rawStoreModel.max_tokens || 0),
+        fingerprint: rawStoreModel.model_key && storeModelDims > 0 ? smartModelFingerprint(rawStoreModel) : undefined,
+      }
+    : null;
 
   const embedderSetupStartedAt = nowMs();
   const selection = await semanticStage(
@@ -510,6 +648,11 @@ async function performSearch(input: InType): Promise<OutType> {
   );
   timings.embedder_setup = elapsedSince(embedderSetupStartedAt);
 
+  const encoderHealth =
+    selection.provider === "ollama"
+      ? await probeEncoderHealth(inferredOllamaBaseUrl, CACHE_TTL)
+      : null;
+
   const queryEmbeddingStartedAt = nowMs();
   let queryVector: number[];
   try {
@@ -526,92 +669,251 @@ async function performSearch(input: InType): Promise<OutType> {
     recordSemanticSearch(selection.embed, dimension, false);
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
-      "Semantic query vector is incompatible.",
+      "The query encoder returned an invalid vector for the index dimension.",
       { reasonCode: "semantic_query_vector_invalid" },
     );
   }
 
   const filterStartedAt = nowMs();
-  const filtered = itemsWithDim.filter((item) =>
+  const policyItems = itemsWithDim.filter((item) =>
+    identities.isPolicyAllowedNotePath(item.notePath),
+  );
+  const policyOtherDim = itemsOtherDim.filter((item) =>
+    identities.isPolicyAllowedNotePath(item.notePath),
+  );
+  const policyExcludedNotes =
+    itemsWithDim.length - policyItems.length + (itemsOtherDim.length - policyOtherDim.length);
+  const filtered = policyItems.filter((item) =>
     matchesFilters(input, item.notePath, item.tags),
   );
+  const filteredOtherDim = wantNotes
+    ? policyOtherDim.filter((item) => matchesFilters(input, item.notePath, item.tags))
+    : [];
   timings.filter = elapsedSince(filterStartedAt);
 
-  const rankingStartedAt = nowMs();
-  const queryNorm = vectorNorm(queryVector);
-  const ranked: Array<{ item: SmartVec; score: number }> = [];
-
-  for (const item of wantNotes ? filtered : []) {
-    insertRankedTopK(
-      ranked,
-      {
-        item,
-        score: cosineWithCachedNorm(queryVector, queryNorm, item.vec),
-      },
-      input.top_k,
-    );
-  }
-  timings.ranking = elapsedSince(rankingStartedAt);
-
-  let rankedSections: Array<{ item: number; score: number }> = [];
-  let sectionFilteredCount: number | undefined;
-  if (sections) {
-    const sectionRankingStartedAt = nowMs();
-    const sectionRanking = rankSections(sections, input, queryVector, queryNorm);
-    rankedSections = sectionRanking.ranked;
-    sectionFilteredCount = sectionRanking.filteredCount;
-    timings.section_ranking = elapsedSince(sectionRankingStartedAt);
-  }
-
-  // One list, best score first: notes and sections share the query model.
-  const merged: Array<
-    | { kind: "note"; item: SmartVec; score: number }
-    | { kind: "section"; item: number; score: number }
-  > = [
-    ...ranked.map((entry) => ({ kind: "note" as const, ...entry })),
-    ...rankedSections.map((entry) => ({ kind: "section" as const, ...entry })),
-  ]
-    .sort((left, right) => right.score - left.score)
-    .slice(0, input.top_k);
-
-  const results: OutType["results"] = [];
   const freshnessStartedAt = nowMs();
   const { files, sources, indexFreshness } = await inspectIndex(
-    snapshot, sections, OBSIDIAN_VAULT, config.obsidianRuntimeMode === "live",
+    snapshot, sections, identities,
   );
   timings.index_freshness = elapsedSince(freshnessStartedAt);
 
-  const snippetsStartedAt = nowMs();
-  const currentNotes = new Map<string, Awaited<ReturnType<typeof files.read>>>();
-  const paths = new Map<string, boolean>();
-  for (const entry of merged) {
-    if (entry.kind === "section") paths.set(sections!.refs[entry.item]!.notePath, true);
-    else if (!paths.has(entry.item.notePath)) paths.set(entry.item.notePath, false);
+  const canaryVerdict = await verifyCanaryCompatibility({
+    enabled: SMART_ENV_COMPATIBILITY_CANARY,
+    smartEnvDir: SMART_ENV_DIR,
+    sourceSignature: snapshot.sourceSignature,
+    ttlMs: CACHE_TTL,
+    storeModel,
+    items: policyItems,
+    dimension,
+    identities,
+    readNote: (notePath, opts, obs) => files.read(notePath, opts, obs),
+    selection,
+    health: encoderHealth,
+    ollamaBaseUrl: inferredOllamaBaseUrl,
+  });
+
+  const compatCtx = buildQueryCompatibilityContext({
+    selection,
+    dimension,
+    storeModel,
+    health: encoderHealth,
+    canary: canaryVerdict,
+  });
+
+  const exclusionReasons = new Set<IncompatibleReason>();
+  let incompatibleVectorsExcluded = 0;
+  if (filteredOtherDim.length > 0) {
+    incompatibleVectorsExcluded += filteredOtherDim.length;
+    exclusionReasons.add("dimension_mismatch");
   }
-  const pendingPaths = paths.entries();
-  async function readHits() {
-    for (const [notePath, hasSection] of pendingPaths) {
-      currentNotes.set(notePath, await files.read(notePath, {
-        needText: hasSection || input.with_snippets,
-        needHash: Boolean(sources.get(notePath)?.readHash),
-        withSnippets: input.with_snippets,
-      }));
+
+  const rankingStartedAt = nowMs();
+  const queryNorm = vectorNorm(queryVector);
+  const eligibleNotes: SmartVec[] = [];
+  if (wantNotes) {
+    for (const item of filtered) {
+      const verdict = evaluateVectorCompatibility(compatCtx, {
+        fingerprint: item.modelFingerprint,
+        model: item.model,
+        dim: item.vec.length,
+      });
+      if (verdict.status === "incompatible") {
+        incompatibleVectorsExcluded += 1;
+        if (verdict.reason) exclusionReasons.add(verdict.reason);
+      } else {
+        eligibleNotes.push(item);
+      }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(8, paths.size) }, readHits));
+  const noteScores = eligibleNotes.map((item) => ({
+    item,
+    score: cosineWithCachedNorm(queryVector, queryNorm, item.vec),
+  }));
+  timings.ranking = elapsedSince(rankingStartedAt);
+
+  let sectionScores: Array<{ item: number; score: number }> = [];
+  let sectionCount: number | undefined;
+  let sectionFilteredCount: number | undefined;
+  let policyExcludedSections = 0;
+  let sectionCompat: ReturnType<typeof evaluateVectorCompatibility> | undefined;
+  if (sections) {
+    const sectionRankingStartedAt = nowMs();
+    sectionCompat = evaluateVectorCompatibility(compatCtx, {
+      fingerprint: sections.fingerprint,
+      model: sections.model,
+      dim: sections.dimensions,
+    });
+    const compatibleSections = sectionCompat.status !== "incompatible";
+    const sectionRanking = scoreSections(
+      sections,
+      input,
+      queryVector,
+      queryNorm,
+      (notePath) => identities.isPolicyAllowedNotePath(notePath),
+      compatibleSections,
+    );
+    if (!compatibleSections && sectionRanking.filteredCount > 0) {
+      incompatibleVectorsExcluded += sectionRanking.filteredCount;
+      if (sectionCompat.reason) exclusionReasons.add(sectionCompat.reason);
+    }
+    sectionScores = sectionRanking.scored;
+    sectionCount = sectionRanking.policyCount;
+    sectionFilteredCount = sectionRanking.filteredCount;
+    policyExcludedSections = sections.refs.length - sectionRanking.policyCount;
+    timings.section_ranking = elapsedSince(sectionRankingStartedAt);
+  }
+
+  if (incompatibleVectorsExcluded > 0 && eligibleNotes.length === 0 && sectionScores.length === 0) {
+    throw new McpError(
+      BaseErrorCode.SERVICE_UNAVAILABLE,
+      "All matching Smart Connections vectors were excluded by the compatibility checks. Use text search instead.",
+      { reasonCode: "semantic_vectors_incompatible" },
+    );
+  }
+
+  type Candidate =
+    | { kind: "note"; item: SmartVec; score: number }
+    | { kind: "section"; item: number; score: number };
+  // One list, best score first: notes and sections share the query model.
+  const rankCandidates = (limit: number): Candidate[] =>
+    [
+      ...bestRanked(noteScores, limit).map((entry) => ({ kind: "note" as const, ...entry })),
+      ...bestRanked(sectionScores, limit).map((entry) => ({ kind: "section" as const, ...entry })),
+    ]
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit);
+  const notePathOf = (entry: Candidate) =>
+    entry.kind === "note" ? entry.item.notePath : sections!.refs[entry.item]!.notePath;
+
+  const results: OutType["results"] = [];
+
+  // Before the final top_k, verify each candidate with the direct read policy
+  // and read from the verified disk path; withhold any candidate that fails
+  // verification or read, then fill the freed ranks from below.
+  const identityStartedAt = nowMs();
+  const observations = new Map<string, Promise<VaultFileObservation | undefined>>();
+  const observeCandidate = (notePath: string) => {
+    let observed = observations.get(notePath);
+    if (!observed) {
+      observed = identities.observeReadableNotePath(notePath);
+      observations.set(notePath, observed);
+    }
+    return observed;
+  };
+  const currentNotes = new Map<string, Awaited<ReturnType<typeof files.read>>>();
+  const needTextForRead = input.with_snippets || input.granularity !== "notes";
+  // The schema accepts fractional values; count whole results, as slice() did
+  // before the refill loop existed, so every batch takes at least one candidate.
+  const topK = Math.floor(input.top_k);
+  let merged: Candidate[] = [];
+  let excludedResults = 0;
+  for (let limit = topK; ; limit *= 4) {
+    const candidates = rankCandidates(limit);
+    merged = [];
+    excludedResults = 0;
+    for (let next = 0; next < candidates.length && merged.length < topK; ) {
+      const batch = candidates.slice(next, next + topK - merged.length);
+      next += batch.length;
+      const observedBatch = await Promise.all(
+        batch.map((entry) => observeCandidate(notePathOf(entry))),
+      );
+      const toRead = new Map<string, VaultFileObservation>();
+      batch.forEach((entry, index) => {
+        const obs = observedBatch[index];
+        if (!obs) return;
+        const notePath = notePathOf(entry);
+        if (!currentNotes.has(notePath) && !toRead.has(notePath)) {
+          toRead.set(notePath, obs);
+        }
+      });
+      if (toRead.size > 0) {
+        const pendingReads = toRead.entries();
+        async function readBatch() {
+          for (const [notePath, obs] of pendingReads) {
+            currentNotes.set(
+              notePath,
+              await files.read(
+                notePath,
+                {
+                  needText: needTextForRead,
+                  needHash: Boolean(sources.get(notePath)?.readHash),
+                  withSnippets: input.with_snippets,
+                },
+                obs,
+              ),
+            );
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(8, toRead.size) }, readBatch));
+      }
+      batch.forEach((entry, index) => {
+        const current = observedBatch[index]
+          ? currentNotes.get(notePathOf(entry))
+          : undefined;
+        if (current?.verified) merged.push(entry);
+        else excludedResults += 1;
+      });
+    }
+    if (merged.length >= topK || candidates.length < limit) break;
+  }
+  timings.identity_check = elapsedSince(identityStartedAt);
+
+  const snippetsStartedAt = nowMs();
 
   const relocationBudget = { lines: SECTION_RELOCATION_MAX_LINES_HASHED };
+  let observedCompatibilityBasis: CompatibilityBasis = "unverified";
+  const basisRank: Record<CompatibilityBasis, number> = {
+    unverified: 0,
+    builtin_profile_fingerprint: 1,
+    encoder_health_fingerprint: 2,
+    canary_vector_match: 3,
+  };
   for (const entry of merged) {
     if (entry.kind === "note") {
       const { item, score } = entry;
       const current = currentNotes.get(item.notePath)!;
       const change = noteChange(current, item);
       const snippet = input.with_snippets ? current.text?.slice(0, 300) : undefined;
+      const verdict = evaluateVectorCompatibility(compatCtx, {
+        fingerprint: item.modelFingerprint,
+        model: item.model,
+        dim: item.vec.length,
+      });
+      if (basisRank[verdict.basis] > basisRank[observedCompatibilityBasis]) {
+        observedCompatibilityBasis = verdict.basis;
+      }
       results.push({
         ...(sections ? { kind: "note" as const } : {}),
         path: item.notePath,
         score,
         title: item.title,
+        vector_provenance: {
+          store: "smart_connections",
+          file: publicVectorFile(item.vectorFile, item.notePath),
+          model_fingerprint: item.modelFingerprint ?? null,
+        },
+        vector_compatibility: verdict.status,
+        vector_freshness: freshnessFromChange(change),
         vector_at: isoTime(item.encodedAt),
         ...change,
         snippet,
@@ -627,6 +929,21 @@ async function performSearch(input: InType): Promise<OutType> {
     const parentChange = noteChange(current, parent);
     const noteLines = current.text?.split("\n");
     const located = noteLines && locateSection(noteLines, ref, relocationBudget);
+    const sectionChange = contentChange(
+      current,
+      ref.encodedAt,
+      noteLines ? (located === null ? null : Boolean(located)) : undefined,
+    );
+    const sectionFreshness = freshnessFromChange(sectionChange);
+    const parentFreshness = freshnessFromChange(parentChange);
+    const secVerdict = sectionCompat ?? evaluateVectorCompatibility(compatCtx, {
+      fingerprint: sections!.fingerprint,
+      model: sections!.model,
+      dim: sections!.dimensions,
+    });
+    if (basisRank[secVerdict.basis] > basisRank[observedCompatibilityBasis]) {
+      observedCompatibilityBasis = secVerdict.basis;
+    }
     results.push({
       kind: "section",
       path: ref.notePath,
@@ -637,11 +954,16 @@ async function performSearch(input: InType): Promise<OutType> {
       lines: located ?? [ref.lineStart, ref.lineEnd],
       lines_verified: Boolean(located),
       vector_at: isoTime(ref.encodedAt),
-      ...contentChange(
-        current,
-        ref.encodedAt,
-        noteLines ? (located === null ? null : Boolean(located)) : undefined,
-      ),
+      vector_provenance: {
+        store: "smart_connections",
+        file: `smart_blocks/${sections!.fingerprint}`,
+        model_fingerprint: sections!.fingerprint,
+      },
+      vector_compatibility: secVerdict.status,
+      vector_freshness: sectionFreshness === "stale"
+        ? "stale"
+        : sectionFreshness === "fresh" && parentFreshness === "fresh" ? "fresh" : "unknown",
+      ...sectionChange,
       note_vector_at: isoTime(parent?.encodedAt),
       note_changed_since_vector: parentChange.changed_since_vector,
       note_change_method: parentChange.change_method,
@@ -659,8 +981,37 @@ async function performSearch(input: InType): Promise<OutType> {
   timings.total = elapsedSince(startedAt);
   recordSemanticSearch(selection.embed, dimension, true);
 
+  const totalWithheld = policyExcludedNotes + policyExcludedSections + excludedResults;
+  if (totalWithheld > 0) {
+    logger.info(
+      "Withheld semantic search candidates outside direct read policy",
+      requestContextService.createRequestContext({
+        operation: "smart_semantic_search",
+        toolName: "smart_semantic_search",
+        event: "semantic_results_withheld",
+        count: totalWithheld,
+        resultCount: results.length,
+      }),
+    );
+  }
+
+  const resultFreshness = { fresh: 0, stale: 0, unknown: 0 };
+  for (const result of results) resultFreshness[result.vector_freshness]++;
+  const sortedExclusionReasons = [...exclusionReasons].sort();
   return {
     indexFreshness,
+    freshness_basis: FRESHNESS_BASIS,
+    query_model_fingerprint: compatCtx.queryFingerprint,
+    compatibility_basis: observedCompatibilityBasis,
+    result_freshness: resultFreshness,
+    incompatible_vectors_excluded: incompatibleVectorsExcluded,
+    ...(incompatibleVectorsExcluded > 0 && {
+      incompatible_exclusion_reasons: sortedExclusionReasons,
+      compatibility_warning: `Excluded ${incompatibleVectorsExcluded} Smart Connections vector(s) before ranking based on compatibility checks (${sortedExclusionReasons.join(", ")}). Complement with text search if matching notes may be missing.`,
+    }),
+    ...(resultFreshness.stale + resultFreshness.unknown > 0 && {
+      freshness_warning: "Stale and unknown semantic hits must not be presented as freshly indexed knowledge. Verify the current note or use text search.",
+    }),
     model,
     dim: dimension,
     query_provider: selection.provider,
@@ -668,11 +1019,11 @@ async function performSearch(input: InType): Promise<OutType> {
     query_dim: queryVector.length,
     ollama_base_url:
       selection.provider === "ollama" ? inferredOllamaBaseUrl : undefined,
-    vector_count: itemsWithDim.length,
+    vector_count: policyItems.length,
     filtered_count: filtered.length,
     ...(sections
       ? {
-          section_count: sections.refs.length,
+          section_count: sectionCount,
           section_filtered_count: sectionFilteredCount,
         }
       : {}),
@@ -804,6 +1155,7 @@ export const registerSemanticSearchTool = async (
       {
         description: description,
         inputSchema: mcpSchema(In.shape),
+        outputSchema: mcpSchema(Out.shape),
         annotations: READ_ONLY_OPEN_WORLD_TOOL_ANNOTATIONS,
       },
       async (params: InType, _extra: unknown) => {
@@ -820,7 +1172,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Semantic search powered by Smart Connections embeddings (query embedder auto-matches the vault model). Reports the index age and checks returned notes against their vectors. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Searches stored Smart Connections embeddings. In auto mode, selection uses the vault's model settings by default, with an explicit query model override taking precedence. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, hash-based freshness and compatibility assessments. The response-level compatibility basis is the strongest observed among returned hits. A profile match or a one-note canary does not establish that the query and document encoders share a vector space. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 

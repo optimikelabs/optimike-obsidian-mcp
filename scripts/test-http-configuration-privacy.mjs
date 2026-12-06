@@ -43,6 +43,9 @@ for (const invalidEnvironment of [
   { MCP_HTTP_LOOPBACK_POLICY: sentinel },
   { MCP_HTTP_PREAUTH_RATE_LIMIT_MAX: sentinel },
   { MCP_HTTP_IDENTITY_HASH_KEY: sentinel },
+  { MCP_AUTH_REQUIRED_SCOPES: `${sentinel} invalid!scope` },
+  { MCP_AUTH_REQUIRED_SCOPES: "   " },
+  { MCP_AUTH_REQUIRED_SCOPES: "dev-scope" },
 ]) {
   importWithEnvironment(
     protectionModule,

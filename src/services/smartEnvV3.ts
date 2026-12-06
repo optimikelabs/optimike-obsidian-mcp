@@ -511,6 +511,8 @@ async function readNoteVectors(
       title: path.basename(notePath, path.extname(notePath)),
       tags: source.tags,
       model: modelKey,
+      vectorFile: path.posix.join("smart_sources", fingerprint),
+      modelFingerprint: fingerprint,
       readHash: reference.read_hash,
       encodedAt: vectorTimestamp(reference.at),
       vec,

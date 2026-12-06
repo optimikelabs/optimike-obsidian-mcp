@@ -359,6 +359,40 @@ async function authenticatedIdentityRateLimitMiddleware(
   await next();
 }
 
+async function requiredScopesMiddleware(
+  c: Context<{ Bindings: HttpBindings }>,
+  next: Next,
+): Promise<void> {
+  const requiredScopes = httpProtectionConfig.requiredScopes;
+  if (requiredScopes.length === 0) {
+    await next();
+    return;
+  }
+  const authInfo = c.env.incoming.auth as AuthInfo | undefined;
+  const isRealIdentity = Boolean(
+    authInfo &&
+      authInfo.token !== "dev-mode-placeholder-token" &&
+      authInfo.clientId !== "dev-client-id" &&
+      !authInfo.scopes.includes("dev-scope"),
+  );
+  const granted = new Set(authInfo?.scopes ?? []);
+  const missing = requiredScopes.filter((scope) => !granted.has(scope));
+  if (!isRealIdentity || missing.length > 0) {
+    const state = getHttpRequestState(c.req.raw);
+    logger.warning(
+      "HTTP request rejected: token lacks required scopes.",
+      requestContextService.createRequestContext({
+        requestId: state.requestId,
+        operation: "httpRequiredScopesRejected",
+        clientIdentity: state.identity?.pseudonym,
+        missingScopeCount: missing.length,
+      }),
+    );
+    throw new McpError(BaseErrorCode.FORBIDDEN, "Insufficient permissions.");
+  }
+  await next();
+}
+
 function requireIdentity(c: Context): VerifiedHttpIdentity {
   const identity = getHttpRequestState(c.req.raw).identity;
   if (!identity) {
@@ -793,6 +827,7 @@ export async function startHttpTransport(
   app.use("/statusz", preAuthRateLimitMiddleware);
   app.use("/statusz", authMiddleware);
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);
+  app.use("/statusz", requiredScopesMiddleware);
   app.get("/statusz", observability.statusHandler);
 
   app.use(MCP_ENDPOINT_PATH, preAuthRateLimitMiddleware);
@@ -801,7 +836,9 @@ export async function startHttpTransport(
   app.use(MCP_ENDPOINT_PATH, authMiddleware);
   app.use(externalHandoffEndpoint, authMiddleware);
   app.use(MCP_ENDPOINT_PATH, authenticatedIdentityRateLimitMiddleware);
+  app.use(MCP_ENDPOINT_PATH, requiredScopesMiddleware);
   app.use(externalHandoffEndpoint, verifiedIdentityMiddleware);
+  app.use(externalHandoffEndpoint, requiredScopesMiddleware);
   app.use(MCP_ENDPOINT_PATH, httpBackpressureMiddleware);
   app.use(externalHandoffEndpoint, httpBackpressureMiddleware);
 

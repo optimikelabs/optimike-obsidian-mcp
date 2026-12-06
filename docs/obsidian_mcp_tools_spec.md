@@ -319,20 +319,49 @@ fail-closed; no private or Markdown fallback is introduced.
 The former `smart_search` and `smart-search` aliases were physically removed in
 3.0. Existing clients must migrate to `smart_semantic_search`.
 
-Semantic query execution still needs a reachable query embedder provider (Ollama, OpenAI-compatible, or the Smart Connections built-in model through the optional `@huggingface/transformers` package). The
+Semantic query execution still needs a reachable query embedder provider (Ollama, OpenAI-compatible, or the Smart Connections built-in model through the optional `@huggingface/transformers` package) and a readable local vault (`OBSIDIAN_VAULT`, failing with `semantic_vault_unavailable` otherwise, even in `live` mode). The
 semantic manifest/vector metadata are cached locally for faster warm refreshes.
+
+In every mode, `smart_semantic_search` returns only existing Markdown notes that
+the direct read policy serves: dot-prefixed or MCP-excluded paths, symbolic
+links, junctions, hard links, absolute/`file:`/traversing paths, non-Markdown
+files (including `.canvas`, even though `obsidian_read_note` serves `.canvas`
+in `live` mode), deleted files, and notes whose read fails or whose identity
+changes during the read are withheld, linked files no longer supply snippets,
+and lower-ranked notes fill the freed ranks. Withheld candidate counts are
+recorded only in server logs and are not returned to the client. `folders`
+matches whole path segments (`Projects` covers `Projects/a.md`, not
+`ProjectsOld/a.md`) using vault path identity normalization (NFC and
+non-breaking spaces).
 
 Each search reports `indexFreshness`. On success, `freshness: "approximate"` accompanies
 `model`, `latestVectorAt`, `storeModifiedAt`, `indexedNotes`, `staleNotes`,
 `missingNotes`, `unknownNotes`, `countedAt` and `method: "mtime_gt_vector_at_plus_1s"`.
 `staleNotesBasis: "mtime_lower_bound"` labels the timestamp-based lower bound.
-These unfiltered counts are cached per loaded note snapshot. A blank query has
+These counts cover authorized Markdown notes only (excluding hidden,
+MCP-excluded, non-Markdown, linked or invalid paths) and are cached per loaded
+note snapshot. A blank query has
 `freshness: "not_queried"`. An error includes `error.details.indexFreshness.status:
 "unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
 
+Smart Connections hits include `vector_provenance`, `vector_freshness` and
+`vector_compatibility`. Queried responses also expose `freshness_basis`
+(`"smart_connections_read_hash32_low_byte"`), `compatibility_basis`,
+`query_model_fingerprint`, `result_freshness`, `incompatible_vectors_excluded`,
+and warnings (`freshness_warning`, `compatibility_warning` with
+`incompatible_exclusion_reasons`). The response-level `compatibility_basis` is
+the strongest observed among returned hits; a profile match or a one-note canary
+does not establish that the query and document encoders share a vector space.
+When all matching vectors fail the compatibility checks, the tool refuses with `semantic_vectors_incompatible` and points
+to text search. See the [headless server profile](headless-server-profile.md)
+for the 32-bit low-byte hash limits, `/health` and canary compatibility checks,
+legacy filename redaction, and section freshness rules.
+
 Each hit adds nullable `vector_at` (UTC ISO 8601), nullable `changed_since_vector`,
 and `change_method` (`read_hash`, `read_hash_match_mtime_newer`,
-`mtime_gt_vector_at_plus_1s`, `missing`, or `unavailable`). A changed note’s current snippet carries
+`mtime_gt_vector_at_plus_1s`, or `unavailable` when a verified note exceeds the
+16 MiB limit with `with_snippets: false` or has no vector timestamp). Deleted or
+unreadable candidates are withheld before returning results. A changed note’s current snippet carries
 `snippet_freshness: "current_text_changed_since_vector"`. Section hits also report
 `note_vector_at`, `note_changed_since_vector` and `note_change_method` for their
 parent note. An inconclusive bounded section relocation yields a null change
