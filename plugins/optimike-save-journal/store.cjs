@@ -1276,6 +1276,10 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     function admitGeneration() {
       const me = ownGeneration();
       if (!me) throw generationError("GENERATION_NOT_INSTALLED", "Generation " + journalGeneration + " is not installed; nothing was written");
+      if (me.retiredMs !== null && me.retiredBy === MAINTENANCE) {
+        throw generationError("GENERATION_MAINTENANCE", "The agent admissions of generation " + journalGeneration + " of the save journal are " +
+          "closed for maintenance since " + new Date(me.retiredMs).toISOString() + "; nothing was written", { generation: journalGeneration });
+      }
       if (me.retiredMs !== null) {
         throw generationError("GENERATION_RETIRED", "Generation " + journalGeneration + " of the save journal was retired by generation " +
           me.retiredBy + " on " + new Date(me.retiredMs).toISOString() + "; it admits no publication, nothing was written",
@@ -1298,6 +1302,10 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       const me = ownGeneration();
       const status = { generation: journalGeneration, journal: me?.journal ?? null, installedAt: me ? new Date(me.installedMs).toISOString() : null };
       if (!me) return { ...status, writable: false, notice: "Save journal generation " + journalGeneration + " is not installed." };
+      if (me.retiredMs !== null && me.retiredBy === MAINTENANCE) {
+        return { ...status, writable: false, maintenance: true, closedAt: new Date(me.retiredMs).toISOString(),
+          notice: "Save journal generation " + journalGeneration + ": agent writes are closed for maintenance. Human saves are still captured." };
+      }
       if (me.retiredMs !== null) {
         return { ...status, writable: false, retiredBy: me.retiredBy, retiredAt: new Date(me.retiredMs).toISOString(),
           notice: "This save journal generation (" + journalGeneration + ") was replaced by generation " + me.retiredBy +
@@ -1391,6 +1399,69 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(generation, planId, plan.path, plan.sha256, size, plan.journal, now(), journalGeneration,
           JSON.stringify(holders), vaultBytes);
         return { generation, planId, handedOver: true, stoppedProcesses: holders, vaultBytes };
+      });
+    }
+    // Cold maintenance (R3 increment, 06/12). Before a maintenance, the agent admissions of this generation are
+    // closed in the authority, durably: they stay closed across restarts until reopenAdmissions. The closure is
+    // written as a retirement by "generation 0" (no generation has that number), which every build since lot IV
+    // already honours (GENERATION_RETIRED): a build rolled back to, or an old writer restarted, gets no receipt
+    // while it holds. Only admissions are closed; captures of human saves go on. The constat lists this
+    // generation's admitted plans left unsettled, with their kept copy and the vault bytes observed now: an
+    // observation at that time, since human saves, Sync and the Local REST API do not take the vault lock. A plan
+    // left unsettled keeps its uncertainty and its exact bytes; the constat settles nothing. The caller runs it
+    // under the vault effect lock, after every process of the deployment (workers waiting for the lock included)
+    // is found stopped: this journal cannot see those processes.
+    const MAINTENANCE = 0;
+    function vaultBytesOf(name, digest) {
+      try { return sha256(fs.readFileSync(path.join(vault, ...name.split("/")))) === digest ? "present" : "other"; }
+      catch (error) { return error.code === "ENOENT" ? "absent" : "unreadable"; }
+    }
+    function unsettledOwn() {
+      if (!hasPrepared.get()) return [];
+      return db.prepare(`SELECT planId, path, sha256, size, preparedMs FROM prepared_versions
+        WHERE publishedSeq IS NULL AND abandonedMs IS NULL ORDER BY preparedMs, planId`).all().map(row => {
+        const blob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?").get(row.sha256);
+        return { planId: row.planId, path: row.path, sha256: row.sha256, size: row.size, preparedAt: new Date(row.preparedMs).toISOString(),
+          copy: blob && sha256(blob.bytes) === row.sha256 ? "intact" : "missing" };
+      });
+    }
+    function closeAdmissions() {
+      return transaction(db, () => {
+        const me = ownGeneration();
+        if (!me) throw generationError("GENERATION_NOT_INSTALLED", "Generation " + journalGeneration + " is not installed; nothing was closed");
+        if (me.retiredMs !== null && me.retiredBy !== MAINTENANCE) {
+          throw generationError("GENERATION_RETIRED", "Generation " + journalGeneration + " is retired; it admits nothing to close");
+        }
+        const at = me.retiredMs ?? now();
+        if (me.retiredMs === null) {
+          db.prepare("UPDATE authority.generations SET retiredMs = ?, retiredBy = ? WHERE generation = ? AND retiredMs IS NULL")
+            .run(at, MAINTENANCE, journalGeneration);
+        }
+        const unsettled = unsettledOwn().map(plan => ({ ...plan, vaultBytes: vaultBytesOf(plan.path, plan.sha256) }));
+        return { generation: journalGeneration, closedAt: new Date(at).toISOString(), already: me.retiredMs !== null, unsettled };
+      });
+    }
+    // The checks a new start makes before any agent write: identity (this file is the journal the authority
+    // installed for this generation), compatibility (this build's schema), recovery (every kept copy of a plan
+    // left unsettled is still restorable). Only then are admissions reopened.
+    function reopenAdmissions() {
+      return transaction(db, () => {
+        const me = ownGeneration();
+        if (!me || me.retiredMs === null || me.retiredBy !== MAINTENANCE) {
+          throw generationError("MAINTENANCE_NOT_CLOSED", "The admissions of generation " + journalGeneration + " are not closed for maintenance; nothing was reopened");
+        }
+        const failed = [];
+        if (me.journal !== ownName) failed.push("identity");
+        if (db.prepare("PRAGMA user_version").get().user_version !== SCHEMA) failed.push("compatibility");
+        const unsettled = unsettledOwn();
+        if (unsettled.some(plan => plan.copy !== "intact")) failed.push("recovery");
+        if (failed.length) {
+          throw generationError("MAINTENANCE_CHECKS_FAILED", "Generation " + journalGeneration + " stays closed: check(s) " + failed.join(", ") +
+            " failed; nothing was reopened", { failed });
+        }
+        db.prepare("UPDATE authority.generations SET retiredMs = NULL, retiredBy = NULL WHERE generation = ? AND retiredBy = ?")
+          .run(journalGeneration, MAINTENANCE);
+        return { generation: journalGeneration, reopened: true, unsettled: unsettled.length };
       });
     }
     // The plans handed to a person, as publications to verify (the same alert surface as the plans of
@@ -2912,7 +2983,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
       publicationsToVerify: ({ closed = false } = {}) => [...publicationNotices(closed ? "closed" : "open"), ...handoverNotices(closed ? "closed" : "open")],
-      handOverPlan,
+      handOverPlan, closeAdmissions, reopenAdmissions,
       waitingChecks: () => waitingChecks.map(check => ({ ...check })),
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,

@@ -419,7 +419,11 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   showGeneration(state) {
     if (!state) { this.generationNotice?.hide(); this.generationNotice = undefined; return; }
     const french = this.french();
-    const message = state.retiredBy !== null
+    const message = state.maintenance
+      ? (french ? "Journal de sauvegarde : les écritures d’agents de la génération " + state.generation + " sont fermées pour maintenance. " +
+          "Les sauvegardes humaines restent capturées."
+        : state.notice)
+      : state.retiredBy !== null
       ? (french ? "Journal de sauvegarde : cette génération (" + state.generation + ") a été remplacée par la génération " +
           state.retiredBy + ". Elle n’admet plus aucune écriture d’agent. Son journal reste lisible."
         : "Save journal: this generation (" + state.generation + ") was replaced by generation " + state.retiredBy +

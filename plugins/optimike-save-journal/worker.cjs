@@ -299,7 +299,7 @@ function start() {
       // Generation contract (prototype R3): a generation that is retired, or installed and not active yet,
       // admits no agent write; the person is told which, and why.
       const own = journal.generationStatus?.();
-      const generation = own && !own.writable ? { generation: own.generation, retiredBy: own.retiredBy ?? null,
+      const generation = own && !own.writable ? { generation: own.generation, retiredBy: own.retiredBy ?? null, maintenance: own.maintenance === true,
         waiting: own.waitingFor?.length ?? 0, causes: own.causes?.length ?? 0, notice: own.notice } : null;
       status = { saturated, refusals, unrecorded, refused, overLimit, storageFull, unreadable: false, generation };
     } catch (failure) {
