@@ -39,6 +39,16 @@ surface complète et d’administration explicite. Voir
 | Actions ou diagnostics app-native Obsidian                                  | Obsidian CLI                                    | Plan de contrôle Desktop/app, pas headless strict.                      |
 | Savoir écrire Markdown, Bases ou Canvas Obsidian                            | Skills ou docs de format Obsidian               | Les skills enseignent les conventions sans exécuter les opérations MCP. |
 
+## Couverture de la recherche textuelle
+
+En mode live et avec le cache partagé, `obsidian_global_search` dispose de
+40 secondes et examine au plus 1 000 candidats dans le périmètre demandé par
+appel. Quand une limite est atteinte, `coverage.partial` vaut `true` et
+`coverage` indique la raison, la source, la phase et le nombre de candidats
+découverts et examinés. Les totaux, le tri et les pages portent alors sur les
+candidats examinés. Préciser `searchInPath` ou la requête pour obtenir une
+couverture complète.
+
 ## Outils directs, de compatibilité et gouvernés
 
 Quand plusieurs outils touchent le même domaine, ils ne sont pas

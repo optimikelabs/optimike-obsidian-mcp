@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { config } from "../../../config/index.js";
 import {
@@ -316,16 +317,17 @@ export class VaultCacheService {
     return "empty";
   }
 
-  public async waitUntilReady(timeoutMs = 60000): Promise<boolean> {
+  public async waitUntilReady(timeoutMs = 60000, signal?: AbortSignal): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      signal?.throwIfAborted();
       if (this.isPubliclyReady()) {
         return true;
       }
       if (!this.isBuilding && !this.refreshRun && !this.refreshRequested && !this.eventWorkPending && this.lastRefreshError) {
         return false;
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await delay(250, undefined, { signal });
     }
     return this.isPubliclyReady();
   }

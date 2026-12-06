@@ -197,6 +197,7 @@ type BackendConnection = BackendClient & {
 type BackendFailureKind = "application" | "network" | "session-invalid";
 type NetworkReplayPolicy = boolean | { toolName: string };
 type BackendRetryOptions<T> = {
+  signal?: AbortSignal;
   /** Only calls with an explicit readOnlyHint may be replayed after a network loss. */
   replayNetworkFailure: NetworkReplayPolicy;
   onSuccess?: (result: { generation: number; value: T }) => void;
@@ -1128,6 +1129,7 @@ async function withBackendRetry<T>(
   options: BackendRetryOptions<T>,
 ): Promise<T> {
   const replayPolicy = options.replayNetworkFailure;
+  options.signal?.throwIfAborted();
   const execute = (requireReadOnly: boolean) => {
     if (typeof replayPolicy === "boolean") {
       return withBackendLease(operation, {
@@ -1145,6 +1147,7 @@ async function withBackendRetry<T>(
     options.onSuccess?.(result);
     return result.value;
   } catch (error) {
+    options.signal?.throwIfAborted();
     if (error instanceof BackendToolNotExposedError) throw error;
     const failedGeneration =
       error instanceof BackendOperationError ? error.generation : undefined;
@@ -1177,6 +1180,8 @@ async function withBackendRetry<T>(
       throw backendUnreachableError();
     }
 
+    options.signal?.throwIfAborted();
+
     if (failureKind === "network" && !networkReplayAuthorized) {
       throw backendOutcomeUnknownError();
     }
@@ -1186,6 +1191,7 @@ async function withBackendRetry<T>(
       options.onSuccess?.(retried);
       return retried.value;
     } catch (retryError) {
+      options.signal?.throwIfAborted();
       if (retryError instanceof BackendToolNotExposedError) throw retryError;
       if (retryError instanceof BackendReplayNotAuthorizedError) {
         throw backendReplayNotAuthorizedError();
@@ -1718,6 +1724,7 @@ async function start() {
       if (relay.kind === "relay" && !relaying && relay.answering) {
         return refuse("apply_confirmation_invalid");
       }
+      const searchSignal = request.params.name === "obsidian_global_search" ? ctx.mcpReq.signal : undefined;
       const callBackend = (params: typeof request.params) =>
         withBackendRetry(
           "callTool",
@@ -1725,15 +1732,16 @@ async function start() {
             // Capture exposure from the same backend generation as this call,
             // even if another request reconnects while the response is pending.
             const exposed = toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
+            searchSignal?.throwIfAborted();
             const result = await (relaying
               ? client.callTool(params, { allowInputRequired: true })
-              : client.callTool(params));
+              : client.callTool(params, searchSignal && { signal: searchSignal }));
             if (!exposed || isInputRequiredResult(result)) return result;
             if (request.params.name === "obsidian_runtime_status") return restrictRuntimeStatusResult(result, exposed);
             const role = vaultInstructionsToolRole(request.params.name);
             return role && role.kind !== "read-proof" ? projectVaultInstructionsResult(result, exposed) : result;
           },
-          { replayNetworkFailure: { toolName: request.params.name } },
+          { replayNetworkFailure: { toolName: request.params.name }, signal: searchSignal },
         );
       try {
         const base = backendParams(request.params);

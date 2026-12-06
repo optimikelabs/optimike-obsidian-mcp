@@ -210,3 +210,68 @@ for (const options of [
     },
   );
 }
+
+const largeVault = Array.from({ length: 1_200 }, (_, i) => ({
+  filename: `Synthetic/Note-${String(i).padStart(4, "0")}.md`,
+}));
+const syntheticNote = {
+  content: "synthetic needle, then another needle",
+  stat: { mtime: 1700000000000, ctime: 1700000000000 },
+};
+
+test("live: the global deadline marks an interrupted file scan as partial", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const secondReadStarted = Promise.withResolvers();
+  const secondRead = Promise.withResolvers();
+  let reads = 0;
+  const resultPromise = processObsidianGlobalSearch(
+    schema.parse({ query: "needle" }), context, {
+      async searchSimple() { return largeVault; },
+      async getFileContent() {
+        if (++reads !== 2) return syntheticNote;
+        secondReadStarted.resolve();
+        return secondRead.promise;
+      },
+    }, undefined, undefined, 250,
+  );
+  await secondReadStarted.promise;
+  t.mock.timers.tick(250);
+  secondRead.resolve(syntheticNote);
+  const result = await resultPromise;
+  t.diagnostic(JSON.stringify({ reads, files: result.totalFilesFound, coverage: result.coverage }));
+  assert.equal(result.coverage?.partial, true);
+  assert.equal(result.coverage.reason, "time_budget");
+  assert.equal(result.coverage.candidatesScanned, 1);
+  assert.equal(result.coverage.candidatesKnown, 1_200);
+  assert.equal(result.totalFilesFound, 1);
+  assert.equal(result.totalMatchesFound, 2);
+  assert.equal(reads, 2);
+  assert.match(result.message, /Partial results/);
+});
+
+test("live: a broad query reports the candidate ceiling while a narrow query stays complete", async (t) => {
+  let reads = 0;
+  const search = (searchInPath) => processObsidianGlobalSearch(
+    schema.parse({ query: "needle", searchInPath }), context, {
+      async searchSimple() {
+        return [...largeVault, { filename: "Narrow/A.md" }, { filename: "Narrow/B.md" }];
+      },
+      async getFileContent() { reads++; return syntheticNote; },
+    }, undefined,
+  );
+  const complete = await search("Narrow");
+  assert.equal(complete.coverage, undefined);
+  assert.deepEqual(complete.results.map(({ path, matchCount }) => [path, matchCount]),
+    [["Narrow/A.md", 2], ["Narrow/B.md", 2]]);
+  assert.equal(complete.totalMatchesFound, 4);
+  assert.equal(reads, 2);
+  reads = 0;
+  const broad = await search();
+  t.diagnostic(JSON.stringify({ reads, files: broad.totalFilesFound, coverage: broad.coverage }));
+  assert.equal(broad.coverage?.partial, true);
+  assert.equal(broad.coverage.reason, "candidate_limit");
+  assert.equal(broad.coverage.candidatesScanned, 1_000);
+  assert.equal(broad.coverage.candidatesKnown, 1_202);
+  assert.equal(reads, 1_000);
+  assert.equal(broad.totalFilesFound, 1_000);
+});

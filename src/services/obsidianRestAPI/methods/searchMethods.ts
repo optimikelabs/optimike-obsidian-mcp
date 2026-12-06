@@ -24,12 +24,14 @@ export async function searchSimple(
   query: string,
   contextLength: number = 100,
   context: RequestContext,
+  signal?: AbortSignal,
 ): Promise<SimpleSearchResult[]> {
   return _request<SimpleSearchResult[]>(
     {
       method: "POST",
       url: "/search/simple/",
       params: { query, contextLength }, // Send as query parameters
+      signal,
     },
     context,
     "searchSimple",
