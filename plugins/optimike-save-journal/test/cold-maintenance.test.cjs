@@ -13,7 +13,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { openJournal, AUTHORITY_NAME } = require("../store.cjs");
+const { openJournal, AUTHORITY_NAME, journalName } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -22,7 +22,16 @@ function setup(t) {
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const vault = path.join(base, "vault"), root = path.join(base, "journal");
   fs.mkdirSync(vault); fs.mkdirSync(root);
-  return { vault, root, open: () => openJournal({ root, vault, syncRoots: [] }) };
+  return { base, vault, root, open: () => openJournal({ root, vault, syncRoots: [] }) };
+}
+// A stand-in for the vault effect lock the server takes (underVaultEffectLock): a SQLite file held by another
+// connection, given by its real identity, as underVaultEffectLock passes it.
+function heldLock(base) {
+  const file = path.join(base, "vault-lock.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec("BEGIN IMMEDIATE");
+  const stat = fs.lstatSync(file, { bigint: true });
+  return { lock: { file, dev: String(stat.dev), ino: String(stat.ino) }, release() { db.exec("ROLLBACK"); db.close(); } };
 }
 const plan = (planId, name, text) => ({ planId, path: name, bytes: Buffer.from(text), sha256: sha(Buffer.from(text)), baseSha256: null });
 
@@ -59,8 +68,14 @@ test("cold maintenance: closed admissions survive a restart, plans keep their by
   // The old plan keeps its exact bytes, restorable by the reader.
   const reader = openReader(directory);
   try { assert.equal(sha(reader.restore(old.sha256)), old.sha256); } finally { reader.close(); }
-  // Reopening runs the checks, then admits again; the old plan stays unsettled (its uncertainty is kept).
-  const reopened = journal.reopenAdmissions();
+  // Reopening needs the stop constat, taken under the vault lock; then it runs the checks under that lock and admits
+  // again; the old plan stays unsettled (its uncertainty is kept).
+  const held = heldLock(s.base);
+  t.after(() => { try { held.release(); } catch { /* released */ } });
+  assert.throws(() => journal.reopenAdmissions({ lock: held.lock }), error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("constat"));
+  assert.equal(journal.closeAdmissions({ lock: held.lock }).constat.lock.ino, held.lock.ino);
+  assert.throws(() => journal.reopenAdmissions(), error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("lock"));
+  const reopened = journal.reopenAdmissions({ lock: held.lock });
   assert.deepEqual(reopened, { generation: 1, reopened: true, unsettled: 1 });
   assert.equal(journal.generationStatus().writable, true);
   journal.preparePublication(plan("new-plan", "Allowed/New.md", "After.\n"));
@@ -78,11 +93,99 @@ test("cold maintenance: a kept copy that is no longer restorable keeps admission
   try {
     journal.preparePublication(old);
     journal.closeAdmissions();
+    const held = heldLock(s.base);
+    t.after(() => { try { held.release(); } catch { /* released */ } });
+    journal.closeAdmissions({ lock: held.lock });
     const raw = new DatabaseSync(path.join(directory, "journal-generation-1.sqlite"));
     try { raw.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("damaged"), old.sha256); } finally { raw.close(); }
     rebaseline(); // the kept copy is damaged on purpose
-    assert.throws(() => journal.reopenAdmissions(), error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("recovery"));
+    assert.throws(() => journal.reopenAdmissions({ lock: held.lock }), error => error.code === "MAINTENANCE_CHECKS_FAILED" &&
+      error.failed.join() === "recovery");
     assert.equal(journal.generationStatus().maintenance, true, "still closed");
     assert.throws(() => journal.preparePublication(plan("new-plan", "Allowed/New.md", "After.\n")), { code: "GENERATION_MAINTENANCE" });
   } finally { journal.close(); }
+});
+
+// Correction round of 06/12 (independent review, HIGH 1, 4, 5).
+test("cold maintenance: a journal inscribed in the authority is never recreated, nor replaced by another file", t => {
+  const s = setup(t), other = setup(t);
+  const journal = s.open();
+  const directory = journal.directory;
+  journal.preparePublication(plan("old-plan", "Allowed/Old.md", "Prepared before the maintenance.\n"));
+  journal.closeAdmissions();
+  journal.close();
+  const file = path.join(directory, journalName(1));
+  // The openings below run in another process: the monotonic oracle of this one would rightly report the journal
+  // moved away on purpose. The inscribed journal is put back unchanged before this process opens it again.
+  const { spawnSync } = require("node:child_process");
+  const openCode = () => {
+    const child = spawnSync(process.execPath, ["-e", "const s=require(process.argv[1]); try { s.openJournal(JSON.parse(process.argv[2])).close(); " +
+      "console.log('opened'); } catch (e) { console.log(e.code ?? e.message); }", require.resolve("../store.cjs"),
+    JSON.stringify({ root: s.root, vault: s.vault, syncRoots: [] })], { encoding: "utf8", timeout: 10_000 });
+    return child.stdout.trim();
+  };
+  fs.renameSync(file, file + ".moved");
+  assert.equal(openCode(), "GENERATION_JOURNAL_MISSING");
+  assert.equal(fs.existsSync(file), false, "no empty journal was created under the inscribed name");
+  const foreign = other.open();
+  foreign.preparePublication(plan("foreign-plan", "Allowed/F.md", "Another journal.\n"));
+  const foreignFile = path.join(foreign.directory, journalName(1));
+  foreign.close();
+  fs.copyFileSync(foreignFile, file);
+  assert.equal(openCode(), "GENERATION_JOURNAL_REPLACED");
+  fs.rmSync(file); fs.renameSync(file + ".moved", file);
+  const back = s.open();
+  try { assert.equal(back.preparedStatus("old-plan").state, "prepared"); } finally { back.close(); }
+});
+
+test("cold maintenance: reopening checks the constat's lock, authority and plans by their real identity", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const directory = journal.directory;
+  const file = path.join(directory, journalName(1));
+  const held = heldLock(s.base);
+  t.after(() => { try { held.release(); } catch { /* released */ } });
+  try {
+    journal.preparePublication(plan("plan-1", "Allowed/One.md", "One.\n"));
+    const backup = path.join(s.base, "backup.sqlite");
+    fs.copyFileSync(file, backup);
+    journal.preparePublication(plan("plan-2", "Allowed/Two.md", "Two.\n"));
+    journal.closeAdmissions();
+    // A lock that is not held, or not the file at its path, records no constat; the closure stays.
+    const loose = path.join(s.base, "loose-lock.sqlite");
+    new DatabaseSync(loose).close();
+    const looseStat = fs.lstatSync(loose, { bigint: true });
+    assert.throws(() => journal.closeAdmissions({ lock: { file: loose, dev: String(looseStat.dev), ino: String(looseStat.ino) } }),
+      { code: "MAINTENANCE_CONSTAT_REFUSED", lock: "not-held" });
+    assert.throws(() => journal.closeAdmissions({ lock: { ...held.lock, ino: "1" } }), { code: "MAINTENANCE_CONSTAT_REFUSED", lock: "replaced" });
+    assert.equal(journal.generationStatus().maintenance, true);
+    journal.closeAdmissions({ lock: held.lock });
+    // Reopening with another lock file than the constat's is refused.
+    assert.throws(() => journal.reopenAdmissions({ lock: { file: loose, dev: String(looseStat.dev), ino: String(looseStat.ino) } }),
+      error => error.code === "MAINTENANCE_CHECKS_FAILED" && error.failed.includes("lock"));
+  } finally { journal.close(); }
+  // An older copy of the same journal (plan-2 of the constat missing) keeps admissions closed.
+  const current = path.join(s.base, "current.sqlite");
+  fs.copyFileSync(file, current);
+  fs.copyFileSync(path.join(s.base, "backup.sqlite"), file);
+  rebaseline(); // an older copy restored on purpose
+  let reopened = s.open();
+  try {
+    assert.throws(() => reopened.reopenAdmissions({ lock: held.lock }), error => error.code === "MAINTENANCE_CHECKS_FAILED" &&
+      error.failed.join() === "recovery");
+  } finally { reopened.close(); }
+  fs.copyFileSync(current, file);
+  // An authority replaced at its path (same bytes, another file) keeps admissions closed.
+  const authority = path.join(directory, AUTHORITY_NAME);
+  fs.copyFileSync(authority, authority + ".copy");
+  fs.renameSync(authority + ".copy", authority);
+  rebaseline();
+  reopened = s.open();
+  try {
+    assert.throws(() => reopened.reopenAdmissions({ lock: held.lock }), error => error.code === "MAINTENANCE_CHECKS_FAILED" &&
+      error.failed.join() === "authority");
+    // A new constat on this authority, under the held lock, allows reopening.
+    reopened.closeAdmissions({ lock: held.lock });
+    assert.equal(reopened.reopenAdmissions({ lock: held.lock }).reopened, true);
+  } finally { reopened.close(); }
 });

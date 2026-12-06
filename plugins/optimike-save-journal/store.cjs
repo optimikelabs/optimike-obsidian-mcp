@@ -50,7 +50,31 @@ const AUTHORITY_TABLES = `CREATE TABLE IF NOT EXISTS authority.generations (gene
   CREATE TABLE IF NOT EXISTS authority.handovers (generation INTEGER NOT NULL, planId TEXT NOT NULL, path TEXT NOT NULL,
   sha256 TEXT NOT NULL, size INTEGER, journal TEXT NOT NULL, handedMs INTEGER NOT NULL, handedBy INTEGER NOT NULL,
   stoppedProcesses TEXT NOT NULL, vaultBytes TEXT NOT NULL, notifiedAt TEXT, resolvedMs INTEGER, resolution TEXT,
-  UNIQUE (generation, planId));`;
+  UNIQUE (generation, planId));
+  CREATE TABLE IF NOT EXISTS authority.journal_identities (generation INTEGER PRIMARY KEY, journal TEXT NOT NULL, id TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS authority.maintenance_constats (generation INTEGER PRIMARY KEY, journalId TEXT NOT NULL, plans TEXT NOT NULL,
+  lockFile TEXT NOT NULL, lockDev TEXT NOT NULL, lockIno TEXT NOT NULL, authorityDev TEXT NOT NULL, authorityIno TEXT NOT NULL,
+  constatMs INTEGER NOT NULL);`;
+// The real identity of a file (device and inode, as decimal strings), not its path: a file replaced at the same path
+// (a directory renamed and recreated, a copy renamed over it) has another one.
+function fileIdentity(file) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat && stat.isFile() ? { dev: String(stat.dev), ino: String(stat.ino) } : null;
+}
+// The vault effect lock given to a maintenance step ({file, dev, ino}, as underVaultEffectLock passes it): null when it
+// is the file now at its path and it is held now (another connection cannot take it), else what is wrong. This journal
+// cannot tell who holds it; the caller takes it around the step (underVaultEffectLock), so the checks run under it.
+function heldLockProblem(lock) {
+  if (!lock || typeof lock.file !== "string" || typeof lock.dev !== "string" || typeof lock.ino !== "string") return "missing";
+  const now = fileIdentity(lock.file);
+  if (!now || now.dev !== lock.dev || now.ino !== lock.ino) return "replaced";
+  const probe = new DatabaseSync(lock.file);
+  try {
+    try { probe.exec("BEGIN IMMEDIATE"); } catch (error) { return (error.errcode ?? 0) % 256 === 5 ? null : "unreadable"; }
+    probe.exec("ROLLBACK");
+    return "not-held";
+  } finally { probe.close(); }
+}
 function generationError(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
 }
@@ -308,6 +332,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
   const managed = managedFields(managedDateFields);
   const device = openDurable(safeFile(root, DEVICE_NAME));
   let db;
+  let created = false, createdFile;
   try {
     device.exec(`
       CREATE TABLE IF NOT EXISTS device (
@@ -321,7 +346,12 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     const nextSequence = device.prepare("UPDATE device SET seq = seq + 1 WHERE slot = 1 RETURNING id, seq");
 
     const ownName = journalName(journalGeneration);
-    db = openDurable(safeFile(directory, ownName));
+    const ownFile = safeFile(directory, ownName);
+    // Opening creates the file when it is absent: whether it existed decides, under the authority's lock below,
+    // whether this is a first installation or a journal the authority inscribed and that is missing.
+    created = !fs.existsSync(ownFile);
+    createdFile = ownFile;
+    db = openDurable(ownFile);
     db.function(WRITER_FUNCTION, () => 1);
     db.prepare("ATTACH DATABASE ? AS authority").run(safeFile(directory, AUTHORITY_NAME));
     db.exec("PRAGMA authority.synchronous = EXTRA;");
@@ -330,6 +360,22 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     // under the write lock every admission takes; an older one opened late is retired at once.
     transaction(db, () => {
       db.exec(AUTHORITY_TABLES);
+      // The preflight (refuseUnqualifiedTransition) read the authority before this lock: decided again here, under the
+      // authority's write lock, before any installation or retirement. Another generation installed meanwhile (a
+      // concurrent first start) makes the transition refused; nothing is installed or retired.
+      const other = db.prepare("SELECT generation FROM authority.generations WHERE generation <> ? LIMIT 1").get(journalGeneration);
+      if (other) {
+        throw generationError("GENERATION_TRANSITION_UNQUALIFIED", "Save journal generation " + other.generation + " is installed; a " +
+          "transition to generation " + journalGeneration + " is not qualified. No generation was installed or retired, and the kept " +
+          "journals were left unchanged.", { generation: journalGeneration, installed: other.generation });
+      }
+      // A journal the authority inscribed is never created again under its name: a new empty file there would admit
+      // under the original's name while its plans live elsewhere.
+      if (created && db.prepare("SELECT 1 FROM authority.generations WHERE generation = ?").get(journalGeneration)) {
+        throw generationError("GENERATION_JOURNAL_MISSING", "The journal of save journal generation " + journalGeneration + " (" + ownName +
+          ") is inscribed in the authority but missing; no journal was created in its place and nothing was admitted. Put the inscribed " +
+          "journal back, or read a kept copy with reader.cjs --file.", { generation: journalGeneration });
+      }
       const at = now();
       db.prepare("INSERT OR IGNORE INTO authority.generations (generation, journal, installedMs) VALUES (?, ?, ?)")
         .run(journalGeneration, ownName, at);
@@ -423,6 +469,25 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           PRAGMA user_version = ${SCHEMA};`);
       });
     }
+    // Persistent identity of this journal, inscribed in the authority with it at its first opening. A file put at its
+    // name that is not that journal (another journal, a recreated one) is refused: nothing is admitted through it.
+    const journalId = transaction(db, () => {
+      db.exec("CREATE TABLE IF NOT EXISTS journal_identity (slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT NOT NULL)");
+      const mine = db.prepare("SELECT id FROM journal_identity WHERE slot = 1").get()?.id ?? null;
+      const inscribed = db.prepare("SELECT journal, id FROM authority.journal_identities WHERE generation = ?").get(journalGeneration);
+      if (mine === null && !inscribed) {
+        const id = randomUUID();
+        db.prepare("INSERT INTO journal_identity (slot, id) VALUES (1, ?)").run(id);
+        db.prepare("INSERT INTO authority.journal_identities (generation, journal, id) VALUES (?, ?, ?)").run(journalGeneration, ownName, id);
+        return id;
+      }
+      if (!inscribed || mine !== inscribed.id || inscribed.journal !== ownName) {
+        throw generationError("GENERATION_JOURNAL_REPLACED", "The file " + ownName + " is not the journal the authority inscribed for " +
+          "generation " + journalGeneration + "; nothing was admitted. Put the inscribed journal back, or read this file with reader.cjs --file.",
+        { generation: journalGeneration });
+      }
+      return mine;
+    });
     const pageSize = db.prepare("PRAGMA page_size").get().page_size;
     // One budget for every generation's journal of this vault's folder (lot IV, 06/12): maxBytes covers the
     // journals of the other generations kept beside this one, so a new generation never gets the room the
@@ -1304,7 +1369,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       if (!me) return { ...status, writable: false, notice: "Save journal generation " + journalGeneration + " is not installed." };
       if (me.retiredMs !== null && me.retiredBy === MAINTENANCE) {
         return { ...status, writable: false, maintenance: true, closedAt: new Date(me.retiredMs).toISOString(),
-          notice: "Save journal generation " + journalGeneration + ": agent writes are closed for maintenance. Human saves are still captured." };
+          notice: "Save journal generation " + journalGeneration + ": agent writes admitted by the save journal (the MCP server's) are closed " +
+            "for maintenance. Agent writes inside Obsidian (Local REST API) are not closed by this notice. Human saves are captured while " +
+            "the journal has room." };
       }
       if (me.retiredMs !== null) {
         return { ...status, writable: false, retiredBy: me.retiredBy, retiredAt: new Date(me.retiredMs).toISOString(),
@@ -1412,9 +1479,15 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     // under the vault effect lock, after every process of the deployment (workers waiting for the lock included)
     // is found stopped: this journal cannot see those processes.
     const MAINTENANCE = 0;
+    // An observation of the vault, never an authorization. Only an ordinary file is read (a FIFO or a device at a
+    // plan's path cannot stall the constat), and only after the closure is committed.
     function vaultBytesOf(name, digest) {
-      try { return sha256(fs.readFileSync(path.join(vault, ...name.split("/")))) === digest ? "present" : "other"; }
-      catch (error) { return error.code === "ENOENT" ? "absent" : "unreadable"; }
+      try {
+        const file = path.join(vault, ...name.split("/"));
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile()) return "unreadable";
+        return sha256(fs.readFileSync(file)) === digest ? "present" : "other";
+      } catch (error) { return error.code === "ENOENT" ? "absent" : "unreadable"; }
     }
     function unsettledOwn() {
       if (!hasPrepared.get()) return [];
@@ -1425,8 +1498,14 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           copy: blob && sha256(blob.bytes) === row.sha256 ? "intact" : "missing" };
       });
     }
-    function closeAdmissions() {
-      return transaction(db, () => {
+    const authorityFile = safeFile(directory, AUTHORITY_NAME);
+    // closeAdmissions() closes, durably, first (its own transaction: nothing read after it can undo it).
+    // closeAdmissions({ lock }) also records the stop constat, run by the caller under the vault effect lock once every
+    // process of the deployment is found stopped (underVaultEffectLock passes { file, dev, ino }): the lock's and the
+    // authority's real identity, this journal's identity and the plans left unsettled with their digests. Reopening
+    // compares them all. A lock that is not the file at its path, or not held now, records no constat.
+    function closeAdmissions({ lock } = {}) {
+      const closed = transaction(db, () => {
         const me = ownGeneration();
         if (!me) throw generationError("GENERATION_NOT_INSTALLED", "Generation " + journalGeneration + " is not installed; nothing was closed");
         if (me.retiredMs !== null && me.retiredBy !== MAINTENANCE) {
@@ -1437,30 +1516,66 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           db.prepare("UPDATE authority.generations SET retiredMs = ?, retiredBy = ? WHERE generation = ? AND retiredMs IS NULL")
             .run(at, MAINTENANCE, journalGeneration);
         }
-        const unsettled = unsettledOwn().map(plan => ({ ...plan, vaultBytes: vaultBytesOf(plan.path, plan.sha256) }));
-        return { generation: journalGeneration, closedAt: new Date(at).toISOString(), already: me.retiredMs !== null, unsettled };
+        return { at, already: me.retiredMs !== null };
       });
+      let constat = null;
+      if (lock !== undefined) {
+        const problem = heldLockProblem(lock);
+        if (problem) {
+          throw generationError("MAINTENANCE_CONSTAT_REFUSED", "Admissions of generation " + journalGeneration + " are closed, but no stop " +
+            "constat was recorded: the vault effect lock is " + problem + ".", { lock: problem });
+        }
+        constat = transaction(db, () => {
+          const authority = fileIdentity(authorityFile);
+          if (!authority) throw generationError("MAINTENANCE_CONSTAT_REFUSED", "The authority file is not an ordinary file; no constat was recorded.");
+          const plans = JSON.stringify(unsettledOwn().map(plan => [plan.planId, plan.sha256]));
+          const at = now();
+          db.prepare(`INSERT INTO authority.maintenance_constats (generation, journalId, plans, lockFile, lockDev, lockIno, authorityDev,
+            authorityIno, constatMs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (generation) DO UPDATE SET journalId = excluded.journalId,
+            plans = excluded.plans, lockFile = excluded.lockFile, lockDev = excluded.lockDev, lockIno = excluded.lockIno,
+            authorityDev = excluded.authorityDev, authorityIno = excluded.authorityIno, constatMs = excluded.constatMs`)
+            .run(journalGeneration, journalId, plans, lock.file, lock.dev, lock.ino, authority.dev, authority.ino, at);
+          return { at: new Date(at).toISOString(), lock: { dev: lock.dev, ino: lock.ino } };
+        });
+      }
+      const unsettled = unsettledOwn().map(plan => ({ ...plan, vaultBytes: vaultBytesOf(plan.path, plan.sha256) }));
+      return { generation: journalGeneration, closedAt: new Date(closed.at).toISOString(), already: closed.already, unsettled,
+        ...(constat ? { constat } : {}) };
     }
-    // The checks a new start makes before any agent write: identity (this file is the journal the authority
-    // installed for this generation), compatibility (this build's schema), recovery (every kept copy of a plan
-    // left unsettled is still restorable). Only then are admissions reopened.
-    function reopenAdmissions() {
+    // The checks a new start makes before any agent write, run while the caller holds the vault effect lock (given as
+    // { lock }): the stop constat exists; the lock is the one of the constat, at its path and held; the authority is the
+    // file of the constat; this file is the journal the authority inscribed and the constat named (identity); this
+    // build's schema (compatibility); every plan of the constat is here with its digest, and every kept copy of a plan
+    // left unsettled is restorable (recovery). Only then are admissions reopened. What this journal cannot check: that
+    // the processes of the deployment are stopped; the constat records that its caller found them stopped.
+    function reopenAdmissions({ lock } = {}) {
+      const lockProblem = heldLockProblem(lock);
       return transaction(db, () => {
         const me = ownGeneration();
         if (!me || me.retiredMs === null || me.retiredBy !== MAINTENANCE) {
           throw generationError("MAINTENANCE_NOT_CLOSED", "The admissions of generation " + journalGeneration + " are not closed for maintenance; nothing was reopened");
         }
         const failed = [];
-        if (me.journal !== ownName) failed.push("identity");
+        const constat = db.prepare("SELECT * FROM authority.maintenance_constats WHERE generation = ?").get(journalGeneration);
+        if (!constat) failed.push("constat");
+        if (lockProblem || (constat && (lock.file !== constat.lockFile || lock.dev !== constat.lockDev || lock.ino !== constat.lockIno))) {
+          failed.push("lock");
+        }
+        const authority = fileIdentity(authorityFile);
+        if (constat && (!authority || authority.dev !== constat.authorityDev || authority.ino !== constat.authorityIno)) failed.push("authority");
+        if (me.journal !== ownName || (constat && constat.journalId !== journalId)) failed.push("identity");
         if (db.prepare("PRAGMA user_version").get().user_version !== SCHEMA) failed.push("compatibility");
         const unsettled = unsettledOwn();
-        if (unsettled.some(plan => plan.copy !== "intact")) failed.push("recovery");
+        const expected = constat ? JSON.parse(constat.plans) : [];
+        if (unsettled.some(plan => plan.copy !== "intact") ||
+          expected.some(([planId, digest]) => !hasPrepared.get() || readPrepared(planId)?.sha256 !== digest)) failed.push("recovery");
         if (failed.length) {
           throw generationError("MAINTENANCE_CHECKS_FAILED", "Generation " + journalGeneration + " stays closed: check(s) " + failed.join(", ") +
             " failed; nothing was reopened", { failed });
         }
         db.prepare("UPDATE authority.generations SET retiredMs = NULL, retiredBy = NULL WHERE generation = ? AND retiredBy = ?")
           .run(journalGeneration, MAINTENANCE);
+        db.prepare("DELETE FROM authority.maintenance_constats WHERE generation = ?").run(journalGeneration);
         return { generation: journalGeneration, reopened: true, unsettled: unsettled.length };
       });
     }
@@ -1564,7 +1679,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           }
           if (kept && kept.abandonedMs != null) throw abandonedError(kept);
           if (kept && kept.publishedSeq != null) throw publishedError(kept);
-          if (kept) throw capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error);
+          // The receipt is there: not a refusal of the plan, only a replay that cannot be checked now (receiptKept).
+          if (kept) throw Object.assign(capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error),
+            { receiptKept: true });
           // Refused like a capture: the cause lasts until there is room for these pages (or, for an
           // error neither the limit nor the disk explains, until the controlled recovery keeps this
           // plan's exact bytes, or a person decides; see refusal_causes), so the journal does not report
@@ -3003,6 +3120,10 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
   } catch (error) {
     db?.close();
     device.close();
+    // A refused first opening leaves no new journal file: only the empty file this opening created is removed.
+    if (created && (error.code === "GENERATION_TRANSITION_UNQUALIFIED" || error.code === "GENERATION_JOURNAL_MISSING")) {
+      try { if (fs.lstatSync(createdFile).size === 0) fs.unlinkSync(createdFile); } catch { /* left as it is */ }
+    }
     throw error;
   }
 }

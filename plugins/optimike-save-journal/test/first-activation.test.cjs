@@ -122,3 +122,27 @@ test("an authority with tables but no generation registry is not adopted", t => 
   assert.throws(() => s.open(), { code: "GENERATION_AUTHORITY_INCOMPLETE" });
   assert.deepEqual(folder(directory), before);
 });
+
+// Correction round of 06/12 (independent review, HIGH 3): the preflight reads the authority before the installation's
+// lock; a real first start of generation 1 put between that read and the installation of generation 2 is seen again
+// under the lock. Generation 1 is not retired, and no generation 2 journal file is left.
+test("a concurrent first start between the preflight and the installation is refused under the authority's lock", t => {
+  const s = setup(t);
+  const config = { root: s.root, vault: s.vault, syncRoots: [] };
+  const nativeExists = fs.existsSync;
+  let inserted;
+  fs.existsSync = filename => {
+    const present = nativeExists(filename);
+    if (!inserted && path.basename(String(filename)) === AUTHORITY_NAME && !present) {
+      inserted = spawnSync(process.execPath, ["-e", "const s=require(process.argv[1]); const j=s.openJournal(JSON.parse(process.argv[2])); " +
+        "console.log(j.directory); j.close()", require.resolve("../store.cjs"), JSON.stringify(config)], { encoding: "utf8", timeout: 10_000 });
+    }
+    return present;
+  };
+  try { assert.throws(() => openJournal({ ...config, generation: 2 }), { code: "GENERATION_TRANSITION_UNQUALIFIED" }); }
+  finally { fs.existsSync = nativeExists; }
+  assert.equal(inserted?.status, 0, inserted?.stderr);
+  const directory = inserted.stdout.trim();
+  assert.deepEqual(authorityRows(directory).map(row => [row.generation, row.retiredMs]), [[1, null]], "generation 1 is not retired");
+  assert.equal(fs.existsSync(path.join(directory, journalName(2))), false, "no generation 2 journal file is left");
+});

@@ -420,8 +420,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (!state) { this.generationNotice?.hide(); this.generationNotice = undefined; return; }
     const french = this.french();
     const message = state.maintenance
-      ? (french ? "Journal de sauvegarde : les écritures d’agents de la génération " + state.generation + " sont fermées pour maintenance. " +
-          "Les sauvegardes humaines restent capturées."
+      ? (french ? "Journal de sauvegarde : les écritures d’agents admises par le journal (celles du serveur MCP) de la génération " +
+          state.generation + " sont fermées pour maintenance. Les écritures d’agents dans Obsidian (Local REST API) ne sont pas fermées " +
+          "par cet avis. Les sauvegardes humaines sont capturées tant que le journal a de la place."
         : state.notice)
       : state.retiredBy !== null
       ? (french ? "Journal de sauvegarde : cette génération (" + state.generation + ") a été remplacée par la génération " +

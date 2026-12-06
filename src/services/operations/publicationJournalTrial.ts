@@ -67,7 +67,9 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): TrialPre
     }
   } catch (error) {
     const cause = causeOf(error);
-    if (DECIDED.test(cause)) result = { outcome: "refused", cause };
+    // A replay the journal could not check while the plan's receipt is kept (receiptKept, e.g. JOURNAL_CAPACITY on a
+    // transient SQLITE_FULL) is not a refusal: it is read back below, and stays uncertain and retryable.
+    if (DECIDED.test(cause) && (error as { receiptKept?: unknown })?.receiptKept !== true) result = { outcome: "refused", cause };
     else {
       // Not one of the journal's refusals: the receipt may be durable. Read it back before refusing.
       let kept: unknown;
