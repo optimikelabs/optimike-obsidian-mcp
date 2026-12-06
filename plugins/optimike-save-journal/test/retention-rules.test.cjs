@@ -16,7 +16,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { test } = require("node:test");
 const { DatabaseSync } = require("node:sqlite");
-const { openJournal, DB_NAME, DEVICE_NAME } = require("../store.cjs");
+const { openJournal, DB_NAME, DEVICE_NAME, AUTHORITY_NAME } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
 const { sha256 } = require("../paths.cjs");
 
@@ -1349,6 +1349,9 @@ function copyJournal(t, config, directory) {
   const target = path.join(copy.root, path.basename(directory));
   fs.mkdirSync(target, { recursive: true });
   fs.copyFileSync(path.join(directory, DB_NAME), path.join(target, DB_NAME));
+  // The journal and its generation authority are one state (the authority inscribes the journal's identity): a
+  // journal opened beside a new authority is refused (GENERATION_JOURNAL_REPLACED), so both are copied.
+  fs.copyFileSync(path.join(directory, AUTHORITY_NAME), path.join(target, AUTHORITY_NAME));
   fs.copyFileSync(path.join(config.root, DEVICE_NAME), path.join(copy.root, DEVICE_NAME));
   return { ...copy, vault: config.vault };
 }
