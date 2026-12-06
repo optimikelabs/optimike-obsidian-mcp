@@ -319,7 +319,7 @@ test("wait: a journal without the abandonment column opens on a full disk; aband
   s.put(j, SHORT);
   j.close();
   const file = fs.readdirSync(s.root, { recursive: true }).map(f => path.join(s.root, f))
-    .find(f => /journal-format-\d+\.sqlite$/.test(f));
+    .find(f => /journal-generation-\d+\.sqlite$/.test(f));
   const raw = new DatabaseSync(file);
   raw.exec("ALTER TABLE prepared_versions DROP COLUMN abandonedMs");
   raw.close();

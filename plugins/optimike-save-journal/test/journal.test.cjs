@@ -11,7 +11,7 @@ const { on, once, EventEmitter } = require("node:events");
 const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
-const { openJournal, DB_NAME, DEVICE_NAME, preparePortable, preparePortably } = require("../store.cjs");
+const { openJournal, DB_NAME, DEVICE_NAME, AUTHORITY_NAME, preparePortable, preparePortably } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
 const { sha256, vaultIdFor } = require("../paths.cjs");
 
@@ -114,7 +114,8 @@ test("exact binary bytes, rename lineage and read-only export survive restart", 
     reader.close();
   }
   assert.deepEqual(fs.readFileSync(dbPath), before);
-  assert.deepEqual(fs.readdirSync(directory), [DB_NAME]);
+  // Generation contract (06/12): the journal's folder holds its own journal and the generations' authority, nothing else.
+  assert.deepEqual(fs.readdirSync(directory).sort(), [AUTHORITY_NAME, DB_NAME].sort());
 
   const db = new DatabaseSync(dbPath);
   assert.equal(db.prepare("SELECT count(*) AS total FROM blobs").get().total, 1);
@@ -4729,7 +4730,7 @@ test("an earlier journal is kept byte for byte, stays readable with reader.cjs, 
   try {
     assert.equal(journal.directory, directory);
     assert.equal(digestOf(earlier), before, "opening never changes the earlier journal");
-    assert.deepEqual(fs.readdirSync(directory).sort(), [DB_NAME, "journal.sqlite"].sort());
+    assert.deepEqual(fs.readdirSync(directory).sort(), [AUTHORITY_NAME, DB_NAME, "journal.sqlite"].sort());
     const notices = journal.openDisappearances().filter(f => f.reasonCode === "earlier-journal");
     assert.deepEqual(notices.map(f => f.path).sort(), ["device.sqlite", "journal.sqlite"]);
     const notice = notices.find(f => f.path === "journal.sqlite");

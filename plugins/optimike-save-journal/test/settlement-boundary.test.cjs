@@ -48,7 +48,7 @@ function setup(t) {
   };
   const rows = sql => {
     const file = fs.readdirSync(root, { recursive: true }).map(f => path.join(root, f))
-      .find(f => /journal-format-\d+\.sqlite$/.test(f));
+      .find(f => /journal-generation-\d+\.sqlite$/.test(f));
     const raw = new DatabaseSync(file, { readOnly: true });
     try {
       return raw.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'held_checks'").get() ? raw.prepare(sql).all() : [];
