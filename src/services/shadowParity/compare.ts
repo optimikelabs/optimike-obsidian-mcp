@@ -200,6 +200,7 @@ export function responseShape(tool: string, data: Data): string | undefined {
       return;
     }
     case "obsidian_global_search":
+      if (object(data.coverage).partial === true) return;
       if (rows(data.results, data.totalFilesFound) && typeof data.totalMatchesFound === "number")
         return Object.hasOwn(data, "hybridSearch") ? "hybrid-search" : "lexical-search";
       return;

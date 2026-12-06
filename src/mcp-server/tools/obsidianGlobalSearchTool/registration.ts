@@ -44,7 +44,7 @@ export async function registerObsidianGlobalSearchTool(
   vaultCacheService: VaultCacheService | undefined,
 ): Promise<void> {
   const toolName = "obsidian_global_search";
-  const toolDescription = `Performs search across the Obsidian vault using text or regex, using live Markdown content with a shared-cache fallback. Supports filtering by modification date, optionally restricting search to a specific directory path (recursively), pagination (page, pageSize), and limiting matches shown per file (maxMatchesPerFile). Returns a JSON object containing success status, a message, pagination details (currentPage, pageSize, totalPages), total file/match counts (before pagination), and an array of results. Each result includes the file path, filename, creation timestamp (ctime), modification timestamp (mtime), and an array of match context snippets (limited by maxMatchesPerFile). matchCount reports all content occurrences per file independently of the snippet limit; returnedMatchCount reports detailed snippets. hasMore/nextPage provide pagination. Compact mode omits off-page identities. Detailed mode includes at most 20 off-page vault-relative paths in alsoFoundInFiles, with alsoFoundInFilesTotal.`;
+  const toolDescription = `Performs search across the Obsidian vault using text or regex, using live Markdown content with a shared-cache fallback. Supports filtering by modification date, optionally restricting search to a specific directory path (recursively), pagination (page, pageSize), and limiting matches shown per file (maxMatchesPerFile). Returns a JSON object containing success status, a message, pagination details (currentPage, pageSize, totalPages), total file/match counts (before pagination), and an array of results. Each result includes the file path, filename, creation timestamp (ctime), modification timestamp (mtime), and an array of match context snippets (limited by maxMatchesPerFile). matchCount reports all content occurrences per file independently of the snippet limit; returnedMatchCount reports detailed snippets. hasMore/nextPage provide pagination. Compact mode omits off-page identities. Detailed mode includes at most 20 off-page vault-relative paths in alsoFoundInFiles, with alsoFoundInFilesTotal. The source field reports live or shared-cache. If the scan reaches a limit or cannot scan all candidates, coverage.partial is true and counts and pages cover only the collected results. For a search that reaches a limit, narrow the query or directory.`;
 
   const local = headlessSearchEnabled();
   const inputSchema = config.obsidianRuntimeMode !== "live"
@@ -98,7 +98,7 @@ export async function registerObsidianGlobalSearchTool(
             async () => {
               return noteReadResult(async () => {
                 const mcpSignal: AbortSignal | undefined = handlerInvocationContext?.mcpReq?.signal;
-                const httpSignal = local ? activeHttpRequestSignal() : undefined;
+                const httpSignal = activeHttpRequestSignal();
                 const signal = mcpSignal && httpSignal ? AbortSignal.any([mcpSignal, httpSignal]) : mcpSignal ?? httpSignal;
                 const response = await processObsidianGlobalSearch(
                   params, handlerContext, obsidianService, vaultCacheService, signal,

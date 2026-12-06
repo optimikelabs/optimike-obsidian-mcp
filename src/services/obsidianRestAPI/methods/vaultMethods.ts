@@ -23,7 +23,7 @@ export async function getFileContent(
   filePath: string,
   format: "markdown" | "json" = "markdown",
   context: RequestContext,
-  { preserveBom = false } = {},
+  { preserveBom = false, signal }: { preserveBom?: boolean; signal?: AbortSignal } = {},
 ): Promise<string | NoteJson> {
   const acceptHeader =
     format === "json" ? "application/vnd.olrapi.note+json" : "text/markdown";
@@ -33,6 +33,7 @@ export async function getFileContent(
       method: "GET",
       url: `/vault${encodedPath}`,
       headers: { Accept: acceptHeader },
+      signal,
     },
     context,
     "getFileContent",
@@ -52,6 +53,7 @@ export async function getFileContent(
       url: `/vault${encodedPath}`,
       headers: { Accept: "text/markdown" },
       responseType: "arraybuffer", // Axios's text decoder strips the BOM.
+      signal,
     },
     context,
     "getFileBytes",
@@ -151,6 +153,7 @@ export async function listFiles(
   _request: RequestFunction,
   dirPath: string,
   context: RequestContext,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   // Normalize path: remove leading/trailing slashes for consistency, except for root
   let pathSegment = dirPath.trim();
@@ -181,6 +184,7 @@ export async function listFiles(
     {
       method: "GET",
       url: url, // Use the correctly constructed URL
+      signal,
     },
     context,
     "listFiles",

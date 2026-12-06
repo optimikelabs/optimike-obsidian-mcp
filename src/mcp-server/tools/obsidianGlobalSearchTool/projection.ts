@@ -1,6 +1,14 @@
 import type {
   GlobalSearchResult, HeadlessSearchMetadata, ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
+  PartialSearchCoverage,
 } from "./logic.js";
+
+const partialReasons: Record<PartialSearchCoverage["reason"], string> = {
+  time_budget: "time budget reached",
+  candidate_limit: "candidate limit reached",
+  result_limit: "matching file limit reached",
+  file_scan_incomplete: "one or more candidate files could not be scanned",
+};
 
 export function projectSearchResponse(
   params: ObsidianGlobalSearchInput,
@@ -8,6 +16,7 @@ export function projectSearchResponse(
   totalMatchesCount: number,
   strategyMessage: string,
   metadata?: Omit<HeadlessSearchMetadata, "headlessRead">,
+  coverage?: PartialSearchCoverage,
 ): ObsidianGlobalSearchResponse {
   const totalFilesFound = allFilteredResults.length;
   const { pageSize, page: currentPage } = params;
@@ -41,7 +50,12 @@ export function projectSearchResponse(
 
   // 6. Construct Final Response
   const sortDescription = metadata?.mode === "ranked" ? "relevance (highest first)" : "modification date (newest first)";
-  const finalMessage = `${strategyMessage}Found ${totalMatchesCount} matches across ${totalFilesFound} files matching all criteria. Returning page ${currentPage} of ${totalPages} (${paginatedResults.length} files on this page, page size ${pageSize}, max matches per file ${params.maxMatchesPerFile}). Results sorted by ${sortDescription}.`;
+  const partialMessage = coverage
+    ? `Partial results: ${partialReasons[coverage.reason]}. ` +
+      `Scanned ${coverage.candidatesScanned} of ${coverage.candidatesKnown ?? `at least ${coverage.candidatesDiscovered}`} candidates from ${coverage.source}. ` +
+      "Counts, ordering and pages cover only collected results. "
+    : "";
+  const finalMessage = `${partialMessage}${strategyMessage}Found ${totalMatchesCount} matches across ${totalFilesFound} files matching all criteria. Returning page ${currentPage} of ${totalPages} (${paginatedResults.length} files on this page, page size ${pageSize}, max matches per file ${params.maxMatchesPerFile}). Results sorted by ${sortDescription}.`;
 
   return {
     success: true, // Indicate overall tool success, even if fallback was used or results are empty
@@ -58,5 +72,6 @@ export function projectSearchResponse(
     nextPage: currentPage < totalPages ? currentPage + 1 : undefined,
     responseMode: params.responseMode,
     ...metadata,
+    ...(coverage && { coverage }),
   };
 }
