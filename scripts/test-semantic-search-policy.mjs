@@ -201,6 +201,22 @@ test("finding-2: semantic_vault_unavailable reasonCode is returned without leaki
   }
 });
 
+test("a missing Smart Connections store is a typed, final refusal", async () => {
+  const savedSource = process.env.SMART_ENV_DIR;
+  delete process.env.SMART_ENV_DIR;
+  try {
+    const res = await search({ top_k: 5 });
+    assert.equal(res.isError, true);
+    assert.equal(res.value.error.code, "SERVICE_UNAVAILABLE");
+    assert.equal(res.value.error.details.reasonCode, "semantic_index_unavailable");
+    assert.equal(res.value.error.details.retryable, false);
+    assert.match(res.value.error.message, /SMART_ENV_DIR/u);
+    assert.equal(res.value.indexFreshness.freshness, "unavailable");
+  } finally {
+    process.env.SMART_ENV_DIR = savedSource;
+  }
+});
+
 test("finding-3: exclusion patterns normalize Unicode NFC/NFD and NBSP symmetrically", async () => {
   await writeVault("Priv\u00e9NFD/Note.md", "SENTINEL_NFC_FILE_VS_NFD_PATTERN");
   await writeVault("Prive\u0301NFC/Note.md", "SENTINEL_NFD_FILE_VS_NFC_PATTERN");

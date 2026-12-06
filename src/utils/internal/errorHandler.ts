@@ -822,6 +822,8 @@ function safeDiagnosticFields(
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "semantic_index_unavailable")
+    return "No usable Smart Connections index: SMART_ENV_DIR is not set, or its store (.smart-env) is missing, empty or unreadable. Let Smart Connections build its index in Obsidian, or set SMART_ENV_DIR, then retry. Use text search meanwhile.";
   if (reasonCode === "semantic_vectors_incompatible")
     return "All matching Smart Connections vectors were excluded by the compatibility checks. Use text search instead, or align the query encoder with the Smart Connections store.";
   if (reasonCode === "asset_file_host_not_allowed")
