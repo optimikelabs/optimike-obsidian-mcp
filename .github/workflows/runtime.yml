@@ -193,10 +193,13 @@ jobs:
       - run: npm run test:shadow-parity
 
   # The save journal plugin suite runs in its own job so that it no longer eats
-  # into the runtime job's budget. On Windows the suite alone took 19 minutes
-  # (run 47678864995), so each job plays the suite and the R3 judge on one Node
-  # version: the current Node 22, or the exact Node 22.13.1 of the journal
-  # regression. Both install with Node 22 first, as before.
+  # into the runtime job's budget. Each job plays the suite and the R3 judge on
+  # one Node version: the current Node 22, or the exact Node 22.13.1 of the
+  # journal regression. Both install with Node 22 first, as before.
+  # On Windows the suite alone took 20.5 minutes on Node 22 and 28.6 minutes on
+  # Node 22.13.1 (run 47682899405, 388 passed, 0 failed), so Windows jobs get
+  # 45 minutes; Linux jobs take under 3 minutes and keep 30. Test timeouts are
+  # unchanged.
   save-journal:
     needs: changes
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -207,7 +210,7 @@ jobs:
         node: [22]
         journal-node: ['22', '22.13.1']
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
     steps:
       - uses: actions/checkout@v4
         with:
