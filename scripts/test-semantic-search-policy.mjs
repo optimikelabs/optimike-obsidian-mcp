@@ -201,6 +201,29 @@ test("finding-2: semantic_vault_unavailable reasonCode is returned without leaki
   }
 });
 
+test("a missing Smart Connections store is a typed, final refusal", async () => {
+  const savedSource = process.env.SMART_ENV_DIR;
+  delete process.env.SMART_ENV_DIR;
+  try {
+    const res = await search({ top_k: 5 });
+    assert.equal(res.isError, true);
+    assert.equal(res.value.error.code, "SERVICE_UNAVAILABLE");
+    assert.equal(res.value.error.details.reasonCode, "semantic_index_unavailable");
+    assert.equal(res.value.error.details.retryable, false);
+    assert.match(res.value.error.message, /SMART_ENV_DIR/u);
+    assert.equal(res.value.indexFreshness.freshness, "unavailable");
+    // A 4,097-character query exhausts the caller-string scan; the refusal
+    // keeps its reasonCode and never tells the client to retry later.
+    const long = await search({ query: "q".repeat(4097), top_k: 5 });
+    assert.equal(long.value.error.details.reasonCode, "semantic_index_unavailable", "long query keeps reasonCode");
+    assert.equal(long.value.error.details.retryable, false);
+    assert.doesNotMatch(long.value.error.message, /retry later/iu);
+    assert.doesNotMatch(JSON.stringify(long.value), /qqqq/u);
+  } finally {
+    process.env.SMART_ENV_DIR = savedSource;
+  }
+});
+
 test("finding-3: exclusion patterns normalize Unicode NFC/NFD and NBSP symmetrically", async () => {
   await writeVault("Priv\u00e9NFD/Note.md", "SENTINEL_NFC_FILE_VS_NFD_PATTERN");
   await writeVault("Prive\u0301NFC/Note.md", "SENTINEL_NFD_FILE_VS_NFC_PATTERN");

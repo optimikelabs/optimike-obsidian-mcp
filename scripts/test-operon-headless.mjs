@@ -522,12 +522,19 @@ try {
       ["operon_get_timer_state", {}],
       ["operon_create_task", { dryRun: false, idempotencyKey: "operon-readonly-fixture",
         task: { source: "inline", targetPath: filePath, description: "Must not write" } }],
+      ["operon_create_task", { dryRun: true, idempotencyKey: "operon-readonly-dry-run",
+        task: { source: "inline", targetPath: filePath, description: "Must not plan" } }],
     ]) {
       const result = await call(name, args);
       assert.equal(result.isError, true, name);
       const payload = JSON.parse(result.content[0].text);
       assert.notEqual(payload.source, "filesystem", name);
       assert.equal(payload.error?.code, "SERVICE_UNAVAILABLE", name);
+      if (name === "operon_create_task") {
+        // A write without the Desktop Bridge is final: retrying cannot succeed.
+        assert.equal(payload.error.details.reasonCode, "operon_filesystem_desktop_required", name);
+        assert.equal(payload.error.details.retryable, false, name);
+      }
     }
     assert.deepEqual(await readFile(mutationTarget), originalTarget);
     const before = await readFile(path.join(vault, notesPath));
