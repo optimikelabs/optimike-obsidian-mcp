@@ -362,8 +362,32 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       });
     }
     const pageSize = db.prepare("PRAGMA page_size").get().page_size;
-    const maxPages = Math.floor(maxBytes / pageSize);
+    // One budget for every generation's journal of this vault's folder (lot IV, 06/12): maxBytes covers the
+    // journals of the other generations kept beside this one, so a new generation never gets the room the
+    // earlier ones already take. Their size is read from the disk (they are never written here); it is read
+    // again before each capture, admission and status, so a generation still capturing elsewhere counts too.
+    // Journals in an earlier laboratory format (journal.sqlite, journal-format-<n>.sqlite: never released,
+    // outside the generation contract) are not counted: they stay as they are, beside a new journal.
+    const OTHER_JOURNAL = name => name !== ownName && /^journal-generation-\d+\.sqlite$/.test(name);
+    function otherJournalsBytes() {
+      let total = 0;
+      for (const name of fs.readdirSync(directory)) {
+        if (!OTHER_JOURNAL(name)) continue;
+        try { const stat = fs.lstatSync(path.join(directory, name)); if (stat.isFile()) total += stat.size; } catch { /* gone meanwhile */ }
+      }
+      return total;
+    }
+    let otherBytes = otherJournalsBytes();
+    const budgetPages = () => Math.max(0, Math.floor(maxBytes / pageSize) - Math.ceil(otherBytes / pageSize));
+    let maxPages = budgetPages();
     const limit = db.prepare("PRAGMA max_page_count = " + maxPages).get().max_page_count;
+    function refreshBudget() {
+      otherBytes = otherJournalsBytes();
+      const pages = budgetPages();
+      if (pages === maxPages) return;
+      maxPages = pages;
+      db.prepare("PRAGMA max_page_count = " + maxPages).get();
+    }
     // A case-insensitive vault keeps one spelling per note name, from the journal's creation.
     const namesKept = foldNames && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_names'").get();
     const findName = namesKept && db.prepare("SELECT path FROM note_names WHERE key = ?");
@@ -401,6 +425,12 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     const anyCheck = db.prepare(`SELECT 1 AS queued FROM disappearance_checks
       WHERE seq NOT IN (SELECT value FROM json_each(?)) LIMIT 1`);
     const pagesInUse = () => db.prepare("PRAGMA page_count").get().page_count - db.prepare("PRAGMA freelist_count").get().freelist_count;
+    // A generation whose budget the earlier journals already take cannot become writable: the full journal
+    // stays identifiable as such, and no new room is made for it (the reserve is not raised).
+    if (otherBytes > 0 && pagesInUse() >= maxPages) {
+      throw capacityError("The journals already kept in this folder take the whole maxBytes budget (" + maxBytes +
+        " bytes, " + otherBytes + " taken by earlier journals); a new generation gets no room they already take");
+    }
     // Pages a capture of this size needs: its blob (overflow pages) and the rows and index pages it
     // can split. An over-estimate only keeps the journal saturated a little longer.
     const pagesFor = size => Math.ceil(((size ?? 0) + 256) / (pageSize - 4)) + REFUSAL_RESERVE_PAGES;
@@ -1254,6 +1284,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         { code: "PREPARED_BYTES_MISMATCH" });
       let result;
       let observedErrorGeneration = null;
+      refreshBudget();
       try {
         result = transaction(db, () => {
           admitGeneration();
@@ -2455,6 +2486,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     // no capture, verdict or handling of another fact ends one. The plugin refuses agent writes
     // while it is saturated; captures of human saves never wait on it.
     function capacityStatus() {
+      refreshBudget();
       refreshPreparedShape();
       const count = refusals.all().length;
       const m = marker.get();
@@ -2480,6 +2512,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     function appendOnce(input) {
+      refreshBudget();
       const { event: inputEvent, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly,
         matchedRelocation, matchedDeletion, lateArrival, waitForRelocation } = input;
       const localWrite = input.origin === "local";
