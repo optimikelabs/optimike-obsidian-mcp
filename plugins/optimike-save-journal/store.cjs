@@ -169,6 +169,25 @@ function openDurable(filename) {
   }
 }
 
+// Removes the empty file an opening created itself, never another one. There is no "unlink if it is still this
+// file": whatever is under the name is first moved to a private name, then removed only if it is that very file
+// (same real identity) and still empty. Anything else goes back under its name without replacing what may have
+// arrived there meanwhile; if it cannot, it stays, unchanged, under the private name, which is returned.
+function removeCreatedFile(file, identity) {
+  if (!identity) return null;
+  const aside = file + ".refused-" + randomUUID();
+  try { fs.renameSync(file, aside); } catch { return null; }
+  let stat = null;
+  try { stat = fs.lstatSync(aside, { bigint: true }); } catch { /* unknown: put back below */ }
+  if (stat?.isFile() && stat.size === 0n && stat.dev === identity.dev && stat.ino === identity.ino) {
+    try { fs.unlinkSync(aside); } catch { /* an empty file left under a private name */ }
+    return null;
+  }
+  try { fs.linkSync(aside, file); } catch { return aside; }
+  try { fs.unlinkSync(aside); } catch { /* the second name of the same file */ }
+  return null;
+}
+
 const activeTransactions = new WeakSet();
 function transaction(db, run) {
   db.exec("BEGIN IMMEDIATE");
@@ -332,7 +351,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
   const managed = managedFields(managedDateFields);
   const device = openDurable(safeFile(root, DEVICE_NAME));
   let db;
-  let created = false, createdFile;
+  let created = false, createdFile, createdIdentity = null;
   try {
     device.exec(`
       CREATE TABLE IF NOT EXISTS device (
@@ -349,8 +368,18 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     const ownFile = safeFile(directory, ownName);
     // Opening creates the file when it is absent: whether it existed decides, under the authority's lock below,
     // whether this is a first installation or a journal the authority inscribed and that is missing.
-    created = !fs.existsSync(ownFile);
+    // Created here exclusively, so "created" means this opening made the file, and its real identity is known.
     createdFile = ownFile;
+    try {
+      const fd = fs.openSync(ownFile, "wx");
+      created = true;
+      try {
+        const stat = fs.fstatSync(fd, { bigint: true });
+        createdIdentity = { dev: stat.dev, ino: stat.ino };
+      } finally { fs.closeSync(fd); }
+    } catch (error) {
+      if (created || error.code !== "EEXIST") throw error;
+    }
     db = openDurable(ownFile);
     db.function(WRITER_FUNCTION, () => 1);
     db.prepare("ATTACH DATABASE ? AS authority").run(safeFile(directory, AUTHORITY_NAME));
@@ -3122,7 +3151,12 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     device.close();
     // A refused first opening leaves no new journal file: only the empty file this opening created is removed.
     if (created && (error.code === "GENERATION_TRANSITION_UNQUALIFIED" || error.code === "GENERATION_JOURNAL_MISSING")) {
-      try { if (fs.lstatSync(createdFile).size === 0) fs.unlinkSync(createdFile); } catch { /* left as it is */ }
+      const leftAside = removeCreatedFile(createdFile, createdIdentity);
+      if (leftAside) {
+        error.message += " A file that arrived under the journal's name during this opening could not be put back; it was left, " +
+          "unchanged, at " + leftAside + ".";
+        error.leftAside = leftAside;
+      }
     }
     throw error;
   }

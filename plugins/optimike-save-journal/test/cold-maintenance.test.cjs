@@ -143,6 +143,85 @@ test("cold maintenance: a journal inscribed in the authority is never recreated,
   try { assert.equal(back.preparedStatus("old-plan").state, "prepared"); } finally { back.close(); }
 });
 
+// D4: a refused opening removes only the empty file it created itself, and only while that very file is still
+// there. A real journal put under the name at any moment of that opening (here: just before each file-system
+// call on the journal's name, one after the other) is never removed, nor left under another name.
+test("cold maintenance: a refused opening never removes a real journal that arrives under the name during it", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const directory = journal.directory;
+  const kept = plan("kept-plan", "Allowed/Kept.md", "Prepared before the maintenance.\n");
+  journal.preparePublication(kept);
+  journal.closeAdmissions();
+  journal.close();
+  const file = path.join(directory, journalName(1));
+  const real = path.join(s.base, "real-journal.sqlite");
+  fs.renameSync(file, file + ".moved");
+  const before = fs.readdirSync(directory).sort();
+  const { spawnSync } = require("node:child_process");
+  // In another process (the oracle of this one would rightly report the journal moved away on purpose): the
+  // k-th file-system call that names the journal first renames the real journal onto that name.
+  const openRacing = k => {
+    const child = spawnSync(process.execPath, ["-e", `
+      const fs = require("node:fs"), path = require("node:path");
+      const [store, config, file, real, k] = process.argv.slice(1);
+      let calls = 0, injected = false;
+      const names = args => args.some(arg => typeof arg === "string" && path.resolve(arg) === file);
+      for (const method of ["existsSync", "openSync", "fstatSync", "lstatSync", "statSync", "unlinkSync", "renameSync", "linkSync", "rmSync", "closeSync"]) {
+        const original = fs[method];
+        fs[method] = function (...args) {
+          if (!injected && names(args) && ++calls === Number(k)) { injected = true; fs.renameSync.call(fs, real, file); }
+          return original.apply(this, args);
+        };
+      }
+      const s = require(store);
+      let code;
+      try { s.openJournal(JSON.parse(config)).close(); code = "opened"; } catch (e) { code = e.code ?? e.message; }
+      console.log(JSON.stringify({ code, injected }));
+    `, require.resolve("../store.cjs"), JSON.stringify({ root: s.root, vault: s.vault, syncRoots: [] }), file, real, String(k)],
+    { encoding: "utf8", timeout: 20_000 });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout.trim().split("\n").at(-1));
+  };
+  const restorable = () => {
+    const reader = openReader(directory, { file: journalName(1) });
+    try { return sha(reader.restore(kept.sha256)) === kept.sha256; } finally { reader.close(); }
+  };
+  let races = 0;
+  for (let k = 1; k <= 30; k++) {
+    fs.copyFileSync(file + ".moved", real);
+    const result = openRacing(k);
+    if (!result.injected) {
+      assert.equal(result.code, "GENERATION_JOURNAL_MISSING");
+      fs.rmSync(real);
+      break;
+    }
+    races++;
+    assert.ok(fs.existsSync(file) && fs.lstatSync(file).size > 0, "race " + k + " (" + result.code + "): the real journal is still under its name");
+    assert.equal(restorable(), true, "race " + k + ": the real journal's kept version is restorable");
+    assert.deepEqual(fs.readdirSync(directory).filter(name => !name.startsWith(AUTHORITY_NAME)).sort(),
+      [journalName(1), ...before.filter(name => !name.startsWith(AUTHORITY_NAME))].sort(), "race " + k + ": nothing left under another name");
+    fs.rmSync(file);
+  }
+  assert.ok(races >= 2, "the opening named the journal file at least twice (" + races + ")");
+  assert.equal(fs.existsSync(file), false, "no empty journal was left under the inscribed name");
+  // An empty file this opening did not create is not its own either: it stays, the very same file.
+  for (let k = 1; k <= 30; k++) {
+    fs.writeFileSync(real, "");
+    const foreign = fs.lstatSync(real, { bigint: true }).ino;
+    const result = openRacing(k);
+    if (!result.injected) { fs.rmSync(real); break; }
+    assert.ok(fs.existsSync(file) && fs.lstatSync(file, { bigint: true }).ino === foreign,
+      "empty race " + k + " (" + result.code + "): the empty file that arrived is still under the name");
+    assert.deepEqual(fs.readdirSync(directory).filter(name => !name.startsWith(AUTHORITY_NAME)).sort(),
+      [journalName(1), ...before.filter(name => !name.startsWith(AUTHORITY_NAME))].sort(), "empty race " + k + ": nothing left under another name");
+    fs.rmSync(file);
+  }
+  fs.renameSync(file + ".moved", file);
+  const back = s.open();
+  try { assert.equal(back.preparedStatus("kept-plan").state, "prepared"); } finally { back.close(); }
+});
+
 test("cold maintenance: reopening checks the constat's lock, authority and plans by their real identity", t => {
   const s = setup(t);
   const journal = s.open();
