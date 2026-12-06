@@ -512,7 +512,12 @@ the server checks Sync, the date policy, the parent directory, the absence of
 the name, names that Obsidian treats as the same note, the allowed directory
 and the protection. It writes the sealed bytes to a private file in the staging
 directory, checks all of that again, and then links the private file to the new
-note name. That link is its only operation on a vault path. The server never
+note name. Just before each write in the staging directory and before the link,
+it checks that directory again: an ordinary directory, not a link or junction,
+outside the vault and outside every allowed directory and its source, and on
+Linux not shown inside the vault by another mount. Just before the link, it also
+checks that the private file is still the one it wrote, with no other name;
+otherwise nothing is linked. That link is its only operation on a vault path. The server never
 removes, renames, truncates or opens for writing any vault path; it opens the
 new note for reading only, to check it. After the link, it checks the note,
 removes the private file only after confirming that it is still the file it
@@ -528,15 +533,58 @@ named in NFD or with a non-breaking space is found again.
 
 | Outcome | Meaning |
 | --- | --- |
-| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
-| `conflict` or `rejected` | Nothing was linked. This plan left the vault unchanged. |
-| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced` or `publication_private_file_missing`. Nothing is removed from the vault. |
-| `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. |
+| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the kernel counts exactly one name for it: the note's own. This was checked after the private name was removed, by a link count of 1 read on the note path and on its opened descriptor, both with the recorded device and inode. |
+| `conflict` or `rejected` | The server made no link, and the private file it wrote, if any, has no name left: it was never written, or the server removed it from the staging directory and the kernel then reported a link count of 0 on its still-open descriptor. This covers that one file only. It does not say that the vault is unchanged: other writers (Sync, other devices, other processes) may have changed it, and a name that the private file had for a while before its removal is not excluded. |
+| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved, and the kernel counts no name of the note's file that the server cannot account for), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (the private file left the staging directory: the server cannot prove where it is), `publication_private_file_unidentified` (stopped before the private file's identity was recorded: the server cannot prove where that file is, if it was written), `publication_private_file_unexpected` (before any link, the file under the private name was replaced or had a second name outside the vault; it is kept), `publication_private_file_in_vault` (the private file was found in the vault by its device and inode, or, for a creation stopped before that identity was recorded, as a file holding the sealed bytes), `publication_other_name_unaccounted` (the note's file has another name that the server could not account for: outside the vault, reached through a symbolic link, or missed by the vault search; `effectProof` (`kind: headless-note-create-other-name`) gives a vault path of that file found by identity, if any, and nothing is to be removed by hand), `publication_private_file_other_name` (before any link, the private file was given another name before the server removed its private name; that name may be in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For `publication_private_file_in_vault`, `publication_private_file_other_name` and `publication_private_file_not_removed`, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
+| `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. `publication_private_file_search_incomplete` means that a vault directory could not be read while the server looked for the private file there. |
 
 Status settles an interrupted creation from the private journal. It never runs
 the creation again and never writes to the vault. A settled idempotency key
 returns its recorded outcome, even if the note was deleted since.
-`committed` is never returned while the private file still exists.
+`committed` requires a kernel proof that the note's file has exactly one name:
+after the private cleanup, the link count read on the note path and on its
+opened descriptor (both with the recorded device and inode) is 1. Any other
+name, wherever it is (in the vault, outside it, reached through a symbolic
+link), means the answer is never `committed`. The server then searches the
+vault for that name by the note's file identity (device and inode), under any
+path other than the note's own, only to report it: a second name found that
+way gives `publication_private_file_in_vault` with its path in `effectProof`,
+whatever it is called. A name that the walk does not find (outside the vault,
+behind a symbolic link, or missed because the walk is not a snapshot) gives
+`failed` with `publication_other_name_unaccounted`, or
+`publication_private_file_not_removed` when the private name was moved away
+before the server could remove it. A file that only has the same bytes (another
+inode) is never taken for the private file once its identity is recorded.
+
+`publication_moved_after_create` requires that the server proved its link
+(recorded as done) and that the kernel count is fully accounted for: the search
+by identity finds the note's file under exactly one other vault path, and its
+link count equals the names accounted for (that path, plus the private name
+while it still holds the file). Otherwise the answer is not "moved": two other
+vault names, or a name the search cannot find, give
+`publication_other_name_unaccounted`; no vault name at all and no other name
+counted gives `publication_removed_or_replaced`. While the link is only
+recorded as started (interrupted around the link), a second name outside the
+vault gives `publication_unconfirmed`, never "moved".
+
+Before any link, `conflict` or `rejected` requires a kernel proof about the
+server's own file, never a search: the server opens the private file in the
+staging directory, checks that it is the recorded file (device and inode) with
+a single name, removes that name, and reads the link count on the descriptor
+it still holds. Only a count of 0 proves that the file has no name left on its
+volume, in the vault or elsewhere, and none can be given to it again. Without
+that proof (the private file is not in the staging directory, it is another
+file, it gained another name, or its identity was never recorded), the answer
+is `failed` or `outcome_unknown`, never `conflict` or `rejected`. The server
+then walks the vault for the private file by its device/inode identity (by
+name and sealed content SHA-256, up to 16 MiB, only for a creation stopped
+before that identity was recorded), only to report where it was seen
+(`publication_private_file_in_vault` with its path in `effectProof`). That walk
+is not a snapshot: a file moved from a directory not yet read to one already
+read is not seen, without any read error. Not finding the file proves nothing,
+so it never leads to `rejected`. If a vault directory or entry cannot be read
+during the walk, the answer stays `outcome_unknown`
+(`publication_private_file_search_incomplete`) until a later status.
 If Sync is running when the server checks it, before or after writing the
 private file, nothing is linked and the plan stays valid: send the same apply
 again once Sync is idle (`headless_markdown_sync_running_retry`).
@@ -549,7 +597,18 @@ first-level mount point that the server sees, or when its mount source no
 longer exists; `headless_create_staging_invalid` for a staging directory inside
 the vault or inside an allowed directory, including its mount source and any
 other name of it (symbolic link, junction, second bind mount), compared by
-device and inode after links are resolved and before anything is created there;
+device and inode after links are resolved and before anything is created there,
+or, on Linux in either mode, a staging directory that another mount shows
+inside the vault (read from `/proc/self/mountinfo` as a tree; checked again
+before each write in it);
+`headless_create_allowed_directory_unresolved` when an allowed directory cannot
+be resolved to a single directory of the vault (two names that Obsidian treats
+as the same, a link, an unreadable parent), so the staging directory cannot be
+checked against it (checked again before each creation);
+`headless_create_source_mounted_twice` with `linux-mount` when the source of an
+allowed directory, or a part of it, is mounted a second time elsewhere in the
+vault (read from `/proc/self/mountinfo` as a tree, so a mount hidden by a
+later mount is not counted; checked again before each creation);
 and
 `headless_create_staging_other_volume` when the staging directory is not on the
 same volume, or Linux mount, as every allowed directory. The default staging
@@ -571,13 +630,156 @@ in a folder that a sync tool copies.
 - `windows-handle` is reserved. This version refuses it. Windows and macOS can
   run only the laboratory mode.
 
+**Retained Linux deployment (`linux-mount`): two containers, one UID.**
+
+The server and Obsidian Sync run under the **same** non-root UID, in two
+containers, so in separate mount and PID namespaces. The boundary comes from
+what each container mounts, not from distinct UIDs. A distinct UID for Sync is
+not required. With notes created `0600` by the server, a distinct UID even
+stops Sync: it cannot read the note, so the note is never uploaded and every
+Sync pass fails on it.
+
+- **Server container.** Same UID as Sync; `--cap-drop ALL`,
+  `no-new-privileges`, the default seccomp profile. The vault is mounted
+  read-only (`ro`). Each allowed directory (for example `Agents` and `Boite`)
+  is a first-level bind mount, writable, of a directory of a dedicated work
+  volume. The work root (allowed-directory sources and the `0700` staging
+  directory) and the server's state directory are writable. The Sync receipt
+  (`OBSIDIAN_SYNC_HEARTBEAT_FILE`) is mounted read-only. Sync's configuration
+  directory (account token, encryption key) is not mounted.
+- **Sync container.** Same UID. The vault is writable, with each allowed
+  directory mounted from the same source at the same vault path, so Sync sees
+  every published note. It mounts its own configuration directory and the
+  receipt directory, which its heartbeat writer updates. It does not mount the
+  work root, the staging directory or the server's state.
+- **Separate PID namespaces.** Never `--pid host` and never
+  `--pid container:<the other one>`. Two processes of the same UID that see
+  each other can read each other's files through `/proc/<pid>/root`.
+- Run the effective-rights check on the live server PID (`/proc/<pid>/status`
+  and `/proc/<pid>/mountinfo`): `CapEff`, `CapPrm` and `CapBnd` are zero,
+  `NoNewPrivs` is 1, `Seccomp` is 2, and the mounts are as above.
+
+What protects what. "Played" means observed in a laboratory with the real
+Obsidian Sync headless client 0.0.14 (three devices on a test vault, Docker
+Desktop, Linux kernel 6.18 under WSL2); "deduced" means not played.
+
+| (a) Enforced by the system (mounts, namespaces, capabilities) | Status |
+| --- | --- |
+| The server cannot write, create, rename, hard-link or delete anything in the vault outside the allowed directories (`EROFS`), nor rename an allowed directory's mount point. | Played |
+| The server cannot move or hard-link a note out of an allowed directory (`EROFS`: the rest of the vault is read-only). | Played |
+| The server cannot write the Sync receipt (`EROFS`). | Played |
+| The server cannot read Sync's configuration (not mounted). | Played |
+| The server sees no Sync process and cannot reach one through `/proc/<pid>/root`. Control: a probe of the same UID placed in Sync's PID namespace reads Sync's token through `/proc/1/root`. | Played |
+| `ptrace` of Sync by the server. | Refused in both namespaces on the test kernel by Yama (`ptrace_scope=1`), so the laboratory does not show what the PID namespace adds for `ptrace`; with `ptrace_scope=0`, a shared PID namespace would allow it (deduced). |
+| Sync cannot see the staging directory or the server's state (not mounted). | Played |
+| The server process runs with no capability, `NoNewPrivs 1`, `Seccomp 2`. | Played (live PID) |
+| **Not enforced:** inside an allowed directory, the server UID can modify, replace by rename, or delete any note, including notes received from other devices; Sync then propagates the change. | Played |
+| **Not enforced:** the server and Sync share a UID; a compromised process of either can do whatever the other can on the mounts they share. | Deduced |
+
+| (b) Guaranteed only by the server code | Mechanism | Status |
+| --- | --- | --- |
+| Never overwrites or modifies an existing note. | The only vault operation is `link(private file, new name)`, which fails with `EEXIST` when the name exists; the private file is created with `O_CREAT|O_EXCL` (`wx`) in the staging directory; nothing in the vault is opened for writing, renamed, truncated or removed. | Played: a note created by another device and already received gives `conflict` (`headless_create_target_exists`), its bytes unchanged on every device; the system-call audit of `scripts/test-headless-note-create.mjs` |
+| Never adds a name that Obsidian treats as the same note as an existing sibling (letter case, NFC or NFD). | Sibling check before and after the link. | Played: `note_name_case_collision` (case) and `headless_create_target_exists` (NFD name received from another device) |
+| Never answers `conflict` or `rejected` while its private file may have a name. | Link count 0 on the private file's descriptor after its removal (see above). | Played: A4 replayed in this configuration, 0 of 16 by MCP tools and 0 of 200 races without hooks |
+| Never answers `committed` unless the note held the sealed bytes, as the server's file, when checked. | The check described above. | Played: every `committed` was seen by the verifier with the sealed bytes on the server's device, then on the other devices |
+
+**What `committed` does not cover with Obsidian Sync.** The checks in (b) see
+only the local vault. A note that another device created at the same path, and
+that this device has not pulled yet, is invisible to them. Played with the
+headless client and the `merge` conflict strategy:
+
+- The server's device is between two Sync passes; another device creates the
+  same path and uploads it; the server creates the note (`committed`, true when
+  checked). At the next pass, Sync writes the remote version into the server's
+  note, in place. The server's version is lost on every device: it was never
+  uploaded, so the remote holds no copy of it. Seen with the same name, with a
+  name in NFD on the other device and NFC on the server's, in `Boite/`, and
+  when the other device renamed another note to that path.
+- Conversely, a device that created the same path while offline loses its own
+  version when it reconnects, if the server's note reached the remote first.
+- Two names that differ only by letter case are kept as two notes on every
+  Linux device. A case-insensitive filesystem (Windows, macOS) was not tested.
+- With both devices online and Sync running continuously, seven creations
+  aimed within 1.5 s of the other device's write gave `conflict` (the other
+  note arrived first) or `committed` followed by a normal edit from the other
+  device; the window where both are new to each other was not hit.
+- A later rename or deletion on another device propagates normally; status
+  still returns the recorded `committed`. Re-creating a path just deleted or
+  renamed on another device works once the change has reached this device.
+- Notes written by two other devices during a series of creations were not
+  disturbed, and every creation was `committed`.
+
+So `committed` means "published and verified on this device at that moment",
+never "kept after the next Sync pass". Creation-only does not prevent a loss
+by collision when other devices can create the same paths.
+
+**Also required with `linux-mount`.**
+
+- Dedicate the work volume to the allowed-directory sources and the server's
+  staging directory; keep unrelated files and secrets off it. A compromised
+  server can still write everything on that volume, existing notes in the
+  allowed directories, its state directory (journal, caches, locks) and its
+  writable temporary or log directories.
+- Do not show the staging directory or an allowed directory's source inside the
+  vault again through another device or layer (FUSE, overlayfs, a network or
+  proxy filesystem, or another mount).
+- Use private mount propagation (`rprivate`) if host mounts must not propagate
+  into the containers (runtimes can default to `master:<id>`).
+
 **What is not protected.**
 
 - With `linux-mount`, renaming the vault itself or the mount source directory
   is not prevented, and `rm -rf` on an allowed directory deletes its files
   before it fails on the mount point.
-- The server checks only its own view of mounts. Run Sync in the same mount
-  namespace, or Sync will not see the notes.
+- **Mount-detection limit.** The server inspects only `/proc/self/mountinfo` in
+  its own mount namespace and matches mounts by kernel device number
+  (`major:minor`). A second view of staging or an allowed directory's source
+  through a different device number (for example FUSE, overlayfs, or a proxy
+  filesystem) or in another mount namespace is not detected by the server;
+  preventing it is an operator prerequisite above. A second view of an allowed
+  directory's source is checked only with `linux-mount`, on Linux; with
+  `unprotected-lab`, on any system, the server does not look for one. A
+  staging directory shown inside the vault by another same-device mount is
+  refused on Linux in either mode; on Windows and macOS, only links and
+  junctions are looked for.
+- The staging directory is checked just before each write, not held open. It is
+  created non-recursively at startup only (never recreated during apply or
+  status, and never through missing or symlinked parent directories). A process
+  that can still replace it (same UID or root) between the check and the write
+  can make the private file land in an allowed directory. The server never
+  answers `conflict` or `rejected` unless the kernel reported no name left for
+  its private file (see above); otherwise the answer is `failed` or
+  `outcome_unknown`. Where the private file is reported
+  (`publication_private_file_in_vault`) depends on a vault walk that can miss
+  it; when it is missed, the answer is still `failed`
+  (`publication_private_file_missing`), never `rejected`. A renamed private
+  file whose content was also modified before status runs, or larger than the
+  16 MiB content-hash search cap without a recorded `dev:ino` identity, cannot
+  be matched by sealed SHA-256. Any process
+  that shares write access to an allowed directory (or runs as the same UID or
+  root) can still cause name collisions (`C6`/`C7`), subdirectory symlink swaps
+  (`C9`), post-link renames out of the allowed directory (`C11`, reported as
+  `publication_other_name_unaccounted` when the new name is outside the vault), or transient
+  scan errors (`outcome_unknown`): those are detected afterwards, not prevented
+  by the server.
+- Just before the link, the server checks that the private file is still the
+  one it wrote, with one name. A process that can write in the staging
+  directory (same UID or root) can still replace that file or give it another
+  name between this check and the link. The answer is then never `committed`: a
+  second name in the vault, under the private name or any other name (found by
+  device and inode), gives `publication_private_file_in_vault`, and a
+  replaced file gives `failed` with `publication_private_file_missing`. A
+  second name made in the vault after the link cannot be told apart from one
+  made just before it, so it gives the same answer. While a creation is only
+  recorded as linking (interrupted around the link), a second name in the
+  vault is reported the same way, never as published then moved. In that
+  last case the replacing file may be the one linked at the sealed path: read
+  the path before planning again.
+- A private file can stay outside the vault, in the staging directory, when
+  that directory was moved aside and put back during a creation. The answer is
+  then `failed` or `outcome_unknown`, and the server does not remove such a
+  file later. Its name is `create-<uuid>.tmp`; remove it by hand once no
+  creation is in progress.
 - `committed` describes the note at the last check, made after the private
   file is removed (after an interruption, when status settles the creation).
   A change after that check, such as an edit, a move or a sibling name that
@@ -585,6 +787,22 @@ in a folder that a sync tool copies.
   existing note. The check reads the file, then its directories, then the
   names beside it. A change made during that check and undone before the
   matching read ends is not detected either.
+- The confinement laboratory (`scripts/headless-create-confinement/`) is not
+  an independent qualification. Its judge trusts `results.json`, which is
+  written inside the container under test; a raw fact missing from a row
+  passes; the host inventory (`work-after.txt`) is not compared with the
+  declared effects; a race whose racer ran without hitting the creation's
+  window counts as prevented; and the effective-rights check is lenient. Its
+  `QUALIFIED` therefore means that the run agrees with `expected.json` as
+  reported from inside the container, not that an independent verifier
+  observed it. See the laboratory's
+  [README](../scripts/headless-create-confinement/README.md).
+- No real host has been qualified. The evidence comes from Docker Desktop with
+  a Linux kernel under WSL2 and from the CI runners.
+- The kernel link-count proof (`conflict`, `rejected`, the search for another
+  name of the note's file) assumes a local filesystem that reports link counts
+  and device/inode identities coherently. Network filesystems and FUSE, where
+  these values can come from a cache, are not covered.
 - R2 cannot undo a creation. Remove an unwanted note by hand or in Obsidian.
 - On Windows, the new directory entry is not flushed with the directory
   (Windows refuses it); it relies on the NTFS journal.

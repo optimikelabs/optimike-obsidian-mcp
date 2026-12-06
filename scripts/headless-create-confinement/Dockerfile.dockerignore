@@ -1,0 +1,9 @@
+# Build context of the confinement laboratory (BuildKit reads this file for
+# the Dockerfile next to it): only what the image copies.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+!scripts/make-executable.mjs
+!scripts/headless-create-confinement
