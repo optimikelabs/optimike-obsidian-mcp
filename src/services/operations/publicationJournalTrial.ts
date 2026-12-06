@@ -1,6 +1,8 @@
-/* Isolated integration experiment. Activation exists only under NODE_ENV=test.
- * No production configuration or capability claim is added by this prototype. */
+/* Copy of a headless creation kept in this device's save journal before publication. Inactive unless
+ * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR is set; the module is then this repository's store, never another.
+ * Under NODE_ENV=test only, OPTIMIKE_TEST_R3_MODULE / _ROOT may name a test module and root, and crash points apply. */
 import { createRequire } from "node:module";
+import { config } from "../../config/index.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -18,12 +20,12 @@ type Journal = {
 };
 const require = createRequire(import.meta.url);
 function trial(): Journal | undefined {
-  const modulePath = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
-  if (!modulePath) return undefined;
-  const root = process.env.OPTIMIKE_TEST_R3_ROOT;
-  const vault = process.env.OBSIDIAN_VAULT;
-  if (!root || !vault) throw new Error("The isolated R3 trial needs explicit vault and journal paths");
-  return (require(modulePath) as {openJournal(config:{root:string;vault:string;syncRoots:string[]}): Journal})
+  const testModule = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
+  const root = config.headlessCreateSaveJournalDirectory ?? (testModule ? process.env.OPTIMIKE_TEST_R3_ROOT : undefined);
+  if (!testModule && !root) return undefined;
+  const vault = config.obsidianVaultPath;
+  if (!root || !vault) throw new Error("The save journal needs explicit vault and journal paths");
+  return (require(testModule ?? config.headlessCreateSaveJournalModule) as {openJournal(config:{root:string;vault:string;syncRoots:string[]}): Journal})
     .openJournal({root,vault,syncRoots:[]});
 }
 function crash(point: string) {
@@ -89,7 +91,7 @@ export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Pr
   try {
     crash("after_publication");
     // R2 has attested its effect; current file bytes are only the R3 reconciliation input.
-    const bytes = await readFile(path.join(process.env.OBSIDIAN_VAULT!, ...plan.path.split("/")))
+    const bytes = await readFile(path.join(config.obsidianVaultPath!, ...plan.path.split("/")))
       .catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
     const status = journal.confirmPublication({planId:plan.operationId,bytes});
     return { confirmed: status.state === "published" && status.copy === "intact", kept: status };
