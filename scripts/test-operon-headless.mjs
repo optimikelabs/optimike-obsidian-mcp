@@ -794,7 +794,7 @@ try {
       }
       await assert.rejects(building.getTask({ operonId: "child01" }), error =>
         error.details.reasonCode === "operon_filesystem_cache_partial" && error.details.retryable === true);
-      assert.deepEqual(await building.configurationReadiness(), { configured: true, filesystemCache: false });
+      assert.deepEqual(await building.configurationReadiness(), { configured: true, filesystemCache: false, cacheReady: false });
 
       // Cache changed during read is transient (retryable: true) and its captured error provenance is never partial: false.
       {
@@ -1186,7 +1186,7 @@ try {
       }
 
       await writeFile(configurationFile, JSON.stringify({ language: "en" }), "utf8");
-      assert.deepEqual(await building.configurationReadiness(), { configured: false, degraded: true, filesystemCache: false });
+      assert.deepEqual(await building.configurationReadiness(), { configured: false, degraded: true, filesystemCache: false, cacheReady: false });
       const { VaultFileService } = await import("../dist/services/vaultFileService.js");
       const sample = { path: "Synced.md", content: "---\noperonId: time003\nstatus: CN.Open\n---", mtime: recentMtime, hash: "sample" };
       const synchronized = new FilesystemOperonService({
@@ -1211,9 +1211,9 @@ try {
       await assert.rejects(synchronized.query({}), error =>
         error.details.reasonCode === "operon_filesystem_configuration_invalid");
       assert.deepEqual(await building.configurationReadiness(),
-        { configured: false, filesystemCache: false, configurationInvalid: true });
+        { configured: false, filesystemCache: false, cacheReady: false, configurationInvalid: true });
       await rm(configurationFile);
-      assert.deepEqual(await building.configurationReadiness(), { configured: false, filesystemCache: false });
+      assert.deepEqual(await building.configurationReadiness(), { configured: false, filesystemCache: false, cacheReady: false });
       assert.equal((await synchronized.status()).ok, false);
       assert.match((await synchronized.query({})).limitations.join("\n"), /Operon data.json is absent/u);
       await assert.rejects(synchronized.query({ checkboxes: ["open"] }), error =>

@@ -1327,14 +1327,19 @@ export function projectCapabilityManifest(
     boolean(filesystemOperon.value.configured);
   const filesystemSource = filesystemOperon?.state === "ready" &&
     boolean(filesystemOperon.value.filesystemCache);
-  const filesystemCache = !filesystemInvalid && !filesystemExcluded && filesystemSource && input.cacheReady;
+  // The probe reads the cache readiness in the same observation as its source
+  // and failed notes; the runtime status, collected before the probe, is only
+  // a fallback for a probe that does not report it.
+  const operonCacheReady = filesystemOperon?.state === "ready" && typeof filesystemOperon.value.cacheReady === "boolean"
+    ? filesystemOperon.value.cacheReady : input.cacheReady;
+  const filesystemCache = !filesystemInvalid && !filesystemExcluded && filesystemSource && operonCacheReady;
   const filesystemReady = filesystemConfigured && filesystemCache;
   // Without usable Operon settings the read tools still serve the canonical
   // fields decoded from the vault, with their freshness and limitations.
   const filesystemDegraded = !filesystemConfigured && filesystemCache;
   // A cache refresh that failed on listed notes leaves the cache in error, but
   // reads whose scope excludes those notes still answer.
-  const filesystemScoped = filesystemOperon?.state === "ready" && !filesystemInvalid && !filesystemExcluded && !input.cacheReady &&
+  const filesystemScoped = filesystemOperon?.state === "ready" && !filesystemInvalid && !filesystemExcluded && !operonCacheReady &&
     boolean(filesystemOperon.value.scopedReads);
   const filesystemServes = filesystemReady || filesystemDegraded || filesystemScoped;
   const operonRead = filesystemOperon === undefined ? operon.read :

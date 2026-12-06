@@ -202,6 +202,14 @@ for (const [label, observed, expected] of [
     { state: "unavailable", available: false, reasonCode: "operon_configuration_invalid", nextAction: "check_vault_filesystem" }],
   ["invalid configuration file, custom exclusions", { cacheReady: true, readiness: { configured: false, filesystemCache: true, configurationInvalid: true, customExclusions: true } },
     { state: "unavailable", available: false, reasonCode: "operon_configuration_invalid", nextAction: "check_vault_filesystem" }],
+  // The probe's own cache readiness, read with its source and failed notes,
+  // wins over the runtime status collected before the probe.
+  ["cache recovered during the probe", { cacheReady: false, readiness: { configured: true, filesystemCache: true, cacheReady: true } },
+    { state: "ready", available: true, reasonCode: "ready", nextAction: "none" }],
+  ["refresh failed during the probe, nothing served", { cacheReady: true, readiness: { configured: true, filesystemCache: true, cacheReady: false, scopedReads: false } },
+    { state: "unavailable", available: false, reasonCode: "vault_backend_unavailable", nextAction: "refresh_vault_cache" }],
+  ["refresh failed during the probe, scoped reads", { cacheReady: true, readiness: { configured: true, filesystemCache: true, cacheReady: false, scopedReads: true } },
+    { state: "degraded", available: true, reasonCode: "operon_notes_unreadable", nextAction: "check_vault_filesystem" }],
 ]) {
   const read = filesystemOperonRead(observed);
   assert.deepEqual(

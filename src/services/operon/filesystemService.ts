@@ -238,15 +238,18 @@ export class FilesystemOperonService {
     // refresh even when one lands during that I/O.
     const stats = this.cache?.getStats();
     const filesystemCache = stats?.refreshSource === "filesystem";
+    // The manifest gates Operon on this readiness, not on a runtime status
+    // collected before the probe.
+    const cacheReady = (stats as { ready?: unknown } | undefined)?.ready === true;
     const failedPathCount = this.cache?.getLastRefreshFailedPaths?.().length ?? 0;
     if (!files) {
-      return { configured: false, filesystemCache, configurationInvalid: true,
+      return { configured: false, filesystemCache, cacheReady, configurationInvalid: true,
         ...(customExclusions && { customExclusions: true }) };
     }
     const { data, legacyWithoutPipelines } = files;
     const cacheError = stats?.status === "error";
     return { configured: Boolean(data) && !legacyWithoutPipelines,
-      filesystemCache,
+      filesystemCache, cacheReady,
       ...(legacyWithoutPipelines && { degraded: true }),
       // Same rule as refuseIncompleteScope(): custom exclusions refuse every
       // task read, whatever the cache state.
