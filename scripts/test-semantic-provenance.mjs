@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -53,6 +53,8 @@ Object.assign(process.env, {
   NODE_ENV: "test",
   OBSIDIAN_RUNTIME_MODE: "headless-readonly",
   OBSIDIAN_VAULT: vault,
+  OBSIDIAN_CACHE_SOURCE: "filesystem",
+  OBSIDIAN_HEADLESS_READ_PROVENANCE: "false",
   SMART_ENV_DIR: source,
   OBSIDIAN_SHARED_CACHE_DB_PATH: dbPath,
   SMART_ENV_CACHE_TTL_MS: "0",
@@ -421,4 +423,51 @@ test("M5-readonly & C10: structuredContent equals text JSON and .smart-env is co
   await search({ granularity: "both" });
   const afterSnap = await snap();
   assert.deepEqual(afterSnap, beforeSnap);
+});
+
+test("aggregate freshness renews independently of a reused vector snapshot on Markdown revision and expiry", async (t) => {
+  const { HeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
+  const { inspectIndex, noteChange } = await import("../dist/mcp-server/tools/semanticSearchTool/freshness.js");
+  const { VaultCacheService } = await import("../dist/services/obsidianRestAPI/vaultCache/index.js");
+  const name = "Freshness/One.md";
+  const initial = "# Synthetic note\n\nOriginal text.\n";
+  const file = await writeVault(name, initial, vectorTime);
+  const ref = { notePath: name, vec: new Float32Array([1, 0]), encodedAt: vectorTime, readHash: smartTextHash(initial) };
+  const snapshot = {
+    sourceSignature: "same-smart-env-signature", dominantDim: 2, items: [ref],
+    storeModifiedAt: vectorTime,
+  };
+  const reader = new HeadlessVaultReader(vault);
+  const cache = new VaultCacheService();
+  t.after(() => cache.close());
+  const inspect = () => inspectIndex(snapshot, undefined, reader, () => cache.getInventoryRevision?.());
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.timers.enable({ apis: ["Date"], now: vectorTime + 60_000 });
+  const first = await inspect();
+  assert.equal(first.indexFreshness.staleNotes, 0);
+
+  // Dependency signals an edit before the independent observation TTL expires.
+  await writeVault(name, "Changed text, not yet encoded.\n", vectorTime + 5_000);
+  assert.equal((await cache.updateFileVerified(name, {
+    requestId: "freshness-inventory", timestamp: new Date().toISOString(),
+  })).ok, true);
+  clock += 5;
+  t.mock.timers.tick(5);
+  const [changed, coalesced] = await Promise.all([inspect(), inspect()]);
+  const current = await changed.files.read(name, { needText: true, needHash: true, withSnippets: true });
+  assert.equal(noteChange(current, ref).changed_since_vector, true);
+  assert.equal(coalesced.indexFreshness.countedAt, changed.indexFreshness.countedAt);
+
+  // An external deletion arrives without a new inventory revision.
+  await unlink(file);
+  clock += 60_001;
+  t.mock.timers.tick(60_001);
+  const deleted = await inspect();
+  const observed = [changed.indexFreshness.staleNotes, deleted.indexFreshness.missingNotes];
+  t.diagnostic(JSON.stringify({ observed, countedAt: [first, changed, deleted].map((r) => r.indexFreshness.countedAt) }));
+  assert.deepEqual(observed, [1, 1]);
+  assert.ok(first.indexFreshness.countedAt < changed.indexFreshness.countedAt);
+  assert.ok(changed.indexFreshness.countedAt < deleted.indexFreshness.countedAt);
+  assert.equal((await inspect()).indexFreshness.countedAt, deleted.indexFreshness.countedAt);
 });
