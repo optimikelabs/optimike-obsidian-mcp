@@ -177,15 +177,26 @@ function removeCreatedFile(file, identity) {
   if (!identity) return null;
   const aside = file + ".refused-" + randomUUID();
   try { fs.renameSync(file, aside); } catch { return null; }
-  let stat = null;
-  try { stat = fs.lstatSync(aside, { bigint: true }); } catch { /* unknown: put back below */ }
-  if (stat?.isFile() && stat.size === 0n && stat.dev === identity.dev && stat.ino === identity.ino) {
+  if (isCreatedFile(aside, identity)) {
     try { fs.unlinkSync(aside); } catch { /* an empty file left under a private name */ }
     return null;
   }
   try { fs.linkSync(aside, file); } catch { return aside; }
   try { fs.unlinkSync(aside); } catch { /* the second name of the same file */ }
   return null;
+}
+// Whether the file under the private name is still the empty file the opening created. Its identity is read as the
+// opening read it, by fstat on a descriptor: on Windows, Node 22.13 gives the same file another device number by lstat
+// on its path, so an identity read one way never matches the other. A symbolic link is never followed; any doubt is "no".
+function isCreatedFile(aside, identity) {
+  try {
+    if (!fs.lstatSync(aside).isFile()) return false;
+    const fd = fs.openSync(aside, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      return stat.isFile() && stat.size === 0n && stat.dev === identity.dev && stat.ino === identity.ino;
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
 }
 
 const activeTransactions = new WeakSet();

@@ -222,6 +222,61 @@ test("cold maintenance: a refused opening never removes a real journal that arri
   try { assert.equal(back.preparedStatus("kept-plan").state, "prepared"); } finally { back.close(); }
 });
 
+// D4 on Windows with Node 22.13.1 (CI of 06/12): lstat on a path gives device 0 there, fstat on a descriptor the real
+// volume, for the same file. Simulated here on every system: the empty file the refused opening created is still removed;
+// and when the creation's descriptor names another file (another file number), the empty file is not taken for its own.
+test("cold maintenance: a refused opening removes its own empty file even when fstat and lstat disagree on the device", t => {
+  const s = setup(t);
+  const journal = s.open();
+  const directory = journal.directory;
+  journal.preparePublication(plan("kept-plan", "Allowed/Kept.md", "Prepared before the maintenance.\n"));
+  journal.closeAdmissions();
+  journal.close();
+  const file = path.join(directory, journalName(1));
+  fs.renameSync(file, file + ".moved");
+  const before = fs.readdirSync(directory).sort();
+  const { spawnSync } = require("node:child_process");
+  const openSkewed = mode => {
+    const child = spawnSync(process.execPath, ["-e", `
+      const fs = require("node:fs");
+      const [store, config, mode] = process.argv.slice(1);
+      if (mode === "lstat-device-0") {
+        const lstat = fs.lstatSync;
+        fs.lstatSync = function (file, options) {
+          const stat = lstat.call(fs, file, options);
+          if (stat && options?.bigint) stat.dev = 0n;
+          return stat;
+        };
+      } else {
+        const fstat = fs.fstatSync;
+        let first = true;
+        fs.fstatSync = function (fd, options) {
+          const stat = fstat.call(fs, fd, options);
+          if (first && options?.bigint) { first = false; stat.ino += 1n; }
+          return stat;
+        };
+      }
+      const s = require(store);
+      let code;
+      try { s.openJournal(JSON.parse(config)).close(); code = "opened"; } catch (e) { code = e.code ?? e.message; }
+      console.log(JSON.stringify({ code }));
+    `, require.resolve("../store.cjs"), JSON.stringify({ root: s.root, vault: s.vault, syncRoots: [] }), mode],
+    { encoding: "utf8", timeout: 20_000 });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout.trim().split("\n").at(-1)).code;
+  };
+  assert.equal(openSkewed("lstat-device-0"), "GENERATION_JOURNAL_MISSING");
+  assert.equal(fs.existsSync(file), false, "the empty file this opening created was removed despite the device mismatch");
+  assert.deepEqual(fs.readdirSync(directory).sort(), before, "nothing left under another name");
+  assert.equal(openSkewed("creation-names-another-file"), "GENERATION_JOURNAL_MISSING");
+  assert.ok(fs.existsSync(file) && fs.lstatSync(file).size === 0, "a file the descriptor does not name is not taken for its own");
+  assert.deepEqual(fs.readdirSync(directory).sort(), [...before, journalName(1)].sort(), "it stays under its name, not under another");
+  fs.rmSync(file);
+  fs.renameSync(file + ".moved", file);
+  const back = s.open();
+  try { assert.equal(back.preparedStatus("kept-plan").state, "prepared"); } finally { back.close(); }
+});
+
 // D4: putting a foreign file back under the journal's name never replaces what arrived there after it was moved
 // aside. Here a real journal takes the name just before the move aside, then a third file takes it just before the
 // put-back: the third file stays as it is, and the real journal stays intact under the private name the refusal gives.
