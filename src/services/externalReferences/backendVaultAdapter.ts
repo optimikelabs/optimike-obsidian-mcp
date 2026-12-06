@@ -527,12 +527,12 @@ export class BackendVaultAdapter {
           session,
         ),
       );
-      if (
-        this.requireLiveInventory &&
-        (typeof parsed.message !== "string" ||
-          !parsed.message.includes("API search successful") ||
-          parsed.message.includes("Falling back"))
-      ) {
+      if (nestedRecord(parsed, "coverage")?.partial === true) {
+        throw new Error(
+          "A complete external-move inventory is required; the vault search returned partial results.",
+        );
+      }
+      if (this.requireLiveInventory && parsed.source !== "live") {
         throw new Error(
           "A complete external-move inventory requires the live Obsidian API; cache fallback is not accepted.",
         );

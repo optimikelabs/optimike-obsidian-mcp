@@ -38,6 +38,21 @@ explicit complete/admin surface. See [Tool Surface Profiles](tool-surface-profil
 | App-native Obsidian actions or diagnostics                                   | Obsidian CLI                                                  | Useful as a Desktop/app control plane, not strict headless.             |
 | Knowing how to write Obsidian Markdown, Bases, or Canvas syntax              | Obsidian-format skills or docs                                | Skills teach format conventions; they do not execute MCP operations.    |
 
+## Text search coverage
+
+Live and shared-cache text searches with `obsidian_global_search` have a
+40-second budget per call.
+Live search scans at most 1,000 in-scope candidates. Shared-cache search
+scans within the time budget and keeps at most 1,000 matching notes.
+An empty or failed cache can start a shared refresh within the request.
+The refresh can finish after the request deadline.
+
+The `source` field identifies the backend. A limit or an unreadable candidate
+sets `coverage.partial` to true. Coverage reports the reason, phase and counts
+of candidates discovered and scanned. Search counts, sorting and pagination
+then cover only the collected results. Narrow `searchInPath` or the query
+if a search reaches a limit. External-move inventory refuses partial results.
+
 ## Local REST API 5.x targeting
 
 For live writes, use Local REST API 5.0.2 or later within the supported 5.x

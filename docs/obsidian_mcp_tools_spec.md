@@ -339,8 +339,10 @@ Each search reports `indexFreshness`. On success, `freshness: "approximate"` acc
 `missingNotes`, `unknownNotes`, `countedAt` and `method: "mtime_gt_vector_at_plus_1s"`.
 `staleNotesBasis: "mtime_lower_bound"` labels the timestamp-based lower bound.
 These counts cover authorized Markdown notes only (excluding hidden,
-MCP-excluded, non-Markdown, linked or invalid paths) and are cached per loaded
-note snapshot. A blank query has
+MCP-excluded, non-Markdown, linked or invalid paths). The filesystem count expires
+60 seconds after observation begins and is invalidated by a new vector snapshot
+or a shared inventory revision. Rechecking an unchanged vector store does not
+renew `countedAt`. A blank query has
 `freshness: "not_queried"`. An error includes `error.details.indexFreshness.status:
 "unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
 

@@ -451,6 +451,9 @@ test("only complete public shapes are compared and the served order matters", ()
   assert.equal(responseShape(readKey.name, { success: true }), undefined);
   assert.equal(responseShape(search.name, { totalFilesFound: 0 }), undefined);
   assert.equal(responseShape(search.name, { totalFilesFound: 0, totalMatchesFound: 0, results: [] }), "lexical-search");
+  assert.equal(responseShape(search.name, {
+    totalFilesFound: 0, totalMatchesFound: 0, results: [], coverage: { partial: true },
+  }), undefined, "partial search counts cannot qualify for parity");
   assert.equal(parseToolResult({ isError: true, content: [{ text: '{"content":"looks complete"}' }] }).error, true);
   const page = { total: 0, tasks: [], source: "operon-live", stale: false };
   assert.equal(responseShape(tasks.name, page), "operon-page");

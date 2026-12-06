@@ -788,7 +788,7 @@ export class ObsidianRestApiService {
     filePath: string,
     format: "markdown" | "json" = "markdown",
     context: RequestContext,
-    options?: { preserveBom?: boolean },
+    options?: { preserveBom?: boolean; signal?: AbortSignal },
   ): Promise<string | NoteJson> {
     return vaultMethods.getFileContent(
       this._request.bind(this),
@@ -855,8 +855,8 @@ export class ObsidianRestApiService {
    * @param context - Request context.
    * @returns A list of file and directory names.
    */
-  async listFiles(dirPath: string, context: RequestContext): Promise<string[]> {
-    return vaultMethods.listFiles(this._request.bind(this), dirPath, context);
+  async listFiles(dirPath: string, context: RequestContext, signal?: AbortSignal): Promise<string[]> {
+    return vaultMethods.listFiles(this._request.bind(this), dirPath, context, signal);
   }
 
   /**
@@ -889,12 +889,14 @@ export class ObsidianRestApiService {
     query: string,
     contextLength: number = 100,
     context: RequestContext,
+    signal?: AbortSignal,
   ): Promise<SimpleSearchResult[]> {
     return searchMethods.searchSimple(
       this._request.bind(this),
       query,
       contextLength,
       context,
+      signal,
     );
   }
 

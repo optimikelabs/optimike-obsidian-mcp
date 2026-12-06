@@ -11,6 +11,8 @@ const { processObsidianListNotes, ObsidianListNotesInputSchema } = await import(
 );
 const { processObsidianGlobalSearch, ObsidianGlobalSearchInputSchemaShape } =
   await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/logic.js");
+const { BackendVaultAdapter } =
+  await import("../dist/services/externalReferences/backendVaultAdapter.js");
 const { z } = await import("zod/v3");
 const schema = z.object(ObsidianGlobalSearchInputSchemaShape);
 const context = {
@@ -210,3 +212,220 @@ for (const options of [
     },
   );
 }
+
+const largeVault = Array.from({ length: 1_200 }, (_, i) => ({
+  filename: `Synthetic/Note-${String(i).padStart(4, "0")}.md`,
+}));
+const syntheticNote = {
+  content: "synthetic needle, then another needle",
+  stat: { mtime: 1700000000000, ctime: 1700000000000 },
+};
+
+test("live: the global deadline marks an interrupted file scan as partial", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const secondReadStarted = Promise.withResolvers();
+  const secondRead = Promise.withResolvers();
+  let reads = 0;
+  const resultPromise = processObsidianGlobalSearch(
+    schema.parse({ query: "needle" }), context, {
+      async searchSimple() { return largeVault; },
+      async getFileContent() {
+        if (++reads !== 2) return syntheticNote;
+        secondReadStarted.resolve();
+        return secondRead.promise;
+      },
+    }, undefined, undefined, 250,
+  );
+  await secondReadStarted.promise;
+  t.mock.timers.tick(250);
+  secondRead.resolve(syntheticNote);
+  const result = await resultPromise;
+  t.diagnostic(JSON.stringify({ reads, files: result.totalFilesFound, coverage: result.coverage }));
+  assert.equal(result.coverage?.partial, true);
+  assert.equal(result.coverage.reason, "time_budget");
+  assert.equal(result.coverage.candidatesScanned, 1);
+  assert.equal(result.coverage.candidatesKnown, 1_200);
+  assert.equal(result.totalFilesFound, 1);
+  assert.equal(result.totalMatchesFound, 2);
+  assert.equal(reads, 2);
+  assert.match(result.message, /Partial results/);
+});
+
+test("live: a broad query reports the candidate ceiling while a narrow query stays complete", async (t) => {
+  let reads = 0;
+  const search = (searchInPath) => processObsidianGlobalSearch(
+    schema.parse({ query: "needle", searchInPath }), context, {
+      async searchSimple() {
+        return [...largeVault, { filename: "Narrow/A.md" }, { filename: "Narrow/B.md" }];
+      },
+      async getFileContent() { reads++; return syntheticNote; },
+    }, undefined,
+  );
+  const complete = await search("Narrow");
+  assert.equal(complete.coverage, undefined);
+  assert.deepEqual(complete.results.map(({ path, matchCount }) => [path, matchCount]),
+    [["Narrow/A.md", 2], ["Narrow/B.md", 2]]);
+  assert.equal(complete.totalMatchesFound, 4);
+  assert.equal(reads, 2);
+  reads = 0;
+  const broad = await search();
+  t.diagnostic(JSON.stringify({ reads, files: broad.totalFilesFound, coverage: broad.coverage }));
+  assert.equal(broad.coverage?.partial, true);
+  assert.equal(broad.coverage.reason, "candidate_limit");
+  assert.equal(broad.coverage.candidatesScanned, 1_000);
+  assert.equal(broad.coverage.candidatesKnown, 1_202);
+  assert.equal(reads, 1_000);
+  assert.equal(broad.totalFilesFound, 1_000);
+});
+
+function syntheticCache(size, contentFor) {
+  const entries = Array.from({ length: size }, (_, i) => ({
+    path: `Synthetic/Note-${i}.md`,
+    ...syntheticNote.stat,
+    content: contentFor(i),
+  }));
+  const byPath = new Map(entries.map(entry => [entry.path, entry]));
+  return {
+    isReady: () => true,
+    getEntriesByPrefix: () => entries,
+    async getEntry(path) { return byPath.get(path); },
+  };
+}
+
+function inventoryAdapter(runtimeMode, obsidianService, cacheService) {
+  return new BackendVaultAdapter(async (name, args) => {
+    let response;
+    switch (name) {
+      case "obsidian_runtime_status":
+        response = { runtimeMode };
+        break;
+      case "obsidian_runtime_maintenance":
+        response = { sharedCache: { status: "ready" } };
+        break;
+      case "obsidian_global_search":
+        response = await processObsidianGlobalSearch(
+          schema.parse(args), context, obsidianService, cacheService,
+        );
+        break;
+      default:
+        assert.fail(`unexpected inventory request: ${name}`);
+    }
+    return { content: [{ type: "text", text: JSON.stringify(response) }] };
+  });
+}
+
+test("external move: a partial shared-cache page cannot authorize an inventory", async () => {
+  const backend = inventoryAdapter("headless-filesystem", undefined,
+    syntheticCache(1_200, () => "link to file:///ext/source.pdf"));
+  await backend.refreshInventory();
+  await assert.rejects(backend.searchPaths("file:///ext/source.pdf", "", false),
+    /external-move inventory.*partial/i);
+});
+
+test("external move: complete shared-cache results use vault-relative paths", async () => {
+  const cachedNote = {
+    path: "/Synthetic/Reference.md",
+    ...syntheticNote.stat,
+    content: "link to file:///ext/source.pdf",
+  };
+  const backend = inventoryAdapter("headless-filesystem", undefined, {
+    isReady: () => true,
+    getEntriesByPrefix: () => [cachedNote],
+    async getEntry(path) { return path === cachedNote.path ? cachedNote : undefined; },
+  });
+  await backend.refreshInventory();
+  assert.deepEqual(await backend.searchPaths("file:///ext/source.pdf", "", false),
+    ["Synthetic/Reference.md"]);
+});
+
+test("external move: a listed candidate that cannot be read leaves the inventory partial", async () => {
+  const fixture = syntheticCache(1, () => "link to file:///ext/source.pdf");
+  const backend = inventoryAdapter("headless-filesystem", undefined, {
+    ...fixture,
+    async getEntry() { return undefined; },
+  });
+  await backend.refreshInventory();
+  await assert.rejects(backend.searchPaths("file:///ext/source.pdf", "", false),
+    /external-move inventory.*partial/i);
+});
+
+test("external move: live inventory accepts complete REST results and refuses cache results", async () => {
+  const fixture = syntheticCache(101, () => "link to file:///ext/source.pdf");
+  const search = "file:///ext/source.pdf";
+  const rest = {
+    async searchSimple() {
+      return fixture.getEntriesByPrefix().map(({ path }) => ({ filename: path }));
+    },
+    async getFileContent(path) {
+      return { content: (await fixture.getEntry(path)).content, stat: syntheticNote.stat };
+    },
+  };
+  const backend = inventoryAdapter("live", rest);
+  await backend.refreshInventory();
+  assert.deepEqual(await backend.searchPaths(search, "", false),
+    fixture.getEntriesByPrefix().map(({ path }) => path).sort((a, b) => a.localeCompare(b)));
+
+  const fallback = inventoryAdapter("live", {
+    ...rest,
+    async searchSimple() { throw new Error("REST unavailable"); },
+  }, fixture);
+  await fallback.refreshInventory();
+  await assert.rejects(fallback.searchPaths(search, "", false), /requires the live Obsidian API/);
+});
+
+test("cache: sparse regex and case-sensitive matches beyond the first thousand are complete", async () => {
+  const fixture = syntheticCache(5_001, i => i === 5_000 ? "Rare needle" : "rare needle");
+  for (const options of [{ useRegex: true, query: "Rare n[e]edle" }, { query: "Rare needle" }]) {
+    const result = await processObsidianGlobalSearch(
+      schema.parse({ ...options, caseSensitive: true }), context, undefined, fixture,
+    );
+    assert.equal(result.coverage, undefined);
+    assert.deepEqual(result.results.map(({ path }) => path), ["Synthetic/Note-5000.md"]);
+    assert.equal(result.totalMatchesFound, 1);
+  }
+});
+
+test("cache: an empty or failed cache can rebuild on the next search", async () => {
+  for (const status of ["empty", "error"]) {
+    let ready = false;
+    const fixture = {
+      ...syntheticCache(1, () => "recovered needle"),
+      isReady: () => ready,
+      getReadinessStatus: () => ready ? "ready" : status,
+      getStats: () => ({ status }),
+      async buildVaultCache() { ready = true; },
+      async waitUntilReady() { return ready; },
+    };
+    const result = await processObsidianGlobalSearch(
+      schema.parse({ query: "needle" }), context, undefined, fixture,
+    );
+    assert.equal(result.coverage, undefined);
+    assert.deepEqual(result.results.map(({ path }) => path), ["Synthetic/Note-0.md"]);
+  }
+});
+
+test("cache: a stalled rebuild does not keep a search past its deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const buildStarted = Promise.withResolvers();
+  const build = Promise.withResolvers();
+  const fixture = {
+    isReady: () => false,
+    getReadinessStatus: () => "empty",
+    buildVaultCache() {
+      buildStarted.resolve();
+      return build.promise;
+    },
+  };
+  const search = processObsidianGlobalSearch(
+    schema.parse({ query: "needle" }), context, undefined, fixture, undefined, 250,
+  );
+  await Promise.race([buildStarted.promise, search]);
+  t.mock.timers.tick(250);
+  try {
+    const result = await search;
+    assert.equal(result.coverage?.reason, "time_budget");
+    assert.equal(result.coverage?.phase, "candidate_discovery");
+  } finally {
+    build.resolve();
+  }
+});

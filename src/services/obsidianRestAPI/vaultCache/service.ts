@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { config } from "../../../config/index.js";
 import {
@@ -184,6 +185,7 @@ export class VaultCacheService {
   private isCacheReady = false;
   private isBuilding = false;
   private refreshGeneration = 0;
+  private localInventoryRevision = 0;
   private snapshotInventoryGeneration?: number;
   private inventoryGenerationQuery?: StatementSync;
   private refreshCheckpoint?: {
@@ -316,16 +318,17 @@ export class VaultCacheService {
     return "empty";
   }
 
-  public async waitUntilReady(timeoutMs = 60000): Promise<boolean> {
+  public async waitUntilReady(timeoutMs = 60000, signal?: AbortSignal): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      signal?.throwIfAborted();
       if (this.isPubliclyReady()) {
         return true;
       }
       if (!this.isBuilding && !this.refreshRun && !this.refreshRequested && !this.eventWorkPending && this.lastRefreshError) {
         return false;
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await delay(250, undefined, { signal });
     }
     return this.isPubliclyReady();
   }
@@ -407,6 +410,19 @@ export class VaultCacheService {
       ready: !this.closed && !this.closing && !shared && !this.queuedCacheWrites && this.isPubliclyReady(),
       generation: this.refreshGeneration,
     };
+  }
+
+  /** Local inventory commits and, when tracked, the durable shared revision. */
+  public getInventoryRevision(): string | undefined {
+    if (this.closing || this.closed) return undefined;
+    const local = String(this.localInventoryRevision);
+    if (!config.obsidianHeadlessReadProvenance) return local;
+    try {
+      return `${local}:${this.readInventoryGeneration()}`;
+    } catch {
+      // Freshness still has a bounded filesystem recheck if SQLite is unavailable.
+      return local;
+    }
   }
 
   private readInventoryGeneration(): number {
@@ -568,7 +584,9 @@ export class VaultCacheService {
       () => undefined,
     );
     try {
-      return await run;
+      const result = await run;
+      this.localInventoryRevision++;
+      return result;
     } finally {
       this.queuedCacheWrites--;
     }
