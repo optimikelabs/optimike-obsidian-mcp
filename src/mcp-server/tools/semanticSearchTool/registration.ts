@@ -44,6 +44,17 @@ import {
 } from "../../../services/semanticSearchHealth.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 
+/**
+ * No store or no vector to search. Without SMART_ENV_DIR, retrying cannot
+ * succeed; an empty store can still receive vectors, through Sync for example.
+ */
+function semanticIndexMissing(message: string, configured = true): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, message, {
+    reasonCode: "semantic_index_unavailable",
+    ...(!configured && { retryable: false }),
+  });
+}
+
 async function semanticStage<T>(
   reasonCode: string,
   action: () => Promise<T>,
@@ -527,7 +538,7 @@ async function performSearch(input: InType, inventoryRevision?: () => string | u
   } = getEnv();
 
   if (!SMART_ENV_DIR) {
-    throw new Error("SMART_ENV_DIR is not set");
+    throw semanticIndexMissing("SMART_ENV_DIR is not set", false);
   }
 
   if (!ENABLE_QUERY_EMBEDDING) {
@@ -570,12 +581,12 @@ async function performSearch(input: InType, inventoryRevision?: () => string | u
   timings.semantic_cache = elapsedSince(semanticCacheStartedAt);
   const items = snapshot.items;
   if (!items.length) {
-    throw new Error(`No embeddings found in ${SMART_ENV_DIR}`);
+    throw semanticIndexMissing("No embeddings found in the Smart Connections store");
   }
 
   const dimension = snapshot.dominantDim ?? pickDominantDimension(items);
   if (!dimension) {
-    throw new Error("Embeddings are missing vector data");
+    throw semanticIndexMissing("Embeddings are missing vector data");
   }
 
   const itemsWithDim = items.filter((item) => item.vec?.length === dimension);

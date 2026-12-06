@@ -104,6 +104,25 @@ export function filesystemOperonService(cache?: VaultCacheService): FilesystemOp
   return reader;
 }
 
+function failedFiles(stats: { lastRefreshFailedFiles?: unknown } | undefined): number {
+  const count = stats?.lastRefreshFailedFiles;
+  return typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 0;
+}
+
+/** A failed refresh lets a scope be compared only when every failed note is listed. */
+function failedNotesListed(failedFileCount: number, reportedPathCount: number): boolean {
+  return failedFileCount > 0 && reportedPathCount >= failedFileCount;
+}
+
+/**
+ * A custom exclusion pattern cannot be compared with a query scope: the notes
+ * it hides may hold tasks in any scope, including any operonId. Every task
+ * read is refused while one is configured.
+ */
+function customVaultExclusions(): boolean {
+  return config.obsidianVaultExcludePatterns.some(pattern => !DEFAULT_VAULT_EXCLUDE_PATTERNS.includes(pattern));
+}
+
 export class FilesystemOperonService {
   private files = new Map<string, ParsedFile>();
   private configurationSignature: string | null = null;
@@ -191,11 +210,55 @@ export class FilesystemOperonService {
     return { data, configuration, clock: resolveTimeZone(settings.timeZone ?? settings.timezone), legacyWithoutPipelines };
   }
 
+  /**
+   * Loads and validates every Operon configuration file a task read uses:
+   * data.json, the plugin manifest.json and, when data.json holds no pin
+   * state, state/pinned-tasks.json. read() and configurationReadiness() both
+   * call it, so the manifest and the read tools apply the same rule.
+   */
+  private async loadConfigurationFiles() {
+    const [settings, manifest] = await Promise.all([this.readSettings(), this.pluginData("manifest.json")]);
+    const pinData = object(object(settings.data?.state).pinnedTasks);
+    const pinItems = pinData.itemsById ?? (await this.pluginData("state/pinned-tasks.json"))?.itemsById;
+    return { ...settings, manifest, pinItems };
+  }
+
   async configurationReadiness(): Promise<Record<string, unknown>> {
-    const { data, legacyWithoutPipelines } = await this.readSettings();
+    const customExclusions = customVaultExclusions();
+    let files: Awaited<ReturnType<FilesystemOperonService["loadConfigurationFiles"]>> | undefined;
+    try {
+      files = await this.loadConfigurationFiles();
+    } catch (error) {
+      // Same refusal as read(): every task read fails on this file.
+      const reasonCode = error instanceof McpError ? object(error.details).reasonCode : undefined;
+      if (reasonCode !== "operon_filesystem_configuration_invalid") throw error;
+    }
+    // The cache state is read once, after the configuration I/O settles, so
+    // its status, source, failure count and failed paths come from the same
+    // refresh even when one lands during that I/O.
+    const stats = this.cache?.getStats();
+    const filesystemCache = stats?.refreshSource === "filesystem";
+    // The manifest gates Operon on this readiness, not on a runtime status
+    // collected before the probe.
+    const cacheReady = (stats as { ready?: unknown } | undefined)?.ready === true;
+    const failedPathCount = this.cache?.getLastRefreshFailedPaths?.().length ?? 0;
+    if (!files) {
+      return { configured: false, filesystemCache, cacheReady, configurationInvalid: true,
+        ...(customExclusions && { customExclusions: true }) };
+    }
+    const { data, legacyWithoutPipelines } = files;
+    const cacheError = stats?.status === "error";
     return { configured: Boolean(data) && !legacyWithoutPipelines,
-      filesystemCache: this.cache?.getStats().refreshSource === "filesystem",
-      ...(legacyWithoutPipelines && { degraded: true }) };
+      filesystemCache, cacheReady,
+      ...(legacyWithoutPipelines && { degraded: true }),
+      // Same rule as refuseIncompleteScope(): custom exclusions refuse every
+      // task read, whatever the cache state.
+      ...(customExclusions && { customExclusions: true }),
+      // Same rules as read(): after a refresh that failed on listed notes, the
+      // reads whose scope excludes them still answer. A failed refresh does not
+      // record its source, so only a REST source is refused.
+      ...(cacheError && { scopedReads: !customExclusions && stats.refreshSource !== "rest" &&
+        failedNotesListed(failedFiles(stats), failedPathCount) }) };
   }
 
   private async read(forceRefresh: boolean) {
@@ -205,9 +268,7 @@ export class FilesystemOperonService {
     if (refreshSource !== "filesystem" && this.cache.isReady()) {
       return unavailable("operon_filesystem_cache_source_unverified", "Refresh the shared cache from the local filesystem before reading Operon.");
     }
-    const [{ data, configuration, clock, legacyWithoutPipelines }, manifest] = await Promise.all([this.readSettings(), this.pluginData("manifest.json")]);
-    const pinData = object(object(data?.state).pinnedTasks);
-    const pinItems = pinData.itemsById ?? (await this.pluginData("state/pinned-tasks.json"))?.itemsById;
+    const { data, configuration, clock, legacyWithoutPipelines, manifest, pinItems } = await this.loadConfigurationFiles();
     this.clock = clock;
     const { timeZone } = clock;
     const version = typeof manifest?.version === "string" ? manifest.version : "unknown";
@@ -296,13 +357,8 @@ export class FilesystemOperonService {
     const cacheBuilding = provenance.cacheStatus === "empty" || provenance.cacheStatus === "building";
     const cacheError = !cacheBuilding && (provenance.cacheStatus === "error" || start.cacheStatus === "error");
     const transientCachePartial = cacheBuilding || cacheChangedDuringRead || (!cacheError && start.partial);
-    const failedFileCount = typeof endStats.lastRefreshFailedFiles === "number" &&
-      Number.isInteger(endStats.lastRefreshFailedFiles) && endStats.lastRefreshFailedFiles > 0
-      ? endStats.lastRefreshFailedFiles : 0;
-    // A custom exclusion pattern cannot be compared with a query scope: the
-    // notes it hides may hold tasks in any scope, including any operonId.
-    const customExclusions = config.obsidianVaultExcludePatterns.some(pattern =>
-      !DEFAULT_VAULT_EXCLUDE_PATTERNS.includes(pattern));
+    const failedFileCount = failedFiles(endStats);
+    const customExclusions = customVaultExclusions();
     // Notes the cache failed to read. Only their paths are known, so a query
     // is refused when its scope can include them. Without a complete path
     // list, every query is refused.
@@ -310,7 +366,7 @@ export class FilesystemOperonService {
       ? (this.cache.getLastRefreshFailedPaths?.() ?? []).map(path => path.replace(/^\/+/u, ""))
       : [];
     const unreadablePaths = reportedFailedPaths.filter(path => !outsideInventory(path));
-    const unreadableUnscoped = cacheError && (failedFileCount === 0 || reportedFailedPaths.length < failedFileCount);
+    const unreadableUnscoped = cacheError && !failedNotesListed(failedFileCount, reportedFailedPaths.length);
     const unreadableInventory = unreadableUnscoped || unreadablePaths.length > 0;
     const permanentInventoryIncomplete = customExclusions || invalidFrontmatter.length > 0 || unknownTaskInventory;
     const inventoryIncomplete = unreadableInventory || permanentInventoryIncomplete;

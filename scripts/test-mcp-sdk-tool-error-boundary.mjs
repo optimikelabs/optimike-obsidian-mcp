@@ -125,6 +125,27 @@ server.registerTool("throws_recoverable_unavailable", {}, async () => {
   });
 });
 server.registerTool(
+  "refuses_final",
+  { inputSchema: mcpSchema(z.object({ caller: z.string(), long: z.string() })) },
+  async () => {
+    const { BaseErrorCode, McpError } = await import(
+      "../dist/types-global/errors.js"
+    );
+    throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, backendMarker, {
+      reasonCode: "operon_filesystem_desktop_required",
+      retryable: false,
+    });
+  },
+);
+server.registerTool("refuses_final_bare", {}, async () => {
+  const { BaseErrorCode, McpError } = await import(
+    "../dist/types-global/errors.js"
+  );
+  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, backendMarker, {
+    retryable: false,
+  });
+});
+server.registerTool(
   "validates_input",
   { inputSchema: mcpSchema(z.object({ expected: z.literal("expected") })) },
   async () => ({
@@ -228,13 +249,47 @@ try {
     JSON.stringify(unavailablePayload).includes(backendMarker),
     false,
   );
-  assertBoundaryResult(
-    await client.callTool({
-      name: "validates_input",
-      arguments: { expected: callerMarker },
-    }),
-    "input validation error",
-  );
+  // Invalid or missing arguments name the field without echoing the value.
+  for (const [label, args] of [["invalid argument", { expected: callerMarker }], ["missing argument", {}]]) {
+    const invalid = await client.callTool({ name: "validates_input", arguments: args });
+    assert.equal(invalid.isError, true, label);
+    assert.doesNotMatch(text(invalid), new RegExp(callerMarker, "u"), label);
+    const invalidPayload = JSON.parse(text(invalid));
+    assert.equal(invalidPayload.error.code, "VALIDATION_ERROR", label);
+    assert.equal(invalidPayload.error.details.reasonCode, "invalid_tool_arguments", label);
+    assert.deepEqual(invalidPayload.error.details.validationIssues, [
+      { path: "expected", message: "Invalid value for this field." },
+    ], label);
+  }
+  // A long argument exhausts the caller-string scan. Server-owned reason codes
+  // survive it, caller strings stay redacted, and a final refusal never says
+  // "Retry later".
+  const longArgument = "L".repeat(4097);
+  const finalRefusal = await client.callTool({
+    name: "refuses_final",
+    arguments: { caller: callerMarker, long: longArgument },
+  });
+  assert.equal(finalRefusal.isError, true);
+  assert.doesNotMatch(text(finalRefusal), new RegExp(`${callerMarker}|${backendMarker}|LLLL`, "u"));
+  const finalPayload = JSON.parse(text(finalRefusal));
+  assert.equal(finalPayload.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(finalPayload.error.details.reasonCode, "operon_filesystem_desktop_required");
+  assert.equal(finalPayload.error.details.retryable, false);
+  assert.equal(finalPayload.requestId, finalPayload.error.details.requestId);
+  assert.doesNotMatch(finalPayload.error.message, /retry later/iu);
+  const bareFinal = JSON.parse(text(await client.callTool({ name: "refuses_final_bare", arguments: {} })));
+  assert.equal(bareFinal.error.details.retryable, false);
+  assert.doesNotMatch(bareFinal.error.message, /retry later/iu, "retryable=false never says Retry later");
+  const longInvalid = await client.callTool({
+    name: "validates_input",
+    arguments: { expected: callerMarker, padding: longArgument },
+  });
+  assert.doesNotMatch(text(longInvalid), new RegExp(`${callerMarker}|LLLL`, "u"));
+  const longInvalidPayload = JSON.parse(text(longInvalid));
+  assert.equal(longInvalidPayload.error.details.reasonCode, "invalid_tool_arguments", "long argument keeps reasonCode");
+  assert.deepEqual(longInvalidPayload.error.details.validationIssues, [
+    { path: "expected", message: "Invalid value for this field." },
+  ]);
   assertBoundaryResult(
     await client.callTool({ name: `unknown_${callerMarker}`, arguments: {} }),
     "unknown tool error",

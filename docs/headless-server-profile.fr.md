@@ -280,7 +280,9 @@ applique pas à sa liste.
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
 être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
-`unknown`.
+`unknown`. Une lecture directe `obsidian_read_note` qui renvoie `NOT_FOUND`
+porte le même `headlessRead` qu'une lecture réussie : une note absente de ce
+disque n'a peut-être pas encore été reçue.
 
 La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
@@ -356,7 +358,10 @@ Les modes live et hybrid ignorent ce réglage.
   Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
   plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide et les chemins
   ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
-  sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
+  sur la voie cache et `NOT_FOUND` en lecture directe. Ce `NOT_FOUND` direct
+  garde `source: "filesystem"`, le même état Sync et le même âge du reçu
+  qu'une lecture réussie, sans `observedAt` ni `mtime` ; sans reçu, il
+  n'indique aucun pull. Une lecture réussie indique
   `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
   le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
   décrivent un parcours local et signalent les entrées ambiguës omises.
@@ -419,7 +424,9 @@ résultat vide. Un champ personnalisé qui porte l’un de ces noms reste lisibl
 filtrable. Comme le Bridge, les `properties` des tâches-fichiers omettent la clé
 canonique et le nom visible de chaque correspondance de champ. Les lectures
 réservées à Desktop renvoient `operon_filesystem_desktop_required`
-(`retryable: false`).
+(`retryable: false`). Sans Bridge connecté, les mutations Operon (dry-run ou
+application), les transitions sémantiques et la reprise de mutation renvoient
+le même code, avant tout envoi.
 
 Les filtres enregistrés exigent toujours le Bridge Desktop. Operon coupe
 lui-même les pages d’un filtre enregistré, et l’ordre qu’il donne aux tâches
@@ -471,8 +478,19 @@ Définir `OBSIDIAN_SYNC_HEARTBEAT_FILE` avec le chemin absolu du reçu JSON
 produit localement, en dehors du coffre. En mode headless,
 `obsidian_runtime_status.headlessRead` expose alors la preuve du dernier pull.
 Les reçus v2 et v3 doivent être liés au coffre configuré. L'âge maximal affiché
-part du début du pull (180 secondes pour `current`). Un reçu datant de plus
-de 600 secondes donne `stalled`. Un pull en cours conserve le dernier succès.
+part du début du pull (180 secondes pour `current`, au-delà `lagging`). Un
+reçu dont le dernier état est `error` donne `error`. `stalled` signifie que le
+producteur lui-même a cessé d'écrire : le `heartbeatAt` du reçu date de plus de
+600 secondes, quel que soit son état. Un premier passage qui échoue avant tout
+pull réussi donne `unknown` pendant qu'il tourne, puis `error` avec
+`lagSecondsUpperBound: null`. Une panne réseau seule ne mène pas à `stalled` :
+tant que le producteur tourne, chaque passage échoué réécrit le reçu
+(`running`, puis `error`). Après au moins un pull réussi, et tant que le reçu a
+au plus 600 secondes, l'état alterne donc entre `lagging` (ou `current`)
+pendant un passage et `error` après lui, et `lagSecondsUpperBound` continue de
+croître depuis le dernier pull réussi. `stalled` apparaît quand le planificateur ou sa machine
+s'arrête, ou quand un seul passage dure plus de 600 secondes (par exemple
+`--timeout-seconds` au-delà de 600). Un pull en cours conserve le dernier succès.
 Un reçu illisible, invalide ou trop lent donne `unknown`.
 
 Sans cette variable, l'observation est absente. Les modes live et hybride
@@ -987,7 +1005,7 @@ En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du ma
 - `result_freshness` compte les résultats renvoyés par état (`read_hash_match_unverified`, `stale`, `unknown`). Dès qu’un résultat est obsolète ou indéterminé, `freshness_warning` invite le client à vérifier la note actuelle ou à compléter par une recherche textuelle.
 - Chaque résultat indique `vector_at`, `changed_since_vector` et `change_method`. Pour une note, la comparaison porte sur le hash 32 bits du texte actuel et le `read_hash` du vecteur. Quand les deux hashes correspondent et que le fichier est plus récent de plus d’une seconde que le vecteur, la comparaison est indéterminée (`null`, `read_hash_match_mtime_newer`). Avec les dates seules, seul un écart supérieur à ce seuil signale une modification. Un extrait de note dont le hash diffère porte `snippet_freshness: "current_text_changed_since_vector"`.
 - Pour une section, le hash porte sur les lignes indexées ou retrouvées. `note_changed_since_vector`, `note_vector_at` et `note_change_method` décrivent séparément la note entière. Les lignes d’une section peuvent rester vérifiées après une édition ailleurs dans la note, tandis que `vector_freshness` reste `unknown` (indéterminée) et déclenche `freshness_warning`.
-- Dans tous les modes (y compris en mode `live`), chaque résultat est une note que la lecture directe servirait. Avant le `top_k` final, l’outil écarte les chemins indexés qui ne sont pas des notes Markdown existantes dans le coffre : chemins masqués par un point ou exclus par le MCP (motifs par défaut et `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalisés en NFC et espaces insécables), liens symboliques, jonctions et liens durs, chemins absolus, `file:` ou contenant `..`, autres types de fichiers (y compris les `.canvas`, alors que le mode connecté les lit), fichiers supprimés, et notes dont la lecture échoue ou dont l’identité change pendant la lecture. Les fichiers liés ne fournissent jamais d’extraits. Les notes suivantes prennent les rangs libérés. Le compte des candidats écartés est consigné uniquement dans les journaux du serveur et n’est jamais renvoyé au client ; leurs chemins, titres et textes ne sont jamais renvoyés. Si le coffre est illisible, la recherche échoue avec `semantic_vault_unavailable`.
+- Dans tous les modes (y compris en mode `live`), chaque résultat est une note que la lecture directe servirait. Avant le `top_k` final, l’outil écarte les chemins indexés qui ne sont pas des notes Markdown existantes dans le coffre : chemins masqués par un point ou exclus par le MCP (motifs par défaut et `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalisés en NFC et espaces insécables), liens symboliques, jonctions et liens durs, chemins absolus, `file:` ou contenant `..`, autres types de fichiers (y compris les `.canvas`, alors que le mode connecté les lit), fichiers supprimés, et notes dont la lecture échoue ou dont l’identité change pendant la lecture. Les fichiers liés ne fournissent jamais d’extraits. Les notes suivantes prennent les rangs libérés. Le compte des candidats écartés est consigné uniquement dans les journaux du serveur et n’est jamais renvoyé au client ; leurs chemins, titres et textes ne sont jamais renvoyés. Si le coffre est illisible, la recherche échoue avec `semantic_vault_unavailable`. Sans magasin Smart Connections (`SMART_ENV_DIR` non réglé, ou magasin sans vecteur utilisable), la recherche refuse avec `SERVICE_UNAVAILABLE` et `reasonCode: "semantic_index_unavailable"`, dont le message dit ce qui manque ; avec `SMART_ENV_DIR` non réglé, elle ajoute `retryable: false`.
 - `folders` compare des segments entiers (`Projets` couvre `Projets/a.md`, pas `ProjetsAnciens/a.md`) avec la même normalisation d’identité de chemin (NFC et espaces insécables).
 - Avec `with_snippets: false`, la vérification du texte saute les fichiers au-delà du plafond de lecture directe de 16 Mio et retourne `change_method: "unavailable"`.
 

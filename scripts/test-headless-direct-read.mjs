@@ -210,6 +210,8 @@ try {
     const missingBase = await call(client, "obsidian_read_note", { filePath: "Project\u202fFolder/Missing.base" });
     assert.equal(missingBase.failed, true);
     assert.equal(missingBase.payload.error.code, "NOT_FOUND");
+    // Absent here may mean not pulled yet: the miss reports the same freshness.
+    assert.deepEqual(missingBase.payload.headlessRead, responseFreshness);
     const completed = new Date(Date.now() - 10_000).toISOString();
     await writeFile(heartbeat, JSON.stringify({
       version: 3,

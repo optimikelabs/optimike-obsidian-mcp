@@ -257,7 +257,9 @@ and search features. Local REST does not apply those settings to its listing.
 `obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
 behind Sync. The optional Sync receipt described below supplies the last observed
-pull. With no valid evidence, `upstreamSync` is `unknown`.
+pull. With no valid evidence, `upstreamSync` is `unknown`. A direct
+`obsidian_read_note` that returns `NOT_FOUND` carries the same `headlessRead`
+as a successful read: a note absent from this disk may not have been pulled yet.
 
 Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
 UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
@@ -323,7 +325,9 @@ and path normalization collisions. Live and hybrid ignore this setting.
   The bounded reader rejects multiple hard links, files larger than 16 MiB,
   Markdown with invalid UTF-8, and ambiguous paths. A missing note
   still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
-  direct reads. Successful reads report `observedAt` and `mtime` in epoch
+  direct reads. A direct-read `NOT_FOUND` keeps `source: "filesystem"` and the
+  same Sync state and receipt age as a successful read, without `observedAt` or
+  `mtime`; without a receipt it reports no pull. Successful reads report `observedAt` and `mtime` in epoch
   milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
   Direct directory listings
   report a local traversal and flag omitted ambiguous entries.
@@ -379,7 +383,9 @@ file-task `properties`; filtering and search run after this projection. A
 returns `operon_filesystem_filter_unsupported` instead of an empty result. A custom field mapped to one of these names stays
 readable and filterable. File-task `properties` omit, as the Bridge does, the
 canonical key and the visible name of every field mapping. Desktop-only reads
-return `operon_filesystem_desktop_required` (`retryable: false`).
+return `operon_filesystem_desktop_required` (`retryable: false`). Without the
+live Bridge, Operon mutations (dry-run or apply), semantic transitions and
+mutation recovery return the same code, before any dispatch.
 
 Saved filters always require the Desktop Bridge. Native Operon cuts
 saved-filter pages itself, and its order among tasks that tie on every sort key
@@ -428,9 +434,20 @@ Configure `OBSIDIAN_SYNC_HEARTBEAT_FILE` with the absolute path to a local
 producer's JSON receipt outside the vault. In a headless mode,
 `obsidian_runtime_status.headlessRead` then reports evidence from the last pull.
 Version 2 and 3 receipts must be bound to the configured vault. The observation
-uses the pull start for the age bound (180 seconds for `current`) and treats a
-heartbeat older than 600 seconds as `stalled`. A pull in progress preserves the
-last successful pull. An unreadable, invalid or slow receipt reports `unknown`.
+uses the pull start for the age bound (180 seconds for `current`, older is
+`lagging`). A receipt whose last state is `error` reports `error`. `stalled`
+means that the producer itself stopped writing: the receipt's `heartbeatAt` is
+more than 600 seconds old, whatever its state. A first run that fails before
+any successful pull reports `unknown` while it runs, then `error` with
+`lagSecondsUpperBound: null`. A network outage alone does not lead to
+`stalled`: while the producer keeps running, each failed run rewrites the
+receipt (`running`, then `error`). After at least one successful pull, and while
+the receipt is at most 600 seconds old, the state therefore alternates between
+`lagging` (or `current`) during a run and `error` after it, while
+`lagSecondsUpperBound` keeps growing from the last successful pull. `stalled` appears when the scheduler or its host
+stops, or when a single run outlasts 600 seconds (for example
+`--timeout-seconds` above 600). A pull in progress preserves the last
+successful pull. An unreadable, invalid or slow receipt reports `unknown`.
 
 Leaving the variable unset omits the observation. Live and hybrid modes ignore
 it. This setting only adds diagnostic fields to runtime status. Existing write
@@ -905,7 +922,7 @@ In both `live` and `headless-readonly`, this tool ranks the vectors stored by Sm
 - `result_freshness` counts returned hits by status (`read_hash_match_unverified`, `stale`, `unknown`). When any hit is stale or unknown, `freshness_warning` tells clients to verify the current note or complement semantic results with text search.
 - Every hit includes `vector_at`, `changed_since_vector` and `change_method`. Notes compare the current text's 32-bit hash to the vector's `read_hash`. When the hashes match and the file is more than one second newer than the vector, the comparison is inconclusive (`null`, `read_hash_match_mtime_newer`). With timestamps alone, only a file beyond that threshold produces a positive change signal. A note snippet with a different hash carries `snippet_freshness: "current_text_changed_since_vector"`.
 - Sections compare the indexed or relocated lines. The independent `note_changed_since_vector`, `note_vector_at` and `note_change_method` describe the whole note. The section lines can still be located after an edit elsewhere in the note, while `vector_freshness` stays `unknown` (inconclusive) and triggers `freshness_warning`.
-- In every mode (including `live`), each result is a note that a direct note read would serve. Before the final `top_k`, the tool withholds indexed paths that are not existing Markdown notes inside the vault: dot-prefixed or MCP-excluded paths (defaults and `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalized with NFC and non-breaking spaces), symbolic links, junctions and hard links, absolute, `file:` or `..` paths, other file types (including `.canvas`, even though `live` mode reads Canvas files), deleted files, and notes whose read fails or whose identity changes during the read. Linked files never supply snippets. Lower-ranked notes take the freed ranks. Withheld candidate counts are logged only on the server and are never returned to the client; withheld paths, titles and text are never returned. An unreadable vault fails the search with `semantic_vault_unavailable`.
+- In every mode (including `live`), each result is a note that a direct note read would serve. Before the final `top_k`, the tool withholds indexed paths that are not existing Markdown notes inside the vault: dot-prefixed or MCP-excluded paths (defaults and `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalized with NFC and non-breaking spaces), symbolic links, junctions and hard links, absolute, `file:` or `..` paths, other file types (including `.canvas`, even though `live` mode reads Canvas files), deleted files, and notes whose read fails or whose identity changes during the read. Linked files never supply snippets. Lower-ranked notes take the freed ranks. Withheld candidate counts are logged only on the server and are never returned to the client; withheld paths, titles and text are never returned. An unreadable vault fails the search with `semantic_vault_unavailable`. Without a Smart Connections store (`SMART_ENV_DIR` unset, or a store without usable vectors), the search refuses with `SERVICE_UNAVAILABLE` and `reasonCode: "semantic_index_unavailable"`, whose message names what is missing; with `SMART_ENV_DIR` unset it adds `retryable: false`.
 - `folders` matches whole path segments (`Projects` covers `Projects/a.md`, not `ProjectsOld/a.md`) with vault path identity normalization (NFC and non-breaking spaces).
 - With `with_snippets: false`, a file above the 16 MiB direct-read limit is skipped when checking its text, yielding `change_method: "unavailable"`.
 

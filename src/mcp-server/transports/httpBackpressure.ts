@@ -952,7 +952,10 @@ function admissionRejectionResponse(
     waitMs: Math.max(0, Date.now() - state.startedAt),
     outcome: error.reason,
   };
-  c.header("Retry-After", String(error.retryAfterSeconds));
+  // A cancelled admission is final (retryable: false): no retry delay.
+  if (error.reason !== "cancelled") {
+    c.header("Retry-After", String(error.retryAfterSeconds));
+  }
   c.header("X-Optimike-Backpressure", error.reason);
   c.header("X-Optimike-Operation-Class", descriptor.operationClass);
   return jsonRpcErrorResponse(

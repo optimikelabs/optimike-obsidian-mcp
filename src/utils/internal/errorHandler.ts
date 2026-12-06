@@ -97,6 +97,13 @@ export interface ErrorHandlerOptions {
   errorMapper?: (error: unknown) => Error;
 
   /**
+   * A correlation UUID the server generated itself (an HTTP request id or the
+   * active request correlation), never a caller value. It is the public and
+   * logged request id even when caller strings cannot be fully inspected.
+   */
+  serverRequestId?: string;
+
+  /**
    * If true, stack traces will be included in the logs.
    * Defaults to `false`.
    */
@@ -260,6 +267,11 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
 type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck;
 
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost"]);
+
+// A reasonCode is released only from the server's own closed catalogue
+// (SAFE_PUBLIC_REASON_CODES), so it carries no caller content. It must survive
+// an incomplete caller-string scan, or a long argument would drop it.
+const SERVER_CATALOGUE_FIELDS = new Set(["reasonCode"]);
 
 
 function isDnsHostname(value: string): boolean {
@@ -810,6 +822,7 @@ function safeDiagnosticFields(
       typeof value === "string" &&
       callerStrings &&
       !CALLER_DERIVED_PUBLIC_FIELDS.has(field) &&
+      !SERVER_CATALOGUE_FIELDS.has(field) &&
       isCallerDerivedString(value, callerStrings)
     ) {
       continue;
@@ -819,9 +832,19 @@ function safeDiagnosticFields(
   return safe;
 }
 
-function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown, retryable?: unknown): string {
+  const message = reasonedPublicErrorMessage(code, reasonCode);
+  // A final refusal (retryable: false) never tells the client to retry later.
+  if (retryable === false && /\bretry later\b/iu.test(message))
+    return "The service cannot complete this request. Retrying will not change the result; see reasonCode, if present.";
+  return message;
+}
+
+function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "semantic_index_unavailable")
+    return "No usable Smart Connections index: SMART_ENV_DIR is not set, or its store (.smart-env) is missing, empty or unreadable. Let Smart Connections build its index in Obsidian, or set SMART_ENV_DIR, then retry. Use text search meanwhile.";
   if (reasonCode === "semantic_vectors_incompatible")
     return "All matching Smart Connections vectors were excluded by the compatibility checks. Use text search instead, or align the query encoder with the Smart Connections store.";
   if (reasonCode === "asset_file_host_not_allowed")
@@ -1200,6 +1223,7 @@ export class ErrorHandler {
       includeStack = false,
       critical = false,
       errorMapper,
+      serverRequestId,
     } = options;
 
     const initialErrorCode =
@@ -1262,9 +1286,11 @@ export class ErrorHandler {
     }
 
     const logRequestId =
-      typeof contextMetadata.requestId === "string"
-        ? contextMetadata.requestId
-        : generateUUID(); // Generate if not provided in context
+      typeof serverRequestId === "string" && UUID.test(serverRequestId)
+        ? serverRequestId
+        : typeof contextMetadata.requestId === "string"
+          ? contextMetadata.requestId
+          : generateUUID(); // Generate if not provided in context
 
     const logTimestamp =
       typeof contextMetadata.timestamp === "string"
@@ -1273,7 +1299,11 @@ export class ErrorHandler {
 
     const finalError = new McpError(
       loggedErrorCode,
-      publicErrorMessage(loggedErrorCode, errorDetailsMetadata.reasonCode),
+      publicErrorMessage(
+        loggedErrorCode,
+        errorDetailsMetadata.reasonCode,
+        mappedDetailsMetadata.retryable ?? errorDetailsMetadata.retryable,
+      ),
       {
         ...contextMetadata,
         ...errorDetailsMetadata,
@@ -1370,7 +1400,11 @@ export class ErrorHandler {
       const details = safeMcpErrorDetails(error);
       return {
         code: mcpCode,
-        message: publicErrorMessage(mcpCode, details ? readOwnDataProperty(details, "reasonCode") : undefined),
+        message: publicErrorMessage(
+          mcpCode,
+          details ? readOwnDataProperty(details, "reasonCode") : undefined,
+          details ? readOwnDataProperty(details, "retryable") : undefined,
+        ),
         details: details
           ? safeDiagnosticFields(details, SAFE_ERROR_DETAIL_FIELDS)
           : {},
@@ -1457,6 +1491,7 @@ export function publicMcpToolErrorPayload(
       toolName: options.toolName,
       ...(requestId ? { requestId } : {}),
     },
+    serverRequestId: requestId,
     includeStack: false,
   });
   const mcpError = isMcpError(handled)
@@ -1481,7 +1516,7 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: publicErrorMessage(code, reasonCode),
+      message: publicErrorMessage(code, reasonCode, publicDetails.retryable),
       details: indexFreshness ? { ...publicDetails, indexFreshness } : publicDetails,
     },
   };

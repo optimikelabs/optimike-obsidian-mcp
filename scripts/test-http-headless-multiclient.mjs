@@ -649,9 +649,12 @@ try {
   const operonDenial = JSON.parse(toolText(deniedOperonWrite));
   assert.equal(operonDenial.ok, false);
   assert.equal(operonDenial.error?.code, "SERVICE_UNAVAILABLE");
+  // A final refusal: it never invites the agent to retry.
+  assert.equal(operonDenial.error?.details?.reasonCode, "operon_filesystem_desktop_required");
+  assert.equal(operonDenial.error?.details?.retryable, false);
   assert.equal(
     operonDenial.error?.message,
-    "The service is temporarily unavailable. Retry later.",
+    "This Operon operation requires the live Obsidian Desktop Bridge.",
   );
   assert.match(
     operonDenial.error?.details?.requestId ?? "",

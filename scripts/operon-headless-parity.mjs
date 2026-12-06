@@ -12,7 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 const server = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 export async function withOperonClient({ vault, cache, mode, url, token, profile = "tasks",
   localReads = mode.startsWith("headless-"), cacheEnabled = true, timeZone = "", processTimeZone = process.env.TZ,
-  serverPath = server }, run) {
+  serverPath = server, excludePatterns }, run) {
   const client = new Client({ name: "operon-headless-parity", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -25,6 +25,7 @@ export async function withOperonClient({ vault, cache, mode, url, token, profile
       OBSIDIAN_RUNTIME_MODE: mode,
       OBSIDIAN_CACHE_SOURCE: "filesystem",
       OBSIDIAN_ENABLE_CACHE: String(cacheEnabled),
+      ...(excludePatterns !== undefined && { OBSIDIAN_VAULT_EXCLUDE_PATTERNS: excludePatterns }),
       ...(localReads !== "" && { OBSIDIAN_HEADLESS_OPERON_READS: String(localReads) }),
       OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(cache, mode + ".sqlite"),
       OBSIDIAN_BASE_URL: url ?? "http://127.0.0.1:9",
