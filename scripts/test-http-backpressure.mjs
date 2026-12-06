@@ -429,31 +429,71 @@ async function testRealMiddlewareResponses() {
 
   // A request cancelled while it waits for admission gets a final answer:
   // retryable false, no Retry-After, and no "retry later" in the message.
-  const abort = new AbortController();
-  const queuedThenCancelled = app.request("http://test/mcp", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-test-identity": "b",
-      "x-test-delay-ms": "0",
-    },
-    body: mutationBody,
-    signal: abort.signal,
-  });
-  await sleep(5);
-  abort.abort();
-  const cancelled = await queuedThenCancelled;
-  assert.equal(cancelled.status, 503);
-  assert.equal(cancelled.headers.get("retry-after"), null);
-  assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
-  const cancelledBody = await cancelled.json();
-  assert.equal(cancelledBody.error.data.admission, "cancelled");
-  assert.equal(cancelledBody.error.data.retryable, false);
-  assert.equal(
-    cancelledBody.error.message,
-    "The request was cancelled before the server admitted it; it was not run.",
-  );
-  assert.doesNotMatch(cancelledBody.error.message, /retry later/iu);
+  // Ordered by events only: the first request holds its slot until released,
+  // and the second is aborted once the controller reports it queued.
+  {
+    const held = controller({
+      maxInFlight: 1,
+      maxInFlightPerIdentity: 1,
+      mutationMaxInFlight: 1,
+      mutationMaxInFlightPerIdentity: 1,
+      maxQueued: 1,
+      maxQueuedPerIdentity: 1,
+      queueWaitTimeoutMs: 600_000,
+    });
+    let markHolding;
+    const holding = new Promise((resolve) => { markHolding = resolve; });
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let markQueued;
+    const queued = new Promise((resolve) => { markQueued = resolve; });
+    const acquire = held.acquire.bind(held);
+    held.acquire = (input) => {
+      const lease = acquire(input);
+      if (held.getSnapshot().queued > 0) markQueued();
+      return lease;
+    };
+    const heldApp = new Hono();
+    heldApp.use("*", async (c, next) => {
+      attachTestIdentity(c, c.req.header("x-test-identity") ?? "anonymous");
+      await next();
+    });
+    heldApp.use("/mcp", createHttpBackpressureMiddleware(held));
+    heldApp.post("/mcp", async (c) => {
+      markHolding();
+      await released;
+      return c.json({ ok: true });
+    });
+    const send = (identity, signal) =>
+      heldApp.request("http://test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-identity": identity },
+        body: mutationBody,
+        ...(signal ? { signal } : {}),
+      });
+    const holder = send("a");
+    await holding;
+    const abort = new AbortController();
+    const waiting = send("b", abort.signal);
+    await queued;
+    abort.abort();
+    const cancelled = await waiting;
+    release();
+    const admitted = await holder;
+    assert.equal(admitted.status, 200);
+    await admitted.arrayBuffer();
+    assert.equal(cancelled.status, 503);
+    assert.equal(cancelled.headers.get("retry-after"), null);
+    assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
+    const cancelledBody = await cancelled.json();
+    assert.equal(cancelledBody.error.data.admission, "cancelled");
+    assert.equal(cancelledBody.error.data.retryable, false);
+    assert.equal(
+      cancelledBody.error.message,
+      "The request was cancelled before the server admitted it; it was not run.",
+    );
+    assert.doesNotMatch(cancelledBody.error.message, /retry later/iu);
+  }
   const admittedFirst = await first;
   assert.equal(admittedFirst.status, 200);
   await admittedFirst.arrayBuffer();
