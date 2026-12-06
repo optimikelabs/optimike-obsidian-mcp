@@ -70,7 +70,8 @@ export type ToolAnnotationClass =
   | "governed-mutation";
 
 export type GovernedLifecycleRole = "plan" | "apply" | "status" | "recover";
-/** save-journal: MCP_SAVE_JOURNAL_DIR names the save journal folder of this machine. */
+/** save-journal: MCP_SAVE_JOURNAL_DIR names the save journal folder of this machine, or
+ * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this server's creations in one. */
 export type ToolStaticRequirement = "vault-cache" | "asset-policy" | "direct-vault-read" | "save-journal";
 
 export interface ToolAvailabilityRule {
