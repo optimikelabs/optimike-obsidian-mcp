@@ -224,16 +224,22 @@ export class FilesystemOperonService {
   }
 
   async configurationReadiness(): Promise<Record<string, unknown>> {
-    const stats = this.cache?.getStats();
-    const filesystemCache = stats?.refreshSource === "filesystem";
     const customExclusions = customVaultExclusions();
-    let files: Awaited<ReturnType<FilesystemOperonService["loadConfigurationFiles"]>>;
+    let files: Awaited<ReturnType<FilesystemOperonService["loadConfigurationFiles"]>> | undefined;
     try {
       files = await this.loadConfigurationFiles();
     } catch (error) {
       // Same refusal as read(): every task read fails on this file.
       const reasonCode = error instanceof McpError ? object(error.details).reasonCode : undefined;
       if (reasonCode !== "operon_filesystem_configuration_invalid") throw error;
+    }
+    // The cache state is read once, after the configuration I/O settles, so
+    // its status, source, failure count and failed paths come from the same
+    // refresh even when one lands during that I/O.
+    const stats = this.cache?.getStats();
+    const filesystemCache = stats?.refreshSource === "filesystem";
+    const failedPathCount = this.cache?.getLastRefreshFailedPaths?.().length ?? 0;
+    if (!files) {
       return { configured: false, filesystemCache, configurationInvalid: true,
         ...(customExclusions && { customExclusions: true }) };
     }
@@ -248,8 +254,8 @@ export class FilesystemOperonService {
       // Same rules as read(): after a refresh that failed on listed notes, the
       // reads whose scope excludes them still answer. A failed refresh does not
       // record its source, so only a REST source is refused.
-      ...(cacheError && { scopedReads: !customExclusions && stats.refreshSource !== "rest" && failedNotesListed(failedFiles(stats),
-        this.cache?.getLastRefreshFailedPaths?.().length ?? 0) }) };
+      ...(cacheError && { scopedReads: !customExclusions && stats.refreshSource !== "rest" &&
+        failedNotesListed(failedFiles(stats), failedPathCount) }) };
   }
 
   private async read(forceRefresh: boolean) {

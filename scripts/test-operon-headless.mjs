@@ -874,6 +874,30 @@ try {
         await assert.rejects(restCache.query({ pathIncludes: ["Other/"] }), error =>
           error.details?.reasonCode === "operon_filesystem_cache_source_unverified");
         assert.equal((await restCache.configurationReadiness()).scopedReads, false);
+        // A refresh that lands while the probe loads the configuration files
+        // cannot mix two refreshes: the failure count and the failed paths are
+        // read together, after that I/O.
+        for (const [before, after, expected] of [[1, 300, false], [300, 1, true]]) {
+          let failedCount = before;
+          const racing = new FilesystemOperonService({
+            getStats: () => ({
+              status: "error", freshness: "uncertain", refreshSource: "filesystem",
+              lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: failedCount, lastRefreshAt: 1,
+            }),
+            isReady: () => false,
+            getEntriesByPrefix: () => [openEntry],
+            getEntry: async () => ({ ...openEntry, content: "- [ ] Open {{operonId:: open001}}" }),
+            getLastRefreshFailedPaths: () => ["Locked.md"],
+          });
+          const pluginData = racing.pluginData.bind(racing);
+          racing.pluginData = async (...args) => {
+            const value = await pluginData(...args);
+            failedCount = after;
+            return value;
+          };
+          assert.equal((await racing.configurationReadiness()).scopedReads, expected,
+            `a refresh from ${before} to ${after} failed notes during the probe`);
+        }
       }
 
       // Decision 3: all 19 internal stored keys stripped, custom key `progress` and unmanaged file YAML `progress` preserved,

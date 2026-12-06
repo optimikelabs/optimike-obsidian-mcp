@@ -117,14 +117,16 @@ Local REST : `operon_filesystem_cache_source_unverified`), les fichiers de
 configuration Operon (`operon_filesystem_configuration_invalid`), puis les
 exclusions personnalisées (`operon_filesystem_inventory_incomplete`) et les
 notes de la portée lue. Le manifeste signale d’abord un fichier de
-configuration illisible, puis les exclusions personnalisées, quel que soit
+configuration que les lectures refusent (illisible, pas du JSON ou de forme
+inattendue), puis les exclusions personnalisées, quel que soit
 l’état du cache, car les deux refusent encore toute lecture de tâches une fois
 le cache prêt. Ainsi, avec des exclusions personnalisées et sans cache
 partagé, le manifeste indique `operon_vault_exclusions_configured` et les
 outils répondent `operon_filesystem_cache_unavailable` ; avec des exclusions
-personnalisées et un `data.json` invalide, le manifeste indique
-`operon_configuration_invalid` et les outils répondent
-`operon_filesystem_configuration_invalid`.
+personnalisées, un `data.json` invalide et un cache de fichiers prêt, le
+manifeste indique `operon_configuration_invalid` et les outils répondent
+`operon_filesystem_configuration_invalid` (sans cache partagé, ils répondent
+`operon_filesystem_cache_unavailable`).
 
 `operon-write.operations` projette séparément chaque route publique de
 mutation. `operon_mutations_disabled` signifie que le switch d’écriture du

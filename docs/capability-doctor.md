@@ -107,13 +107,15 @@ The read tools check, in this order: the shared cache (none:
 `operon_filesystem_cache_source_unverified`), the Operon configuration files
 (`operon_filesystem_configuration_invalid`), then custom vault exclusions
 (`operon_filesystem_inventory_incomplete`) and the notes in the read's scope.
-The manifest reports a configuration file it cannot parse, then custom
-exclusions, whatever the cache state, because both still refuse every task
-read once the cache is ready. So with custom exclusions and no shared cache,
+The manifest reports a configuration file the reads refuse (unreadable, not
+JSON or of the wrong shape), then custom exclusions, whatever the cache state,
+because both still refuse every task read once the cache is ready. So with custom exclusions and no shared cache,
 the manifest says `operon_vault_exclusions_configured` and the tools answer
-`operon_filesystem_cache_unavailable`; with custom exclusions and an invalid
-`data.json`, the manifest says `operon_configuration_invalid` and the tools
-answer `operon_filesystem_configuration_invalid`.
+`operon_filesystem_cache_unavailable`; with custom exclusions, an invalid
+`data.json` and a ready filesystem cache, the manifest says
+`operon_configuration_invalid` and the tools answer
+`operon_filesystem_configuration_invalid` (without a shared cache they answer
+`operon_filesystem_cache_unavailable`).
 
 `operon-write.operations` projects every public mutation route separately.
 `operon_mutations_disabled` means the Bridge write switch is off.

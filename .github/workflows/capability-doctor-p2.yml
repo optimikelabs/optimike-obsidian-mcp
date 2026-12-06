@@ -23,6 +23,7 @@ on:
       - "src/services/runtimeState.ts"
       - "scripts/test-capability-*.mjs"
       - "scripts/test-operon-manifest-coherence.mjs"
+      - "scripts/test-operon-headless.mjs"
       - "scripts/operon-headless-parity.mjs"
       - "scripts/test-smart-env-v3.mjs"
       - "scripts/test-semantic-*.mjs"
