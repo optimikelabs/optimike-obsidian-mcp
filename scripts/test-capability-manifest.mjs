@@ -187,6 +187,13 @@ for (const [label, observed, expected] of [
     { state: "unavailable", available: false, reasonCode: "vault_backend_unavailable", nextAction: "refresh_vault_cache" }],
   ["cache error, nothing served, without settings", { cacheReady: false, readiness: { configured: false, filesystemCache: false, scopedReads: false } },
     { state: "unavailable", available: false, reasonCode: "operon_read_capability_missing", nextAction: "check_vault_filesystem" }],
+  // Custom vault exclusions refuse every task read, whatever the cache state.
+  ["custom exclusions, cache ready, configured", { cacheReady: true, readiness: { configured: true, filesystemCache: true, customExclusions: true } },
+    { state: "unavailable", available: false, reasonCode: "operon_vault_exclusions_configured", nextAction: "use_live_runtime" }],
+  ["custom exclusions, cache ready, without settings", { cacheReady: true, readiness: { configured: false, filesystemCache: true, customExclusions: true } },
+    { state: "unavailable", available: false, reasonCode: "operon_vault_exclusions_configured", nextAction: "use_live_runtime" }],
+  ["custom exclusions, cache error", { cacheReady: false, readiness: { configured: false, filesystemCache: false, customExclusions: true, scopedReads: true } },
+    { state: "unavailable", available: false, reasonCode: "operon_vault_exclusions_configured", nextAction: "use_live_runtime" }],
 ]) {
   const read = filesystemOperonRead(observed);
   assert.deepEqual(

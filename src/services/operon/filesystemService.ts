@@ -114,6 +114,15 @@ function failedNotesListed(failedFileCount: number, reportedPathCount: number): 
   return failedFileCount > 0 && reportedPathCount >= failedFileCount;
 }
 
+/**
+ * A custom exclusion pattern cannot be compared with a query scope: the notes
+ * it hides may hold tasks in any scope, including any operonId. Every task
+ * read is refused while one is configured.
+ */
+function customVaultExclusions(): boolean {
+  return config.obsidianVaultExcludePatterns.some(pattern => !DEFAULT_VAULT_EXCLUDE_PATTERNS.includes(pattern));
+}
+
 export class FilesystemOperonService {
   private files = new Map<string, ParsedFile>();
   private configurationSignature: string | null = null;
@@ -205,13 +214,17 @@ export class FilesystemOperonService {
     const { data, legacyWithoutPipelines } = await this.readSettings();
     const stats = this.cache?.getStats();
     const cacheError = stats?.status === "error";
+    const customExclusions = customVaultExclusions();
     return { configured: Boolean(data) && !legacyWithoutPipelines,
       filesystemCache: stats?.refreshSource === "filesystem",
       ...(legacyWithoutPipelines && { degraded: true }),
+      // Same rule as refuseIncompleteScope(): custom exclusions refuse every
+      // task read, whatever the cache state.
+      ...(customExclusions && { customExclusions: true }),
       // Same rules as read(): after a refresh that failed on listed notes, the
       // reads whose scope excludes them still answer. A failed refresh does not
       // record its source, so only a REST source is refused.
-      ...(cacheError && { scopedReads: stats.refreshSource !== "rest" && failedNotesListed(failedFiles(stats),
+      ...(cacheError && { scopedReads: !customExclusions && stats.refreshSource !== "rest" && failedNotesListed(failedFiles(stats),
         this.cache?.getLastRefreshFailedPaths?.().length ?? 0) }) };
   }
 
@@ -314,10 +327,7 @@ export class FilesystemOperonService {
     const cacheError = !cacheBuilding && (provenance.cacheStatus === "error" || start.cacheStatus === "error");
     const transientCachePartial = cacheBuilding || cacheChangedDuringRead || (!cacheError && start.partial);
     const failedFileCount = failedFiles(endStats);
-    // A custom exclusion pattern cannot be compared with a query scope: the
-    // notes it hides may hold tasks in any scope, including any operonId.
-    const customExclusions = config.obsidianVaultExcludePatterns.some(pattern =>
-      !DEFAULT_VAULT_EXCLUDE_PATTERNS.includes(pattern));
+    const customExclusions = customVaultExclusions();
     // Notes the cache failed to read. Only their paths are known, so a query
     // is refused when its scope can include them. Without a complete path
     // list, every query is refused.

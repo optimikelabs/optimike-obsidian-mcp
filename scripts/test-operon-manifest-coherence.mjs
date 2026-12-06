@@ -71,7 +71,7 @@ async function restoreRead(file) {
 
 // One unreadable note: the cache refresh fails on it and reports status
 // "error", yet reads whose scope excludes that note still answer.
-async function observeUnreadable(name, withSettings) {
+async function observeUnreadable(name, withSettings, excludePatterns) {
   const { vault, cache } = await fixture(name, withSettings);
   await mkdir(path.join(vault, "Ok"), { recursive: true });
   await writeFile(path.join(vault, "Ok", "Open.md"), "- [ ] Readable {{operonId:: coh0003}}", "utf8");
@@ -79,7 +79,7 @@ async function observeUnreadable(name, withSettings) {
   await writeFile(locked, "- [ ] Hidden {{operonId:: coh0004}}", "utf8");
   await denyRead(locked);
   try {
-    return await withOperonClient({ vault, cache, mode: "headless-readonly", profile: "full" }, async client => {
+    return await withOperonClient({ vault, cache, mode: "headless-readonly", profile: "full", excludePatterns }, async client => {
       const scoped = await callOperon(client, "operon_query_tasks", { forceRefresh: true, pathIncludes: ["Ok/"] }, true);
       const unscoped = await callOperon(client, "operon_query_tasks", { forceRefresh: true }, true);
       const status = await callOperon(client, "obsidian_runtime_status");
@@ -113,7 +113,48 @@ function assertUnreadable(label, observed) {
   assert.equal(observed.read.nextAction, "check_vault_filesystem");
 }
 
+// Custom vault exclusions: every disk task read is refused, so the manifest
+// must report operon-read unavailable, never ready nor degraded.
+function assertExcluded(label, observed, refusals) {
+  console.log(JSON.stringify({ [label]: {
+    refusals, cache: observed.cache ? { ready: observed.cache.ready, status: observed.cache.status } : undefined,
+    manifest: { state: observed.read.state, available: observed.read.available,
+      reasonCode: observed.read.reasonCode, nextAction: observed.read.nextAction },
+  } }));
+  for (const refusal of refusals) assert.equal(refusal, "operon_filesystem_inventory_incomplete");
+  assert.equal(observed.read.state, "unavailable",
+    "manifest must declare operon-read unavailable while custom exclusions refuse every task read");
+  assert.equal(observed.read.available, false);
+  assert.equal(observed.read.reasonCode, "operon_vault_exclusions_configured");
+  assert.equal(observed.read.nextAction, "use_live_runtime");
+}
+
+async function observeExcluded(name, withSettings) {
+  const { vault, cache } = await fixture(name, withSettings);
+  await mkdir(path.join(vault, "Ok"), { recursive: true });
+  await writeFile(path.join(vault, "Ok", "Open.md"), "- [ ] Readable {{operonId:: coh0003}}", "utf8");
+  return withOperonClient({ vault, cache, mode: "headless-readonly", profile: "full", excludePatterns: "Archive/**" }, async client => {
+    const list = await callOperon(client, "operon_list_tasks", { forceRefresh: true }, true);
+    const scoped = await callOperon(client, "operon_query_tasks", { forceRefresh: true, pathIncludes: ["Ok/"] }, true);
+    const status = await callOperon(client, "obsidian_runtime_status");
+    const read = status.capabilityManifest.capabilities.find(row => row.id === "operon-read");
+    return { list, scoped, cache: status.sharedCache, read };
+  });
+}
+
 try {
+  // Custom exclusions with one unreadable note: the scoped read is refused.
+  const excludedUnreadable = await observeUnreadable("excluded-unreadable", false, "Archive/**");
+  assertExcluded("excludedUnreadable", excludedUnreadable, [
+    excludedUnreadable.scoped.error?.details?.reasonCode, excludedUnreadable.unscoped.error?.details?.reasonCode]);
+  // Custom exclusions with a healthy cache, with and without Operon settings.
+  for (const withSettings of [true, false]) {
+    const excluded = await observeExcluded(withSettings ? "excluded-configured" : "excluded", withSettings);
+    assert.equal(excluded.cache?.ready, true);
+    assertExcluded(withSettings ? "excludedWithSettings" : "excludedWithoutSettings", excluded, [
+      excluded.list.error?.details?.reasonCode, excluded.scoped.error?.details?.reasonCode]);
+  }
+
   // Cache in error after one unreadable note, with and without Operon settings.
   const unreadable = await observeUnreadable("unreadable", false);
   assertUnreadable("unreadableWithoutSettings", unreadable);

@@ -859,6 +859,21 @@ try {
         // when every failed note is listed and the cache was not refreshed over REST.
         assert.equal((await errorCache.configurationReadiness()).scopedReads, true);
         assert.equal((await unreadableCache(300, ["Locked.md"]).configurationReadiness()).scopedReads, false);
+        // read() refuses a cache refreshed over REST, so a failed refresh after
+        // a REST refresh leaves no scoped read either.
+        const restCache = new FilesystemOperonService({
+          getStats: () => ({
+            status: "error", freshness: "uncertain", refreshSource: "rest",
+            lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: 1, lastRefreshAt: 1,
+          }),
+          isReady: () => false,
+          getEntriesByPrefix: () => [openEntry],
+          getEntry: async () => ({ ...openEntry, content: "- [ ] Open {{operonId:: open001}}" }),
+          getLastRefreshFailedPaths: () => ["Locked.md"],
+        });
+        await assert.rejects(restCache.query({ pathIncludes: ["Other/"] }), error =>
+          error.details?.reasonCode === "operon_filesystem_cache_source_unverified");
+        assert.equal((await restCache.configurationReadiness()).scopedReads, false);
       }
 
       // Decision 3: all 19 internal stored keys stripped, custom key `progress` and unmanaged file YAML `progress` preserved,
