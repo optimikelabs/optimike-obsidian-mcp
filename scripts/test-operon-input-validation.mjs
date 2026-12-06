@@ -169,6 +169,25 @@ try {
   assert.ok(Object.isFrozen(error.details.validationIssues[0]));
 }
 
+// A valid null discriminator selects its z.null() branch and names its field.
+try {
+  parseToolInput(
+    z.object({
+      item: z.discriminatedUnion("kind", [
+        z.object({ kind: z.null(), count: z.number() }),
+        z.object({ kind: z.literal("named"), label: z.string() }),
+      ]),
+    }),
+    { item: { kind: null } },
+    new Set(),
+  );
+  assert.fail("must fail");
+} catch (error) {
+  assert.deepEqual(payload(error).error.details.validationIssues, [
+    { path: "item.count", message: "Invalid value for this field." },
+  ]);
+}
+
 // Exercise the real registration, SDK validation and public error boundary.
 // Only dispatch is stubbed; no Bridge, user's vault or mutation is touched.
 const server = new McpServer({ name: "operon-input-validation", version: "0" });
@@ -251,6 +270,19 @@ try {
     /requires one scalar string/u,
   );
   assert.doesNotMatch(JSON.stringify(recordPayload), /private-status/u);
+  // The registration schema itself refuses an incomplete call with the fields.
+  const incomplete = await client.callTool({
+    name: "operon_update_task",
+    arguments: { idempotencyKey: "incomplete-update", operonId: "abc1234" },
+  });
+  assert.equal(incomplete.isError, true);
+  const incompletePayload = JSON.parse(incomplete.content[0].text);
+  assert.equal(incompletePayload.error.code, "VALIDATION_ERROR");
+  assert.equal(incompletePayload.error.details.reasonCode, "invalid_tool_arguments");
+  assert.deepEqual(incompletePayload.error.details.validationIssues, [
+    { path: "expectedRevision", message: "Required" },
+    { path: "patch", message: "Required" },
+  ]);
   assert.equal(dispatches, 0, "refusals dispatch no mutation");
   const accepted = await client.callTool({
     name: "operon_create_task",

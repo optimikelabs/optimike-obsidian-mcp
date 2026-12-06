@@ -177,7 +177,7 @@ Contrôles communs :
   snapshot enregistré, reste `operon-cache` / `stale: true` et, tant que la
   mutation n’est pas couverte, ajoute une limite indiquant qu’il ne contient pas
   une mutation confirmée ;
-- aucune mutation ne s’appuie sur un snapshot headless ou obsolète.
+- aucune mutation ne s’appuie sur un snapshot headless ou obsolète. Quand le mode live n’est pas configuré (mode d’exécution headless, ou `hybrid` sans clé d’API), une mutation (dry-run ou application), une transition sémantique ou une reprise refuse avant tout envoi avec `SERVICE_UNAVAILABLE`, `reasonCode: "operon_filesystem_desktop_required"` et `retryable: false` : la relancer telle quelle ne peut pas réussir. Le contrôle porte sur la configuration, pas sur le Bridge : avec le mode live configuré, l’appel est envoyé même si le Bridge est injoignable ou répond 503, et c’est cet échec qui est renvoyé, pas ce refus.
 
 Le journal MCP `operon_mutation_journal` réserve la clé avant l’appel au Bridge.
 Rejouer une requête terminée avec la même clé renvoie le même `operationId` sans

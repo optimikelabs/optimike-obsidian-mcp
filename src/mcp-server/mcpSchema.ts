@@ -81,7 +81,7 @@ export function mcpSchema(
     },
   );
   // Async refinements, where present, must keep their established semantics.
-  return {
+  const standard: StandardSchemaWithJSON<any, any> = {
     "~standard": {
       ...wrapped["~standard"],
       validate: async (data: unknown) => {
@@ -97,4 +97,40 @@ export function mcpSchema(
       },
     },
   };
+  if (io === "input") toolInputSchemas.set(standard, schema);
+  return standard;
+}
+
+const toolInputSchemas = new WeakMap<object, z.ZodTypeAny>();
+
+/** Advertise one input schema and check calls against another, wider one. */
+export function mcpSchemaValidatedBy(
+  advertised: z.ZodTypeAny,
+  dispatch: z.ZodTypeAny,
+): StandardSchemaWithJSON<any, any> {
+  const standard: StandardSchemaWithJSON<any, any> = {
+    "~standard": {
+      ...mcpSchema(advertised)["~standard"],
+      validate: mcpSchema(dispatch)["~standard"].validate,
+    },
+  };
+  toolInputSchemas.set(standard, dispatch);
+  return standard;
+}
+
+/**
+ * Moves the check of an mcpSchema tool input to the public tool boundary. The
+ * SDK reports a refused input as an untyped error text that the privacy
+ * boundary must mask; the boundary instead names the field. The returned
+ * schema keeps the advertised JSON Schema and accepts any value.
+ */
+export function deferToolInputValidation(inputSchema: unknown) {
+  const schema = typeof inputSchema === "object" && inputSchema !== null
+    ? toolInputSchemas.get(inputSchema) : undefined;
+  if (!schema) return undefined;
+  const standard = (inputSchema as StandardSchemaWithJSON<any, any>)["~standard"];
+  const accepting: StandardSchemaWithJSON<any, any> = {
+    "~standard": { ...standard, validate: (value: unknown) => ({ value }) },
+  };
+  return { schema, accepting };
 }

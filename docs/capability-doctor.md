@@ -68,6 +68,55 @@ Operon cached reads are reported as `degraded` with
 `operon_snapshot_fallback`; cached state is never presented as proof that a
 mutation can run or was applied.
 
+On a headless runtime, `operon-read` follows what the filesystem read tools
+serve:
+
+- Operon settings present, the shared cache ready and no custom vault
+  exclusion: `ready`.
+- No usable Operon settings (`data.json` absent, or legacy data without a
+  pipeline list): `degraded` with `operon_settings_unavailable` and
+  `load_or_update_operon`. The tools decode the canonical fields from the
+  vault; workflow status, file checkbox state and saved filters need the
+  plugin settings.
+- The last cache refresh failed on some notes, for example a note the server
+  cannot read: `degraded` with `operon_notes_unreadable` and
+  `check_vault_filesystem`, with or without Operon settings. A read whose
+  scope can include an unreadable note is refused with
+  `operon_filesystem_note_unreadable`; the other reads answer.
+- Custom vault exclusions (`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` beyond the
+  defaults): `unavailable` with `operon_vault_exclusions_configured` and
+  `use_live_runtime`, whatever the cache state. The excluded notes can hold
+  tasks in any scope, so every task read is refused with
+  `operon_filesystem_inventory_incomplete`; the Desktop Bridge serves them.
+- An Operon configuration file the reads load cannot be parsed (`data.json`,
+  the plugin `manifest.json`, or `state/pinned-tasks.json` when `data.json`
+  holds no pin state): `unavailable` with `operon_configuration_invalid` and
+  `check_vault_filesystem`, whatever the cache state. Every task read is
+  refused with `operon_filesystem_configuration_invalid`. The manifest and
+  the read tools load and validate these files with the same code.
+- No task served: `unavailable`. This happens without the shared cache, while
+  the cache is being built, with an invalid Operon configuration file, with
+  custom vault exclusions, or when a refresh failed without listing every
+  unreadable note (more than 200 notes, or a failure not tied to a note).
+  `operon_status`, `operon_get_configuration` and `operon_validate` can still
+  answer, with counts, settings or violations, but no task.
+
+When several of these conditions hold, the reason codes follow a fixed order.
+The read tools check, in this order: the shared cache (none:
+`operon_filesystem_cache_unavailable`), its source (refreshed from Local REST:
+`operon_filesystem_cache_source_unverified`), the Operon configuration files
+(`operon_filesystem_configuration_invalid`), then custom vault exclusions
+(`operon_filesystem_inventory_incomplete`) and the notes in the read's scope.
+The manifest reports a configuration file the reads refuse (unreadable, not
+JSON or of the wrong shape), then custom exclusions, whatever the cache state,
+because both still refuse every task read once the cache is ready. So with custom exclusions and no shared cache,
+the manifest says `operon_vault_exclusions_configured` and the tools answer
+`operon_filesystem_cache_unavailable`; with custom exclusions, an invalid
+`data.json` and a ready filesystem cache, the manifest says
+`operon_configuration_invalid` and the tools answer
+`operon_filesystem_configuration_invalid` (without a shared cache they answer
+`operon_filesystem_cache_unavailable`).
+
 `operon-write.operations` projects every public mutation route separately.
 `operon_mutations_disabled` means the Bridge write switch is off.
 `mcp_operon_mutations_disabled` means the separate MCP apply opt-in remains

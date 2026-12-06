@@ -971,6 +971,12 @@ test("the five runtime modes and every tool profile preserve the default Bases d
         assert.equal(payload.error.details.reasonCode, "base_query_invalid_filter");
         assert.equal(payload.error.details.filterNode, "filter.not.property[0]");
       });
+      await t.test("a missing base_id names the field", async () => {
+        const { payload } = await call(client, { view: "Empty" });
+        assert.equal(payload.error.code, "VALIDATION_ERROR");
+        assert.equal(payload.error.details.reasonCode, "invalid_tool_arguments");
+        assert.deepEqual(payload.error.details.validationIssues, [{ path: "base_id", message: "Required" }]);
+      });
       await t.test("unknown view with evaluation disabled", () => refusal({ ...args, view: "Missing" }));
       await t.test("empty view with evaluation disabled", async () => {
         const { payload } = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: false });

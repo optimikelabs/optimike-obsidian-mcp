@@ -225,32 +225,71 @@ async function countNotes(
   };
 }
 
-const noteCounts = new WeakMap<
-  SemanticCacheSnapshot,
-  { identities: HeadlessVaultReader; pending: ReturnType<typeof countNotes> }
->();
-const sectionTimes = new WeakMap<
-  SemanticSectionSnapshot,
-  { identities: HeadlessVaultReader; time: number }
->();
+const FRESHNESS_OBSERVATION_TTL_MS = 60_000;
+type ObservationEntry = {
+  revision?: string;
+  expiresAt: number;
+  inFlight: boolean;
+  notes: ReturnType<typeof countNotes>;
+  sectionTimes: WeakMap<SemanticSectionSnapshot, number>;
+};
+const observations = new WeakMap<SemanticCacheSnapshot, WeakMap<HeadlessVaultReader, ObservationEntry>>();
+
+async function observeIndex(
+  snapshot: SemanticCacheSnapshot,
+  identities: HeadlessVaultReader,
+  files: IndexedFiles,
+  inventoryRevision?: () => string | undefined,
+): Promise<ObservationEntry> {
+  let byReader = observations.get(snapshot);
+  if (!byReader) {
+    byReader = new WeakMap();
+    observations.set(snapshot, byReader);
+  }
+  for (;;) {
+    const now = performance.now();
+    const revision = inventoryRevision?.();
+    const previous = byReader.get(identities);
+    if (previous && previous.revision === revision && (previous.inFlight || now < previous.expiresAt)) {
+      return previous;
+    }
+    if (previous?.inFlight) {
+      // A commit during a scan invalidates its reuse. Let the scan finish
+      // before observing the new revision to avoid concurrent rescans.
+      await previous.notes.catch(() => undefined);
+      continue;
+    }
+    const entry: ObservationEntry = {
+      revision,
+      expiresAt: now + FRESHNESS_OBSERVATION_TTL_MS,
+      inFlight: true,
+      notes: countNotes(snapshot, files),
+      sectionTimes: new WeakMap(),
+    };
+    byReader.set(identities, entry);
+    const cache = byReader;
+    entry.notes.then(
+      () => { entry.inFlight = false; },
+      () => { if (cache.get(identities) === entry) cache.delete(identities); },
+    );
+    return entry;
+  }
+}
 
 export async function inspectIndex(
   snapshot: SemanticCacheSnapshot,
   sections: SemanticSectionSnapshot | undefined,
   identities: HeadlessVaultReader,
+  inventoryRevision?: () => string | undefined,
 ) {
   const files = new IndexedFiles(identities);
-  let cached = noteCounts.get(snapshot);
-  if (!cached || cached.identities !== identities) {
-    cached = { identities, pending: countNotes(snapshot, files) };
-    noteCounts.set(snapshot, cached);
-  }
-  const { sources, allowedPaths, latest, counts } = await cached.pending;
+  const observed = await observeIndex(snapshot, identities, files, inventoryRevision);
+  const { sources, allowedPaths, latest, counts } = await observed.notes;
   let sectionTime = 0;
   if (sections) {
-    const cachedSection = sectionTimes.get(sections);
-    if (cachedSection && cachedSection.identities === identities) {
-      sectionTime = cachedSection.time;
+    const cachedSection = observed.sectionTimes.get(sections);
+    if (cachedSection !== undefined) {
+      sectionTime = cachedSection;
     } else {
       sectionTime = sections.refs.reduce(
         (max, ref) =>
@@ -260,7 +299,7 @@ export async function inspectIndex(
             : max,
         0,
       );
-      sectionTimes.set(sections, { identities, time: sectionTime });
+      observed.sectionTimes.set(sections, sectionTime);
     }
   }
   return {

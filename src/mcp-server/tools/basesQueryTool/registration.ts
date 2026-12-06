@@ -17,7 +17,7 @@ import {
   BasesQueryInputSchema,
   processBasesQuery,
 } from "./logic.js";
-import { mcpSchema } from "../../mcpSchema.js";
+import { mcpSchemaValidatedBy } from "../../mcpSchema.js";
 
 const TOOL_NAME = "bases_query";
 const TOOL_DESCRIPTION =
@@ -36,8 +36,6 @@ export async function registerBasesQueryTool(
 
   await ErrorHandler.tryCatch(
     async () => {
-      const advertisedSchema = mcpSchema(BasesQueryInputSchema)["~standard"];
-      const dispatchSchema = mcpSchema(BasesQueryDispatchSchema)["~standard"];
       server.registerTool(
         TOOL_NAME,
         {
@@ -46,9 +44,7 @@ export async function registerBasesQueryTool(
             : headlessBaseSelection
             ? "Read Markdown rows from a supported Base on disk using the live Bases Bridge row scope. Returns warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change."
             : TOOL_DESCRIPTION,
-          inputSchema: {
-            "~standard": { ...advertisedSchema, validate: dispatchSchema.validate },
-          },
+          inputSchema: mcpSchemaValidatedBy(BasesQueryInputSchema, BasesQueryDispatchSchema),
           annotations: READ_ONLY_TOOL_ANNOTATIONS,
         },
         async (params: BasesQueryInput) => {

@@ -383,8 +383,7 @@ export class SemanticCacheService {
       return this.refreshSnapshot(context);
 
     if (this.memorySnapshot?.sourceSignature === sourceState.signature) {
-      // A TTL refresh is a new observation even if no vectors changed.
-      this.memorySnapshot = { ...this.memorySnapshot };
+      // Revalidating the vector files does not renew a Markdown observation.
       this.memorySnapshotLoadedAt = Date.now();
       return this.memorySnapshot;
     }

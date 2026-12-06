@@ -185,6 +185,7 @@ export class VaultCacheService {
   private isCacheReady = false;
   private isBuilding = false;
   private refreshGeneration = 0;
+  private localInventoryRevision = 0;
   private snapshotInventoryGeneration?: number;
   private inventoryGenerationQuery?: StatementSync;
   private refreshCheckpoint?: {
@@ -411,6 +412,19 @@ export class VaultCacheService {
     };
   }
 
+  /** Local inventory commits and, when tracked, the durable shared revision. */
+  public getInventoryRevision(): string | undefined {
+    if (this.closing || this.closed) return undefined;
+    const local = String(this.localInventoryRevision);
+    if (!config.obsidianHeadlessReadProvenance) return local;
+    try {
+      return `${local}:${this.readInventoryGeneration()}`;
+    } catch {
+      // Freshness still has a bounded filesystem recheck if SQLite is unavailable.
+      return local;
+    }
+  }
+
   private readInventoryGeneration(): number {
     this.inventoryGenerationQuery ??= this.db.prepare(
       "SELECT CAST(value AS INTEGER) AS generation FROM shared_cache_metadata WHERE key = 'inventory_generation'",
@@ -570,7 +584,9 @@ export class VaultCacheService {
       () => undefined,
     );
     try {
-      return await run;
+      const result = await run;
+      this.localInventoryRevision++;
+      return result;
     } finally {
       this.queuedCacheWrites--;
     }

@@ -1097,7 +1097,11 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Operon mutations require the live Obsidian Desktop Bridge.",
-        this.requestContext(`operon_${action}`, { operonId }),
+        this.requestContext(`operon_${action}`, {
+          operonId,
+          reasonCode: "operon_filesystem_desktop_required",
+          retryable: false,
+        }),
       );
     }
     if (!dryRun && !config.operonMutationsEnabled) {
@@ -2847,7 +2851,10 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "A semantic Operon transition requires the live Obsidian Desktop Bridge.",
-        this.requestContext("operon_transition"),
+        this.requestContext("operon_transition", {
+          reasonCode: "operon_filesystem_desktop_required",
+          retryable: false,
+        }),
       );
     }
     const status = await this.fetchLiveStatus();
@@ -3077,6 +3084,8 @@ export class OperonService {
         "Operon recovery requires the live Obsidian Desktop Bridge.",
         this.requestContext("operon_recover_mutation", {
           recoveryRef: params.recoveryRef,
+          reasonCode: "operon_filesystem_desktop_required",
+          retryable: false,
         }),
       );
     }

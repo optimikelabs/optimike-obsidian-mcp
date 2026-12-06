@@ -224,12 +224,20 @@ async function testRemovalRedispatchesSameIdentityQueue() {
   const blockedTimeout = expectReason(blockedExpensiveB, "timeout");
   await sleep(40);
   await blockedTimeout;
-  const standardB = await Promise.race([
-    standardBehindIt,
-    sleep(200).then(() => {
-      throw new Error("queue did not redispatch after the timed-out head item");
-    }),
-  ]);
+  // The watchdog only fails a queue that never redispatches; it is cancelled
+  // once the race settles so no timer outlives this case.
+  const redispatchWatchdog = new AbortController();
+  let standardB;
+  try {
+    standardB = await Promise.race([
+      standardBehindIt,
+      sleep(200, undefined, { signal: redispatchWatchdog.signal }).then(() => {
+        throw new Error("queue did not redispatch after the timed-out head item");
+      }),
+    ]);
+  } finally {
+    redispatchWatchdog.abort();
+  }
   assert.equal(standardB.queued, true);
   standardB.release();
   expensiveA.release();
@@ -422,6 +430,12 @@ async function testRealMiddlewareResponses() {
   assert.equal(rejectedBody.error.code, -32015);
   assert.equal(rejectedBody.error.data.applicationCode, "SERVICE_UNAVAILABLE");
   assert.equal(rejectedBody.error.data.retryable, true);
+  assert.equal(
+    rejectedBody.error.message,
+    "The service is temporarily unavailable. Retry later.",
+  );
+  // Settle the first two requests before the independent witness below, so a
+  // failure there leaves none of their handler timers running.
   const admittedFirst = await first;
   assert.equal(admittedFirst.status, 200);
   await admittedFirst.arrayBuffer();
@@ -432,6 +446,111 @@ async function testRealMiddlewareResponses() {
     "mutation",
   );
   await admittedSecond.arrayBuffer();
+
+  // A request cancelled while it waits for admission gets a final answer:
+  // retryable false, no Retry-After, and no "retry later" in the message.
+  // Ordered by events only: the first request holds its slot until released,
+  // and the second is aborted once the controller reports it queued.
+  {
+    const held = controller({
+      maxInFlight: 1,
+      maxInFlightPerIdentity: 1,
+      mutationMaxInFlight: 1,
+      mutationMaxInFlightPerIdentity: 1,
+      maxQueued: 1,
+      maxQueuedPerIdentity: 1,
+      queueWaitTimeoutMs: 600_000,
+    });
+    let markHolding;
+    const holding = new Promise((resolve) => { markHolding = resolve; });
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let markQueued;
+    const queued = new Promise((resolve) => { markQueued = resolve; });
+    const acquire = held.acquire.bind(held);
+    held.acquire = (input) => {
+      const lease = acquire(input);
+      if (held.getSnapshot().queued > 0) markQueued();
+      return lease;
+    };
+    const heldApp = new Hono();
+    heldApp.use("*", async (c, next) => {
+      attachTestIdentity(c, c.req.header("x-test-identity") ?? "anonymous");
+      await next();
+    });
+    heldApp.use("/mcp", createHttpBackpressureMiddleware(held));
+    heldApp.post("/mcp", async (c) => {
+      markHolding();
+      await released;
+      return c.json({ ok: true });
+    });
+    const send = (identity, signal) =>
+      heldApp.request("http://test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-identity": identity },
+        body: mutationBody,
+        ...(signal ? { signal } : {}),
+      });
+    // A bounded watchdog fails a hung fixture and names the step that stalled;
+    // it orders nothing (docs/testing.md rule 6).
+    let phase = "starting";
+    let watchdog;
+    const hung = new Promise((_, reject) => {
+      watchdog = setTimeout(
+        () => reject(new Error(`cancelled-admission witness hung while ${phase}`)),
+        30_000,
+      );
+    });
+    hung.catch(() => {});
+    const step = (label, promise) => {
+      phase = label;
+      return Promise.race([promise, hung]);
+    };
+    const abort = new AbortController();
+    try {
+      const holder = send("a");
+      await step(
+        "waiting for the first request to hold its slot",
+        Promise.race([
+          holding,
+          holder.then(() => {
+            throw new Error("the first request settled before it held its slot");
+          }),
+        ]),
+      );
+      const waiting = send("b", abort.signal);
+      const firstEvent = await step(
+        "waiting for the second request to be queued",
+        Promise.race([queued.then(() => "queued"), waiting.then(() => "settled")]),
+      );
+      assert.equal(
+        firstEvent,
+        "queued",
+        "the second request settled before the controller reported it queued",
+      );
+      abort.abort();
+      const cancelled = await step("waiting for the cancelled request to answer", waiting);
+      release();
+      const admitted = await step("waiting for the first request to finish", holder);
+      assert.equal(admitted.status, 200);
+      await step("reading the first response body", admitted.arrayBuffer());
+      assert.equal(cancelled.status, 503);
+      assert.equal(cancelled.headers.get("retry-after"), null);
+      assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
+      const cancelledBody = await step("reading the cancelled response body", cancelled.json());
+      assert.equal(cancelledBody.error.data.admission, "cancelled");
+      assert.equal(cancelledBody.error.data.retryable, false);
+      assert.equal(
+        cancelledBody.error.message,
+        "The request was cancelled before the server admitted it; it was not run.",
+      );
+      assert.doesNotMatch(cancelledBody.error.message, /retry later/iu);
+    } finally {
+      clearTimeout(watchdog);
+      release();
+      abort.abort();
+    }
+  }
 }
 
 async function testOperonPeriodicToolsUseMutationSaturation() {

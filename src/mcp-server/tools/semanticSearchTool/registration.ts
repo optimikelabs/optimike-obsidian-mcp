@@ -44,6 +44,17 @@ import {
 } from "../../../services/semanticSearchHealth.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 
+/**
+ * No store or no vector to search. Without SMART_ENV_DIR, retrying cannot
+ * succeed; an empty store can still receive vectors, through Sync for example.
+ */
+function semanticIndexMissing(message: string, configured = true): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, message, {
+    reasonCode: "semantic_index_unavailable",
+    ...(!configured && { retryable: false }),
+  });
+}
+
 async function semanticStage<T>(
   reasonCode: string,
   action: () => Promise<T>,
@@ -506,7 +517,7 @@ function makeErrorResult(error: unknown, params: unknown) {
   };
 }
 
-async function performSearch(input: InType): Promise<OutType> {
+async function performSearch(input: InType, inventoryRevision?: () => string | undefined): Promise<OutType> {
   const startedAt = nowMs();
   const timings: NonNullable<OutType["timings_ms"]> = {
     total: 0,
@@ -527,7 +538,7 @@ async function performSearch(input: InType): Promise<OutType> {
   } = getEnv();
 
   if (!SMART_ENV_DIR) {
-    throw new Error("SMART_ENV_DIR is not set");
+    throw semanticIndexMissing("SMART_ENV_DIR is not set", false);
   }
 
   if (!ENABLE_QUERY_EMBEDDING) {
@@ -570,12 +581,12 @@ async function performSearch(input: InType): Promise<OutType> {
   timings.semantic_cache = elapsedSince(semanticCacheStartedAt);
   const items = snapshot.items;
   if (!items.length) {
-    throw new Error(`No embeddings found in ${SMART_ENV_DIR}`);
+    throw semanticIndexMissing("No embeddings found in the Smart Connections store");
   }
 
   const dimension = snapshot.dominantDim ?? pickDominantDimension(items);
   if (!dimension) {
-    throw new Error("Embeddings are missing vector data");
+    throw semanticIndexMissing("Embeddings are missing vector data");
   }
 
   const itemsWithDim = items.filter((item) => item.vec?.length === dimension);
@@ -697,7 +708,7 @@ async function performSearch(input: InType): Promise<OutType> {
 
   const freshnessStartedAt = nowMs();
   const { files, sources, indexFreshness } = await inspectIndex(
-    snapshot, sections, identities,
+    snapshot, sections, identities, inventoryRevision,
   );
   timings.index_freshness = elapsedSince(freshnessStartedAt);
 
@@ -1143,16 +1154,17 @@ export async function prewarmSemanticSearch(): Promise<SemanticSearchPrewarmResu
   };
 }
 
-async function handleSearchRequest(params: unknown): Promise<OutType> {
+async function handleSearchRequest(params: unknown, inventoryRevision?: () => string | undefined): Promise<OutType> {
   const parsed = In.parse(params);
-  return performSearch(parsed);
+  return performSearch(parsed, inventoryRevision);
 }
 
 export const registerSemanticSearchTool = async (
   server: McpServer,
   _obsidianService: ObsidianRestApiService | undefined,
-  _vaultCacheService: VaultCacheService | undefined,
+  vaultCacheService: VaultCacheService | undefined,
 ): Promise<void> => {
+  const inventoryRevision = vaultCacheService && (() => vaultCacheService.getInventoryRevision());
   const register = (name: string, description: string) => {
     server.registerTool(
       name,
@@ -1164,7 +1176,7 @@ export const registerSemanticSearchTool = async (
       },
       async (params: InType, _extra: unknown) => {
         try {
-          const payload = await handleSearchRequest(params);
+          const payload = await handleSearchRequest(params, inventoryRevision);
           Out.parse(payload);
           return makeSuccessResult(payload);
         } catch (error) {

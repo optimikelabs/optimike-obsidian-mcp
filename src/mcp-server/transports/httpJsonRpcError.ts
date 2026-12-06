@@ -139,6 +139,13 @@ function normalizedPublicDetails(value: unknown) {
   return details;
 }
 
+/**
+ * A cancelled admission is final (retryable: false): the request was never
+ * run, so the envelope must not tell the client to retry later.
+ */
+export const HTTP_ADMISSION_CANCELLED_MESSAGE =
+  "The request was cancelled before the server admitted it; it was not run.";
+
 type PublicHttpErrorOptions = {
   operation: string;
   id?: JsonRpcId;
@@ -184,9 +191,11 @@ function publicErrorBody(
             ? options.protocolCode
             : jsonRpcCodeForErrorCode(code),
         message:
-          typeof formatted.message === "string"
-            ? formatted.message
-            : "The request could not be completed. Use the request id to inspect server diagnostics.",
+          details.admission === "cancelled"
+            ? HTTP_ADMISSION_CANCELLED_MESSAGE
+            : typeof formatted.message === "string"
+              ? formatted.message
+              : "The request could not be completed. Use the request id to inspect server diagnostics.",
         // This is a closed public envelope.  All supplied details originate
         // from server-owned constants; the canonical correlation id is always
         // the request-state UUID used for the ErrorHandler log entry.
