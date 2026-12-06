@@ -251,6 +251,16 @@ if (modes.includes(mode)) {
       assert.equal(directList.payload.provenance.source, "filesystem");
       const directMissing = await direct.call("obsidian_read_note", { filePath: "Absent.md" });
       assert.equal(directMissing.payload.error.code, "NOT_FOUND");
+      // An absent note may simply not have been pulled yet: the miss carries
+      // the same disk observation and Sync receipt age as a read.
+      const { observedAt: _, mtime: __, ...missProvenance } = directRead.payload.provenance;
+      assert.deepEqual(directMissing.payload.provenance, missProvenance);
+      assert.deepEqual(directMissing.payload.headlessRead, directRead.payload.headlessRead);
+      config.upstreamSyncHeartbeatFile = undefined;
+      const unproven = await direct.call("obsidian_read_note", { filePath: "Absent.md" });
+      assert.equal(unproven.payload.headlessRead.upstreamSync, "unknown");
+      assert.equal("lastSuccessfulPullAt" in unproven.payload.provenance, false, "no receipt, no invented pull");
+      config.upstreamSyncHeartbeatFile = receiptPath;
       config.obsidianHeadlessDirectReads = false;
       const missing = await client.call("obsidian_read_note", { filePath: "Absent.md" });
       assert.equal(missing.isError, true);

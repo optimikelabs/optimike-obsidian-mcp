@@ -280,7 +280,9 @@ applique pas à sa liste.
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
 être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
-`unknown`.
+`unknown`. Une lecture directe `obsidian_read_note` qui renvoie `NOT_FOUND`
+porte le même `headlessRead` qu'une lecture réussie : une note absente de ce
+disque n'a peut-être pas encore été reçue.
 
 La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
@@ -356,7 +358,10 @@ Les modes live et hybrid ignorent ce réglage.
   Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
   plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide et les chemins
   ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
-  sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
+  sur la voie cache et `NOT_FOUND` en lecture directe. Ce `NOT_FOUND` direct
+  garde `source: "filesystem"`, le même état Sync et le même âge du reçu
+  qu'une lecture réussie, sans `observedAt` ni `mtime` ; sans reçu, il
+  n'indique aucun pull. Une lecture réussie indique
   `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
   le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
   décrivent un parcours local et signalent les entrées ambiguës omises.

@@ -257,7 +257,9 @@ and search features. Local REST does not apply those settings to its listing.
 `obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
 behind Sync. The optional Sync receipt described below supplies the last observed
-pull. With no valid evidence, `upstreamSync` is `unknown`.
+pull. With no valid evidence, `upstreamSync` is `unknown`. A direct
+`obsidian_read_note` that returns `NOT_FOUND` carries the same `headlessRead`
+as a successful read: a note absent from this disk may not have been pulled yet.
 
 Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
 UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
@@ -323,7 +325,9 @@ and path normalization collisions. Live and hybrid ignore this setting.
   The bounded reader rejects multiple hard links, files larger than 16 MiB,
   Markdown with invalid UTF-8, and ambiguous paths. A missing note
   still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
-  direct reads. Successful reads report `observedAt` and `mtime` in epoch
+  direct reads. A direct-read `NOT_FOUND` keeps `source: "filesystem"` and the
+  same Sync state and receipt age as a successful read, without `observedAt` or
+  `mtime`; without a receipt it reports no pull. Successful reads report `observedAt` and `mtime` in epoch
   milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
   Direct directory listings
   report a local traversal and flag omitted ambiguous entries.
