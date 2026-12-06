@@ -12,6 +12,9 @@ export const HEADLESS_NOTE_CREATE_PROOF = "headless-note-create";
 export const HEADLESS_NOTE_CREATE_PRIVATE_FILE = "headless-note-create-private-file";
 /** The save journal's copy of an unconfirmed publication: plan, exact bytes' SHA-256, and the journal's state. */
 export const SAVE_JOURNAL_PREPARED_COPY = "save-journal-prepared-copy";
+/** effectProof kind of publication_other_name_unaccounted: a vault name of the
+ * note's own file, not a private file to remove by hand. */
+export const HEADLESS_NOTE_CREATE_OTHER_NAME = "headless-note-create-other-name";
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
   "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
 
@@ -50,7 +53,8 @@ async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteRep
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
   // What was left behind: the private file's name, its vault path if any, and its SHA-256.
-  const left = result.privateFile && { kind: HEADLESS_NOTE_CREATE_PRIVATE_FILE, digest: result.privateFile.sha256,
+  const left = result.privateFile && { kind: reason === "publication_other_name_unaccounted"
+    ? HEADLESS_NOTE_CREATE_OTHER_NAME : HEADLESS_NOTE_CREATE_PRIVATE_FILE, digest: result.privateFile.sha256,
     details: { name: result.privateFile.name, path: result.privateFile.path } };
   return move(journal, plan, "failed", reason, left);
 }
@@ -116,15 +120,16 @@ const MESSAGES: Record<string, string> = {
   publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
   publication_unverified: "The creation was interrupted. Request status: it settles the creation from the journal without writing again.",
   save_journal_publication_pending: "The save journal could not confirm this creation: another version may have replaced the note before confirmation, or the journal could not be read. Nothing was written again. The exact bytes of this creation stay in the save journal, which lists the plan as a publication to verify; effectProof, when present, gives the plan and their SHA-256. Compare the note with that copy, and request status again.",
-  publication_moved_after_create: "Published, then moved: the note left its sealed path after creation. Its new location was not searched.",
-  publication_directory_moved: "Published, then moved: a directory of the note was moved or replaced after creation. The new location was not searched.",
+  publication_moved_after_create: "Published, then moved: the note left its sealed path after creation; the server found its file under one other vault path, by its identity, and counted no other name. That path is not reported.",
+  publication_directory_moved: "Published, then moved: a directory of the note was moved or replaced after creation, and the note's file has no other name. Its new location was not searched.",
   publication_modified_before_verification: "Published, then changed by another writer before it could be verified. The note was not removed.",
   publication_name_collision: "Published next to a name that Obsidian treats as the same note. Nothing was removed: resolve the duplicate by hand.",
   publication_unconfirmed: "The creation may have happened, then the note was removed or replaced, or it never happened. It may have reached other devices.",
-  publication_removed_or_replaced: "The note was created, then removed or replaced before verification. It may have reached other devices.",
+  publication_removed_or_replaced: "The note was created, then removed, replaced or moved out of the vault before verification. It may have reached other devices.",
   publication_private_file_missing: "The private staging file left the private directory before the server could settle the creation, so it cannot prove where that file is, nor attribute a note. Read the path and the allowed directories before planning again.",
   publication_private_file_unexpected: "The file under the private staging name was replaced or had an unexpected second name outside the vault. It was kept; the outcome is unconfirmed.",
-  publication_private_file_in_vault: "The private staging file, which holds the sealed bytes, is inside the vault: effectProof gives its path and SHA-256. Nothing was removed from the vault: remove that file by hand.",
+  publication_private_file_in_vault: "The private staging file is inside the vault, identified by its filesystem identity (device and inode) or, for a creation stopped before that identity was recorded, as a file holding the sealed bytes: effectProof gives its path and SHA-256. Nothing was removed from the vault: check that file, then remove it by hand.",
+  publication_other_name_unaccounted: "The note's file has another name that the server could not account for (outside the vault, reached through a symbolic link, or missed by the vault search), so the creation is not confirmed. effectProof gives a vault path of that file found by its identity, if any, and its SHA-256. Nothing was removed: read the path before planning again.",
   publication_private_file_search_incomplete: "The private staging file is not where it was written, and a vault directory could not be read while looking for it there. Nothing is concluded yet: request status again once the vault can be read.",
   publication_private_file_not_removed: "The note was published, but its private staging file was moved away before it could be removed and still exists: effectProof gives its name and SHA-256. Find and remove that file by hand.",
   publication_private_file_other_name: "Nothing was linked by the server, but its private staging file was given another name before the server removed it, and that name may be in the vault: effectProof gives its SHA-256, and its path when a search found it. Find and remove that file by hand.",

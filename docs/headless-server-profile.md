@@ -516,18 +516,39 @@ named in NFD or with a non-breaking space is found again.
 
 | Outcome | Meaning |
 | --- | --- |
-| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the private file is gone. This was checked after the private file was removed. |
+| `committed` | The note is at its sealed path. It is the file the server created, with the sealed bytes and an unchanged version, and the kernel counts exactly one name for it: the note's own. This was checked after the private name was removed, by a link count of 1 read on the note path and on its opened descriptor, both with the recorded device and inode. |
 | `conflict` or `rejected` | The server made no link, and the private file it wrote, if any, has no name left: it was never written, or the server removed it from the staging directory and the kernel then reported a link count of 0 on its still-open descriptor. This covers that one file only. It does not say that the vault is unchanged: other writers (Sync, other devices, other processes) may have changed it, and a name that the private file had for a while before its removal is not excluded. |
-| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (the private file left the staging directory: the server cannot prove where it is), `publication_private_file_unidentified` (stopped before the private file's identity was recorded: the server cannot prove where that file is, if it was written), `publication_private_file_unexpected` (before any link, the file under the private name was replaced or had a second name outside the vault; it is kept), `publication_private_file_in_vault` (the private file, with the note's bytes, was found in the vault), `publication_private_file_other_name` (before any link, the private file was given another name before the server removed its private name; that name may be in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For the last three, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
+| `failed` | The note may exist, but it is not certified. Its `refusal.reasonCode` says why: `publication_moved_after_create` or `publication_directory_moved` (published, then moved, and the kernel counts no name of the note's file that the server cannot account for), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (the private file left the staging directory: the server cannot prove where it is), `publication_private_file_unidentified` (stopped before the private file's identity was recorded: the server cannot prove where that file is, if it was written), `publication_private_file_unexpected` (before any link, the file under the private name was replaced or had a second name outside the vault; it is kept), `publication_private_file_in_vault` (the private file was found in the vault by its device and inode, or, for a creation stopped before that identity was recorded, as a file holding the sealed bytes), `publication_other_name_unaccounted` (the note's file has another name that the server could not account for: outside the vault, reached through a symbolic link, or missed by the vault search; `effectProof` (`kind: headless-note-create-other-name`) gives a vault path of that file found by identity, if any, and nothing is to be removed by hand), `publication_private_file_other_name` (before any link, the private file was given another name before the server removed its private name; that name may be in the vault) or `publication_private_file_not_removed` (the private file was moved away before it could be removed). For `publication_private_file_in_vault`, `publication_private_file_other_name` and `publication_private_file_not_removed`, `effectProof` (`kind: headless-note-create-private-file`) gives the private file's name, its vault path when it is in the vault, and its SHA-256: remove it by hand. Nothing is removed from the vault. |
 | `outcome_unknown` | Request status. `publication_private_cleanup_pending` means that the private file could not be removed yet (busy or access denied). `publication_unverified` means that the creation was interrupted. `publication_private_file_search_incomplete` means that a vault directory could not be read while the server looked for the private file there. |
 
 Status settles an interrupted creation from the private journal. It never runs
 the creation again and never writes to the vault. A settled idempotency key
 returns its recorded outcome, even if the note was deleted since.
-`committed` is never returned while the private file still exists, even if its
-directory was moved: when the note has another name, the server searches the
-vault for the private file by its name, and unless it removed the private name
-itself, the note must have no other name.
+`committed` requires a kernel proof that the note's file has exactly one name:
+after the private cleanup, the link count read on the note path and on its
+opened descriptor (both with the recorded device and inode) is 1. Any other
+name, wherever it is (in the vault, outside it, reached through a symbolic
+link), means the answer is never `committed`. The server then searches the
+vault for that name by the note's file identity (device and inode), under any
+path other than the note's own, only to report it: a second name found that
+way gives `publication_private_file_in_vault` with its path in `effectProof`,
+whatever it is called. A name that the walk does not find (outside the vault,
+behind a symbolic link, or missed because the walk is not a snapshot) gives
+`failed` with `publication_other_name_unaccounted`, or
+`publication_private_file_not_removed` when the private name was moved away
+before the server could remove it. A file that only has the same bytes (another
+inode) is never taken for the private file once its identity is recorded.
+
+`publication_moved_after_create` requires that the server proved its link
+(recorded as done) and that the kernel count is fully accounted for: the search
+by identity finds the note's file under exactly one other vault path, and its
+link count equals the names accounted for (that path, plus the private name
+while it still holds the file). Otherwise the answer is not "moved": two other
+vault names, or a name the search cannot find, give
+`publication_other_name_unaccounted`; no vault name at all and no other name
+counted gives `publication_removed_or_replaced`. While the link is only
+recorded as started (interrupted around the link), a second name outside the
+vault gives `publication_unconfirmed`, never "moved".
 
 Before any link, `conflict` or `rejected` requires a kernel proof about the
 server's own file, never a search: the server opens the private file in the
@@ -538,8 +559,9 @@ volume, in the vault or elsewhere, and none can be given to it again. Without
 that proof (the private file is not in the staging directory, it is another
 file, it gained another name, or its identity was never recorded), the answer
 is `failed` or `outcome_unknown`, never `conflict` or `rejected`. The server
-then walks the vault for the private file by name, device/inode identity and
-sealed content SHA-256 (up to 16 MiB), only to report where it was seen
+then walks the vault for the private file by its device/inode identity (by
+name and sealed content SHA-256, up to 16 MiB, only for a creation stopped
+before that identity was recorded), only to report where it was seen
 (`publication_private_file_in_vault` with its path in `effectProof`). That walk
 is not a snapshot: a file moved from a directory not yet read to one already
 read is not seen, without any read error. Not finding the file proves nothing,
@@ -719,15 +741,21 @@ by collision when other devices can create the same paths.
   be matched by sealed SHA-256. Any process
   that shares write access to an allowed directory (or runs as the same UID or
   root) can still cause name collisions (`C6`/`C7`), subdirectory symlink swaps
-  (`C9`), post-link renames within the allowed directory (`C11`), or transient
+  (`C9`), post-link renames out of the allowed directory (`C11`, reported as
+  `publication_other_name_unaccounted` when the new name is outside the vault), or transient
   scan errors (`outcome_unknown`): those are detected afterwards, not prevented
   by the server.
 - Just before the link, the server checks that the private file is still the
   one it wrote, with one name. A process that can write in the staging
   directory (same UID or root) can still replace that file or give it another
   name between this check and the link. The answer is then never `committed`: a
-  second name in the vault gives `publication_private_file_in_vault`, and a
-  replaced file gives `failed` with `publication_private_file_missing`. In that
+  second name in the vault, under the private name or any other name (found by
+  device and inode), gives `publication_private_file_in_vault`, and a
+  replaced file gives `failed` with `publication_private_file_missing`. A
+  second name made in the vault after the link cannot be told apart from one
+  made just before it, so it gives the same answer. While a creation is only
+  recorded as linking (interrupted around the link), a second name in the
+  vault is reported the same way, never as published then moved. In that
   last case the replacing file may be the one linked at the sealed path: read
   the path before planning again.
 - A private file can stay outside the vault, in the staging directory, when
@@ -742,6 +770,22 @@ by collision when other devices can create the same paths.
   existing note. The check reads the file, then its directories, then the
   names beside it. A change made during that check and undone before the
   matching read ends is not detected either.
+- The confinement laboratory (`scripts/headless-create-confinement/`) is not
+  an independent qualification. Its judge trusts `results.json`, which is
+  written inside the container under test; a raw fact missing from a row
+  passes; the host inventory (`work-after.txt`) is not compared with the
+  declared effects; a race whose racer ran without hitting the creation's
+  window counts as prevented; and the effective-rights check is lenient. Its
+  `QUALIFIED` therefore means that the run agrees with `expected.json` as
+  reported from inside the container, not that an independent verifier
+  observed it. See the laboratory's
+  [README](../scripts/headless-create-confinement/README.md).
+- No real host has been qualified. The evidence comes from Docker Desktop with
+  a Linux kernel under WSL2 and from the CI runners.
+- The kernel link-count proof (`conflict`, `rejected`, the search for another
+  name of the note's file) assumes a local filesystem that reports link counts
+  and device/inode identities coherently. Network filesystems and FUSE, where
+  these values can come from a cache, are not covered.
 - R2 cannot undo a creation. Remove an unwanted note by hand or in Obsidian.
 - On Windows, the new directory entry is not flushed with the directory
   (Windows refuses it); it relies on the NTFS journal.
@@ -856,9 +900,9 @@ In both `live` and `headless-readonly`, this tool ranks the vectors stored by Sm
 - `indexFreshness.latestVectorAt` is the latest recorded UTC vector timestamp in the loaded note index, including sections when requested. `storeModifiedAt` is the latest modification of the observed store files. A recent store write alone cannot establish that all vectors are current.
 - `indexFreshness.staleNotes` is a timestamp-based lower bound (`staleNotesBasis: "mtime_lower_bound"`). It counts authorized indexed Markdown files modified **more than one second** after their note vector (excluding hidden, MCP-excluded, non-Markdown, linked or invalid paths). Same-second edits and edits with a restored timestamp can escape the count. Touching a file can add it to the count even if the text is unchanged. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing authorized files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it. `timings_ms.index_freshness` measures time spent obtaining the summary.
 - Each Smart Connections hit reports `vector_provenance` (store, store-relative vector file and recorded model fingerprint), `vector_freshness` and `vector_compatibility`. V3 vector files (`smart_sources/<fingerprint>`, `smart_blocks/<fingerprint>`) contain no note names. In legacy stores, `vector_provenance.file` returns only generic store filenames (such as `vectors.json`) or filenames derived from the returned note's own path; unrelated filenames are redacted to their subdirectory (or `null` at the store root) so excluded or hidden note names are never disclosed.
-- Every queried response includes `freshness_basis: "smart_connections_read_hash32_low_byte"`. A matching recorded read hash is required for `fresh`, and a modification time more than one second newer than `vector_at` downgrades a hash match to `unknown`. A hash mismatch gives `stale`, and missing or inconclusive evidence gives `unknown`. A section is `fresh` when both the section and whole-note hashes match and neither match is downgraded by its timestamp. A completed section lookup with no matching range gives `stale`. Other cases, including a matching section range with a changed whole note or a lookup stopped by the budget, give `unknown`. `fresh` records a matching Smart Connections 32-bit read hash with no observed timestamp more than one second newer than the vector. This is a freshness signal, **not** a verification of the stored vector itself. The hash uses only the low byte of each UTF-16 code unit, so replacing `中` (U+4E2D) with `札` (U+672D) always leaves the hash unchanged. An observed timestamp more than one second newer than the vector still downgrades a match to `unknown`.
+- Every queried response includes `freshness_basis: "smart_connections_read_hash32_low_byte"`. A matching recorded read hash is required for `read_hash_match_unverified`, and a modification time more than one second newer than `vector_at` downgrades a hash match to `unknown`. A hash mismatch gives `stale`, and missing or inconclusive evidence gives `unknown`. A section is `read_hash_match_unverified` when both the section and whole-note hashes match and neither match is downgraded by its timestamp. A completed section lookup with no matching range gives `stale`. Other cases, including a matching section range with a changed whole note or a lookup stopped by the budget, give `unknown`. `read_hash_match_unverified` records a matching Smart Connections 32-bit read hash with no observed timestamp more than one second newer than the vector. It is the strongest freshness signal available, **not** a verification of the stored vector itself: no receipt ties the stored vector to the current text, so a vector computed on another input still carries this label. No Smart Connections hit is ever labelled plain `fresh`. Hybrid ranking over a pinned generation keeps its own basis (`hybridSearch.freshness`: `sha256` or `approximate`). The hash uses only the low byte of each UTF-16 code unit, so replacing `中` (U+4E2D) with `札` (U+672D) always leaves the hash unchanged. An observed timestamp more than one second newer than the vector still downgrades a match to `unknown`.
 - `vector_compatibility` and `compatibility_basis` report encoder compatibility together with what it rests on. A copyable setting never attests it (`SMART_ENV_QUERY_FINGERPRINT` remains reserved for pinned external semantic generations and never excludes or attests Smart Connections vectors), and no basis is a cryptographic proof. Sources in order of strength: (1) `canary_vector_match`: with `SMART_ENV_COMPATIBILITY_CANARY=true`, the server can re-encode the document input for one authorized note whose recorded read hash matches and whose observed timestamp does not veto the match. On a recognized BitNet bridge it requests document encoding explicitly. Other supported canary paths use the selected embedder's generic call with document input. A cosine of at least 0.995 yields `canary_vector_match`; a lower cosine can exclude candidates tied to the same store record with `canary_vector_mismatch`. The verdict may be reused while cached; (2) `encoder_health_fingerprint`: metadata declared by the active Ollama-compatible encoder on `GET /health` yield the stored model fingerprint, using zero if `max_tokens` is absent. This is a configuration match declared by the encoder, not a measurement: on bridges that encode queries and documents on separate devices or weight files (for example CPU and GPU), nothing measures that both paths produce the same vector space; (3) `builtin_profile_fingerprint`: the stored fingerprint matches the built-in Transformers profile and observed query dimension; otherwise `compatibility_basis: "unverified"` and `vector_compatibility: "unknown"`. These checks do not compare the query and document vector spaces. The response-level `compatibility_basis` is the strongest observed among returned hits. Equivalent model labels (such as Ollama `model:latest` and `model`) normalize to the same name. The other compatibility checks still apply. The tool excludes candidates that fail its compatibility checks before ranking (`dimension_mismatch`, `provider_mismatch`, `model_mismatch`, `max_tokens_mismatch`, `fingerprint_mismatch`, `canary_vector_mismatch`) and counts them in `incompatible_vectors_excluded` (covering authorized, filter-matching candidates only, including vectors of another dimension). Partial exclusions report `incompatible_exclusion_reasons` and `compatibility_warning` naming the count, reasons and text-search complement; when all matching candidates are excluded, the tool refuses with `SERVICE_UNAVAILABLE` and `reasonCode: "semantic_vectors_incompatible"`, pointing to text search instead of returning an empty list.
-- `result_freshness` counts returned hits by status. When any hit is stale or unknown, `freshness_warning` tells clients to verify the current note or complement semantic results with text search.
+- `result_freshness` counts returned hits by status (`read_hash_match_unverified`, `stale`, `unknown`). When any hit is stale or unknown, `freshness_warning` tells clients to verify the current note or complement semantic results with text search.
 - Every hit includes `vector_at`, `changed_since_vector` and `change_method`. Notes compare the current text's 32-bit hash to the vector's `read_hash`. When the hashes match and the file is more than one second newer than the vector, the comparison is inconclusive (`null`, `read_hash_match_mtime_newer`). With timestamps alone, only a file beyond that threshold produces a positive change signal. A note snippet with a different hash carries `snippet_freshness: "current_text_changed_since_vector"`.
 - Sections compare the indexed or relocated lines. The independent `note_changed_since_vector`, `note_vector_at` and `note_change_method` describe the whole note. The section lines can still be located after an edit elsewhere in the note, while `vector_freshness` stays `unknown` (inconclusive) and triggers `freshness_warning`.
 - In every mode (including `live`), each result is a note that a direct note read would serve. Before the final `top_k`, the tool withholds indexed paths that are not existing Markdown notes inside the vault: dot-prefixed or MCP-excluded paths (defaults and `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalized with NFC and non-breaking spaces), symbolic links, junctions and hard links, absolute, `file:` or `..` paths, other file types (including `.canvas`, even though `live` mode reads Canvas files), deleted files, and notes whose read fails or whose identity changes during the read. Linked files never supply snippets. Lower-ranked notes take the freed ranks. Withheld candidate counts are logged only on the server and are never returned to the client; withheld paths, titles and text are never returned. An unreadable vault fails the search with `semantic_vault_unavailable`.

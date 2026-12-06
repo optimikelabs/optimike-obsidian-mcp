@@ -153,6 +153,24 @@ jobs:
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
 
+  semantic-cache-sqlite-lifetime:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          # Later Node 22 releases retain the SQLite statement themselves.
+          node-version: '22.13.1'
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: npm run build
+      - run: node --expose-gc --test --test-name-pattern "semantic cache worker reads cached rows across garbage collection" scripts/test-semantic-vector-encoding.mjs
+
   shadow-parity:
     needs: changes
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}

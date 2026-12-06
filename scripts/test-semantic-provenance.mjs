@@ -236,7 +236,7 @@ test("I1: response exposes freshness_basis for Smart Connections 32-bit low-byte
   const res = await search();
   assert.equal(res.isError, false);
   assert.equal(res.value.freshness_basis, "smart_connections_read_hash32_low_byte");
-  assert.equal(res.value.results[0].vector_freshness, "fresh");
+  assert.equal(res.value.results[0].vector_freshness, "read_hash_match_unverified");
   // Newer mtime still downgrades a colliding hash to unknown.
   await writeVault("Notes/Collide.md", changedText, vectorTime + 5_000);
   const newer = await search();
@@ -352,7 +352,7 @@ test("M1 & M5-sections: fresh, edited stale, parent-edited unknown, mixed unknow
   let res = await search({ granularity: "sections" });
   assert.equal(res.isError, false);
   let target = res.value.results.find((h) => h.block_key === "#Alpha##Target");
-  assert.equal(target.vector_freshness, "fresh");
+  assert.equal(target.vector_freshness, "read_hash_match_unverified");
   assert.equal(res.value.freshness_warning, undefined);
 
   // 2) Edit elsewhere in note (same mtime) -> section lines verified, vector_freshness is unknown (matches doc!)

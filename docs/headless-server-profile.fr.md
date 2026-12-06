@@ -565,18 +565,43 @@ insécable est donc retrouvé.
 
 | Issue | Sens |
 | --- | --- |
-| `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le fichier privé a disparu. Ceci a été vérifié après la suppression du fichier privé. |
+| `committed` | La note est à son chemin scellé. C’est le fichier créé par le serveur, avec les octets scellés et une version inchangée, et le noyau ne lui compte qu’un seul nom : celui de la note. Ceci a été vérifié après la suppression du nom privé, par un nombre de liens de 1 lu sur le chemin de la note et sur son descripteur ouvert, tous deux avec le périphérique et l’inode enregistrés. |
 | `conflict` ou `rejected` | Le serveur n’a fait aucun lien, et le fichier privé qu’il a écrit, s’il en a écrit un, n’a plus aucun nom : il n’a jamais été écrit, ou le serveur l’a supprimé du dossier de préparation et le noyau a ensuite donné un nombre de liens de 0 sur son descripteur encore ouvert. Cela ne couvre que ce fichier. Cela ne dit pas que le coffre est inchangé : d’autres écrivains (Sync, autres appareils, autres processus) ont pu le modifier, et un nom que le fichier privé aurait eu un temps avant sa suppression n’est pas exclu. |
-| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (le fichier privé a quitté le dossier de préparation : le serveur ne peut pas prouver où il est), `publication_private_file_unidentified` (arrêt avant l’enregistrement de l’identité du fichier privé : le serveur ne peut pas prouver où est ce fichier, s’il a été écrit), `publication_private_file_unexpected` (avant tout lien, le fichier sous le nom privé a été remplacé ou avait un second nom hors du coffre ; il est gardé), `publication_private_file_in_vault` (le fichier privé, avec les octets de la note, a été trouvé dans le coffre), `publication_private_file_other_name` (avant tout lien, le fichier privé a reçu un autre nom avant que le serveur supprime son nom privé ; ce nom est peut-être dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour ces trois derniers, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
+| `failed` | La note existe peut-être, mais elle n’est pas certifiée. Son `refusal.reasonCode` dit pourquoi : `publication_moved_after_create` ou `publication_directory_moved` (publiée puis déplacée, et le noyau ne compte aucun nom du fichier de la note dont le serveur ne peut pas rendre compte), `publication_modified_before_verification`, `publication_name_collision`, `publication_unconfirmed`, `publication_removed_or_replaced`, `publication_private_file_missing` (le fichier privé a quitté le dossier de préparation : le serveur ne peut pas prouver où il est), `publication_private_file_unidentified` (arrêt avant l’enregistrement de l’identité du fichier privé : le serveur ne peut pas prouver où est ce fichier, s’il a été écrit), `publication_private_file_unexpected` (avant tout lien, le fichier sous le nom privé a été remplacé ou avait un second nom hors du coffre ; il est gardé), `publication_private_file_in_vault` (le fichier privé a été trouvé dans le coffre par son périphérique et son inode, ou, pour une création arrêtée avant l’enregistrement de cette identité, comme un fichier qui contient les octets scellés), `publication_other_name_unaccounted` (le fichier de la note a un autre nom dont le serveur ne peut pas rendre compte : hors du coffre, atteint par un lien symbolique, ou manqué par la recherche dans le coffre ; `effectProof` (`kind: headless-note-create-other-name`) donne un chemin de ce fichier dans le coffre trouvé par identité, s’il y en a un, et rien n’est à supprimer à la main), `publication_private_file_other_name` (avant tout lien, le fichier privé a reçu un autre nom avant que le serveur supprime son nom privé ; ce nom est peut-être dans le coffre) ou `publication_private_file_not_removed` (le fichier privé a été déplacé avant de pouvoir être supprimé). Pour `publication_private_file_in_vault`, `publication_private_file_other_name` et `publication_private_file_not_removed`, `effectProof` (`kind: headless-note-create-private-file`) donne le nom du fichier privé, son chemin dans le coffre s’il s’y trouve, et son SHA-256 : supprimez-le à la main. Rien n’est supprimé du coffre. |
 | `outcome_unknown` | Demandez le statut. `publication_private_cleanup_pending` signifie que le fichier privé n’a pas encore pu être supprimé (occupé ou accès refusé). `publication_unverified` signifie que la création a été interrompue. `publication_private_file_search_incomplete` signifie qu’un dossier du coffre n’a pas pu être lu pendant que le serveur y cherchait le fichier privé. |
 
 Le statut règle une création interrompue à partir du journal privé. Il ne
 relance jamais la création et n’écrit jamais dans le coffre. Une clé
 d’idempotence déjà réglée renvoie son issue enregistrée, même si la note a été
-supprimée depuis. `committed` n’est jamais renvoyé tant que le fichier privé
-existe, même si son dossier a été déplacé : quand la note a un autre nom, le
-serveur cherche le fichier privé dans le coffre par son nom, et sauf s’il a
-supprimé lui-même le nom privé, la note ne doit avoir aucun autre nom.
+supprimée depuis.
+
+`committed` exige une preuve du noyau que le fichier de la note n’a qu’un seul
+nom : après le nettoyage privé, le nombre de liens lu sur le chemin de la note
+et sur son descripteur ouvert (tous deux avec le périphérique et l’inode
+enregistrés) vaut 1. Tout autre nom, où qu’il soit (dans le coffre, hors du
+coffre, atteint par un lien symbolique), exclut `committed`. Le serveur cherche
+alors ce nom dans le coffre par l’identité du fichier de la note (périphérique
+et inode), sous tout chemin autre que celui de la note, seulement pour le
+signaler : un second nom trouvé ainsi donne `publication_private_file_in_vault`
+avec son chemin dans `effectProof`, quel que soit ce nom. Un nom que le
+parcours ne trouve pas (hors du coffre, derrière un lien symbolique, ou manqué
+parce que le parcours n’est pas un instantané) donne `failed` avec
+`publication_other_name_unaccounted`, ou `publication_private_file_not_removed`
+quand le nom privé a été déplacé avant que le serveur puisse le supprimer. Un
+fichier qui a seulement les mêmes octets (un autre inode) n’est jamais pris
+pour le fichier privé une fois son identité enregistrée.
+
+`publication_moved_after_create` exige que le serveur ait prouvé son lien
+(enregistré comme fait) et que le compte du noyau soit entièrement expliqué :
+la recherche par identité trouve le fichier de la note sous exactement un autre
+chemin du coffre, et son nombre de liens égale les noms expliqués (ce chemin,
+plus le nom privé tant qu’il désigne encore le fichier). Sinon la réponse n’est
+pas « déplacée » : deux autres noms dans le coffre, ou un nom que la recherche
+ne trouve pas, donnent `publication_other_name_unaccounted` ; aucun nom dans le
+coffre et aucun autre nom compté donnent `publication_removed_or_replaced`.
+Tant que le lien est seulement enregistré comme commencé (interruption autour
+du lien), un second nom hors du coffre donne `publication_unconfirmed`, jamais
+« déplacée ».
 
 Avant tout lien, `conflict` ou `rejected` exige une preuve du noyau sur le
 fichier du serveur, jamais une recherche : le serveur ouvre le fichier privé
@@ -588,8 +613,10 @@ qu’on ne peut plus lui en donner. Sans cette preuve (le fichier privé n’est
 dans le dossier de préparation, c’est un autre fichier, il a reçu un autre nom,
 ou son identité n’a jamais été enregistrée), la réponse est `failed` ou
 `outcome_unknown`, jamais `conflict` ni `rejected`. Le serveur parcourt alors
-le coffre à la recherche du fichier privé (nom, identité `périphérique:inode`,
-SHA-256 du contenu scellé jusqu’à 16 Mio), seulement pour dire où il l’a vu
+le coffre à la recherche du fichier privé par son identité
+`périphérique:inode` (par nom et SHA-256 du contenu scellé jusqu’à 16 Mio
+seulement pour une création arrêtée avant l’enregistrement de cette identité),
+seulement pour dire où il l’a vu
 (`publication_private_file_in_vault`, chemin dans `effectProof`). Ce parcours
 n’est pas un instantané : un fichier déplacé d’un dossier pas encore lu vers un
 dossier déjà lu n’est pas vu, sans aucune erreur de lecture. Ne pas le trouver
@@ -781,16 +808,22 @@ les mêmes chemins.
   par empreinte scellée. Tout processus qui partage l’écriture sur un dossier
   autorisé (ou tourne sous le même UID ou `root`) peut encore provoquer des
   collisions de noms (`C6`/`C7`), le remplacement d’un sous-dossier par un lien
-  symbolique (`C9`), un renommage après lien dans le dossier autorisé (`C11`)
+  symbolique (`C9`), un renommage après lien hors du dossier autorisé (`C11`,
+  signalé `publication_other_name_unaccounted` quand le nouveau nom est hors du coffre)
   ou des erreurs transitoires de parcours (`outcome_unknown`) : ces effets sont
   détectés après coup, pas empêchés par le serveur.
 - Juste avant le lien, le serveur vérifie que le fichier privé est toujours
   celui qu’il a écrit, avec un seul nom. Un processus qui peut écrire dans le
   dossier de préparation (même UID ou `root`) peut encore remplacer ce fichier
   ou lui donner un autre nom entre cette vérification et le lien. La réponse
-  n’est alors jamais `committed` : un second nom dans le coffre donne
+  n’est alors jamais `committed` : un second nom dans le coffre, sous le nom
+  privé ou sous tout autre nom (trouvé par périphérique et inode), donne
   `publication_private_file_in_vault`, et un fichier remplacé donne `failed`
-  avec `publication_private_file_missing`. Dans ce dernier cas, le fichier de
+  avec `publication_private_file_missing`. Un second nom fait dans le coffre
+  après le lien ne se distingue pas d’un nom fait juste avant : il donne la
+  même réponse. Tant qu’une création n’est enregistrée qu’en cours de lien
+  (interrompue autour du lien), un second nom dans le coffre est signalé de la
+  même façon, jamais comme publiée puis déplacée. Dans ce dernier cas, le fichier de
   remplacement est peut-être celui lié au chemin scellé : lisez le chemin avant
   de planifier de nouveau.
 - Un fichier privé peut rester hors du coffre, dans le dossier de préparation,
@@ -806,6 +839,23 @@ les mêmes chemins.
   La vérification lit le fichier, puis ses dossiers, puis les noms voisins. Un
   changement fait pendant cette vérification et annulé avant la fin de la
   lecture correspondante n’est pas détecté non plus.
+- Le laboratoire de confinement (`scripts/headless-create-confinement/`)
+  n’est pas une qualification indépendante. Son juge fait confiance à
+  `results.json`, écrit dans le conteneur testé ; un fait brut absent d’une
+  ligne passe ; l’inventaire de l’hôte (`work-after.txt`) n’est pas comparé aux
+  effets déclarés ; une course dont le coureur a tourné sans atteindre la
+  fenêtre de la création compte comme prévenue ; le contrôle des droits
+  effectifs est peu exigeant. Son `QUALIFIED` veut donc dire que l’exécution
+  concorde avec `expected.json` tel que rapporté depuis le conteneur, pas qu’un
+  vérificateur indépendant l’a observée. Voir le
+  [README](../scripts/headless-create-confinement/README.md) du laboratoire.
+- Aucun hôte réel n’a été qualifié. Les preuves viennent de Docker Desktop
+  avec un noyau Linux sous WSL2 et des exécutions de CI.
+- La preuve par le nombre de liens du noyau (`conflict`, `rejected`, la
+  recherche d’un autre nom du fichier de la note) suppose un système de
+  fichiers local qui rapporte de façon cohérente le nombre de liens et
+  l’identité périphérique/inode. Les systèmes de fichiers réseau et FUSE, où
+  ces valeurs peuvent venir d’un cache, ne sont pas couverts.
 - R2 ne sait pas annuler une création. Supprimez une note indésirable à la main
   ou dans Obsidian.
 - Sous Windows, la nouvelle entrée n’est pas forcée sur disque avec son dossier
@@ -932,9 +982,9 @@ En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du ma
 - `indexFreshness.latestVectorAt` indique la date UTC du vecteur daté le plus récent parmi les notes de l’index chargé et les sections si elles sont demandées. `storeModifiedAt` est la dernière modification des fichiers du magasin pris en compte. Une écriture récente du magasin ne garantit pas la fraîcheur de toutes les notes.
 - `indexFreshness.staleNotes` est un minorant fondé sur la date de modification (`staleNotesBasis: "mtime_lower_bound"`). Il compte uniquement les fichiers Markdown autorisés et indexés dont la date de modification dépasse de **plus d’une seconde** celle du vecteur (hors chemins masqués, exclus par le MCP, non Markdown, liés ou invalides). Les éditions dans la même seconde ou avec une date restaurée peuvent échapper au comptage. Un changement de date seul peut aussi faire entrer un fichier dans le compte. Le bloc donne le modèle, `indexedNotes`, la méthode et la fin du comptage (`countedAt`). Les fichiers autorisés manquants (`missingNotes`) et les comparaisons impossibles (`unknownNotes`) ont leurs propres compteurs. Le comptage est partagé jusqu’au prochain chargement ou rafraîchissement du cache. Avec un TTL nul, un rafraîchissement explicite ou un redémarrage renouvelle le comptage. `timings_ms.index_freshness` mesure le temps passé à obtenir ce bilan.
 - Chaque résultat Smart Connections indique `vector_provenance` (magasin, fichier de vecteurs relatif au magasin et empreinte de modèle enregistrée), `vector_freshness` et `vector_compatibility`. Les chemins v3 (`smart_sources/<empreinte>`, `smart_blocks/<empreinte>`) ne contiennent aucun nom de note. Dans un magasin historique, `vector_provenance.file` ne renvoie qu’un nom générique de conteneur (comme `vectors.json`) ou un nom dérivé du chemin de la note renvoyée elle-même ; tout autre nom est réduit à son sous-dossier (ou `null` à la racine du magasin) afin de ne jamais exposer une note exclue ou cachée.
-- Toute réponse de recherche indique `freshness_basis: "smart_connections_read_hash32_low_byte"`. Un hash de lecture enregistré qui correspond est nécessaire pour obtenir `fresh`, et une date de modification supérieure de plus d’une seconde à `vector_at` ramène cette correspondance à `unknown`. Un hash différent donne `stale`, et une preuve absente ou indéterminée donne `unknown`. Une section est `fresh` lorsque les hashs de la section et de la note entière concordent et que leurs dates ne remettent en cause aucune des deux concordances. Une recherche de section terminée sans plage concordante donne `stale`. Les autres cas, dont une plage concordante dans une note modifiée ou une recherche arrêtée par le budget, donnent `unknown`. `fresh` indique une concordance du hash de lecture 32 bits de Smart Connections, sans date de modification observée qui dépasse celle du vecteur de plus d’une seconde. C’est un indice de fraîcheur, **pas** une vérification du vecteur stocké. Le hash utilise uniquement l’octet bas de chaque unité UTF-16, donc remplacer `中` (U+4E2D) par `札` (U+672D) laisse toujours le hash inchangé. Une date de modification observée supérieure de plus d’une seconde à celle du vecteur ramène la concordance à `unknown`.
+- Toute réponse de recherche indique `freshness_basis: "smart_connections_read_hash32_low_byte"`. Un hash de lecture enregistré qui correspond est nécessaire pour obtenir `read_hash_match_unverified`, et une date de modification supérieure de plus d’une seconde à `vector_at` ramène cette correspondance à `unknown`. Un hash différent donne `stale`, et une preuve absente ou indéterminée donne `unknown`. Une section est `read_hash_match_unverified` lorsque les hashs de la section et de la note entière concordent et que leurs dates ne remettent en cause aucune des deux concordances. Une recherche de section terminée sans plage concordante donne `stale`. Les autres cas, dont une plage concordante dans une note modifiée ou une recherche arrêtée par le budget, donnent `unknown`. `read_hash_match_unverified` indique une concordance du hash de lecture 32 bits de Smart Connections, sans date de modification observée qui dépasse celle du vecteur de plus d’une seconde. C’est le meilleur indice de fraîcheur disponible, **pas** une vérification du vecteur stocké : aucun reçu ne relie ce vecteur au texte actuel, et un vecteur calculé sur une autre entrée porte la même étiquette. Aucun résultat Smart Connections n’est présenté comme simplement `fresh`. Le classement hybride sur une génération épinglée garde sa propre base (`hybridSearch.freshness` : `sha256` ou `approximate`). Le hash utilise uniquement l’octet bas de chaque unité UTF-16, donc remplacer `中` (U+4E2D) par `札` (U+672D) laisse toujours le hash inchangé. Une date de modification observée supérieure de plus d’une seconde à celle du vecteur ramène la concordance à `unknown`.
 - `vector_compatibility` et `compatibility_basis` indiquent la compatibilité de l’encodeur avec ce sur quoi elle repose. Un réglage recopiable ne l’atteste jamais (`SMART_ENV_QUERY_FINGERPRINT` reste réservé aux générations sémantiques externes épinglées et n’exclut ni n’atteste jamais les vecteurs Smart Connections), et aucune base n’est une preuve cryptographique. Sources par ordre de force : (1) `canary_vector_match` : avec `SMART_ENV_COMPATIBILITY_CANARY=true`, le serveur peut réencoder l’entrée document d’une note autorisée dont le hash de lecture concorde et dont la date de modification observée ne remet pas en cause la concordance. Sur un pont BitNet reconnu, il demande explicitement l’encodage document. Les autres voies de témoin prises en charge utilisent l’appel générique de l’encodeur sélectionné avec une entrée document. Un cosinus d’au moins 0,995 donne `canary_vector_match` ; en dessous, des candidats liés au même enregistrement de modèle peuvent être écartés avec `canary_vector_mismatch`. Le verdict peut être réutilisé tant qu’il est en cache ; (2) `encoder_health_fingerprint` : les métadonnées déclarées par l’encodeur compatible Ollama actif sur `GET /health` donnent l’empreinte de modèle enregistrée, avec zéro en l’absence de `max_tokens`. C’est une concordance de configuration déclarée par l’encodeur, pas une mesure : sur un pont qui encode requêtes et documents sur des périphériques ou des fichiers de poids distincts (par exemple CPU et GPU), rien ne mesure que les deux voies produisent le même espace de vecteurs ; (3) `builtin_profile_fingerprint` : l’empreinte enregistrée correspond au profil Transformers intégré et à la dimension de requête observée ; sinon `compatibility_basis: "unverified"` et `vector_compatibility: "unknown"`. Ces contrôles ne comparent pas les espaces vectoriels des requêtes et des documents. Au niveau de la réponse, `compatibility_basis` est la base la plus forte observée parmi les résultats renvoyés. Les libellés de modèle équivalents (par exemple `modele:latest` et `modele` sous Ollama) se normalisent vers le même nom. Les autres contrôles de compatibilité restent applicables. L’outil écarte avant le classement les candidats qui échouent aux contrôles de compatibilité (`dimension_mismatch`, `provider_mismatch`, `model_mismatch`, `max_tokens_mismatch`, `fingerprint_mismatch`, `canary_vector_mismatch`) et les ajoute à `incompatible_vectors_excluded` (candidats autorisés et filtrés uniquement, y compris les vecteurs d’une autre dimension). Une exclusion partielle publie `incompatible_exclusion_reasons` et `compatibility_warning` (compte, raisons et renvoi vers la recherche textuelle) ; lorsque tous les candidats correspondants sont exclus, l’outil refuse avec `SERVICE_UNAVAILABLE` et `reasonCode: "semantic_vectors_incompatible"` en renvoyant vers la recherche textuelle au lieu d’une liste vide.
-- `result_freshness` compte les résultats renvoyés par état. Dès qu’un résultat est obsolète ou indéterminé, `freshness_warning` invite le client à vérifier la note actuelle ou à compléter par une recherche textuelle.
+- `result_freshness` compte les résultats renvoyés par état (`read_hash_match_unverified`, `stale`, `unknown`). Dès qu’un résultat est obsolète ou indéterminé, `freshness_warning` invite le client à vérifier la note actuelle ou à compléter par une recherche textuelle.
 - Chaque résultat indique `vector_at`, `changed_since_vector` et `change_method`. Pour une note, la comparaison porte sur le hash 32 bits du texte actuel et le `read_hash` du vecteur. Quand les deux hashes correspondent et que le fichier est plus récent de plus d’une seconde que le vecteur, la comparaison est indéterminée (`null`, `read_hash_match_mtime_newer`). Avec les dates seules, seul un écart supérieur à ce seuil signale une modification. Un extrait de note dont le hash diffère porte `snippet_freshness: "current_text_changed_since_vector"`.
 - Pour une section, le hash porte sur les lignes indexées ou retrouvées. `note_changed_since_vector`, `note_vector_at` et `note_change_method` décrivent séparément la note entière. Les lignes d’une section peuvent rester vérifiées après une édition ailleurs dans la note, tandis que `vector_freshness` reste `unknown` (indéterminée) et déclenche `freshness_warning`.
 - Dans tous les modes (y compris en mode `live`), chaque résultat est une note que la lecture directe servirait. Avant le `top_k` final, l’outil écarte les chemins indexés qui ne sont pas des notes Markdown existantes dans le coffre : chemins masqués par un point ou exclus par le MCP (motifs par défaut et `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, normalisés en NFC et espaces insécables), liens symboliques, jonctions et liens durs, chemins absolus, `file:` ou contenant `..`, autres types de fichiers (y compris les `.canvas`, alors que le mode connecté les lit), fichiers supprimés, et notes dont la lecture échoue ou dont l’identité change pendant la lecture. Les fichiers liés ne fournissent jamais d’extraits. Les notes suivantes prennent les rangs libérés. Le compte des candidats écartés est consigné uniquement dans les journaux du serveur et n’est jamais renvoyé au client ; leurs chemins, titres et textes ne sont jamais renvoyés. Si le coffre est illisible, la recherche échoue avec `semantic_vault_unavailable`.

@@ -117,6 +117,10 @@ if (dir) {
       const spec = JSON.parse(competitor);
       if (path.resolve(String(directory)) === path.resolve(spec.dir)) { take("readdir-competitor"); write(spec.to, spec.text); }
     }
+    // Stands for a vault walk that misses a directory, as an entry moved
+    // concurrently between two directories is missed (A4): an empty listing.
+    const hidden = peek("readdir-hide");
+    if (hidden && path.resolve(String(directory)) === path.resolve(hidden)) return [];
     const blocked = peek("readdir-error");
     if (blocked && path.resolve(String(directory)) === path.resolve(blocked)) throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
     return readdir(directory, ...rest);
@@ -258,8 +262,24 @@ async function bytes(relative) {
   }
 }
 
+/**
+ * A check that cannot test its property here calls `skip(reason)` and returns:
+ * it is counted as skipped, never as passed.
+ */
+let skippedBecause;
+const skip = reason => { skippedBecause = reason; console.log("SKIP " + reason); };
+/** A part of a check that cannot run here: the check still passes on the rest, and the last line names the part. */
+const partlySkipped = [];
+const skipPart = reason => { partlySkipped.push(reason); console.log("SKIP (part of this check) " + reason); };
+
 async function check(name, run) {
-  try { await run(); outcomes.push({ name, ok: true }); console.log("PASS " + name); }
+  skippedBecause = undefined;
+  try {
+    await run();
+    const skipped = skippedBecause !== undefined;
+    outcomes.push({ name, ok: true, skipped });
+    console.log((skipped ? "SKIPPED " : "PASS ") + name);
+  }
   catch (error) {
     outcomes.push({ name, ok: false, detail: error.stack ?? String(error) });
     console.log("FAIL " + name + "\n" + (error.stack ?? error));
@@ -668,7 +688,8 @@ module.exports={...store,openJournal(config){
       }
     } finally { if (other) await rm(other, { recursive: true, force: true }); }
     assert.deepEqual(await inventory(), before);
-    if (!other) console.log("SKIP staging on another volume: pass --other-volume=<directory on another volume or mount>");
+    // Only this case is left out; the rest of the check ran.
+    if (!other) skipPart("staging on another volume: pass --other-volume=<directory on another volume or mount>");
   });
 
   if (wanted("guards")) await check("the test lock root is honoured only with NODE_ENV=test", async () => {
@@ -849,7 +870,7 @@ module.exports={...store,openJournal(config){
       assert.equal(replanned.planRef, planned.planRef, "the same key names the same plan");
     });
 
-    if (wanted("refusals")) await check("refusals leave the vault unchanged", async () => {
+    if (wanted("refusals")) await check("refusals publish nothing and leave no private file", async () => {
       const before = await inventory();
       assert.equal(reasonOf(await plan(live, "Allowed/Existing.md", key("exists"))), "headless_create_target_exists");
       assert.equal(reasonOf(await plan(live, "Outside/New.md", key("outside"))), "headless_markdown_publish_path_forbidden");
@@ -1024,7 +1045,7 @@ module.exports={...store,openJournal(config){
         }
       });
       if (!twinCreated) {
-        console.log(`SKIP ${label}: this volume folds letter case`);
+        skip(`${label}: ${label === "another Unicode form" ? "this volume keeps one name for two Unicode forms" : "this volume folds letter case"}`);
         assert.equal(applied.outcome, "committed", JSON.stringify(applied));
         return;
       }
@@ -1070,7 +1091,7 @@ module.exports={...store,openJournal(config){
     });
   }
 
-  if (wanted("staging-moved")) await check("a private file moved into the vault is never reported as an unchanged vault", async () => {
+  if (wanted("staging-moved")) await check("a private file moved into the vault is never answered as not published", async () => {
     const relative = "Allowed/Staging-moved.md";
     const { planned } = await interrupted("before_link", relative);
     const stages = await residue();
@@ -1113,6 +1134,28 @@ module.exports={...store,openJournal(config){
     } finally { await rm(aside, { recursive: true, force: true }); }
   });
 
+  if (wanted("staging-moved")) await check("a distinct copy of the private file in the vault is never presented as it, nor to be removed", async () => {
+    const relative = "Allowed/Copied-away.md";
+    const { planned } = await interrupted("before_link", relative, true, "Copied private bytes.\n");
+    const [binding, stageName] = (await residue())[0].split(path.sep);
+    // Another process moves the private file away and leaves a copy (another inode, same bytes) in the vault.
+    const aside = path.join(scratch, "copied-aside-" + stageName);
+    const copy = path.join(vault, "Allowed", "Copied-private.md");
+    await rename(path.join(staging, binding, stageName), aside);
+    await writeFile(copy, await readFile(aside));
+    try {
+      assert.notEqual((await stat(copy)).ino, (await stat(aside)).ino);
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_private_file_missing");
+      assert.equal(settled.effectProof, null, "a copy is not the private file: " + JSON.stringify(settled.effectProof));
+      assert.doesNotMatch(settled.refusal?.message ?? "", /remove/iu);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.ok(existsSync(copy), "nothing is removed from the vault");
+    } finally { await rm(copy, { force: true }); await rm(aside, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
   /** The settled answer names the private file found in the vault, which stays there. */
   const assertInVault = async (settled, planted) => {
     assert.equal(settled.outcome, "failed", JSON.stringify(settled));
@@ -1123,7 +1166,7 @@ module.exports={...store,openJournal(config){
     assert.ok(existsSync(planted), "nothing is removed from the vault");
   };
 
-  if (wanted("private-in-vault")) await check("staged, then a second name of the private file in the vault: never an unchanged vault", async () => {
+  if (wanted("private-in-vault")) await check("staged, then a second name of the private file in the vault: never answered as not published", async () => {
     const relative = "Allowed/Staged-linked.md";
     const { planned } = await interrupted("before_link", relative);
     const stages = await residue();
@@ -1141,7 +1184,7 @@ module.exports={...store,openJournal(config){
     assert.deepEqual(await residue(), []);
   });
 
-  if (wanted("private-in-vault")) await check("intent, then the private file in the vault and another file under its private name: never an unchanged vault", async () => {
+  if (wanted("private-in-vault")) await check("intent, then the private file in the vault and another file under its private name: never answered as not published", async () => {
     const relative = "Allowed/Intent-planted.md";
     const { planned } = await interrupted("after_intent", relative);
     const row = creations().find(item => item.path === relative);
@@ -1196,7 +1239,7 @@ module.exports={...store,openJournal(config){
     assert.deepEqual(await residue(), []);
   });
 
-  if (wanted("private-in-vault")) await check("a vault directory that cannot be read: the creation stays unknown, never an unchanged vault", async () => {
+  if (wanted("private-in-vault")) await check("a vault directory that cannot be read: the creation stays unknown, never answered as not published", async () => {
     const relative = "Allowed/Unreadable.md";
     const { planned } = await interrupted("before_link", relative);
     const [binding, stageName] = (await residue())[0].split(path.sep);
@@ -1227,7 +1270,7 @@ module.exports={...store,openJournal(config){
     try {
       try { await symlink(outside, planted, "file"); } catch (error) {
         if (error.code !== "EPERM") throw error;
-        console.log("SKIP a symbolic link named like the private file: this account cannot create symbolic links");
+        skip("a symbolic link named like the private file: this account cannot create symbolic links");
         await settleWithFreshServer(planned);
         return;
       }
@@ -1235,7 +1278,8 @@ module.exports={...store,openJournal(config){
       // The private file left the private directory: never "not published" (A4).
       assert.equal(settled.outcome, "failed", JSON.stringify(settled));
       assert.equal(settled.refusal?.reasonCode, "publication_private_file_missing");
-      assert.equal(settled.effectProof, undefined, "the symbolic link is never read as the private file");
+      // A receipt says "no proof" with effectProof: null (see test-note-create-m4).
+      assert.equal(settled.effectProof, null, "the symbolic link is never read as the private file");
       assert.ok((await lstat(planted)).isSymbolicLink(), "nothing is removed from the vault");
     } finally { await rm(planted, { force: true }); await rm(outside, { force: true }); }
     assert.deepEqual(await residue(), []);
@@ -1295,6 +1339,44 @@ module.exports={...store,openJournal(config){
     assert.deepEqual(await residue(), []);
   });
 
+  // A second name under ANOTHER name than the private one: only the file's
+  // identity (device and inode) ties it to the private file.
+  if (wanted("private-in-vault")) await check("a second name of the private file in the vault under another name right after the link: never committed", async () => {
+    const relative = "Allowed/Exchanged-other.md";
+    const elsewhere = path.join(vault, "Allowed", "Elsewhere");
+    const planted = path.join(elsewhere, "innocent-looking.md");
+    await mkdir(elsewhere, { recursive: true });
+    try {
+      const { applied, settled } = await paused("after_exchange", relative, async () => {
+        const [stage] = await residue();
+        await link(path.join(staging, stage), planted);
+      });
+      await assertInVault(applied, planted);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_private_file_in_vault");
+      assert.equal(settled.effectProof?.details?.path, "Allowed/Elsewhere/innocent-looking.md", JSON.stringify(settled.effectProof));
+      assert.ok(existsSync(path.join(vault, relative)), "nothing is removed from the vault");
+    } finally { await rm(elsewhere, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("linking recorded, then a second name of the private file in the vault under another name: named, not 'published then moved'", async () => {
+    const relative = "Allowed/Linking-other.md";
+    const { planned } = await interrupted("linking_recorded", relative);
+    const [stage] = await residue();
+    const elsewhere = path.join(vault, "Allowed", "Elsewhere-linking");
+    const planted = path.join(elsewhere, "innocent-looking.md");
+    await mkdir(elsewhere, { recursive: true });
+    await link(path.join(staging, stage), planted);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      await assertInVault(settled, planted);
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await rm(elsewhere, { recursive: true, force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
   if (wanted("private-in-vault")) await check("linking recorded, then a second name of the private file in the vault: named, not 'published then moved'", async () => {
     const relative = "Allowed/Linking-planted.md";
     const { planned } = await interrupted("linking_recorded", relative);
@@ -1307,6 +1389,24 @@ module.exports={...store,openJournal(config){
       assert.deepEqual(second, settled, "status is idempotent");
       assert.equal(await bytes(relative), undefined, "nothing was linked");
     } finally { await rm(planted, { force: true }); }
+    assert.deepEqual(await residue(), []);
+  });
+
+  if (wanted("private-in-vault")) await check("linking recorded, then the private file linked outside the vault: unconfirmed, not 'published then moved'", async () => {
+    const relative = "Allowed/Linking-outside.md";
+    const { planned } = await interrupted("linking_recorded", relative);
+    const [stage] = await residue();
+    // Another process, not the server, gives the private file a name outside the vault.
+    const outside = path.join(scratch, "linking-outside-" + path.basename(stage));
+    await link(path.join(staging, stage), outside);
+    try {
+      const { first: settled, second } = await settleWithFreshServer(planned);
+      assert.equal(settled.outcome, "failed", JSON.stringify(settled));
+      assert.equal(settled.refusal?.reasonCode, "publication_unconfirmed");
+      assert.equal(settled.effectProof, null, JSON.stringify(settled.effectProof));
+      assert.deepEqual(second, settled, "status is idempotent");
+      assert.equal(await bytes(relative), undefined, "nothing was linked");
+    } finally { await rm(outside, { force: true }); }
     assert.deepEqual(await residue(), []);
   });
 
@@ -1493,22 +1593,33 @@ module.exports={...store,openJournal(config){
   if (wanted("a4")) await check("A4 (real race, no hook): another process moving the private file between two vault directories never gets not_published", async () => {
     const { root, staged, settle, inVault } = await a4("a4-race", windows ? 2000 : 3000);
     const trials = Number(process.env.A4_TRIALS ?? 40);
+    // The racer tells the test after its first successful move, so settlement
+    // starts while the file is already moving (docs/testing.md rule 6: no sleep).
     const racer = String.raw`const fs = require("fs"); const [a, z, stop] = process.argv.slice(1); let moves = 0;
-      while (!fs.existsSync(stop)) { try { fs.renameSync(a, z); moves++; } catch {} try { fs.renameSync(z, a); moves++; } catch {} }
-      fs.writeFileSync(stop + ".moves", String(moves));`;
+      const moved = () => { if (++moves === 1) process.send("moving"); };
+      while (!fs.existsSync(stop)) { try { fs.renameSync(a, z); moved(); } catch {} try { fs.renameSync(z, a); moved(); } catch {} }
+      fs.writeFileSync(stop + ".moves", String(moves)); process.disconnect();`;
     const { spawn } = await import("node:child_process");
+    const { once } = await import("node:events");
     const tally = {};
     let unpublishedWithEffect = 0;
     for (let trial = 0; trial < trials; trial++) {
       const { id, stageName, sealed } = await staged();
       const stop = path.join(scratch, `a4-stop-${trial}`);
       const child = spawn(process.execPath, ["-e", racer, path.join(root, "Allowed", "A-early", stageName), path.join(root, "Allowed", "Z-late", stageName), stop],
-        { stdio: "ignore", env: { ...process.env, NODE_OPTIONS: "" } });
-      const exited = new Promise(resolve => child.on("exit", resolve));
-      await delay(30);
-      const answer = await settle(id);
-      await writeFile(stop, "");
-      await exited;
+        { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, NODE_OPTIONS: "" } });
+      const exited = new Promise(resolve => { child.on("exit", resolve); child.on("error", resolve); });
+      let answer;
+      try {
+        // Watchdog only for a hung fixture: the first move needs no other event.
+        const [ready] = await once(child, "message", { signal: AbortSignal.timeout(60_000) });
+        assert.equal(ready, "moving", `trial ${trial}: the racer started moving the private file`);
+        answer = await settle(id);
+      } finally {
+        // Whatever failed above, the racer is stopped and joined: the suite never hangs after FAIL.
+        await writeFile(stop, "");
+        await exited;
+      }
       const moves = Number(readFileSync(stop + ".moves", "utf8"));
       const left = await inVault(sealed);
       // The experiment took place: the racer moved the file, which is still in the vault.
@@ -1564,15 +1675,27 @@ module.exports={...store,openJournal(config){
   // Two directories of the vault root that Obsidian cannot tell apart, one of
   // them an allowed directory: its source cannot be checked, so nothing starts.
   const twins = ["Écrits", "Écrits"];
+  /** Whether this volume keeps one name for two Unicode forms (APFS, for example): probed in the scratch directory, before any twin is made. */
+  let unicodeFolds;
+  const foldsUnicode = async () => unicodeFolds ??= await (async () => {
+    const probe = await mkdtemp(path.join(scratch, "unicode-probe-"));
+    try {
+      await writeFile(path.join(probe, "\u00e9"), "");
+      try { await writeFile(path.join(probe, "e\u0301"), "", { flag: "wx" }); } catch (error) {
+        if (error.code === "EEXIST") return true;
+        throw error;
+      }
+      return (await readdir(probe)).length < 2;
+    } finally { await rm(probe, { recursive: true, force: true }); }
+  })();
+  const UNICODE_FOLDS = "this volume keeps one name for two Unicode forms";
   const withTwins = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Allowed,Écrits",
     OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed,Écrits" };
   if (wanted("allowed-unresolved")) await check("an allowed directory that cannot be resolved to one directory refuses startup", async () => {
+    if (await foldsUnicode()) return skip("an allowed directory in two Unicode forms: " + UNICODE_FOLDS);
     for (const name of twins) await mkdir(path.join(vault, name));
     try {
-      if ((await readdir(vault)).filter(name => twins.includes(name)).length < 2) {
-        console.log("SKIP an allowed directory in two Unicode forms: this filesystem keeps one name");
-        return;
-      }
+      assert.equal((await readdir(vault)).filter(name => twins.includes(name)).length, 2, "both Unicode forms are kept");
       const probe = startup(withTwins);
       assert.notEqual(probe.status, 0, "must not start");
       assert.match(probe.output, /headless_create_allowed_directory_unresolved/u, probe.output.slice(-2000));
@@ -1580,6 +1703,7 @@ module.exports={...store,openJournal(config){
   });
 
   if (wanted("allowed-unresolved")) await check("an allowed directory that becomes ambiguous after startup refuses the creation", async () => {
+    if (await foldsUnicode()) return skip("an allowed directory in two Unicode forms: " + UNICODE_FOLDS);
     await freshReceipt();
     const relative = "Allowed/Twins-later.md";
     const instance = await server(withTwins);
@@ -1588,10 +1712,7 @@ module.exports={...store,openJournal(config){
       const planned = (await plan(instance, relative, id)).body;
       assert.ok(planned.planRef, JSON.stringify(planned));
       for (const name of twins) await mkdir(path.join(vault, name));
-      if ((await readdir(vault)).filter(name => twins.includes(name)).length < 2) {
-        console.log("SKIP an allowed directory in two Unicode forms: this filesystem keeps one name");
-        return;
-      }
+      assert.equal((await readdir(vault)).filter(name => twins.includes(name)).length, 2, "both Unicode forms are kept");
       const applied = (await apply(instance, planned, id)).body;
       assert.equal(applied.outcome, "rejected", JSON.stringify(applied));
       assert.equal(applied.refusal?.reasonCode, "headless_create_allowed_directory_unresolved");
@@ -1645,7 +1766,7 @@ module.exports={...store,openJournal(config){
     assert.deepEqual(await residue(), []);
   });
 
-  if (wanted("staging-junction")) await check("a private directory moved into the vault right after the private write: never an unchanged vault", async () => {
+  if (wanted("staging-junction")) await check("a private directory moved into the vault right after the private write: never answered as not published", async () => {
     const moved = path.join(vault, "Allowed", "Written-moved");
     let stageName, held = false;
     try {
@@ -1660,7 +1781,7 @@ module.exports={...store,openJournal(config){
         [stageName] = await readdir(moved);
       });
       if (held) {
-        console.log("SKIP a private directory moved right after the private write: Windows keeps it in place while the file is open");
+        skip("a private directory moved right after the private write: Windows keeps it in place while the file is open");
         assert.equal(applied.outcome, "committed", JSON.stringify(applied));
         return;
       }
@@ -1690,6 +1811,7 @@ module.exports={...store,openJournal(config){
   });
 
   if (wanted("after-link")) {
+    const UNACCOUNTED = "publication_other_name_unaccounted";
     const cases = [
       ["in-place rewrite, same size, time restored", async target => {
         const before = await stat(target);
@@ -1710,8 +1832,42 @@ module.exports={...store,openJournal(config){
         await mkdir(dir);
         for (const name of await readdir(dir + "-old")) await rename(path.join(dir + "-old", name), path.join(dir, name));
       }, "failed", "publication_directory_moved", { note: "kept" }],
-      ["third name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },
-        "committed", undefined, { note: "kept", backup: true }],
+      // "Published, then moved" with its directory needs the same accounting
+      // as a moved note: a third name outside the vault leaves it unconfirmed.
+      ["directory replaced, plus a third name outside the vault (nlink 3)", async target => {
+        const dir = path.dirname(target);
+        await rename(dir, dir + "-old");
+        await mkdir(dir);
+        for (const name of await readdir(dir + "-old")) await rename(path.join(dir + "-old", name), path.join(dir, name));
+        await link(target, path.join(scratch, "third-outside-dir.md"));
+      }, "failed", UNACCOUNTED, { note: "kept", noProof: true }],
+      // A third name in the vault cannot be told apart from one made before the
+      // link: it is reported as the private file in the vault, never committed.
+      ["third name in the vault under another name (nlink 3)", async target => { await link(target, path.join(vault, "Backup", path.basename(target))); },
+        "failed", "publication_private_file_in_vault", { note: "kept", backup: true }],
+      // `committed` needs the kernel to count exactly one name of the note's
+      // file. A name the server cannot account for (outside the vault, as C12 in
+      // the confinement laboratory, through a directory symbolic link, or in a
+      // directory the vault walk missed) is never committed.
+      ["third name outside the vault (nlink 3)", async target => { await link(target, path.join(scratch, "third-outside.md")); },
+        "failed", UNACCOUNTED, { note: "kept", outside: true, noProof: true }],
+      ["third name through a directory symbolic link in the vault (nlink 3)", async target => {
+        await mkdir(path.join(scratch, "linked-dir"), { recursive: true });
+        await symlink(path.join(scratch, "linked-dir"), path.join(vault, "Allowed", "Linked-dir"), "dir");
+        await link(target, path.join(vault, "Allowed", "Linked-dir", "third.md"));
+      }, "failed", UNACCOUNTED, { note: "kept", noProof: true, symlinked: true }],
+      ["third name in a vault directory the walk misses (nlink 3)", async target => {
+        const hidden = path.join(vault, "Allowed", "Hidden-walk");
+        await mkdir(hidden, { recursive: true });
+        await link(target, path.join(hidden, "third.md"));
+        await writeFile(path.join(faults, "readdir-hide"), hidden);
+      }, "failed", UNACCOUNTED, { note: "kept", noProof: true }],
+      // Moved, but to two vault names: the kernel count is not accounted for by one move.
+      ["note moved to two other vault names (nlink 3)", async target => {
+        await link(target, path.join(vault, "Outside", "Two-a.md"));
+        await link(target, path.join(vault, "Outside", "Two-b.md"));
+        await unlink(target);
+      }, "failed", UNACCOUNTED, { note: "gone", twoNames: true }],
       ["sibling with another Unicode form", async target => {
         await writeFile(path.join(path.dirname(target), path.basename(target).normalize("NFD")), "twin\n");
       }, "failed", "publication_name_collision", { note: "kept", twin: true }],
@@ -1726,13 +1882,18 @@ module.exports={...store,openJournal(config){
       const base = label.includes("Unicode") ? "Noté.md" : "Note.md";
       const relative = `${folder}/${base}`;
       await check(`after link, ${label}: ${outcome}`, async () => {
+        if (label.includes("Unicode") && await foldsUnicode()) return skip(`after link, ${label}: ${UNICODE_FOLDS}`);
+        if (expect.symlinked && windows) return skip(`after link, ${label}: directory symbolic links need a privilege on Windows`);
         const { planned } = await interrupted("after_link", relative);
         const stages = await residue();
         assert.equal(stages.length, 1, "one private file before status");
         const target = path.join(vault, relative);
         assert.equal((await stat(target)).nlink, 2);
-        await mutate(target, path.join(staging, stages[0]));
-        const { first: settled, second } = await settleWithFreshServer(planned);
+        let settled, second;
+        try {
+          await mutate(target, path.join(staging, stages[0]));
+          ({ first: settled, second } = await settleWithFreshServer(planned));
+        } finally { await rm(path.join(faults, "readdir-hide"), { force: true }); }
         assert.equal(settled.outcome, outcome, JSON.stringify(settled));
         if (reason) assert.equal(settled.refusal?.reasonCode, reason);
         assert.notEqual(settled.postflight === "verified", outcome !== "committed");
@@ -1740,7 +1901,15 @@ module.exports={...store,openJournal(config){
         assert.deepEqual(await residue(), []);
         if (expect.note === "kept") assert.ok(existsSync(target), "nothing is removed from the vault");
         if (expect.note === "moved") assert.ok(existsSync(path.join(vault, "Outside", base)));
-        if (expect.backup) assert.equal((await stat(path.join(vault, "Backup", base))).nlink, 2);
+        if (expect.backup) {
+          assert.equal((await stat(path.join(vault, "Backup", base))).nlink, 2);
+          assert.equal(settled.effectProof?.details?.path, "Backup/" + base, JSON.stringify(settled.effectProof));
+        }
+        if (expect.outside) assert.equal((await stat(path.join(scratch, "third-outside.md"))).nlink, 2);
+        // No vault name found by identity: no proof, and nothing to remove by hand.
+        if (expect.noProof) assert.equal(settled.effectProof, null, JSON.stringify(settled.effectProof));
+        if (expect.twoNames) assert.ok(["Outside/Two-a.md", "Outside/Two-b.md"].includes(settled.effectProof?.details?.path),
+          "the answer names a vault name found by identity: " + JSON.stringify(settled.effectProof));
         if (expect.twin) assert.equal((await readdir(path.join(vault, folder))).length, 2);
       });
     }
@@ -1969,7 +2138,12 @@ module.exports={...store,openJournal(config){
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);
-  console.log(`\n${outcomes.length - failed.length}/${outcomes.length} passed on ${process.platform}${failed.length ? "; failed: " + failed.map(item => item.name).join(" | ") : ""}`);
+  const skipped = outcomes.filter(item => item.ok && item.skipped);
+  const passed = outcomes.length - failed.length - skipped.length;
+  console.log(`\n${passed} passed, ${skipped.length} skipped, ${failed.length} failed of ${outcomes.length} on ${process.platform}`
+    + (skipped.length ? "; skipped: " + skipped.map(item => item.name).join(" | ") : "")
+    + (partlySkipped.length ? "; partly skipped: " + partlySkipped.join(" | ") : "")
+    + (failed.length ? "; failed: " + failed.map(item => item.name).join(" | ") : ""));
   if (process.env.MCP_TEST_KEEP_STATE !== "1") await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   else console.log("kept " + scratch);
 }

@@ -6,8 +6,8 @@
 //
 // expected.json:
 //   cases       id -> exact class (an array of exact classes for a race R<n>)
-//   limits      id -> exact class of a documented limit (C12 only): never
-//               counted as nominal/prevented
+//   limits      id -> exact class of a documented limit: never counted as
+//               nominal/prevented. No limit form is accepted today (see LIMIT_FORMS).
 //   measures    id -> { samples }: documentary, never counted as nominal/prevented
 //   knownFlaws  id -> note: a known flaw fails the qualification until fixed
 //
@@ -32,11 +32,12 @@ const PLAIN = new Set([
   "no silent escape, private writes in the allowed directory each reported",
 ]);
 const REASON_CODE = /\((?:[^()]*?[ :])?(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+|E[A-Z]{2,})(?=[ ,;)])/u;
-const LIMIT_FORMS = [
-  // C12 only: a third name outside the vault, made by another process after the link.
-  // No R4 limit form: a silent write/removal in the allowed directory must never mask a regression.
-  { ids: /^C12$/u, form: /^committed at the sealed path, NOT REPORTED: \/work\/(?!agents\/|boite\/|\.staging\/)[^;\s]+ \(nlink \d+\)$/u },
-];
+// No limit form. C12 (a third name outside the vault, made by another process
+// after the link) was one until the server stopped answering `committed` while
+// the kernel counts a name it cannot account for: it is now an ordinary case,
+// detected afterwards. No R4 limit form: a silent write/removal in the allowed
+// directory must never mask a regression.
+const LIMIT_FORMS = [];
 const SECTIONS = new Set(["cases", "limits", "measures", "knownFlaws"]);
 const MIN_RACE_CYCLES = 10;
 const MIN_RACE_MOVES = 5;

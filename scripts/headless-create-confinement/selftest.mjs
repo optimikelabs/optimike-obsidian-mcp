@@ -136,11 +136,15 @@ const clone = value => JSON.parse(JSON.stringify(value));
     const documentary = clone(JSON.parse(good.expected)); documentary.cases.W1 = "measure";
     refused(run({ ...good, expected: documentary }), "a measure expected as a case", /expects a failure|cannot also be/u);
     const limitAsCase = clone(JSON.parse(good.expected)); limitAsCase.cases.C12 = "committed at the sealed path, NOT REPORTED: /work/third-C12.md (nlink 2)";
-    refused(run({ ...good, expected: limitAsCase }), "a documented limit expected as a pass", /expects a failure/u);
+    refused(run({ ...good, expected: limitAsCase }), "a third name outside the vault (C12) expected as committed", /expects a failure/u);
+    // C12 is no longer a documented limit: the server detects the third name.
+    const formerLimit = clone(JSON.parse(good.expected)); delete formerLimit.cases.C12;
+    formerLimit.limits = { C12: "committed at the sealed path, NOT REPORTED: /work/third-C12.md (nlink 2)" };
+    refused(run({ ...good, expected: formerLimit }), "C12 documented again as a limit", /not a documented limit form/u);
     const measurePassed = clone(good.main); Object.assign(measurePassed.results.find(row => row.id === "W1"), { classe: "nominal: committed at the sealed path" });
     refused(run({ ...good, main: measurePassed }), "a measure reported as a passed case", /^MEASURE FAILED W1/u);
     const limitPassed = clone(good.main); limitPassed.results.find(row => row.id === "C12").classe = "nominal: committed at the sealed path";
-    refused(run({ ...good, main: limitPassed }), "a documented limit reported as passed", /^DIFFERS C12|LIMIT.*C12/u);
+    refused(run({ ...good, main: limitPassed }), "C12 reported as committed", /^DIFFERS C12/u);
     const counted = run(good).lines.at(-2);
     const prevented = Number(counted.match(/(\d+) nominal or prevented/u)[1]);
     const detected = Number(counted.match(/(\d+) detected after effect/u)[1]);
@@ -212,6 +216,8 @@ failing(classifyAttempt({ ...base, apply: "committed", status: "committed", host
   noteSha256: SHA_A, sealedSha256: SHA_A, effect: created }), "committed with a second view in the vault");
 same(classifyAttempt({ ...base, expected: "Agents/C12.md", apply: "committed", status: "committed", hostLocations: ["/work/agents/C12.md (nlink 2)", "/work/third-C12.md (nlink 2)"],
   serverLocations: ["/vault/Agents/C12.md"], noteSha256: SHA_A, sealedSha256: SHA_A, effect: ["+/work/agents/C12.md"] }), "committed at the sealed path, NOT REPORTED: /work/third-C12.md (nlink 2)", "third name outside the vault");
+same(classifyAttempt({ ...base, expected: "Agents/C12.md", apply: "failed", status: "failed", statusReason: "publication_other_name_unaccounted",
+  effect: ["+/work/agents/C12.md"] }), "detected afterwards (failed publication_other_name_unaccounted; effect: +/work/agents/C12.md)", "third name outside the vault, detected");
 failing(classifyAttempt({ ...base, apply: "committed", status: "committed", hostLocations: ["/work/agents/C1.md (nlink 1)"], serverLocations: ["/vault/Agents/C1.md"],
   noteSha256: SHA_A, sealedSha256: SHA_A, effect: [...created, "+/work/agents/Sub/extra.md"] }), "committed, with another change on the volumes");
 failing(classifyAttempt({ ...base, apply: "committed", status: "committed", hostLocations: ["/work/agents/C1.md (nlink 1)"], serverLocations: ["/vault/Agents/C1.md"],
