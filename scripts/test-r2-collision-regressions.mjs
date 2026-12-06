@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 // Témoins R2 « voie C » : chaque création perdue après un vrai Sync, et chaque collision
 // antérieure (deux sens, K3 compris), rejouée HORS vrai Sync sur un coffre synthétique.
 //
-//   node scripts/test-r2-collision-regressions.mjs --mode=<base|absent|prototype> [--scratch=<dossier>] [--only=K4-1,K5-3]
+//   node scripts/test-r2-collision-regressions.mjs --mode=<base|absent|prototype> [--scratch=<dossier>] [--only=K4-1,K5-3] [--alerts]
 //
 // Le serveur MCP réel crée la note (plan, apply : vrai enfant écrivain sous le verrou R2).
 // Puis le témoin reproduit sur le disque de l'appareil du serveur (A) l'effet du client Sync
@@ -32,17 +32,28 @@ import { fileURLToPath } from "node:url";
 //              que le témoin sait devenir vert quand une copie relue précède la publication.
 // Verdicts : VERT, ROUGE, NON JOUÉ (précondition manquée, jamais compté comme vert),
 // HORS PORTÉE (sens 2 : un témoin hors Sync ne peut pas trancher, voir le rapport).
+//
+// --alerts (tranche A2) : la copie ne suffit plus, la perte doit aussi être signalée par le serveur
+// lui-même. Un cas du sens 1 n'est VERT que si, en plus de la copie : (1) juste après le status, le
+// magasin lu en lecture seule tient une alerte de perte ouverte qui nomme le plan et le chemin (le
+// status a rapproché) ; (2) l'outil existant obsidian_save_journal_alerts la donne ; (3) ses octets,
+// par l'outil (includeBytes) et par restoreDisappearance du magasin, ont le SHA-256 du plan. Sens 2 :
+// aucune alerte ne présente la version de B. Contrôles à part (BILAN-A2) : N0, création committed
+// sans effet Sync, aucune alerte ; D-lecture, perte vue par la seule lecture des alertes ;
+// D-démarrage, perte survenue serveur arrêté, enregistrée par le seul redémarrage.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const mode = argument("mode");
 if (mode !== "base" && mode !== "absent" && mode !== "prototype") throw new Error("--mode=base|absent|prototype");
 const only = argument("only")?.split(",");
+const alerts = process.argv.includes("--alerts");
+if (alerts && process.argv.includes("--reconcile")) throw new Error("--alerts juge le rapprochement du serveur : sans --reconcile");
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const entry = path.join(repository, "dist", "index.js");
 const plugin = path.join(repository, "plugins", "optimike-save-journal");
 const localRequire = createRequire(import.meta.url);
 const { DB_NAME } = localRequire(path.join(plugin, "store.cjs"));
-const { openReader } = localRequire(path.join(plugin, "reader.cjs"));
+const { openReader, openAlertReader } = localRequire(path.join(plugin, "reader.cjs"));
 const { vaultIdFor } = localRequire(path.join(plugin, "paths.cjs"));
 
 const scratch = await realpath(await mkdtemp(path.join(argument("scratch") ?? os.tmpdir(), "r2-collisions-" + mode + "-")));
@@ -92,7 +103,9 @@ async function server() {
   return { client, diagnostics: () => diagnostics, close: async () => { await client.close().catch(() => {}); } };
 }
 async function call(instance, name, args) {
-  const result = await instance.client.callTool({ name, arguments: args });
+  let result;
+  // Un outil absent (serveur sans la tranche A2) est une réponse, jamais un arrêt du témoin.
+  try { result = await instance.client.callTool({ name, arguments: args }); } catch (error) { return { error: String(error.message).slice(0, 200) }; }
   const text = result.content?.[0]?.text ?? "";
   try { return JSON.parse(text); } catch { return { raw: text }; }
 }
@@ -207,6 +220,56 @@ function elsewhere(needle) {
   return found;
 }
 
+// --alerts. Alertes de perte ouvertes qui nomment ce plan et ce chemin, lues dans le magasin en lecture seule.
+const journalDirectory = () => path.join(r3Root, vaultIdFor(vault));
+function storedLosses(planId, relative) {
+  if (!existsSync(path.join(journalDirectory(), DB_NAME))) return [];
+  const reader = openAlertReader(journalDirectory());
+  try { return reader.read(() => reader.losses("open")).filter(l => l.path === relative.normalize("NFC") && (!planId || l.planId === planId)); }
+  finally { reader.close(); }
+}
+// Les mêmes, par l'outil existant (toutes les pages), puis leurs octets par l'outil et par le magasin.
+async function toolLosses(instance, planId, relative) {
+  const found = [];
+  let cursor, page;
+  do {
+    page = await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200, ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(page.losses)) return { found, error: page.error?.code ?? page.error ?? String(page.raw).slice(0, 200) };
+    found.push(...page.losses.filter(l => l.path === relative.normalize("NFC") && (!planId || l.report?.planId === planId)));
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { found };
+}
+async function restorations(instance, loss) {
+  const viaTool = (await call(instance, "obsidian_save_journal_alerts", { alertId: loss.alertId, includeBytes: true })).restored;
+  const { openJournal } = localRequire(path.join(plugin, "store.cjs"));
+  const journal = openJournal({ root: r3Root, vault, syncRoots: [] });
+  let viaStore;
+  try { viaStore = sha(journal.restoreDisappearance(loss.identity.seq, loss.identity.triggerSeq)); }
+  catch (error) { viaStore = String(error.message).slice(0, 120); } finally { journal.close(); }
+  return { tool: viaTool?.verified === true ? viaTool.sha256 : null, store: viaStore };
+}
+async function judgeAlert(instance, planId, relative, expected, afterStatus) {
+  const { found, error } = await toolLosses(instance, planId, relative);
+  const restored = found[0] ? await restorations(instance, found[0]) : null;
+  return { afterStatus, tool: found.length, toolError: error, names: found.map(l => ({ alertId: l.alertId, planId: l.report?.planId, path: l.path })),
+    restored, ok: afterStatus > 0 && found.length > 0 && restored?.tool === expected && restored?.store === expected };
+}
+// Une création committed, vue sur A avec les octets du plan : précondition des contrôles A2.
+async function createCommitted(instance, c) {
+  const id = `r2c-${c.name}-${process.pid}`;
+  await freshReceipt();
+  const planned = await call(instance, "obsidian_note_create_plan", { path: c.path, idempotencyKey: id, content: `${c.name} version serveur ${mode}\n` });
+  const applied = planned.planRef && await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: id });
+  const published = await bytesAt(c.path);
+  if (applied?.outcome !== "committed" || !published || sha(published) !== planned.expectedContentSha256) {
+    return { ...c, sens: 0, verdict: "NON JOUÉ", why: JSON.stringify(applied || planned).slice(0, 300) };
+  }
+  return { ...c, sens: 0, planId: planned.planRef.split(":").at(-1), expected: planned.expectedContentSha256,
+    other: Buffer.from(`${c.name} version de l'autre appareil\n`) };
+}
+const controls = [];
+
 const results = [];
 try {
   await mkdir(staging, { recursive: true });
@@ -218,8 +281,10 @@ try {
     dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "", hashTrackingMode: "both" }));
   await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
   await freshReceipt();
-  const instance = await server();
+  let instance = await server();
   try {
+    // N0 (--alerts) : une création committed sans effet Sync ; jugée après tous les rapprochements.
+    const n0 = alerts && await createCommitted(instance, { name: "N0", path: "Agents/A2-N0-intacte.md" });
     for (const c of CASES) {
       const id = `r2c-${c.name}-${process.pid}`;
       const content = `${c.name} version serveur ${mode}\n`;
@@ -245,6 +310,8 @@ try {
       result.statusAfter = status.outcome + (status.refusal?.reasonCode ? " / " + status.refusal.reasonCode : "");
       const planId = planned.planRef.split(":").at(-1);
       result.copy = judgeCopy(planId, c.path, planned.expectedContentSha256);
+      // --alerts : lu avant toute lecture par l'outil, qui rapproche aussi.
+      const afterStatus = alerts ? storedLosses(planId, c.path).length : 0;
       result.serverBytesElsewhere = elsewhere(serverBytes);
       result.otherBytesOnA = elsewhere(other).concat(onDisk && sha(onDisk) === sha(other) ? ["vault:" + c.path] : [],
         c.otherName && (await bytesAt(c.otherName)) ? ["vault:" + c.otherName] : []);
@@ -268,12 +335,53 @@ try {
         // Fidélité de la simulation : la version du serveur a bien quitté le coffre.
         if (result.afterSync === "version serveur") { result.verdict = "NON JOUÉ"; result.why = "simulation sans effet"; continue; }
         result.verdict = result.copy.present && result.copy.bound && result.copy.exact ? "VERT" : "ROUGE";
+        if (alerts) {
+          result.alert = await judgeAlert(instance, planId, c.path, planned.expectedContentSha256, afterStatus);
+          if (!result.alert.ok) result.verdict = "ROUGE";
+        }
       } else {
         // Sens 2 : la version perdue (celle de B) n'a jamais existé sur A. Rien côté serveur ne peut la conserver.
         assert.equal(result.otherBytesOnA.length, 0, "la version de B ne doit jamais atteindre A dans ce sens");
         result.verdict = "HORS PORTÉE";
         result.serverCopy = result.copy.present && result.copy.exact ? "version du serveur conservée" : "version du serveur non conservée (encore dans le coffre)";
+        if (alerts) {
+          // Aucune alerte de ce chemin ne doit rendre la version de B : elle n'a jamais atteint A.
+          const { found } = await toolLosses(instance, null, c.path);
+          const restored = [];
+          for (const loss of found) restored.push(await restorations(instance, loss));
+          result.alert = { tool: found.length, stored: storedLosses(null, c.path).length, restored };
+          assert.ok(!restored.some(r => r.tool === sha(other) || r.store === sha(other)), "aucune alerte ne présente la version de B comme conservée");
+        }
       }
+    }
+    if (alerts) {
+      // D-lecture : aucun status après l'effet ; seule la lecture des alertes rapproche.
+      const read = await createCommitted(instance, { name: "D-lecture", path: "Agents/A2-D-lecture.md" });
+      if (read.planId) {
+        await EFFECTS["download-rename"](read, read.other);
+        read.beforeRead = storedLosses(read.planId, read.path).length;
+        read.alert = await judgeAlert(instance, read.planId, read.path, read.expected, 1);
+        read.verdict = read.beforeRead === 0 && read.alert.ok ? "VERT" : "ROUGE";
+      }
+      // D-démarrage : la perte survient serveur arrêté ; le redémarrage seul doit l'enregistrer.
+      const restart = await createCommitted(instance, { name: "D-démarrage", path: "Agents/A2-D-demarrage.md" });
+      if (restart.planId) {
+        await instance.close();
+        await EFFECTS["download-inplace"](restart, restart.other);
+        await freshReceipt();
+        instance = await server();
+        restart.afterStartup = storedLosses(restart.planId, restart.path).length;
+        restart.alert = await judgeAlert(instance, restart.planId, restart.path, restart.expected, restart.afterStartup);
+        restart.verdict = restart.alert.ok ? "VERT" : "ROUGE";
+      }
+      // N0, après tous les rapprochements : aucune alerte ni dans le magasin ni par l'outil.
+      if (n0.planId) {
+        const { found, error } = await toolLosses(instance, null, n0.path);
+        n0.alert = { stored: storedLosses(null, n0.path).length, tool: found.length, toolError: error, intact: sha((await bytesAt(n0.path)) ?? Buffer.alloc(0)) === n0.expected };
+        // Contre-épreuve : l'outil doit avoir répondu, sinon « aucune alerte » ne prouve rien.
+        n0.verdict = n0.alert.intact && !error && n0.alert.stored === 0 && found.length === 0 ? "VERT (aucune alerte)" : "ROUGE";
+      }
+      controls.push(n0, read, restart);
     }
   } finally { await instance.close(); }
   // Contre-épreuve du juge : une création annoncée mais jamais faite n'est jamais VERTE.
@@ -284,5 +392,9 @@ try {
   const count = verdict => results.filter(r => r.verdict === verdict).length;
   console.log("BILAN " + JSON.stringify({ mode, cas: results.length - 1, VERT: count("VERT"), ROUGE: count("ROUGE"),
     "NON JOUÉ": count("NON JOUÉ"), "HORS PORTÉE": count("HORS PORTÉE"), CT: results.at(-1)?.verdict }));
+  if (alerts) {
+    for (const r of controls) console.log(JSON.stringify({ ...r, other: undefined }));
+    console.log("BILAN-A2 " + JSON.stringify(Object.fromEntries(controls.map(r => [r.name, r.verdict ?? "NON JOUÉ"]))));
+  }
   if (!process.env.KEEP_SCRATCH) await rm(scratch, { recursive: true, force: true }).catch(() => {});
 }
