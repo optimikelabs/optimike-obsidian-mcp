@@ -71,6 +71,11 @@ recherche lancée pendant le chargement l’attend et répond.
 Les lectures issues du cache Operon sont
 signalées `degraded` avec `operon_snapshot_fallback` ; un snapshot n’est jamais
 présenté comme preuve qu’une mutation peut s’exécuter ou a été appliquée.
+Un runtime headless qui décode les tâches du coffre sans réglages Operon
+(`data.json` absent ou sans pipelines) annonce le même état `degraded` avec
+`load_or_update_operon`, car ses outils de lecture répondent avec une
+provenance filesystem. `operon-read` n’est `unavailable` que s’ils ne servent
+rien, par exemple sans cache partagé.
 
 `operon-write.operations` projette séparément chaque route publique de
 mutation. `operon_mutations_disabled` signifie que le switch d’écriture du

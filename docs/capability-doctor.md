@@ -66,7 +66,11 @@ its probe. A search issued during the load waits for it and answers.
 
 Operon cached reads are reported as `degraded` with
 `operon_snapshot_fallback`; cached state is never presented as proof that a
-mutation can run or was applied.
+mutation can run or was applied. A headless runtime that decodes tasks from
+the vault without Operon settings (`data.json` absent or without pipelines)
+reports the same `degraded` state with `load_or_update_operon`, because its
+read tools answer with filesystem provenance. `operon-read` is `unavailable`
+only when they serve nothing, for example without the shared cache.
 
 `operon-write.operations` projects every public mutation route separately.
 `operon_mutations_disabled` means the Bridge write switch is off.
