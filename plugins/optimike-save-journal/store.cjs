@@ -195,6 +195,18 @@ function retentionClock(db, now, monotonicNow) {
     }
     return { ageMs, uncertain };
   }
+  // X9 and X5 (lot IV, 06/12): the age a listing reads, without any write transaction. It starts from the
+  // sample the writer last wrote and adds the wall time since that sample when the gap is credible, the rule
+  // the MCP reader in another process applies to the same row (reader.cjs, journalAge): both list the same
+  // notices, whatever the order. A forward wall jump since the last written sample can only show a
+  // publication to verify early (an uncertainty), never count a loss; the writer's own samples keep the
+  // monotonic check (observe).
+  function written() {
+    const previous = read.get();
+    if (!previous) return null;
+    const delta = now() - previous.lastWallMs;
+    return delta >= 0 && delta <= MAX_CLOSED_GAP_MS ? previous.ageMs + delta : previous.ageMs;
+  }
   // The age observe() would record now, without recording it: no write, no sample kept. A wall clock
   // behind the last sample credits nothing (as observe), so a wait read from it can only last longer.
   function peek() {
@@ -212,11 +224,19 @@ function retentionClock(db, now, monotonicNow) {
     return !!db.prepare("UPDATE retention_clock SET uncertain = 'backward-reported' WHERE uncertain = 'clock-backward'")
       .run().changes;
   }
-  return { observe, peek, takeWarning, state: () => read.get() };
+  return { observe, peek, written, takeWarning, state: () => read.get() };
 }
 
 function capacityError(message, cause) {
   return Object.assign(new Error(message, { cause }), { code: "JOURNAL_CAPACITY" });
+}
+// X6 (lot IV, 06/12): the exact replay of a plan a server already confirmed. What the journal knows of it
+// (its publication), and no receipt: a server that receives it must not write again.
+function publishedError(row) {
+  return Object.assign(new Error("Plan " + row.planId + " is already published (confirmed); this replay is history, " +
+    "not an admission: no new publication is admitted for it"), { code: "PLAN_PUBLISHED",
+    history: { planId: row.planId, path: row.path, sha256: row.sha256, publishedSeq: row.publishedSeq,
+      preparedAt: new Date(row.preparedMs).toISOString() } });
 }
 // A new publication refused because the journal is saturated. Not a storage refusal: it sets no cause.
 // The exact replay of a plan a server abandoned: what the journal knows of it (its abandonment), and
@@ -532,7 +552,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     const CAUSES_TABLE = `CREATE TABLE IF NOT EXISTS refusal_causes (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
       path TEXT, sha256 TEXT, size INTEGER NOT NULL DEFAULT 0, planId TEXT, refusedMs INTEGER NOT NULL,
       count INTEGER NOT NULL DEFAULT 1, attestation TEXT, attestedMs INTEGER, currentSha256 TEXT,
-      liftedMs INTEGER, liftedBy TEXT, proof TEXT, proofSeq INTEGER, resolution TEXT)`;
+      liftedMs INTEGER, liftedBy TEXT, proof TEXT, proofSeq INTEGER, resolution TEXT, attestedCount INTEGER)`;
     try {
       transaction(db, () => db.exec(CAUSES_TABLE));
     } catch (error) {
@@ -546,6 +566,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         const have = new Set(db.prepare("PRAGMA table_info(refusal_causes)").all().map(column => column.name));
         if (!have.has("reason")) db.exec("ALTER TABLE refusal_causes ADD COLUMN reason TEXT");
         if (!have.has("generation")) db.exec("ALTER TABLE refusal_causes ADD COLUMN generation INTEGER");
+        // X8 (lot IV, 06/12): the refusal count the recovery examined, so an attestation's generation is read
+        // on the refusal counter, never on the wall clock.
+        if (!have.has("attestedCount")) db.exec("ALTER TABLE refusal_causes ADD COLUMN attestedCount INTEGER");
       });
     } catch (error) {
       if (error.errcode !== 13) throw error;
@@ -653,18 +676,11 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         clockStopped = shortOf(1) ?? "error";
       }
     }
-    // CR4 (parity with the MCP reader, invariant 6). The age the store uses to list publications to
-    // verify is the one it records: sampled (observe, which credits a wall-clock jump only as far as
-    // the monotonic clock confirms it) and written, so a reader in another process, which can only
-    // credit the wall time since the last sample, reads the same age right after a listing and never
-    // an older sample with a jump on top. A storage that refuses the sample leaves the last one: the
-    // listing then uses peek, as before. Inside a write transaction the caller's sample stands.
-    function sampledAge() {
-      if (!activeTransactions.has(db)) {
-        try { transaction(db, () => clock.observe()); } catch (error) { if (error.errcode !== 13) throw error; }
-      }
-      return clock.peek();
-    }
+    // CR4 (parity with the MCP reader, invariant 6), corrected by X9 and X5 (lot IV, 06/12): the age the
+    // store uses to list publications to verify comes from the sample the writer already wrote (captures,
+    // settlements and the extension's clock samples write it), read without any write transaction, with
+    // the reader's rule (clock.written). Both list the same notices whatever the order, and a listing never
+    // waits on another connection's write lock.
     // Retention facts, kept apart from how losses are judged (alerts). Nothing is released today;
     // these facts are what a future, separately qualified release rule would read:
     // - The last version of a note is pinned in retention_active (detached = 0), whatever wrote it.
@@ -1210,7 +1226,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
             }
           }
           if (table("refusal_causes")) {
-            for (const cause of other.prepare("SELECT id, kind, path, planId, sha256, refusedMs, liftedMs FROM refusal_causes ORDER BY id").all()) {
+            for (const cause of other.prepare("SELECT id, kind, path, planId, sha256, refusedMs, count, liftedMs FROM refusal_causes ORDER BY id").all()) {
               const active = cause.liftedMs === null && !lifted.has(row.generation + ":" + cause.id);
               out.causes.push({ generation: row.generation, ...cause, active });
             }
@@ -1270,12 +1286,20 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
     // A person's decision, from this generation, on a cause an earlier generation left: recorded in the
     // authority (the earlier journal is not written). The cause and its history stay in that journal.
-    function liftInheritedCause(generation, id, resolution) {
+    // X4 for published generations (lot IV, 06/12): when the person's display is given (expected: count,
+    // refusedMs), it must still be what the earlier journal holds, read in this write transaction; a refusal
+    // that generation recorded after the display makes the decision stale, and nothing is lifted.
+    function liftInheritedCause(generation, id, resolution, expected = null) {
       if (typeof resolution !== "string" || !resolution) throw new Error("A person's decision names its resolution");
       return transaction(db, () => {
         const cause = predecessors().causes.find(item => item.generation === generation && item.id === id);
         if (!cause) throw new Error("No cause " + id + " of generation " + generation);
         if (!cause.active) return { generation, id, lifted: false, already: true };
+        if (expected && ((expected.count !== undefined && expected.count !== cause.count) ||
+          (expected.refusedMs !== undefined && expected.refusedMs !== cause.refusedMs))) {
+          throw Object.assign(new Error("Cause " + id + " of generation " + generation + " changed since it was displayed (a new refusal): " +
+            "nothing was lifted; review it again"), { code: "CAUSE_STALE" });
+        }
         db.prepare("INSERT INTO authority.inherited_lifts (generation, causeId, liftedMs, liftedBy, resolution) VALUES (?, ?, ?, ?, ?)")
           .run(generation, id, now(), journalGeneration, resolution);
         return { generation, id, lifted: true, resolution };
@@ -1411,6 +1435,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           if (!row && capacityStatus().saturated) throw saturatedError();
           // CR5: the exact replay of an abandoned plan is history, never an admission (saturated or not).
           if (row && row.abandonedMs !== null && row.abandonedMs !== undefined) throw abandonedError(row);
+          // X6 (lot IV, 06/12): the exact replay of a plan already confirmed is history, never an admission.
+          if (row && row.publishedSeq !== null) throw publishedError(row);
           const intact = digest === wanted;
           if (!row) {
             if (!intact) throw mismatch();
@@ -1434,6 +1460,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
             throw conflictError("Plan " + planId + " already names another request; nothing was written");
           }
           if (kept && kept.abandonedMs != null) throw abandonedError(kept);
+          if (kept && kept.publishedSeq != null) throw publishedError(kept);
           if (kept) throw capacityError("Journal is full; the prepared version is kept, but this replay could not be checked", error);
           // Refused like a capture: the cause lasts until there is room for these pages (or, for an
           // error neither the limit nor the disk explains, until the controlled recovery keeps this
@@ -1523,7 +1550,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         // An abandoned plan waits for nothing: its notice stays open from the abandonment on.
         if (which !== "closed" && status.state !== "diverged" && !status.abandonedAt) {
           const first = status.state === "observed" ? firstAfter.get(row.path, row.afterSeq) : null;
-          age ??= sampledAge();
+          age ??= clock.written();
           if (waitLeft({ ageMs: row.preparedAgeMs, untilMs: Math.min(row.preparedMs, first?.capturedMs ?? Infinity) +
             PUBLICATION_WAIT_MS }, age) > 0) continue;
         }
@@ -2362,6 +2389,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         refusedAt: new Date(row.refusedMs).toISOString(), count: row.count, attestation: row.attestation ?? null,
         ...(row.attestedMs != null ? { attestedAt: new Date(row.attestedMs).toISOString(), currentSha256: row.currentSha256 } : {}),
         ...(row.reason != null ? { attestationReason: row.reason } : {}),
+        ...(row.id != null && waitingBytes.has(row.id) && row.liftedMs == null ? { waiting: "plan-bytes", waitingReason: waitingBytes.get(row.id) } : {}),
         ...(row.liftedMs != null ? { liftedAt: new Date(row.liftedMs).toISOString(), liftedBy: row.liftedBy, proof: row.proof,
           ...(row.proofSeq != null ? { proofSeq: row.proofSeq } : {}), ...(row.resolution != null ? { resolution: row.resolution } : {}) } : {}),
         persisted: row.persisted ?? true };
@@ -2405,11 +2433,13 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         Object.assign(cause.pending, { attestation: "unattested", attestedMs: at, currentSha256, reason });
         return true;
       }
-      const withReason = causeColumns().has("reason");
-      // Only the generation the recovery examined: a refusal recorded since (refusedMs later than this
-      // pass began, or a count that changed) keeps the cause waiting for the next pass.
+      const columns = causeColumns();
+      const withReason = columns.has("reason");
+      const withCount = columns.has("attestedCount");
+      // Only the generation the recovery examined: a refusal recorded since (a count that changed) keeps
+      // the cause waiting for the next pass.
       return transaction(db, () => db.prepare(`UPDATE refusal_causes SET attestation = 'unattested', attestedMs = ?, currentSha256 = ?
-        ${withReason ? ", reason = ?" : ""} WHERE id = ? AND liftedMs IS NULL AND count = ?`)
+        ${withReason ? ", reason = ?" : ""}${withCount ? ", attestedCount = count" : ""} WHERE id = ? AND liftedMs IS NULL AND count = ?`)
         .run(...[at, currentSha256, ...(withReason ? [reason] : []), cause.id, cause.count]).changes > 0);
     }
     // Controlled recovery of the 'error' causes. It reads, never writes, the vault, and admits no agent
@@ -2425,6 +2455,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     // person can decide on it; the other causes are still treated. A write of the journal that fails
     // (a persistence failure, not its capacity) leaves that cause as it was (never attested, never
     // lifted) and, once every cause was tried, the pass throws RECOVERY_INCOMPLETE with its report.
+    // Causes left waiting for their plan's bytes by this connection's last pass (X10): shown, never lifted.
+    const waitingBytes = new Map();
     function recoverRefusals({ readNote = readVaultNote, planBytes = () => null, observedMs } = {}) {
       if (pendingCauses.length) {
         // Durable first, so the recovery and its outcome are history; kept in memory if refused.
@@ -2470,8 +2502,16 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           if (!marked) { outcome(cause, "superseded"); continue; }
           outcome(cause, "unattested", { currentSha256: current, ...(reason ? { attestationReason: reason } : {}) });
         } else if (cause.kind === "preparation") {
-          // A caller's planBytes may stop the pass on purpose (the extension asks no server): not a failure.
-          const bytes = planBytes(cause.planId, { path: cause.path, sha256: cause.sha256, size: cause.size });
+          // X10 (lot IV, 06/12): a caller's planBytes that cannot give the bytes now (the extension asks no
+          // server) leaves this cause waiting for its bytes, and the pass goes on with the next causes.
+          let bytes;
+          try { bytes = planBytes(cause.planId, { path: cause.path, sha256: cause.sha256, size: cause.size }); }
+          catch (error) {
+            if (cause.id !== null) waitingBytes.set(cause.id, error.message);
+            outcome(cause, "waiting-bytes", { reason: error.message });
+            continue;
+          }
+          if (cause.id !== null) waitingBytes.delete(cause.id);
           if (bytes != null && sha256(bytes) === cause.sha256) {
             try {
               transaction(db, () => {
@@ -2539,7 +2579,10 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         }
         const row = hasCauses() && db.prepare("SELECT * FROM refusal_causes WHERE id = ?").get(id);
         if (!row || row.liftedMs !== null) throw new Error("No active cause " + id);
-        if (row.attestation !== "unattested" || row.attestedMs === null || row.attestedMs < row.refusedMs) {
+        // X8: the attestation belongs to the current refusal when it was made at this refusal count (a new
+        // refusal increments count and clears the attestation, keepCause); the wall clock is not read.
+        if (row.attestation !== "unattested" || row.attestedMs === null ||
+          (row.attestedCount != null ? row.attestedCount !== row.count : false)) {
           throw new Error("Cause " + id + " has not been found unattested: run the controlled recovery first");
         }
         if (expected) {

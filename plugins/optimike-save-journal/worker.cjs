@@ -85,8 +85,8 @@ function start() {
     return;
   }
 
-  const error = ({ path, message, persisted }) => {
-    if (!persisted) parentPort.postMessage({ type: "disappearance-error", path, message });
+  const error = ({ path, message, persisted, code }) => {
+    if (!persisted) parentPort.postMessage({ type: "disappearance-error", path, message, ...(code ? { code } : {}) });
   };
   let scan;
   let queued = false;
@@ -172,7 +172,7 @@ function start() {
       try {
         await recoverOnce({ force, plansUnavailable });
       } catch (failure) {
-        if (!closing) error({ path: "controlled recovery", message: failure.message });
+        if (!closing) error({ path: "controlled recovery", message: failure.message, code: failure.code });
       }
       reportCauses();
       if (reply && !closing) postFindings(review(true));
@@ -545,7 +545,7 @@ function start() {
         try {
           journal.resolveRefusalCause(request.id, request.resolution, request.expected ?? null);
         } catch (failure) {
-          error({ path: "agent write suspension", message: failure.message });
+          error({ path: "agent write suspension", message: failure.message, code: failure.code });
         }
         postFindings(review(true));
         return;

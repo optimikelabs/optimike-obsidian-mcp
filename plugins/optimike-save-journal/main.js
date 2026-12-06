@@ -1412,6 +1412,28 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.receipts.dispatchEvent(new CustomEvent(message.type, { detail: message }));
       return;
     }
+    // X7 (lot IV, 06/12): a person's refused lift, or an incomplete controlled recovery, of the agent write
+    // suspension has its own notice, in the interface language: what happened and what to do, never framed
+    // as a failed disappearance check.
+    if (message.type === "disappearance-error" && (message.path === "agent write suspension" || message.path === "controlled recovery")) {
+      if (!this.closing) {
+        const fr = this.french();
+        const stale = message.code === "CAUSE_STALE" || /changed since it was displayed/.test(message.message ?? "");
+        const incomplete = message.code === "RECOVERY_INCOMPLETE" || /^Controlled recovery incomplete/.test(message.message ?? "");
+        const text = stale
+          ? (fr ? "Suspension des écritures d'agents : rien n'a été levé, car la cause a changé depuis son affichage (un nouveau refus ou une nouvelle reprise). Rouvrez la revue pour décider de nouveau."
+            : "Agent write suspension: nothing was lifted, because the cause changed since it was displayed (a new refusal or a new recovery). Open the review again to decide.")
+          : incomplete
+            ? (fr ? "Suspension des écritures d'agents : la reprise contrôlée n'a pas pu tout enregistrer ; les causes concernées restent suspendues, les autres ont été traitées. Relancez la reprise depuis la revue. Détail : "
+              : "Agent write suspension: the controlled recovery could not record everything; those causes stay suspended, the others were treated. Run the recovery again from the review. Detail: ") + message.message
+            : (fr ? "Suspension des écritures d'agents : l'action n'a pas abouti, rien n'a été levé. Rouvrez la revue. Détail : "
+              : "Agent write suspension: the action did not go through, nothing was lifted. Open the review again. Detail: ") + message.message;
+        const name = "agent write suspension";
+        this.checkNotices.get(name)?.hide();
+        this.checkNotices.set(name, new Notice(text, 0));
+      }
+      return;
+    }
     if (message.type === "disappearance-error") {
       if (!this.closing) {
         const name = message.path ?? "journal";
