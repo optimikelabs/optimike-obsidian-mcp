@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
 const { contentBytes, incompleteYaml, managedDatesKept, managedFields } = require("./content.cjs");
 const { notePath, noteKey, caseInsensitiveVault, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
@@ -43,7 +44,13 @@ const AUTHORITY_TABLES = `CREATE TABLE IF NOT EXISTS authority.generations (gene
   CREATE TABLE IF NOT EXISTS authority.admissions (planId TEXT NOT NULL, generation INTEGER NOT NULL, firstMs INTEGER NOT NULL,
   lastMs INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (planId, generation));
   CREATE TABLE IF NOT EXISTS authority.inherited_lifts (generation INTEGER NOT NULL, causeId INTEGER NOT NULL,
-  liftedMs INTEGER NOT NULL, liftedBy INTEGER NOT NULL, resolution TEXT NOT NULL, PRIMARY KEY (generation, causeId));`;
+  liftedMs INTEGER NOT NULL, liftedBy INTEGER NOT NULL, resolution TEXT NOT NULL, PRIMARY KEY (generation, causeId));
+  CREATE TABLE IF NOT EXISTS authority.admission_processes (generation INTEGER NOT NULL, planId TEXT NOT NULL, host TEXT NOT NULL,
+  pid INTEGER NOT NULL, firstMs INTEGER NOT NULL, PRIMARY KEY (generation, planId, host, pid));
+  CREATE TABLE IF NOT EXISTS authority.handovers (generation INTEGER NOT NULL, planId TEXT NOT NULL, path TEXT NOT NULL,
+  sha256 TEXT NOT NULL, size INTEGER, journal TEXT NOT NULL, handedMs INTEGER NOT NULL, handedBy INTEGER NOT NULL,
+  stoppedProcesses TEXT NOT NULL, vaultBytes TEXT NOT NULL, notifiedAt TEXT, resolvedMs INTEGER, resolution TEXT,
+  UNIQUE (generation, planId));`;
 function generationError(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
 }
@@ -82,6 +89,9 @@ const EARLIER_ALERT = -1_000_000_000_000;
 const UNRECORDED_ALERT = -999_999_999_999;
 // Synthetic identity of a publication to verify: seq 0, triggerSeq PUBLICATION_ALERT - the plan's rowid.
 const PUBLICATION_ALERT = -2_000_000_000_000;
+// Synthetic identity of a plan of an earlier generation handed to a person (lot IV, 06/12): seq 0,
+// triggerSeq HANDOVER_ALERT - the handover's rowid in the generation authority. Below PUBLICATION_ALERT.
+const HANDOVER_ALERT = -3_000_000_000_000;
 
 // The README supports Node 22.13 and later, and the plugin runs on the Node of the Obsidian
 // installer. Two node:sqlite defects of that range are measured (Docker images, minimal repros):
@@ -1181,6 +1191,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     // not lifted by a person from a later generation. Read from their journals, read-only (never written).
     function predecessors() {
       const lifted = new Set(db.prepare("SELECT generation || ':' || causeId AS k FROM authority.inherited_lifts").all().map(row => row.k));
+      const handed = new Set(db.prepare("SELECT generation || ':' || planId AS k FROM authority.handovers").all().map(row => row.k));
       const out = { unsettled: [], causes: [] };
       for (const row of db.prepare("SELECT generation, journal FROM authority.generations WHERE generation < ? ORDER BY generation")
         .all(journalGeneration)) {
@@ -1193,7 +1204,10 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           if (table("prepared_versions")) {
             const abandonable = other.prepare("SELECT 1 FROM pragma_table_info('prepared_versions') WHERE name = 'abandonedMs'").get();
             for (const plan of other.prepare(`SELECT planId, path, sha256 FROM prepared_versions WHERE publishedSeq IS NULL
-              ${abandonable ? "AND abandonedMs IS NULL" : ""}`).all()) out.unsettled.push({ generation: row.generation, ...plan });
+              ${abandonable ? "AND abandonedMs IS NULL" : ""}`).all()) {
+              if (handed.has(row.generation + ":" + plan.planId)) continue;
+              out.unsettled.push({ generation: row.generation, journal: row.journal, ...plan });
+            }
           }
           if (table("refusal_causes")) {
             for (const cause of other.prepare("SELECT id, kind, path, planId, sha256, refusedMs, liftedMs FROM refusal_causes ORDER BY id").all()) {
@@ -1267,6 +1281,91 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         return { generation, id, lifted: true, resolution };
       });
     }
+    // Is this process still running on this machine? kill(pid, 0) sends nothing: ESRCH says no process
+    // has this id (an exited one included); EPERM says one exists that this user may not signal.
+    function processRunning(pid) {
+      try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
+    }
+    // Lot IV (06/12): a person takes back a plan an earlier generation admitted and never settled, so a
+    // newer generation can switch. Allowed only once that generation is retired (it admits nothing more)
+    // and every process that received the plan's receipt is found stopped on this machine. The earlier
+    // journal is not written: the handover is recorded in the authority, and the plan becomes a
+    // publication to verify (never a loss, never a silent abandonment), until a person handles it.
+    function handOverPlan(generation, planId) {
+      return transaction(db, () => {
+        const me = ownGeneration();
+        if (!me || me.retiredMs !== null) {
+          throw generationError("HANDOVER_REFUSED", "Generation " + journalGeneration + " is not serving; it hands over nothing");
+        }
+        const earlier = db.prepare("SELECT generation, journal, retiredMs FROM authority.generations WHERE generation = ?").get(generation);
+        if (!earlier || generation >= journalGeneration) throw generationError("HANDOVER_REFUSED", "No earlier generation " + generation);
+        if (earlier.retiredMs === null) {
+          throw generationError("GENERATION_NOT_RETIRED", "Generation " + generation + " is not retired: it may still admit plans; nothing was handed over");
+        }
+        const done = db.prepare("SELECT rowid AS id FROM authority.handovers WHERE generation = ? AND planId = ?").get(generation, planId);
+        if (done) return { generation, planId, handedOver: false, already: true };
+        const plan = predecessors().unsettled.find(item => item.generation === generation && item.planId === planId);
+        if (!plan) throw generationError("HANDOVER_REFUSED", "Plan " + planId + " of generation " + generation + " is not an admitted plan left unsettled");
+        const holders = db.prepare("SELECT host, pid FROM authority.admission_processes WHERE generation = ? AND planId = ? ORDER BY pid")
+          .all(generation, planId).map(row => ({ host: row.host, pid: row.pid }));
+        if (!holders.length) {
+          throw generationError("GENERATION_PROCESS_UNKNOWN", "No process is recorded for plan " + planId + " of generation " + generation +
+            ": its stop cannot be found; nothing was handed over");
+        }
+        const host = os.hostname();
+        const elsewhere = holders.filter(item => item.host !== host);
+        if (elsewhere.length) {
+          throw generationError("GENERATION_PROCESS_UNKNOWN", "Plan " + planId + " was received by a process on another machine (" +
+            elsewhere.map(item => item.host).join(", ") + "): its stop cannot be found from here; nothing was handed over");
+        }
+        const running = holders.filter(item => processRunning(item.pid));
+        if (running.length) {
+          throw generationError("GENERATION_PROCESS_RUNNING", "Generation " + generation + " is retired, but process " +
+            running.map(item => item.pid).join(", ") + " that received plan " + planId + " is still running: stop it first; nothing was handed over",
+            { running });
+        }
+        let vaultBytes;
+        try { vaultBytes = sha256(fs.readFileSync(path.join(vault, ...plan.path.split("/")))) === plan.sha256 ? "present" : "other"; }
+        catch (error) { vaultBytes = error.code === "ENOENT" ? "absent" : "unreadable"; }
+        const size = (() => {
+          const other = new DatabaseSync(path.join(directory, plan.journal), { readOnly: true });
+          try { return other.prepare("SELECT size FROM prepared_versions WHERE planId = ?").get(planId)?.size ?? null; } finally { other.close(); }
+        })();
+        db.prepare(`INSERT INTO authority.handovers (generation, planId, path, sha256, size, journal, handedMs, handedBy, stoppedProcesses, vaultBytes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(generation, planId, plan.path, plan.sha256, size, plan.journal, now(), journalGeneration,
+          JSON.stringify(holders), vaultBytes);
+        return { generation, planId, handedOver: true, stoppedProcesses: holders, vaultBytes };
+      });
+    }
+    // The plans handed to a person, as publications to verify (the same alert surface as the plans of
+    // this journal): open until a person handles them, then kept as history.
+    function handoverNotices(which) {
+      const rows = db.prepare(`SELECT rowid AS id, * FROM authority.handovers WHERE handedBy <= ? AND resolvedMs IS ${which === "closed" ? "NOT " : ""}NULL
+        ORDER BY ${which === "closed" ? "resolvedMs DESC, rowid" : "rowid"}`).all(journalGeneration);
+      return rows.map(row => {
+        const present = row.vaultBytes === "present" ? "its exact bytes were found at " + row.path + " when it was handed over"
+          : row.vaultBytes === "absent" ? "no file was found at " + row.path + " when it was handed over"
+            : "another version was found at " + row.path + " when it was handed over";
+        return { kind: "verification-impossible", reasonCode: "publication-unverified", author: "agent", planId: row.planId,
+          state: "handed-over", generation: row.generation, handedBy: row.handedBy, vaultBytes: row.vaultBytes,
+          reason: "Publication to verify (plan " + row.planId + " of generation " + row.generation + "): it was admitted and never settled; " +
+            "generation " + row.generation + " was retired and the process that received it (" +
+            JSON.parse(row.stoppedProcesses).map(item => item.pid).join(", ") + ") was found stopped, so it was handed to a person; " + present +
+            ". Nothing is counted lost. Its exact bytes are kept in the earlier journal (SHA-256 " + row.sha256 + "): node reader.cjs get \"" +
+            directory + "\" " + row.sha256 + " --file " + row.journal + ". Ask the server for obsidian_note_create_status on this plan.",
+          seq: 0, triggerSeq: HANDOVER_ALERT - row.id, path: row.path, origin: "external", event: "create",
+          savedAt: new Date(row.handedMs).toISOString(), sha256: row.sha256, size: row.size, notifiedAt: row.notifiedAt ?? null,
+          ...(which === "closed" ? { resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution } : {}) };
+      });
+    }
+    function handleHandoverNotice(triggerSeq, at, resolution) {
+      const id = HANDOVER_ALERT - triggerSeq;
+      if (resolution === undefined) {
+        db.prepare("UPDATE authority.handovers SET notifiedAt = ? WHERE rowid = ? AND notifiedAt IS NULL").run(new Date(at).toISOString(), id);
+      } else {
+        db.prepare("UPDATE authority.handovers SET resolvedMs = ?, resolution = ? WHERE rowid = ? AND resolvedMs IS NULL").run(at, resolution, id);
+      }
+    }
     function preparedReceipt({ planId, vaultId: id, path: name, sha256: hash, size, preparedMs }) {
       return { planId, vaultId: id, path: name, sha256: hash, size, preparedAt: new Date(preparedMs).toISOString() };
     }
@@ -1290,6 +1389,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           admitGeneration();
           db.prepare(`INSERT INTO authority.admissions (planId, generation, firstMs, lastMs) VALUES (?1, ?2, ?3, ?3)
             ON CONFLICT (planId, generation) DO UPDATE SET lastMs = excluded.lastMs, count = count + 1`).run(planId, journalGeneration, now());
+          // The process that receives this receipt: the only one that may then write the plan's bytes.
+          db.prepare(`INSERT OR IGNORE INTO authority.admission_processes (generation, planId, host, pid, firstMs)
+            VALUES (?, ?, ?, ?, ?)`).run(journalGeneration, planId, os.hostname(), process.pid, now());
           observedErrorGeneration = errorRow ? errorRow.read.get()?.generation ?? null : null;
           const observedCause = lastCause();
           blobBytesWritten = 0;
@@ -1904,6 +2006,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           const seq = item.seq ?? item;
           const triggerSeq = item.triggerSeq ?? null;
           if (triggerSeq === UNRECORDED_ALERT) acknowledgeUnrecorded.run(notifiedAt);
+          else if (triggerSeq !== null && triggerSeq <= HANDOVER_ALERT) handleHandoverNotice(triggerSeq, Date.parse(notifiedAt));
           else if (triggerSeq !== null && triggerSeq <= PUBLICATION_ALERT) handlePublicationNotice(triggerSeq, Date.parse(notifiedAt));
           else if (triggerSeq !== null && triggerSeq <= EARLIER_ALERT) earlierNotices.acknowledge(notifiedAt, triggerSeq);
           else if (triggerSeq !== null && triggerSeq < 0) refused.push(-triggerSeq);
@@ -1930,6 +2033,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         // Neither resolution replaces the saved version: it keeps its own retention.
         for (const { seq, triggerSeq } of findings) {
           if (triggerSeq === UNRECORDED_ALERT) resolveUnrecorded.run(at, reason);
+          else if (triggerSeq <= HANDOVER_ALERT) handleHandoverNotice(triggerSeq, at, reason);
           else if (triggerSeq <= PUBLICATION_ALERT) handlePublicationNotice(triggerSeq, at, reason);
           else if (triggerSeq <= EARLIER_ALERT) earlierNotices.resolve(at, reason, triggerSeq);
           else if (triggerSeq < 0) handled.push(-triggerSeq);
@@ -1972,6 +2076,13 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     function restoreDisappearance(seq, triggerSeq = null) {
+      // A plan handed over gives back the copy kept in its earlier journal (read-only).
+      if (triggerSeq !== null && triggerSeq <= HANDOVER_ALERT) {
+        const row = db.prepare("SELECT journal, sha256 FROM authority.handovers WHERE rowid = ?").get(HANDOVER_ALERT - triggerSeq);
+        if (!row) return null;
+        const reader = require("./reader.cjs").openReader(directory, { file: row.journal });
+        try { return reader.restore(row.sha256); } finally { reader.close(); }
+      }
       // A publication to verify gives back its plan's kept copy.
       if (triggerSeq !== null && triggerSeq <= PUBLICATION_ALERT) {
         return restore(hasPrepared.get() ? db.prepare("SELECT sha256 FROM prepared_versions WHERE rowid = ?")
@@ -2725,7 +2836,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
-      publicationsToVerify: ({ closed = false } = {}) => publicationNotices(closed ? "closed" : "open"),
+      publicationsToVerify: ({ closed = false } = {}) => [...publicationNotices(closed ? "closed" : "open"), ...handoverNotices(closed ? "closed" : "open")],
+      handOverPlan,
       waitingChecks: () => waitingChecks.map(check => ({ ...check })),
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
