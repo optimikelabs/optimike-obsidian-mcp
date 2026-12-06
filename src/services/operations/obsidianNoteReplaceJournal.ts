@@ -646,6 +646,7 @@ export class ObsidianNoteReplaceJournal {
     next: ObsidianNoteReplaceStatus,
     failure?: string,
     expectedExecutionAttemptId?: string,
+    effectProof?: OperationProof,
   ): ObsidianNoteReplacePlan {
     return this.transitionInternal(
       operationId,
@@ -655,6 +656,7 @@ export class ObsidianNoteReplaceJournal {
       expectedExecutionAttemptId,
       false,
       undefined,
+      effectProof,
     );
   }
 
