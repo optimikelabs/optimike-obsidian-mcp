@@ -233,6 +233,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.13.1'
+          cache: npm
       - name: Test the save journal on Node 22.13.1
         run: node --test "plugins/optimike-save-journal/test/*.test.cjs"
       - name: Judge the save journal on Node 22.13.1 (R3 corpus)
