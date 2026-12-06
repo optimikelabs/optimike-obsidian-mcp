@@ -15,6 +15,8 @@ export const SAVE_JOURNAL_PREPARED_COPY = "save-journal-prepared-copy";
 /** effectProof kind of publication_other_name_unaccounted: a vault name of the
  * note's own file, not a private file to remove by hand. */
 export const HEADLESS_NOTE_CREATE_OTHER_NAME = "headless-note-create-other-name";
+/** The save journal's preparation failed without one of its own refusals, and a receipt may be durable. */
+export const SAVE_JOURNAL_PREPARE_UNCERTAIN = "save_journal_prepare_uncertain";
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
   "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
 
@@ -68,7 +70,10 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
-  if (!prepareTrialPublication(plan)) return move(journal, plan, "rejected", "save_journal_prepare_refused");
+  const prepared = prepareTrialPublication(plan);
+  if (prepared.outcome === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
+  // A receipt may be durable: nothing starts now, and the plan stays applicable (the exact replay is accepted).
+  if (prepared.outcome === "uncertain") return { ...plan, failure: SAVE_JOURNAL_PREPARE_UNCERTAIN };
   let applying: ObsidianNoteReplacePlan;
   try { applying = journal.transition(plan.operationId, ["planned"], "applying"); } catch (error) {
     if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
@@ -117,6 +122,7 @@ export async function reconcileHeadlessNoteCreate(journal: ObsidianNoteReplaceJo
 
 const MESSAGES: Record<string, string> = {
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not created. The plan stays valid: send the same apply again in a moment.",
+  [SAVE_JOURNAL_PREPARE_UNCERTAIN]: "The save journal could not confirm that it kept this creation's exact bytes, and it may have kept them. Nothing was written to the vault. The plan stays valid: send the same apply again; the journal accepts the exact replay of a plan it kept.",
   publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
   publication_unverified: "The creation was interrupted. Request status: it settles the creation from the journal without writing again.",
   save_journal_publication_pending: "The save journal could not confirm this creation: another version may have replaced the note before confirmation, or the journal could not be read. Nothing was written again. The exact bytes of this creation stay in the save journal, which lists the plan as a publication to verify; effectProof, when present, gives the plan and their SHA-256. Compare the note with that copy, and request status again.",
@@ -147,8 +153,8 @@ export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "h
   // A plan interrupted by a restart carries a sentence, not a reason code.
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
-    return failure === SYNC_RUNNING_RETRY
-      ? { reasonCode: SYNC_RUNNING_RETRY, message: MESSAGES[SYNC_RUNNING_RETRY]!, mutationMayHaveApplied: false, retryable: true }
+    return failure === SYNC_RUNNING_RETRY || failure === SAVE_JOURNAL_PREPARE_UNCERTAIN
+      ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true }
       : undefined;
   }
   if (plan.status === "outcome_unknown") {

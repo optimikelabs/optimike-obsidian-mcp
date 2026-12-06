@@ -648,6 +648,81 @@ module.exports={...store,openJournal(config){
         } finally { j.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
+    // Item 5 (06/12): opening the journal is part of the preparation. A generation that cannot become writable
+    // (A3b: another generation's journal takes the shared maxBytes budget) refuses before any effect, instead of
+    // an internal error. Real store and real refusal: another generation's journal file fills the budget.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a journal that cannot open (A3b) refuses preparation with no vault effect",async()=>{
+      const a3bRoot=path.join(scratch,"r3-a3b");await mkdir(a3bRoot,{recursive:true});
+      await writeFile(path.join(a3bRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
+      const first=openJournal({root:a3bRoot,vault,syncRoots:[]});const directory=first.directory;first.close();
+      await writeFile(path.join(directory,"journal-generation-2.sqlite"),Buffer.alloc(300*1024));
+      assert.throws(()=>openJournal({root:a3bRoot,vault,syncRoots:[]}),{code:"GENERATION_NOT_WRITABLE"});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:a3bRoot});
+      const relative="Allowed/R3-a3b.md",id=key("r3-a3b");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, the journal cannot open.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(answer?.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer?.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+      } finally { await instance.close(); }
+    });
+    // Item 5: close() records a clock sample and can fail (SQLITE_BUSY) after the receipt is durable. The receipt
+    // stands: the creation proceeds once, and the journal confirms it. The seam fails the first close once.
+    const failingJournal=async(name,body)=>{
+      const wrapper=path.join(scratch,name+".cjs"),armed=path.join(faults,name);
+      await writeFile(wrapper,`const fs=require("node:fs");const store=require(${JSON.stringify(path.join(r3Plugin,"store.cjs"))});
+const armed=${JSON.stringify(armed)};const fire=()=>{if(!fs.existsSync(armed))return false;fs.unlinkSync(armed);return true;};
+module.exports={...store,openJournal(config){const journal=store.openJournal(config);return {...journal,${body}};}};
+`);
+      await writeFile(armed,"armed\n");
+      return {wrapper,armed};
+    };
+    if (wanted("r3-refusal")) await check("R3 actual MCP: close() failing after a durable receipt keeps the receipt, and the creation proceeds once",async()=>{
+      const closeRoot=path.join(scratch,"r3-close-busy");await mkdir(closeRoot,{recursive:true});
+      const {wrapper,armed}=await failingJournal("r3-close-busy",
+        `close(){journal.close();if(fire())throw Object.assign(new Error("database is locked"),{code:"ERR_SQLITE_ERROR",errcode:5});}`);
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:closeRoot});
+      const relative="Allowed/R3-close-busy.md",id=key("r3-close-busy");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, close fails after the receipt.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const answer=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(answer?.outcome,"committed",JSON.stringify(answer));
+        assert.ok(await bytes(relative));assert.equal(linksFor(relative),1);
+        const j=openJournal({root:closeRoot,vault,syncRoots:[]});
+        try { assert.equal(j.preparedStatus(operationId(planned)).state,"published"); } finally { j.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
+    // Item 5: a preparation that fails without one of the journal's refusals, after its receipt became durable,
+    // is neither a refusal nor a receipt for the server: nothing is written, the plan stays applicable, and the
+    // same apply settles it (the journal accepts the exact replay of the plan it kept).
+    if (wanted("r3-refusal")) await check("R3 actual MCP: an uncertain preparation writes nothing and the same apply resumes it",async()=>{
+      const unsureRoot=path.join(scratch,"r3-uncertain");await mkdir(unsureRoot,{recursive:true});
+      const {wrapper,armed}=await failingJournal("r3-uncertain",
+        `preparePublication(request){const kept=journal.preparePublication(request);if(fire())throw new Error("lost after the commit");return kept;}`);
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:unsureRoot});
+      const relative="Allowed/R3-uncertain.md",id=key("r3-uncertain");
+      try {
+        const planned=(await plan(instance,relative,id,"Small note, receipt uncertain.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        const first=(await apply(instance,planned,id)).body;
+        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
+        assert.equal(first?.outcome,null,JSON.stringify(first));
+        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_uncertain");
+        assert.equal(first?.refusal?.mutationMayHaveApplied,false);
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const j=openJournal({root:unsureRoot,vault,syncRoots:[]});
+        try { assert.equal(j.preparedStatus(operationId(planned)).state,"prepared","the receipt was durable"); } finally { j.close(); }
+        const again=(await apply(instance,planned,id)).body;
+        assert.equal(again?.outcome,"committed",JSON.stringify(again));
+        assert.equal(linksFor(relative),1);
+        const k=openJournal({root:unsureRoot,vault,syncRoots:[]});
+        try { assert.equal(k.preparedStatus(operationId(planned)).state,"published"); } finally { k.close(); }
+      } finally { await rm(armed,{force:true}); await instance.close(); }
+    });
   }
 
 
