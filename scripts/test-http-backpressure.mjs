@@ -471,28 +471,57 @@ async function testRealMiddlewareResponses() {
         body: mutationBody,
         ...(signal ? { signal } : {}),
       });
-    const holder = send("a");
-    await holding;
+    // A bounded watchdog fails a hung fixture and names the step that stalled;
+    // it orders nothing (docs/testing.md rule 6).
+    let phase = "starting";
+    let watchdog;
+    const hung = new Promise((_, reject) => {
+      watchdog = setTimeout(
+        () => reject(new Error(`cancelled-admission witness hung while ${phase}`)),
+        30_000,
+      );
+    });
+    hung.catch(() => {});
+    const step = (label, promise) => {
+      phase = label;
+      return Promise.race([promise, hung]);
+    };
     const abort = new AbortController();
-    const waiting = send("b", abort.signal);
-    await queued;
-    abort.abort();
-    const cancelled = await waiting;
-    release();
-    const admitted = await holder;
-    assert.equal(admitted.status, 200);
-    await admitted.arrayBuffer();
-    assert.equal(cancelled.status, 503);
-    assert.equal(cancelled.headers.get("retry-after"), null);
-    assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
-    const cancelledBody = await cancelled.json();
-    assert.equal(cancelledBody.error.data.admission, "cancelled");
-    assert.equal(cancelledBody.error.data.retryable, false);
-    assert.equal(
-      cancelledBody.error.message,
-      "The request was cancelled before the server admitted it; it was not run.",
-    );
-    assert.doesNotMatch(cancelledBody.error.message, /retry later/iu);
+    try {
+      const holder = send("a");
+      await step("waiting for the first request to hold its slot", holding);
+      const waiting = send("b", abort.signal);
+      const firstEvent = await step(
+        "waiting for the second request to be queued",
+        Promise.race([queued.then(() => "queued"), waiting.then(() => "settled")]),
+      );
+      assert.equal(
+        firstEvent,
+        "queued",
+        "the second request settled before the controller reported it queued",
+      );
+      abort.abort();
+      const cancelled = await step("waiting for the cancelled request to answer", waiting);
+      release();
+      const admitted = await step("waiting for the first request to finish", holder);
+      assert.equal(admitted.status, 200);
+      await admitted.arrayBuffer();
+      assert.equal(cancelled.status, 503);
+      assert.equal(cancelled.headers.get("retry-after"), null);
+      assert.equal(cancelled.headers.get("x-optimike-backpressure"), "cancelled");
+      const cancelledBody = await cancelled.json();
+      assert.equal(cancelledBody.error.data.admission, "cancelled");
+      assert.equal(cancelledBody.error.data.retryable, false);
+      assert.equal(
+        cancelledBody.error.message,
+        "The request was cancelled before the server admitted it; it was not run.",
+      );
+      assert.doesNotMatch(cancelledBody.error.message, /retry later/iu);
+    } finally {
+      clearTimeout(watchdog);
+      release();
+      abort.abort();
+    }
   }
   const admittedFirst = await first;
   assert.equal(admittedFirst.status, 200);
