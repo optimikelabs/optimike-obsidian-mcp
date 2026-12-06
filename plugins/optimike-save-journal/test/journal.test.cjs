@@ -1263,6 +1263,127 @@ test("a wrapper another plugin puts over the agent gate is repaired without a lo
   assert.deepEqual(writes.slice(4), [["Note.md", "Agent after.\n"]]);
 });
 
+// HIGH-1 after P1: the agent gate and the capture hooks, installed and repaired in main.js order (gate,
+// then hooks). A plugin that puts back a plain function under both must not leave the capture hooks
+// bypassed with healthy() still true; a wrapper that keeps calling the hooks must not loop either.
+test("the capture hooks are repaired over a new agent gate layer, without a loop through a wrapper", async t => {
+  const { installAgentGate, installNativeCapture, AGENT_WRITES_SUSPENDED } = require("../capture.cjs");
+  const file = { path: "Note.md" };
+  let disk = "Original.\n";
+  const diskWrites = [];
+  const adapter = {
+    files: { [file.path]: { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; diskWrites.push(text); } },
+    getBasePath: () => "vault",
+    getFullPath: name => "vault/" + name,
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+  };
+  const vault = { adapter, configDir: ".obsidian", modify: (target, data) => adapter.write(target.path, data) };
+  class View {
+    constructor() { this.app = { vault }; this.file = file; this.data = ""; }
+    setViewData(data) { this.data = data; }
+    getViewData() { return this.data; }
+    save() { return vault.modify(this.file, this.getViewData()); }
+  }
+  const before = adapter.write;
+  const reason = "the save journal is full: a capture or a check could not be recorded";
+  const gate = installAgentGate(vault, undefined, { suspended: () => reason });
+  const captured = [];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: Buffer.from(disk) }), release() {} }),
+    failed: assert.fail,
+    submit(entry) { captured.push([entry.path, entry.origin]); return "c-" + Math.random(); },
+  }, { runAsyncLinkUpdate: callback => callback([]) });
+  t.after(() => { hooks.uninstall(); gate.uninstall(); });
+  const as = (caller, source, ...values) =>
+    new Function("view", "text", "adapter", source + "\n//# sourceURL=" + caller)(...values);
+  const view = new View();
+  let n = 0;
+  const humanSave = async () => {
+    const text = "Human " + ++n + ".\n";
+    captured.length = 0;
+    diskWrites.length = 0;
+    as("app.js", "return view.setViewData(text);", view, text);
+    await as("app.js", "return view.save();", view);
+    assert.deepEqual(diskWrites, [text], "one human save reaches the disk once");
+    return captured.slice();
+  };
+  const agentRefused = async () => {
+    const written = diskWrites.length;
+    await assert.rejects(as("plugin:obsidian-local-rest-api", 'return adapter.write("Note.md", text);',
+      undefined, "Agent.\n", adapter), error => error.code === AGENT_WRITES_SUSPENDED);
+    assert.equal(diskWrites.length, written, "the agent write did not reach the disk");
+  };
+  const tick = () => [gate.repair(), hooks.repair()];
+
+  const expected = await humanSave();
+  assert.deepEqual(expected.at(-1), ["Note.md", "editor-save"], "the save is captured");
+  await agentRefused();
+
+  // A plugin puts back a plain function that calls what was there before both of us.
+  for (let cycle = 0; cycle < 10; cycle++) {
+    adapter.write = function plainReplacement(name, text) { return before.call(this, name, text); };
+    assert.equal(gate.repair(), true, "the gate goes back on top of the replacement");
+    assert.equal(hooks.healthy(), false, "the capture hooks are bypassed and say so");
+    assert.equal(hooks.repair(), true, "the capture hooks go back on top");
+    assert.equal(hooks.healthy(), true);
+    assert.deepEqual(await humanSave(), expected, "the save is captured again");
+    await agentRefused();
+    assert.deepEqual(tick(), [false, false], "nothing left to repair, nothing stacks");
+  }
+
+  // A wrapper that keeps calling the capture hooks, synchronous then asynchronous. Each counts its
+  // calls and stops a loop itself, so a regression fails instead of hanging.
+  const wrap = (name, asynchronous, options) => {
+    const below = adapter.write;
+    const calls = { count: 0 };
+    adapter.write = asynchronous
+      ? async function (...args) {
+        if (++calls.count > 20) throw new Error(name + " re-entered: the hooks loop through the wrapper");
+        await null;
+        return below.apply(this, args);
+      }
+      : function (...args) {
+        if (++calls.count > 20) throw new Error(name + " re-entered: the hooks loop through the wrapper");
+        return below.apply(this, options ? [args[0], args[1], options] : args);
+      };
+    return calls;
+  };
+  const sync = wrap("sync-wrapper", false);
+  tick();
+  assert.equal(hooks.healthy(), true);
+  assert.deepEqual(await humanSave(), expected, "one capture through the wrapper");
+  assert.equal(sync.count, 1, "the wrapper ran once");
+  await agentRefused();
+  const late = wrap("async-wrapper", true);
+  tick();
+  sync.count = 0;
+  assert.deepEqual(await humanSave(), expected, "one capture through both wrappers");
+  assert.deepEqual([sync.count, late.count], [1, 1]);
+  await agentRefused();
+  // A third wrapper that passes options of its own down to the hooks.
+  const extra = wrap("options-wrapper", false, { mtime: 1 });
+  tick();
+  for (let cycle = 0; cycle < 10; cycle++) assert.deepEqual(tick(), [false, false], "nothing stacks");
+  sync.count = late.count = 0;
+  assert.deepEqual(await humanSave(), expected, "one capture through three wrappers");
+  assert.deepEqual([sync.count, late.count, extra.count], [1, 1, 1]);
+  await agentRefused();
+
+  // A replacement that drops the gate and the hooks is detected; agents stay refused.
+  adapter.write = function replaced(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); };
+  assert.deepEqual(tick(), [true, true], "a removed gate and removed hooks are detected");
+  await agentRefused();
+  assert.deepEqual(await humanSave(), expected);
+
+  // Uninstalled, every layer only passes through: one write, no loop.
+  hooks.uninstall();
+  gate.uninstall();
+  diskWrites.length = 0;
+  await as("plugin:obsidian-local-rest-api", 'return adapter.write("Note.md", text);', undefined, "Agent after.\n", adapter);
+  assert.deepEqual(diskWrites, ["Agent after.\n"]);
+});
+
 test("each lost capture guarantee suspends agent writes with its own reason", t => {
   const { create } = pluginFixture(fixture(t));
   const plugin = create();

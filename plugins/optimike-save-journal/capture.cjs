@@ -294,24 +294,42 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     let own = Object.getOwnPropertyDescriptor(target, key);
     let original = target[key];
     let missed;
+    // The methods a repair moved this hook off, oldest first. A wrapper that still calls this hook can
+    // sit under the method it was repaired over: the same call coming back into the hook then goes on
+    // to the method that was under it at that point, not back up through the wrapper.
+    const below = [];
+    const entered = new AsyncLocalStorage();
     const replacement = typeof factory === "function" ? factory(function (...args) {
       return new.target ? Reflect.construct(original, args) : original.apply(this, args);
     }) : factory;
     const hook = typeof replacement === "function" ? function guardedHook(...args) {
+      const outer = below.length ? entered.getStore() : undefined;
+      // The same call: same receiver and same first argument (the note), once. A wrapper may add options.
+      if (outer && !outer.used && outer.depth < below.length && outer.self === this && outer.first === args[0]) {
+        outer.used = true;
+        const next = below[below.length - 1 - outer.depth];
+        return entered.run({ self: this, first: args[0], depth: outer.depth + 1, used: false }, () =>
+          new.target ? Reflect.construct(next, args, new.target) : next.apply(this, args));
+      }
       const implementation = enabled ? replacement : original;
-      return new.target ? Reflect.construct(implementation, args, new.target) : implementation.apply(this, args);
+      const call = () => new.target ? Reflect.construct(implementation, args, new.target) : implementation.apply(this, args);
+      return below.length ? entered.run({ self: this, first: args[0], depth: 0, used: false }, call) : call();
     } : replacement;
     if (key === "MessageChannel") hook.prototype = original.prototype;
     if (typeof hook === "function") hookFor.set(replacement, hook);
     JOURNAL_HOOKS.add(hook);
     target[key] = hook;
+    // An agent gate layer on top means the gate repaired over a replacement that may no longer call
+    // this hook: go back on top of it.
     const detached = () => {
       const current = target[key];
-      return current !== hook && (current === original || current === missed || JOURNAL_HOOKS.has(current));
+      return current !== hook && (current === original || current === missed || JOURNAL_HOOKS.has(current) ||
+        AGENT_GATE_HOOKS.has(current));
     };
     installed.push({ detached, repair() {
       if (!detached()) return false;
       own = Object.getOwnPropertyDescriptor(target, key);
+      if (target[key] !== original) below.push(original);
       original = target[key];
       missed = undefined;
       target[key] = hook;
