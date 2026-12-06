@@ -383,7 +383,9 @@ file-task `properties`; filtering and search run after this projection. A
 returns `operon_filesystem_filter_unsupported` instead of an empty result. A custom field mapped to one of these names stays
 readable and filterable. File-task `properties` omit, as the Bridge does, the
 canonical key and the visible name of every field mapping. Desktop-only reads
-return `operon_filesystem_desktop_required` (`retryable: false`).
+return `operon_filesystem_desktop_required` (`retryable: false`). Without the
+live Bridge, Operon mutations (dry-run or apply), semantic transitions and
+mutation recovery return the same code, before any dispatch.
 
 Saved filters always require the Desktop Bridge. Native Operon cuts
 saved-filter pages itself, and its order among tasks that tie on every sort key

@@ -424,7 +424,9 @@ résultat vide. Un champ personnalisé qui porte l’un de ces noms reste lisibl
 filtrable. Comme le Bridge, les `properties` des tâches-fichiers omettent la clé
 canonique et le nom visible de chaque correspondance de champ. Les lectures
 réservées à Desktop renvoient `operon_filesystem_desktop_required`
-(`retryable: false`).
+(`retryable: false`). Sans Bridge connecté, les mutations Operon (dry-run ou
+application), les transitions sémantiques et la reprise de mutation renvoient
+le même code, avant tout envoi.
 
 Les filtres enregistrés exigent toujours le Bridge Desktop. Operon coupe
 lui-même les pages d’un filtre enregistré, et l’ordre qu’il donne aux tâches
