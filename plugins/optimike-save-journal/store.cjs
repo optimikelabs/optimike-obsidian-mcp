@@ -254,6 +254,7 @@ function saturatedError() {
 function openJournal(options) {
   const generation = options.generation ?? GENERATION;
   try {
+    refuseUnqualifiedTransition(options, generation);
     return openGeneration({ ...options, generation });
   } catch (error) {
     if (error.errcode === 13 || error.code === "ENOSPC" || error.code === "JOURNAL_CAPACITY") {
@@ -263,6 +264,37 @@ function openJournal(options) {
     }
     throw error;
   }
+}
+// First activation, cold (R3 increment of 06/12). The first exploited scope has one installed generation,
+// entered while every writer is stopped, by a single installer. Before any installation or retirement, the
+// committed state of the authority is read: a generation other than this one makes the transition refused
+// (GENERATION_TRANSITION_UNQUALIFIED), with no generation installed or retired and every kept journal left as
+// it is; the reader (reader.cjs --file) still reads them. The authority is opened read/write on purpose: after
+// a crash, SQLite rolls back its hot journal on that first read, which can restore physical bytes of the
+// authority; that recovery installs or retires nothing. An authority created empty by an interrupted first
+// install (ATTACH creates the file) is a bootstrap; one with tables but no generation registry is not adopted
+// (GENERATION_AUTHORITY_INCOMPLETE). This is not a protocol for concurrent installers nor a migration.
+function refuseUnqualifiedTransition({ root, vault, syncRoots }, generation) {
+  const top = validateLocation(root, vault, syncRoots);
+  const directory = validateLocation(path.join(top, vaultIdFor(vault)), vault, syncRoots);
+  const file = safeFile(directory, AUTHORITY_NAME);
+  if (!fs.existsSync(file)) return;
+  const authority = openDurable(file);
+  try {
+    const tables = authority.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+    const installed = tables.some(table => table.name === "generations");
+    if (!installed && tables.length) {
+      throw generationError("GENERATION_AUTHORITY_INCOMPLETE", "The save journal authority has tables but no generation registry; " +
+        "nothing was installed or retired.");
+    }
+    const other = installed && authority.prepare("SELECT generation FROM generations WHERE generation <> ? LIMIT 1").get(generation);
+    if (other) {
+      throw generationError("GENERATION_TRANSITION_UNQUALIFIED", "Save journal generation " + other.generation + " is installed; a " +
+        "transition to generation " + generation + " is not qualified. No generation was installed or retired, and the kept journals " +
+        "were left unchanged. Keep the installed generation, or read the kept journals with reader.cjs --file.",
+      { generation, installed: other.generation });
+    }
+  } finally { authority.close(); }
 }
 function openGeneration({ root, vault, syncRoots, settings, generation: journalGeneration, now = Date.now, monotonicNow = () => performance.now() }) {
   if (!Number.isSafeInteger(journalGeneration) || journalGeneration < 1) throw new Error("A journal generation is a positive integer");
