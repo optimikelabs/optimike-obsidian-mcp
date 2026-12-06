@@ -1014,7 +1014,7 @@ async function performSearch(input: InType): Promise<OutType> {
       compatibility_warning: `Excluded ${incompatibleVectorsExcluded} Smart Connections vector(s) before ranking based on compatibility checks (${sortedExclusionReasons.join(", ")}). Complement with text search if matching notes may be missing.`,
     }),
     ...(resultFreshness.stale + resultFreshness.unknown > 0 && {
-      freshness_warning: "Stale and unknown semantic hits must not be presented as freshly indexed knowledge. Verify the current note or use text search.",
+      freshness_warning: "Stale and unknown semantic hits must not be presented as freshly indexed knowledge, and read_hash_match_unverified hits have vectors that were never checked against their text. Verify the current note or use text search.",
     }),
     model,
     dim: dimension,
@@ -1176,7 +1176,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Searches stored Smart Connections embeddings. In auto mode, selection uses the vault's model settings by default, with an explicit query model override taking precedence. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, hash-based freshness and compatibility assessments. A hit whose recorded Smart Connections read hash matches the current text is labelled read_hash_match_unverified: the stored vector itself is not verified against that text. The response-level compatibility basis is the strongest observed among returned hits. A profile match or a one-note canary does not establish that the query and document encoders share a vector space. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Searches stored Smart Connections embeddings. In auto mode, selection uses the vault's model settings by default, with an explicit query model override taking precedence. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, hash-based freshness and compatibility assessments. A hit whose recorded Smart Connections read hash matches the current text is labelled read_hash_match_unverified: the stored vector itself is not verified against that text. The response-level compatibility basis is the strongest observed among returned hits. A profile match or a one-note canary does not establish that the query and document encoders share a vector space. Verify current notes or use text search before relying on any semantic hit: read_hash_match_unverified vectors are not verified, stale and unknown ones may be out of date. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 
