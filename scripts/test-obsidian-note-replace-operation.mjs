@@ -49,7 +49,9 @@ function spawnJournalCreateWorker(config) {
   return {
     completion: new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (code) => {
+      // "close", not "exit": stdout may still hold unread output when the
+      // process exits, and JSON.parse then reads an empty string.
+      child.once("close", (code) => {
         if (code !== 0) {
           reject(
             new Error(
@@ -89,7 +91,7 @@ function spawnJournalOpenWorker(config) {
   return {
     completion: new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (code) => {
+      child.once("close", (code) => {
         if (code !== 0) {
           reject(
             new Error(
@@ -129,7 +131,7 @@ function spawnJournalLockWorker(config) {
   return {
     completion: new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (code) => {
+      child.once("close", (code) => {
         if (code !== 0) {
           reject(
             new Error(
