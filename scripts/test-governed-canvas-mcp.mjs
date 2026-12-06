@@ -102,6 +102,43 @@ try {
     [{ path: "path", message: "Invalid value for this field." }]);
   assert.doesNotMatch(JSON.stringify(paddedPath), /must not be padded/u, "padded path leaked marker");
   assert.equal(fixture.writes, 0);
+  // A discriminated union names the selected branch's missing field.
+  const unionResult = await client.callTool({
+    name: "obsidian_canvas_patch_plan",
+    arguments: {
+      path: CANVAS_FIXTURE_PATH,
+      operations: [
+        { op: "set_text", id: "a", text: "Fine" },
+        { op: "move_node", id: "caller-node-marker", x: 1, "caller-key-marker": 2 },
+      ],
+      idempotencyKey: "p3-mcp-union-path",
+    },
+  });
+  assert.equal(unionResult.isError, true, "union MCP error");
+  const union = parsed(unionResult);
+  assert.equal(union.error.code, "VALIDATION_ERROR", "union error code");
+  assert.deepEqual(union.error.details.validationIssues,
+    [{ path: "operations.*.y", message: "Required" }], "union names operations.*.y");
+  assert.doesNotMatch(JSON.stringify(union), /caller-(?:node|key)-marker/u, "union leaked caller data");
+  // A long caller string makes the caller-string scan incomplete; the
+  // server-owned reasonCode still survives, and no caller string is echoed.
+  const longTextResult = await client.callTool({
+    name: "obsidian_canvas_patch_plan",
+    arguments: {
+      path: ` ${CANVAS_FIXTURE_PATH} `,
+      operations: [{ op: "set_text", id: "caller-node-marker", text: "z".repeat(4097) }],
+      idempotencyKey: "p3-mcp-long-text",
+    },
+  });
+  assert.equal(longTextResult.isError, true, "long text MCP error");
+  const longText = parsed(longTextResult);
+  assert.equal(longText.error.code, "VALIDATION_ERROR", "long text error code");
+  assert.equal(longText.error.details.reasonCode, "invalid_tool_arguments", "long text keeps reasonCode");
+  assert.equal(longText.requestId, longText.error.details.requestId, "long text request id");
+  assert.deepEqual(longText.error.details.validationIssues,
+    [{ path: "path", message: "Invalid value for this field." }]);
+  assert.doesNotMatch(JSON.stringify(longText), /caller-node-marker|zzzz|must not be padded/u, "long text leaked caller data");
+  assert.equal(fixture.writes, 0);
 
   const plannedResult = await client.callTool({
     name: "obsidian_canvas_patch_plan",
