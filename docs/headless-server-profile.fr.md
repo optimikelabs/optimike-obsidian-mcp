@@ -478,8 +478,16 @@ Définir `OBSIDIAN_SYNC_HEARTBEAT_FILE` avec le chemin absolu du reçu JSON
 produit localement, en dehors du coffre. En mode headless,
 `obsidian_runtime_status.headlessRead` expose alors la preuve du dernier pull.
 Les reçus v2 et v3 doivent être liés au coffre configuré. L'âge maximal affiché
-part du début du pull (180 secondes pour `current`). Un reçu datant de plus
-de 600 secondes donne `stalled`. Un pull en cours conserve le dernier succès.
+part du début du pull (180 secondes pour `current`, au-delà `lagging`). Un
+reçu dont le dernier état est `error` donne `error`. `stalled` signifie que le
+producteur lui-même a cessé d'écrire : le `heartbeatAt` du reçu date de plus de
+600 secondes, quel que soit son état. Une panne réseau seule ne mène pas à
+`stalled` : tant que le producteur tourne, chaque passage échoué réécrit le
+reçu (`running`, puis `error`) ; l'état alterne alors entre `lagging` (ou
+`current`) et `error`, et `lagSecondsUpperBound` continue de croître depuis le
+dernier pull réussi. `stalled` apparaît quand le planificateur ou sa machine
+s'arrête, ou quand un seul passage dure plus de 600 secondes (par exemple
+`--timeout-seconds` au-delà de 600). Un pull en cours conserve le dernier succès.
 Un reçu illisible, invalide ou trop lent donne `unknown`.
 
 Sans cette variable, l'observation est absente. Les modes live et hybride

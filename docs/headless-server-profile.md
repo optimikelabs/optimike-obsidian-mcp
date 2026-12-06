@@ -434,9 +434,17 @@ Configure `OBSIDIAN_SYNC_HEARTBEAT_FILE` with the absolute path to a local
 producer's JSON receipt outside the vault. In a headless mode,
 `obsidian_runtime_status.headlessRead` then reports evidence from the last pull.
 Version 2 and 3 receipts must be bound to the configured vault. The observation
-uses the pull start for the age bound (180 seconds for `current`) and treats a
-heartbeat older than 600 seconds as `stalled`. A pull in progress preserves the
-last successful pull. An unreadable, invalid or slow receipt reports `unknown`.
+uses the pull start for the age bound (180 seconds for `current`, older is
+`lagging`). A receipt whose last state is `error` reports `error`. `stalled`
+means that the producer itself stopped writing: the receipt's `heartbeatAt` is
+more than 600 seconds old, whatever its state. A network outage alone does not
+lead to `stalled`: while the producer keeps running, each failed run rewrites
+the receipt (`running`, then `error`), so the state alternates between
+`lagging` (or `current`) and `error` while `lagSecondsUpperBound` keeps growing
+from the last successful pull. `stalled` appears when the scheduler or its host
+stops, or when a single run outlasts 600 seconds (for example
+`--timeout-seconds` above 600). A pull in progress preserves the last
+successful pull. An unreadable, invalid or slow receipt reports `unknown`.
 
 Leaving the variable unset omits the observation. Live and hybrid modes ignore
 it. This setting only adds diagnostic fields to runtime status. Existing write
