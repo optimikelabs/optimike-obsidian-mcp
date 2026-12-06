@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
-import { appendFile, copyFile, link, mkdir, mkdtemp, rm, truncate, utimes, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, link, mkdir, mkdtemp, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
@@ -34,6 +34,7 @@ Object.assign(process.env, {
   ENABLE_QUERY_EMBEDDING: "true",
   MCP_LOG_LEVEL: "error",
   QUERY_EMBEDDER: "auto",
+  OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "Explicit/**",
 });
 delete process.env.QUERY_EMBEDDER_MODEL;
 delete process.env.OLLAMA_BASE_URL;
@@ -164,6 +165,7 @@ try {
     firstSections.refreshedAt,
     "a new process reuses the persisted section references",
   );
+  assert.equal(cachedSections.fingerprint, firstSections.fingerprint);
   assert.deepEqual([...cachedSections.vectors], [...firstSections.vectors]);
   fresh.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   // An existing dedicated cache from before the freshness columns must
@@ -173,6 +175,8 @@ try {
   const upgrade = new SemanticCacheService(source, upgradePath, 0);
   try {
     upgrade.db.exec(`
+      ALTER TABLE semantic_vectors DROP COLUMN model_fingerprint;
+      ALTER TABLE semantic_vectors DROP COLUMN vector_file;
       ALTER TABLE semantic_vectors DROP COLUMN read_hash;
       ALTER TABLE semantic_vectors DROP COLUMN encoded_at;
       ALTER TABLE semantic_sections DROP COLUMN encoded_at;
@@ -181,7 +185,10 @@ try {
     `);
     const upgraded = await upgrade.getSectionSnapshot();
     assert.equal(upgraded.refs[0].encodedAt, vectorTime + 500);
-    assert.equal((await upgrade.getSnapshot()).items[0].readHash, smartTextHash(alpha));
+    const restored = (await upgrade.getSnapshot()).items[0];
+    assert.equal(restored.readHash, smartTextHash(alpha));
+    assert.equal(restored.vectorFile, `smart_sources/${fingerprint}`);
+    assert.equal(restored.modelFingerprint, fingerprint);
   } finally {
     upgrade.db.close();
   }
@@ -259,6 +266,7 @@ try {
   )) {
     assert.equal(hit.changed_since_vector, null, "a newer file with a colliding hash is inconclusive");
     assert.equal(hit.change_method, "read_hash_match_mtime_newer");
+    assert.equal(hit.vector_freshness, "unknown");
     assert.match(hit.snippet, /thũs paragraph/);
   }
   assert.equal(collided.value.indexFreshness.staleNotes, 1);
@@ -280,12 +288,10 @@ try {
   const hardTwin = path.join(root, "HardTwin.md");
   await link(alphaFile, hardTwin);
   const linked = await search({ granularity: "both", folders: ["Notes/"] });
-  for (const hit of linked.value.results) {
-    assert.equal(hit.changed_since_vector, null);
-    assert.equal(hit.change_method, "unavailable");
-    if (process.env.OBSIDIAN_RUNTIME_MODE === "live") assert.ok(hit.snippet);
-    else assert.equal(hit.snippet, undefined);
-  }
+  // A direct read refuses a note with several hard links, in every mode: so
+  // does semantic search, for the note and its sections.
+  assert.deepEqual(linked.value.results, []);
+  assert.equal("excluded_results" in linked.value, false);
   await rm(hardTwin);
   getSemanticCacheService().forceRefresh();
   const restored = await search({});
@@ -400,14 +406,11 @@ try {
   await rm(path.join(root, "Other", "Beta.md"));
   getSemanticCacheService().forceRefresh();
   const deleted = await search({ granularity: "both" });
-  assert.deepEqual(ranking(deleted), baselineRanking);
+  // A deleted note no longer ranks; the index summary still counts it.
+  assert.deepEqual(ranking(deleted), baselineRanking.filter(([, notePath]) => notePath !== "Other/Beta.md"));
+  assert.equal("excluded_results" in deleted.value, false);
   assert.equal(deleted.value.indexFreshness.staleNotes, 1);
   assert.equal(deleted.value.indexFreshness.missingNotes, 1);
-  for (const hit of deleted.value.results.filter(r => r.path === "Other/Beta.md")) {
-    assert.equal(hit.changed_since_vector, null);
-    assert.equal(hit.change_method, "missing");
-    assert.equal(hit.snippet, undefined);
-  }
 
   // Once the TTL has elapsed, a block vector file rewritten without any source
   // record change (other size) is not served from the in-memory snapshot.
@@ -491,7 +494,7 @@ try {
        await registerSemanticSearchTool(server);
        await server.connect(s);
        await client.connect(c);
-       const r = await client.callTool({ name: "smart_semantic_search", arguments: { query: "far", granularity: "sections", folders: ["Notes/Gamma"], top_k: 5 } });
+       const r = await client.callTool({ name: "smart_semantic_search", arguments: { query: "far", granularity: "sections", folders: ["Notes"], top_k: 5 } });
        console.log(r.content[0].text.replace(/\\s+/g, " "));
        await client.close();`,
     ],
@@ -499,7 +502,9 @@ try {
   ).catch((error) => assert.fail(`the relocation search did not finish within the watchdog: ${error.killed ? "killed" : error.code}`));
   const farResult = JSON.parse(child.stdout.trim().split("\n").at(-1));
   assert.deepEqual(
-    farResult.results.map((result) => [result.block_key, result.lines, result.lines_verified]),
+    farResult.results
+      .filter((result) => result.path === "Notes/Gamma.md")
+      .map((result) => [result.block_key, result.lines, result.lines_verified]),
     [["#Far", [far, far + 1], false]],
   );
 
@@ -523,8 +528,83 @@ try {
   assert.equal(empty.value.error.details.reasonCode, "semantic_index_unavailable");
   assert.equal((await search({ query: "  " })).value.indexFreshness.freshness, "not_queried");
 
+  // Indexed paths the direct read policy refuses rank above every readable
+  // note. None may surface, not even by path: dot-prefixed, MCP-excluded
+  // (explicit and default), a junction, a hard link, a relative path out of
+  // the vault, a deleted note, a historical "file:" path, an absolute path and
+  // a Canvas file.
+  const outside = await mkdtemp(path.join(os.tmpdir(), "semantic-outside-"));
+  const sentinel = "SENTINEL-OUT-OF-POLICY";
+  await writeFile(path.join(outside, "Note.md"), sentinel, "utf8");
+  const write = async (notePath, text) => {
+    await mkdir(path.dirname(path.join(root, notePath)), { recursive: true });
+    await writeFile(path.join(root, notePath), text, "utf8");
+  };
+  for (const notePath of [".SemHidden/Note.md", "Explicit/Note.md", "DefaultIgnored/tmp/Note.md", "Notes/Board.canvas"])
+    await write(notePath, sentinel);
+  await write("Distinction/Note.md", "# Distinction");
+  await write("DistinctionLongue/Note.md", "# Longer");
+  await symlink(outside, path.join(root, "Junction"), "junction");
+  await mkdir(path.join(root, "Hardlink"));
+  await link(path.join(outside, "Note.md"), path.join(root, "Hardlink", "Note.md"));
+  const outsidePath = outside.split(path.sep).join("/") + "/Note.md";
+  const refused = [
+    ".SemHidden/Note.md",
+    "Explicit/Note.md",
+    "DefaultIgnored/tmp/Note.md",
+    "Junction/Note.md",
+    "Hardlink/Note.md",
+    `../${path.basename(outside)}/Note.md`,
+    "Suppressed/Note.md",
+    `file:${outsidePath}`,
+    outsidePath,
+    "Notes/Board.canvas",
+  ];
+  await writeFile(
+    path.join(source, "smart_sources", "smart_sources.ajson"),
+    [
+      ...refused.map((notePath, index) =>
+        record(notePath, sentinel, 0, undefined, index ? undefined : { "#Hidden": block(sentinel, 1, 1, 0) })),
+      record("Distinction/Note.md", "# Distinction", 1),
+      record("DistinctionLongue/Note.md", "# Longer", 2),
+      record("Notes/Alpha.md", alpha, 3, undefined, { "#Alpha##Target": block(alpha, 7, 9, 1) }),
+    ].join(",\n"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(source, "smart_sources", fingerprint),
+    floats([[1, 0, 0, 0], [0.9, 0.1, 0, 0], [0.8, 0.2, 0, 0], [0.6, 0.8, 0, 0]]),
+  );
+  await writeFile(blockFile, floats([[1, 0, 0, 0], [0, 1, 0, 0]]));
+  getSemanticCacheService().forceRefresh();
+  const guarded = await search({ granularity: "both", top_k: 20 });
+  assert.equal(guarded.isError, false);
+  assert.deepEqual(
+    guarded.value.results.map((result) => [result.kind, result.path]),
+    [
+      ["note", "Distinction/Note.md"],
+      ["note", "DistinctionLongue/Note.md"],
+      ["note", "Notes/Alpha.md"],
+      ["section", "Notes/Alpha.md"],
+    ],
+  );
+  assert.equal("excluded_results" in guarded.value, false);
+  const raw = JSON.stringify(guarded.value);
+  for (const leak of [sentinel, path.basename(outside), "SemHidden", "Explicit", "DefaultIgnored", "Junction", "Hardlink", "Suppressed", "Board"])
+    assert.ok(!raw.includes(leak), `a refused identity surfaced: ${leak}`);
+  // Refused candidates free their ranks for readable notes below them.
+  const first = await search({ top_k: 1 });
+  assert.deepEqual(first.value.results.map((result) => result.path), ["Distinction/Note.md"]);
+  assert.equal("excluded_results" in first.value, false);
+  // A folder filter compares whole segments, not a string prefix.
+  for (const folder of ["Distinction", "Distinction/"]) {
+    const scoped = await search({ folders: [folder] });
+    assert.deepEqual(scoped.value.results.map((result) => result.path), ["Distinction/Note.md"], folder);
+  }
+  await rm(outside, { recursive: true, force: true });
+
   console.log(
-    "PASS semantic section search: block selection, one cold read for both caches, persisted references, filters, merged ranking, line verification and relocation, relocation bounded by the note length, refresh on block file change, refusal without block vectors",
+    "PASS semantic section search: block selection, one cold read for both caches, persisted references, filters, merged ranking, line verification and relocation, relocation bounded by the note length, refresh on block file change, refusal without block vectors, read-policy identities and segment folder filter",
   );
 } finally {
   await client.close().catch(() => undefined);
