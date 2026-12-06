@@ -345,7 +345,10 @@ note snapshot. A blank query has
 "unavailable"` and retains `indexFreshness.freshness: "unavailable"`.
 
 Smart Connections hits include `vector_provenance`, `vector_freshness` and
-`vector_compatibility`. Queried responses also expose `freshness_basis`
+`vector_compatibility`. A hit whose recorded read hash matches the current
+text reports `vector_freshness: "read_hash_match_unverified"`: the stored vector
+itself is not verified. The other values are `stale` and `unknown`.
+Queried responses also expose `freshness_basis`
 (`"smart_connections_read_hash32_low_byte"`), `compatibility_basis`,
 `query_model_fingerprint`, `result_freshness`, `incompatible_vectors_excluded`,
 and warnings (`freshness_warning`, `compatibility_warning` with

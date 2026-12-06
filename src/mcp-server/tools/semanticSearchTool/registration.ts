@@ -93,7 +93,11 @@ const changeMethod = z.enum([
   "missing",
   "unavailable",
 ]);
-const vectorFreshness = z.enum(["fresh", "stale", "unknown"]);
+// A matching Smart Connections read hash is the strongest freshness signal
+// available, but no receipt ties the stored vector to that text: the label
+// carries both the basis and the reserve, never a bare "fresh".
+const HASH_MATCH = "read_hash_match_unverified" as const;
+const vectorFreshness = z.enum([HASH_MATCH, "stale", "unknown"]);
 const vectorCompatibility = z.enum(["compatible", "incompatible", "unknown"]);
 const compatibilityBasis = z.enum([
   "canary_vector_match",
@@ -115,7 +119,7 @@ const Out = z.object({
   freshness_basis: z.literal(FRESHNESS_BASIS).optional(),
   query_model_fingerprint: z.string().nullable().optional(),
   compatibility_basis: compatibilityBasis.optional(),
-  result_freshness: z.object({ fresh: z.number(), stale: z.number(), unknown: z.number() }).optional(),
+  result_freshness: z.object({ [HASH_MATCH]: z.number(), stale: z.number(), unknown: z.number() }).optional(),
   incompatible_vectors_excluded: z.number().optional(),
   incompatible_exclusion_reasons: z.array(incompatibleReason).optional(),
   compatibility_warning: z.string().optional(),
@@ -193,7 +197,7 @@ const Out = z.object({
 
 function freshnessFromChange(change: ReturnType<typeof contentChange>): z.infer<typeof vectorFreshness> {
   if (change.change_method !== "read_hash") return "unknown";
-  return change.changed_since_vector === false ? "fresh" :
+  return change.changed_since_vector === false ? HASH_MATCH :
     change.changed_since_vector === true ? "stale" : "unknown";
 }
 
@@ -962,7 +966,7 @@ async function performSearch(input: InType): Promise<OutType> {
       vector_compatibility: secVerdict.status,
       vector_freshness: sectionFreshness === "stale"
         ? "stale"
-        : sectionFreshness === "fresh" && parentFreshness === "fresh" ? "fresh" : "unknown",
+        : sectionFreshness === HASH_MATCH && parentFreshness === HASH_MATCH ? HASH_MATCH : "unknown",
       ...sectionChange,
       note_vector_at: isoTime(parent?.encodedAt),
       note_changed_since_vector: parentChange.changed_since_vector,
@@ -995,7 +999,7 @@ async function performSearch(input: InType): Promise<OutType> {
     );
   }
 
-  const resultFreshness = { fresh: 0, stale: 0, unknown: 0 };
+  const resultFreshness = { [HASH_MATCH]: 0, stale: 0, unknown: 0 };
   for (const result of results) resultFreshness[result.vector_freshness]++;
   const sortedExclusionReasons = [...exclusionReasons].sort();
   return {
@@ -1172,7 +1176,7 @@ export const registerSemanticSearchTool = async (
 
   register(
     "smart_semantic_search",
-    "Searches stored Smart Connections embeddings. In auto mode, selection uses the vault's model settings by default, with an explicit query model override taking precedence. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, hash-based freshness and compatibility assessments. The response-level compatibility basis is the strongest observed among returned hits. A profile match or a one-note canary does not establish that the query and document encoders share a vector space. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
+    "Searches stored Smart Connections embeddings. In auto mode, selection uses the vault's model settings by default, with an explicit query model override taking precedence. Returns only readable Markdown notes allowed by the direct read policy in every mode (no Canvas files even though live mode reads them, no non-Markdown files, no hidden/excluded paths, no symlinks, junctions or hard links, no snippets from linked files, and no deleted notes; requires a readable local OBSIDIAN_VAULT or fails with semantic_vault_unavailable). Reports vector provenance, hash-based freshness and compatibility assessments. A hit whose recorded Smart Connections read hash matches the current text is labelled read_hash_match_unverified: the stored vector itself is not verified against that text. The response-level compatibility basis is the strongest observed among returned hits. A profile match or a one-note canary does not establish that the query and document encoders share a vector space. Verify current notes or use text search before relying on stale or unknown semantic hits. Set granularity to sections to get the heading sections and paragraphs that answer, with their line range in the note, instead of whole notes.",
   );
 };
 
