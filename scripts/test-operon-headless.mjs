@@ -794,7 +794,7 @@ try {
       }
       await assert.rejects(building.getTask({ operonId: "child01" }), error =>
         error.details.reasonCode === "operon_filesystem_cache_partial" && error.details.retryable === true);
-      assert.deepEqual(await building.configurationReadiness(), { configured: true, filesystemCache: false });
+      assert.deepEqual(await building.configurationReadiness(), { configured: true, filesystemCache: false, cacheReady: false });
 
       // Cache changed during read is transient (retryable: true) and its captured error provenance is never partial: false.
       {
@@ -855,6 +855,49 @@ try {
         assert.equal(errValidate.ok, false);
         assert.equal(errValidate.cacheStatus, "error");
         assert.ok(errValidate.violations.some(v => v.code === "unreadable_note" && v.path === "Locked.md"));
+        // The capability manifest reads the same rule: scoped reads remain only
+        // when every failed note is listed and the cache was not refreshed over REST.
+        assert.equal((await errorCache.configurationReadiness()).scopedReads, true);
+        assert.equal((await unreadableCache(300, ["Locked.md"]).configurationReadiness()).scopedReads, false);
+        // read() refuses a cache refreshed over REST, so a failed refresh after
+        // a REST refresh leaves no scoped read either.
+        const restCache = new FilesystemOperonService({
+          getStats: () => ({
+            status: "error", freshness: "uncertain", refreshSource: "rest",
+            lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: 1, lastRefreshAt: 1,
+          }),
+          isReady: () => false,
+          getEntriesByPrefix: () => [openEntry],
+          getEntry: async () => ({ ...openEntry, content: "- [ ] Open {{operonId:: open001}}" }),
+          getLastRefreshFailedPaths: () => ["Locked.md"],
+        });
+        await assert.rejects(restCache.query({ pathIncludes: ["Other/"] }), error =>
+          error.details?.reasonCode === "operon_filesystem_cache_source_unverified");
+        assert.equal((await restCache.configurationReadiness()).scopedReads, false);
+        // A refresh that lands while the probe loads the configuration files
+        // cannot mix two refreshes: the failure count and the failed paths are
+        // read together, after that I/O.
+        for (const [before, after, expected] of [[1, 300, false], [300, 1, true]]) {
+          let failedCount = before;
+          const racing = new FilesystemOperonService({
+            getStats: () => ({
+              status: "error", freshness: "uncertain", refreshSource: "filesystem",
+              lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: failedCount, lastRefreshAt: 1,
+            }),
+            isReady: () => false,
+            getEntriesByPrefix: () => [openEntry],
+            getEntry: async () => ({ ...openEntry, content: "- [ ] Open {{operonId:: open001}}" }),
+            getLastRefreshFailedPaths: () => ["Locked.md"],
+          });
+          const pluginData = racing.pluginData.bind(racing);
+          racing.pluginData = async (...args) => {
+            const value = await pluginData(...args);
+            failedCount = after;
+            return value;
+          };
+          assert.equal((await racing.configurationReadiness()).scopedReads, expected,
+            `a refresh from ${before} to ${after} failed notes during the probe`);
+        }
       }
 
       // Decision 3: all 19 internal stored keys stripped, custom key `progress` and unmanaged file YAML `progress` preserved,
@@ -1143,7 +1186,7 @@ try {
       }
 
       await writeFile(configurationFile, JSON.stringify({ language: "en" }), "utf8");
-      assert.deepEqual(await building.configurationReadiness(), { configured: false, degraded: true, filesystemCache: false });
+      assert.deepEqual(await building.configurationReadiness(), { configured: false, degraded: true, filesystemCache: false, cacheReady: false });
       const { VaultFileService } = await import("../dist/services/vaultFileService.js");
       const sample = { path: "Synced.md", content: "---\noperonId: time003\nstatus: CN.Open\n---", mtime: recentMtime, hash: "sample" };
       const synchronized = new FilesystemOperonService({
@@ -1163,10 +1206,14 @@ try {
         VaultFileService.prototype.readBirthtime = readBirthtime;
       }
       await writeFile(configurationFile, JSON.stringify({ taxonomy: {}, schemaVersion: 3 }), "utf8");
-      await assert.rejects(building.configurationReadiness(), error =>
+      // The probe loads the configuration files with the code the reads use:
+      // the reads refuse, and the probe reports the same file as invalid.
+      await assert.rejects(synchronized.query({}), error =>
         error.details.reasonCode === "operon_filesystem_configuration_invalid");
+      assert.deepEqual(await building.configurationReadiness(),
+        { configured: false, filesystemCache: false, cacheReady: false, configurationInvalid: true });
       await rm(configurationFile);
-      assert.deepEqual(await building.configurationReadiness(), { configured: false, filesystemCache: false });
+      assert.deepEqual(await building.configurationReadiness(), { configured: false, filesystemCache: false, cacheReady: false });
       assert.equal((await synchronized.status()).ok, false);
       assert.match((await synchronized.query({})).limitations.join("\n"), /Operon data.json is absent/u);
       await assert.rejects(synchronized.query({ checkboxes: ["open"] }), error =>
