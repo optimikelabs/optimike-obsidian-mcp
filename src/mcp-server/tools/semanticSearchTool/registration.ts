@@ -506,7 +506,7 @@ function makeErrorResult(error: unknown, params: unknown) {
   };
 }
 
-async function performSearch(input: InType): Promise<OutType> {
+async function performSearch(input: InType, inventoryRevision?: () => string | undefined): Promise<OutType> {
   const startedAt = nowMs();
   const timings: NonNullable<OutType["timings_ms"]> = {
     total: 0,
@@ -697,7 +697,7 @@ async function performSearch(input: InType): Promise<OutType> {
 
   const freshnessStartedAt = nowMs();
   const { files, sources, indexFreshness } = await inspectIndex(
-    snapshot, sections, identities,
+    snapshot, sections, identities, inventoryRevision,
   );
   timings.index_freshness = elapsedSince(freshnessStartedAt);
 
@@ -1143,16 +1143,17 @@ export async function prewarmSemanticSearch(): Promise<SemanticSearchPrewarmResu
   };
 }
 
-async function handleSearchRequest(params: unknown): Promise<OutType> {
+async function handleSearchRequest(params: unknown, inventoryRevision?: () => string | undefined): Promise<OutType> {
   const parsed = In.parse(params);
-  return performSearch(parsed);
+  return performSearch(parsed, inventoryRevision);
 }
 
 export const registerSemanticSearchTool = async (
   server: McpServer,
   _obsidianService: ObsidianRestApiService | undefined,
-  _vaultCacheService: VaultCacheService | undefined,
+  vaultCacheService: VaultCacheService | undefined,
 ): Promise<void> => {
+  const inventoryRevision = vaultCacheService && (() => vaultCacheService.getInventoryRevision());
   const register = (name: string, description: string) => {
     server.registerTool(
       name,
@@ -1164,7 +1165,7 @@ export const registerSemanticSearchTool = async (
       },
       async (params: InType, _extra: unknown) => {
         try {
-          const payload = await handleSearchRequest(params);
+          const payload = await handleSearchRequest(params, inventoryRevision);
           Out.parse(payload);
           return makeSuccessResult(payload);
         } catch (error) {
