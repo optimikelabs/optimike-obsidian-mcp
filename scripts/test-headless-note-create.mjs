@@ -129,6 +129,38 @@ if (dir) {
 }
 `;
 
+// Loaded last, by the NODE_ENV=production servers of the r3-production checks only (the product's test seams are
+// inert there). The account-wide lock root (os.userInfo().homedir) stays in the scratch directory; and, when armed
+// with a vault path, the write worker is killed just after it linked that note, before it removes its private file,
+// so the server never receives its answer (as at the worker's after_verdict point, under production).
+const PRODUCTION = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const home = process.env.R3_PRODUCTION_HOME;
+if (home) {
+  const userInfo = os.userInfo;
+  os.userInfo = (...args) => ({ ...userInfo(...args), homedir: home });
+  os.homedir = () => home;
+}
+const target = process.env.R3_PRODUCTION_STOP_AFTER_LINK;
+if (target && /headlessWriteAuthorityWorker\.js$/.test(process.argv[1] ?? "")) {
+  let linked = false;
+  const link = fs.promises.link, unlink = fs.promises.unlink;
+  fs.promises.link = async (from, to) => {
+    const done = await link(from, to);
+    if (path.resolve(String(to)) === path.resolve(target)) linked = true;
+    return done;
+  };
+  fs.promises.unlink = async filename => {
+    if (linked && path.resolve(String(filename)).startsWith(path.resolve(process.env.AUDIT_STAGING) + path.sep)) process.kill(process.pid, "SIGKILL");
+    return unlink(filename);
+  };
+}
+syncBuiltinESMExports();
+`;
+
 // Loaded second: records every mutating call that names a vault path.
 const AUDIT = String.raw`
 import fs from "node:fs";
@@ -375,7 +407,7 @@ try {
   await writeFile(path.join(vault, "Allowed/Existing.md"), "Existing.\n");
   await freshReceipt();
 
-  if (wanted("r3-integration") || wanted("r3-refusal")) {
+  if (wanted("r3-integration") || wanted("r3-refusal") || wanted("r3-production")) {
     const r3Plugin = fileURLToPath(new URL("../plugins/optimike-save-journal/", import.meta.url));
     const { createRequire } = await import("node:module");
     const localRequire = createRequire(import.meta.url);
@@ -502,6 +534,81 @@ try {
         assert.equal(linksFor(relative),1,"no new link");
       } finally { await fresh.close(); }
     });
+    // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through
+    // OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (this repository's store), no test seam of the product. The write
+    // worker stops just after its link (PRODUCTION preload), so the journal never confirms during the apply.
+    if (wanted("r3-production")) {
+      const home=path.join(scratch,"production-home");await mkdir(home,{recursive:true});
+      const productionFile=path.join(scratch,"production.mjs");await writeFile(productionFile,PRODUCTION);
+      const production=({journal=false,stopAfterLinkOf,clock=false}={})=>server({
+        ...(journal?{OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR:r3Root}:{}),
+        NODE_ENV:"production",R3_PRODUCTION_HOME:home,
+        ...(stopAfterLinkOf?{R3_PRODUCTION_STOP_AFTER_LINK:path.join(vault,...stopAfterLinkOf.split("/"))}:{}),
+        NODE_OPTIONS:[env().NODE_OPTIONS,"--import="+pathToFileURL(productionFile).href,
+          ...(clock?["--import="+pathToFileURL(clockFile).href]:[])].join(" ")});
+      await check("R3 production: a creation prepared with the save journal variable is never committed by a server without it",async()=>{
+        await freshReceipt();
+        const relative="Allowed/R3-production.md",id=key("r3-production");let planned,first;
+        const writer=await production({journal:true,stopAfterLinkOf:relative});
+        try {
+          planned=(await plan(writer,relative,id,"Prepared in production, then settled by a server without the journal.\n")).body;
+          assert.ok(planned.planRef,JSON.stringify(planned));
+          first=(await apply(writer,planned,id)).body;
+        } finally { await writer.close(); }
+        assert.notEqual(first?.outcome,"committed",JSON.stringify(first));
+        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+        assert.equal(linksFor(relative),1);
+        assert.equal(r3State(planned).state,"prepared","the production variable kept the copy before the effect");
+        await delay(1_200);
+        const bare=await production({clock:true});
+        try {
+          const answer=(await status(bare,planned)).body;
+          assert.notEqual(answer.outcome,"committed",JSON.stringify(answer));
+          assert.equal(answer.outcome,"outcome_unknown",JSON.stringify(answer));
+          assert.equal(answer.refusal?.reasonCode,"save_journal_publication_pending",JSON.stringify(answer));
+          assert.notEqual((await status(bare,planned)).body.outcome,"committed","a second status does not settle it either");
+        } finally { await bare.close(); }
+        assert.equal(r3State(planned).state,"prepared","the journal still keeps the prepared copy");
+        const journaled=await production({journal:true,clock:true});
+        try {
+          const answer=(await status(journaled,planned)).body;
+          assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+          assert.equal(answer.effectProof?.details?.saveJournalPlanId,operationId(planned),JSON.stringify(answer));
+          assert.equal(answer.effectProof?.details?.saveJournalSha256,planned.expectedContentSha256,JSON.stringify(answer));
+        } finally { await journaled.close(); }
+        assert.equal(r3State(planned).state,"published");
+        assert.equal(linksFor(relative),1,"no new link");
+      });
+      // The other way round: a creation published by a server without the variable is never committed by a server
+      // started with it, since the journal never kept it (fail-closed). The journal invents no copy for it.
+      await check("R3 production: a creation published without the save journal variable stays unconfirmed under it",async()=>{
+        await freshReceipt();
+        const relative="Allowed/R3-production-unprepared.md",id=key("r3-production-unprepared");let planned,first;
+        const writer=await production({stopAfterLinkOf:relative});
+        try {
+          planned=(await plan(writer,relative,id,"Published in production without the journal.\n")).body;
+          assert.ok(planned.planRef,JSON.stringify(planned));
+          first=(await apply(writer,planned,id)).body;
+        } finally { await writer.close(); }
+        assert.notEqual(first?.outcome,"committed",JSON.stringify(first));
+        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+        assert.equal(linksFor(relative),1);
+        const never=()=>{const j=openJournal({root:r3Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
+        assert.equal(never(),null,"never prepared");
+        await delay(1_200);
+        const journaled=await production({journal:true,clock:true});
+        try {
+          const answer=(await status(journaled,planned)).body;
+          console.log("R3 production, unprepared under the journal: "+JSON.stringify({apply:first?.outcome??first?.refusal?.reasonCode??null,
+            outcome:answer.outcome,reasonCode:answer.refusal?.reasonCode,effectProof:answer.effectProof?.kind??null}));
+          assert.notEqual(answer.outcome,"committed",JSON.stringify(answer));
+          assert.equal(answer.outcome,"outcome_unknown",JSON.stringify(answer));
+          assert.notEqual((await status(journaled,planned)).body.outcome,"committed","a second status does not settle it either");
+        } finally { await journaled.close(); }
+        assert.equal(never(),null,"the journal invents no copy");
+        assert.equal(linksFor(relative),1,"no new link");
+      });
+    }
     if (wanted("r3-integration")) await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
