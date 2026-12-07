@@ -993,7 +993,18 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
   // A plan journal that fails (not a concurrent change) while it records a verified creation: the apply answers
   // outcome_unknown on the same plan, never a raw error, so status can settle it. Default path: no save journal.
   if (wanted("journal-error")) await check("a plan-journal error after a committed creation answers outcome_unknown, never a raw error", async () => {
-    const { applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js");
+    // The apply module loads the server configuration (through the save journal trial): it reads the environment of
+    // this process once, here, as a headless server on the test vault without a save journal; restored for later spawns.
+    const saved = { mode: process.env.OBSIDIAN_RUNTIME_MODE, vault: process.env.OBSIDIAN_VAULT };
+    process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
+    process.env.OBSIDIAN_VAULT = vault;
+    let applyHeadlessNoteCreate;
+    try { ({ applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js")); }
+    finally {
+      for (const [name, value] of [["OBSIDIAN_RUNTIME_MODE", saved.mode], ["OBSIDIAN_VAULT", saved.vault]]) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
     const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
     const { VERDICT } = await import("../dist/services/operations/headlessNoteCreate.js");
     const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "journal-error", "plans.sqlite"));
