@@ -583,7 +583,7 @@ try {
     assert.equal(exchangesAt(relative), 0);
     const judge = journalOf(root);
     try {
-      assert.equal(judge.restore(sha(fragment)), undefined, "the fragment is not a version of the note");
+      assert.equal(judge.restore(sha(fragment)) ?? null, null, "the fragment is not a version of the note");
       assert.ok(!judge.notices().some(notice => notice.planId === operationId(p)), JSON.stringify(judge.notices()));
     } finally { judge.close(); }
     await rm(path.join(vault, kept[0]));
@@ -670,7 +670,7 @@ try {
       assert.equal(answer.body.refusal?.keptFile, kept[0]);
       assert.doesNotMatch(answer.body.refusal?.message ?? "", /exactly, in the save journal/u);
       const judge = journalOf(root);
-      try { assert.equal(judge.restore(sha(external)), undefined, "the capture really failed"); } finally { judge.close(); }
+      try { assert.equal(judge.restore(sha(external)) ?? null, null, "the capture really failed"); } finally { judge.close(); }
       await rm(path.join(vault, kept[0]));
     } finally {
       await rm(path.join(faults, "fail-capture"), { force: true });
