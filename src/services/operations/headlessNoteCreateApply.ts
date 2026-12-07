@@ -1,5 +1,6 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { prepareTrialPublication, confirmTrialPublication, abandonTrialPublication } from "./publicationJournalTrial.js";
 import { SYNC_RUNNING_RETRY, VERDICT } from "./headlessNoteCreate.js";
 import type { OperationProof } from "./contract.js";
 import type { NoteCreationResult } from "./headlessWriteAuthority.js";
@@ -9,9 +10,13 @@ import {
 
 export const HEADLESS_NOTE_CREATE_PROOF = "headless-note-create";
 export const HEADLESS_NOTE_CREATE_PRIVATE_FILE = "headless-note-create-private-file";
+/** The save journal's copy of an unconfirmed publication: plan, exact bytes' SHA-256, and the journal's state. */
+export const SAVE_JOURNAL_PREPARED_COPY = "save-journal-prepared-copy";
 /** effectProof kind of publication_other_name_unaccounted: a vault name of the
  * note's own file, not a private file to remove by hand. */
 export const HEADLESS_NOTE_CREATE_OTHER_NAME = "headless-note-create-other-name";
+/** The save journal's preparation failed without one of its own refusals, and a receipt may be durable. */
+export const SAVE_JOURNAL_PREPARE_UNCERTAIN = "save_journal_prepare_uncertain";
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
   "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
 
@@ -30,15 +35,25 @@ function move(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan
 }
 
 /** Record the worker's verdict in the plan journal. Only `committed` is success. */
-function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, result: NoteCreationResult) {
+async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, result: NoteCreationResult) {
   if (result.state === "pending") return move(journal, plan, "outcome_unknown", result.reason ?? "publication_unverified");
   if (result.state === "absent") return plan;
   const reason = result.reason ?? "publication_not_started";
   if (result.verdict === VERDICT.committed) {
+    const confirmation = await confirmTrialPublication(plan);
+    if (!confirmation.confirmed) {
+      // Neither published nor abandoned: the save journal keeps the exact bytes, and status names them.
+      const kept = confirmation.kept;
+      return move(journal, plan, "outcome_unknown", "save_journal_publication_pending", kept && { kind: SAVE_JOURNAL_PREPARED_COPY,
+        digest: kept.sha256, details: { planId: kept.planId, size: kept.size, preparedAt: kept.preparedAt, state: kept.state, copy: kept.copy } });
+    }
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed } }));
   }
-  if (result.verdict === VERDICT.notPublished) return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  if (result.verdict === VERDICT.notPublished) {
+    try { abandonTrialPublication(plan); } catch { return move(journal, plan, "outcome_unknown", "save_journal_publication_pending"); }
+    return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
   // What was left behind: the private file's name, its vault path if any, and its SHA-256.
   const left = result.privateFile && { kind: reason === "publication_other_name_unaccounted"
     ? HEADLESS_NOTE_CREATE_OTHER_NAME : HEADLESS_NOTE_CREATE_PRIVATE_FILE, digest: result.privateFile.sha256,
@@ -55,13 +70,21 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
+  const prepared = prepareTrialPublication(plan);
+  if (prepared.outcome === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
+  // A receipt may be durable: nothing starts now, and the plan stays applicable (the exact replay is accepted).
+  if (prepared.outcome === "uncertain") return { ...plan, failure: SAVE_JOURNAL_PREPARE_UNCERTAIN };
   let applying: ObsidianNoteReplacePlan;
-  try { applying = journal.transition(plan.operationId, ["planned"], "applying"); } catch (error) {
+  // A kept receipt is recorded on the plan with its start: status needs the journal's confirmation to commit it.
+  try {
+    applying = journal.transition(plan.operationId, ["planned"], "applying", undefined, undefined, undefined,
+      prepared.kept ? { saveJournalPrepared: true } : undefined);
+  } catch (error) {
     if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
     return journal.get(plan.operationId) ?? plan;
   }
   try {
-    return record(journal, applying, await planner.createNote(applying, admitted.command));
+    return await record(journal, applying, await planner.createNote(applying, admitted.command));
   } catch (error) {
     // A worker that stopped without answering may have reached any step, and
     // the vault may change before anyone looks: only status settles it.
@@ -83,6 +106,9 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     }
     try { await planner.reconcileNote(applying, true); }
     catch { return move(journal, applying, "outcome_unknown", "publication_unverified"); }
+    // Proven without effect: the prepared plan is settled, as for a verdict that nothing was published,
+    // so the save journal does not keep it as a publication to verify.
+    try { abandonTrialPublication(applying); } catch { return move(journal, applying, "outcome_unknown", "save_journal_publication_pending"); }
     return move(journal, applying, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
 }
@@ -100,8 +126,10 @@ export async function reconcileHeadlessNoteCreate(journal: ObsidianNoteReplaceJo
 
 const MESSAGES: Record<string, string> = {
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not created. The plan stays valid: send the same apply again in a moment.",
+  [SAVE_JOURNAL_PREPARE_UNCERTAIN]: "The save journal could not confirm that it kept this creation's exact bytes, and it may have kept them. Nothing was written to the vault. The plan stays valid: send the same apply again; the journal accepts the exact replay of a plan it kept.",
   publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
   publication_unverified: "The creation was interrupted. Request status: it settles the creation from the journal without writing again.",
+  save_journal_publication_pending: "The save journal could not confirm this creation: another version may have replaced the note before confirmation, or the journal could not be read. Nothing was written again. The exact bytes of this creation stay in the save journal, which lists the plan as a publication to verify; effectProof, when present, gives the plan and their SHA-256. Compare the note with that copy, and request status again.",
   publication_moved_after_create: "Published, then moved: the note left its sealed path after creation; the server found its file under one other vault path, by its identity, and counted no other name. That path is not reported.",
   publication_directory_moved: "Published, then moved: a directory of the note was moved or replaced after creation, and the note's file has no other name. Its new location was not searched.",
   publication_modified_before_verification: "Published, then changed by another writer before it could be verified. The note was not removed.",
@@ -129,8 +157,8 @@ export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "h
   // A plan interrupted by a restart carries a sentence, not a reason code.
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
-    return failure === SYNC_RUNNING_RETRY
-      ? { reasonCode: SYNC_RUNNING_RETRY, message: MESSAGES[SYNC_RUNNING_RETRY]!, mutationMayHaveApplied: false, retryable: true }
+    return failure === SYNC_RUNNING_RETRY || failure === SAVE_JOURNAL_PREPARE_UNCERTAIN
+      ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true }
       : undefined;
   }
   if (plan.status === "outcome_unknown") {

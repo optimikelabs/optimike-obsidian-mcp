@@ -172,6 +172,20 @@ for (const entry of TOOL_SURFACE_REGISTRY) {
   );
 }
 
+// The save journal alerts are read-only, and exist only where the journal folder is configured.
+{
+  const entry = getToolSurfaceEntry("obsidian_save_journal_alerts");
+  assert.ok(entry, "the save journal alerts tool is in the registry");
+  assert.equal(entry.annotationClass, "read-only");
+  assert.equal(entry.classification, "diagnostic");
+  for (const mode of TOOL_REGISTRATION_MODES) {
+    assert.equal(compileToolNames({ registrationMode: mode }).includes(entry.name), false,
+      `${mode}: no save journal alerts without MCP_SAVE_JOURNAL_DIR`);
+    assert.equal(compileToolNames({ registrationMode: mode, availableStaticRequirements: ["vault-cache", "save-journal"] })
+      .includes(entry.name), true, `${mode}: save journal alerts once the journal folder is configured`);
+  }
+}
+
 const sourceDeclaredTools = new Set();
 const literalPatterns = [
   /server\.(?:tool|registerTool)\(\s*["'`]([^"'`]+)["'`]/gu,

@@ -1,0 +1,4108 @@
+[
+  {
+    "id": "ordre-ligne-repetee-inversion-exacte",
+    "class": "line-order",
+    "title": "Une ligne répétée : A inverse l'ordre, puis une écriture externe remet exactement l'ancien texte.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas 1a)",
+      "review journal-ordre/order-witness.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » (paire B,A) liée à la sauvegarde v1, v1 récupérable à l'octet.",
+    "versions": {
+      "v0": "A\nB\nB\n",
+      "v1": "B\nA\nB\n",
+      "v2": "A\nB\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-ligne-vide-inversion-exacte",
+    "class": "line-order",
+    "title": "Une ligne vide échangée avec A, puis retour exact à l'ancien texte.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas 1b)",
+      "review journal-ordre/order-witness.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » (paire vide,A), v1 récupérable.",
+    "versions": {
+      "v0": "A\n\n",
+      "v1": "\nA\n",
+      "v2": "A\n\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-ligne-repetee-plus-ajout-sans-rapport",
+    "class": "line-order",
+    "title": "Ligne répétée inversée, puis retour à l'ancien ordre avec une ligne sans rapport ajoutée.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas 1c)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu », v1 récupérable.",
+    "versions": {
+      "v0": "A\nB\nB\n",
+      "v1": "B\nA\nB\n",
+      "v2": "A\nB\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-doublon-supplementaire",
+    "class": "line-order",
+    "title": "A inverse A/B ; l'écriture externe remet l'ancien ordre en dupliquant A.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas 1d)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » (B,A).",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-AB-BA-AB-plus-ligne",
+    "class": "line-order",
+    "title": "Témoin E1 : A/B → B/A sauvé par A → A/B plus une ligne externe. Le hash exact ne revient pas, l'ordre est quand même perdu.",
+    "sources": [
+      "PR #334 § « E1 follow-up »",
+      "review journal-ordre/e1-order-witness.cjs",
+      "review journal-ordre/pr.md",
+      "PR #321 1re revue cas D13 (variante exacte sans ajout)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » confirmée, liée au reçu v1 et à l'écrasement v2, v1 (B/A) récupérable à l'octet ; l'alerte doit se relire dans SQLite après fermeture.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nExternal line.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-incertain-AB-BA-ABA",
+    "class": "line-order",
+    "title": "Après B/A sauvé, la nouvelle tête A/B/A contient à la fois l'ancien et le nouvel ordre.",
+    "sources": [
+      "PR #334 § « E1 follow-up »",
+      "fichiers review journal-ordre/e1-order-witness.cjs (cas ambiguous) et review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte distincte « ordre sauvegardé incertain », v1 conservée et récupérable. Variantes w334b : A/B/A sans ajout et X/A/B/A donnent aussi INCERTAIN.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nA\nExternal line.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-ABC-CAB-ABCA",
+    "class": "line-order",
+    "title": "Trois lignes, C remontée en tête par A ; l'écriture externe remet A/B/C puis recopie A.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (overlapping-order)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » (paire C,B).",
+    "versions": {
+      "v0": "A\nB\nC\n",
+      "v1": "C\nA\nB\n",
+      "v2": "A\nB\nC\nA\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-ABB-BAB-ABAB",
+    "class": "line-order",
+    "title": "Ligne B répétée, sauvegarde B/A/B, écriture externe A/B/A/B plus X.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte INCERTAIN (B,A).",
+    "versions": {
+      "v0": "A\nB\nB\n",
+      "v1": "B\nA\nB\n",
+      "v2": "A\nB\nA\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "bruit-ordre-paragraphes-permutes-ajout-distant",
+    "class": "line-order",
+    "title": "Usage normal : paragraphes permutés puis ajout distant. Aucun ordre sauvegardé n'est perdu.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "A\n\nB\n",
+      "v1": "B\n\nA\n",
+      "v2": "B\n\nA\n\nC\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-liste-reordonnee-puce-vide",
+    "class": "line-order",
+    "title": "Usage normal : liste réordonnée puis ajout de puce vide. Aucun ordre sauvegardé n'est perdu.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "- a\n- b\n-\n",
+      "v1": "- b\n- a\n-\n",
+      "v2": "- b\n- a\n-\n- c\n-\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-tableau-lignes-deplacees",
+    "class": "line-order",
+    "title": "Usage normal : lignes de tableau déplacées puis séparateur et ligne ajoutés. Aucun ordre sauvegardé n'est perdu.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "|a|\n|-|\n|1|\n|2|\n",
+      "v1": "|a|\n|-|\n|2|\n|1|\n",
+      "v2": "|a|\n|-|\n|2|\n|1|\n|-|\n|3|\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-sync-ajoute-separateur",
+    "class": "line-order",
+    "title": "Usage normal : permutation puis Sync ajoute --- et une section. Aucun ordre sauvegardé n'est perdu.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "# T\n---\nA\nB\n",
+      "v1": "# T\n---\nB\nA\n",
+      "v2": "# T\n---\nB\nA\n\n---\nC\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-sync-duplique-tache",
+    "class": "line-order",
+    "title": "Usage normal : permutation puis Sync recopie une tâche en fin. Aucun ordre sauvegardé n'est perdu.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "- [ ] x\nA\nB\n",
+      "v1": "- [ ] x\nB\nA\n",
+      "v2": "- [ ] x\nB\nA\n- [ ] x\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-echo-exact",
+    "class": "line-order",
+    "title": "Usage normal : permutation puis écho exact de la version sauvée. Aucun ordre sauvegardé n'est perdu.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal (attendu 0) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "A\n\nB\n",
+      "v1": "B\n\nA\n",
+      "v2": "B\n\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-lou-ajoute-ligne-vide",
+    "class": "line-order",
+    "title": "A permute deux paragraphes, sauvegarde encore avec une ligne vide en plus, puis une ligne X arrive de l'extérieur.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « usage normal »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "A\n\nB\n",
+      "v1": "B\n\nA\n",
+      "v2": "B\n\nA\n\n",
+      "v3": "B\n\nA\n\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "ordre-garde-insertion-seule-BAB",
+    "class": "line-order",
+    "title": "A ajoute une copie de B devant A ; l'écriture externe déplace cette copie après le bloc et ajoute X.",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « garde 'insertion seule' (perte?) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur pose la question « perte ? » sans trancher.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\nB\n",
+      "v2": "A\nB\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "perte"
+    }
+  },
+  {
+    "id": "ordre-garde-insertion-seule-ABA",
+    "class": "line-order",
+    "title": "Base A/B/A ; A supprime le premier A ; l'écriture externe remet A/B et ajoute X (le A gardé par Lou après B disparaît).",
+    "sources": [
+      "review fix-334/witnesses/w334b.cjs (journaux w334b-before/after.log) § « garde 'insertion seule' (perte?) »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur pose la question « perte ? » sans trancher.",
+    "versions": {
+      "v0": "A\nB\nA\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "perte"
+    }
+  },
+  {
+    "id": "bruit-ordre-date-frontmatter",
+    "class": "line-order",
+    "title": "Bloc sauvegardé intact, date de frontmatter changée + copie B ajoutée après le bloc.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log)",
+      "PR #334 tableau « Saved span by section » (ligne 1)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "versions": {
+      "v0": "---\nm: 1\n---\nA\nB\n",
+      "v1": "---\nm: 1\n---\nB\nA\n",
+      "v2": "---\nm: 2\n---\nB\nA\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "m: 1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
+    }
+  },
+  {
+    "id": "bruit-ordre-ligne-inseree-au-dessus",
+    "class": "line-order",
+    "title": "Bloc sauvegardé intact, ligne Y insérée au-dessus du bloc + copie après.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log)",
+      "PR #334 tableau « Saved span by section » (ligne 1)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "versions": {
+      "v0": "T\nA\nB\n",
+      "v1": "T\nB\nA\n",
+      "v2": "T\nY\nB\nA\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "bruit-ordre-voisin-edite",
+    "class": "line-order",
+    "title": "Bloc sauvegardé intact, voisin C édité en C2 puis B recopiée.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log)",
+      "PR #334 tableau « Saved span by section » (ligne 1)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "versions": {
+      "v0": "A\nB\nC\n",
+      "v1": "B\nA\nC\n",
+      "v2": "B\nA\nC2\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "C"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
+    }
+  },
+  {
+    "id": "bruit-ordre-separateurs-et-date",
+    "class": "line-order",
+    "title": "Bloc sauvegardé intact, sections --- permutées, valeur de frontmatter m changée, section ajoutée.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log)",
+      "PR #334 tableau « Saved span by section » (ligne 1)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (le relecteur : « attendu 0 comme B/A/B+X »).",
+    "versions": {
+      "v0": "---\nm: 1\n---\nA\n\n---\nB\n\n---\n",
+      "v1": "---\nm: 1\n---\nB\n\n---\nA\n\n---\n",
+      "v2": "---\nm: 2\n---\nB\n\n---\nA\n\n---\nC\n\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "m: 1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "bruit-ordre-sections-separateur-ajout",
+    "class": "line-order",
+    "title": "Usage normal : sections --- permutées + section ajoutée.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "A\n\n---\nB\n\n---\n",
+      "v1": "B\n\n---\nA\n\n---\n",
+      "v2": "B\n\n---\nA\n\n---\nC\n\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-tableau-titre-edite",
+    "class": "line-order",
+    "title": "Usage normal : tableau permuté + ligne ajoutée + titre édité.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "# T\n|a|\n|-|\n|1|\n|2|\n",
+      "v1": "# T\n|a|\n|-|\n|2|\n|1|\n",
+      "v2": "# T2\n|a|\n|-|\n|2|\n|1|\n|-|\n|3|\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "# T"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-copie-ancien-ordre-avant-bloc",
+    "class": "line-order",
+    "title": "Conflit : l'ancien ordre A/B est recopié devant le bloc B/A resté intact.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (copy-before)",
+      "PR #334 § « Remaining limits »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur classe le cas parmi les « pertes réelles : doivent alerter » ; l'auteur le signale comme incertain (limite documentée).",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nB\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-copie-ancienne-plus-bloc-apres",
+    "class": "line-order",
+    "title": "Copie de l'ancien ordre devant, bloc sauvegardé ensuite, C intact.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (relecteur : « pertes réelles : doivent alerter »).",
+    "versions": {
+      "v0": "A\nB\nC\n",
+      "v1": "B\nA\nC\n",
+      "v2": "A\nB\nB\nA\nC\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-bloc-intact-puis-copie-ancien-ordre",
+    "class": "line-order",
+    "title": "Bloc B/A intact, l'ancien ordre A/B est recopié après lui (cas typique d'un conflit Sync).",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log) (« saved intact puis ancien ordre après »)",
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (copy-after)",
+      "review review-334-332/prop-c334.log"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Silence : l'ordre sauvegardé est intact. (w334d range ce cas sous « pertes réelles » mais attend et obtient 0 ; edges.cjs attend « quiet ».)",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-faux-incertain-8-lignes-copie-apres",
+    "class": "line-order",
+    "title": "Huit lignes permutées par A ; Sync ajoute une ligne sans rapport puis l'ancien ordre complet après le bloc intact.",
+    "sources": [
+      "review review-334-332/prop-c334.log (seed 0x5eed1203, scénario i=2)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (« an intact or intentionally changed order stays silent »).",
+    "versions": {
+      "v0": "Line 0\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\n",
+      "v1": "Line 2\nLine 6\nLine 1\nLine 4\nLine 3\nLine 0\nLine 7\nLine 5\n",
+      "v2": "Line 2\nLine 6\nLine 1\nLine 4\nLine 3\nLine 0\nLine 7\nLine 5\nUnrelated remote addition\nLine 0\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-perte-A-repete-ailleurs-avant",
+    "class": "line-order",
+    "title": "Perte réelle où A apparaît aussi plus haut.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu ».",
+    "versions": {
+      "v0": "A\nB\nC\n",
+      "v1": "B\nA\nC\n",
+      "v2": "A\nX\nA\nB\nC\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-perte-repetition-vide",
+    "class": "line-order",
+    "title": "Perte nette avec seulement des lignes vides répétées.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu ».",
+    "versions": {
+      "v0": "A\n\nB\n",
+      "v1": "B\n\nA\n",
+      "v2": "A\n\nB\n\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-perte-ambigue-vide-et-contenu",
+    "class": "line-order",
+    "title": "Perte où la nouvelle tête recopie A après une ligne vide.",
+    "sources": [
+      "review fix-334/witnesses/w334d.cjs (rejoué dans review recheck-334-345/logs/w334d-*.log)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (incertain accepté).",
+    "versions": {
+      "v0": "A\n\nB\n",
+      "v1": "B\n\nA\n",
+      "v2": "A\n\nB\n\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-copie-section-anterieure",
+    "class": "line-order",
+    "title": "La copie B/A part sous # Archive pendant que # Travail revient à A/B : une copie dans une autre section tient lieu de bloc sauvegardé.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (copy-in-earlier-section)",
+      "PR #334 § « Saved span by section and last removal »",
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (stable)",
+      "review recheck-334-345/logs/sections-*.json"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (« signal ») : l'ordre sauvegardé sous # Travail est perdu.",
+    "versions": {
+      "v0": "# Archive\n# Travail\nA\nB\n",
+      "v1": "# Archive\n# Travail\nB\nA\n",
+      "v2": "# Archive\nB\nA\n# Travail\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-copie-section-anterieure-ligne-nouvelle",
+    "class": "line-order",
+    "title": "Même cas avec une ligne New ajoutée par A dans le bloc.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (new-middle-under-wrong-heading)",
+      "PR #334 tableau « Saved span by section »"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (« signal »).",
+    "versions": {
+      "v0": "# Archive\n# Travail\nA\nB\n",
+      "v1": "# Archive\n# Travail\nB\nNew\nA\n",
+      "v2": "# Archive\nB\nNew\nA\n# Travail\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-copie-section-anterieure-fins-de-ligne-mixtes",
+    "class": "line-order",
+    "title": "Copie déplacée sous # Archive avec fins de ligne CRLF/LF/CR mélangées.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (mixed-EOL-displaced-copy)",
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (mixed-eol)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (« signal »).",
+    "versions": {
+      "v0": "# Archive\r\n# Travail\nA\rB\n",
+      "v1": "# Archive\r\n# Travail\nB\nA\r",
+      "v2": "# Archive\r\nB\nA\r# Travail\nA\rB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-copie-section-posterieure",
+    "class": "line-order",
+    "title": "# Travail revient à A/B, la copie B/A apparaît sous # Archive plus bas.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (same-copy-in-later-section)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (« signal »).",
+    "versions": {
+      "v0": "# Travail\nA\nB\n# Archive\n",
+      "v1": "# Travail\nB\nA\n# Archive\n",
+      "v2": "# Travail\nA\nB\n# Archive\nB\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-ancien-ordre-section-posterieure",
+    "class": "line-order",
+    "title": "Le bloc B/A reste sous # Work ; une copie A/B apparaît dans une section plus bas.",
+    "sources": [
+      "PR #334 tableau « Saved span by section » (ligne « Old-order copy in a later section »)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Silence.",
+    "versions": {
+      "v0": "# Work\nA\nB\n# Archive\n",
+      "v1": "# Work\nB\nA\n# Archive\n",
+      "v2": "# Work\nB\nA\n# Archive\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-retrait-derniere-copie-sauvee",
+    "class": "line-order",
+    "title": "Après un conflit B A A B (bloc intact devant), une écriture retire la copie sauvée et laisse A/B.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (conflict-then-exact-old)",
+      "PR #334 § « Removing the last saved copy was silent »",
+      "review recheck-334/logs/oracle-summary.json (remove-last-saved-copy)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Silence à v2, alerte « ordre perdu » à v3.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nA\nB\n",
+      "v3": "A\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-retrait-derniere-copie-sauvee-avec-ajout",
+    "class": "line-order",
+    "title": "Même cas, la dernière écriture ajoute Z.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (conflict-then-remove-original)",
+      "PR #334 tableau (A B Z)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte à v3.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nA\nB\n",
+      "v3": "A\nB\nZ\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-meme-paire-incertain-puis-perdu",
+    "class": "line-order",
+    "title": "Copie de l'ancien ordre devant le bloc (incertain), puis écriture qui ne garde que A/B et une ligne nouvelle.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (same-pair)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "incertain à v2 puis perdu à v3.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nB\nA\n",
+      "v3": "A\nB\nnew\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-garde-transition-un-seul-signal",
+    "class": "line-order",
+    "title": "Bloc intact puis copie (silence), conflit devant (incertain), puis A répété : l'état incertain ne doit pas être signalé à chaque écriture.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (guard-transition)",
+      "logs/guard-*.json"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-03/unique-alert-id"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "v2 silence, v3 incertain, v4 silence (pas de second signal).",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nA\nB\n",
+      "v3": "A\nB\nB\nA\n",
+      "v4": "A\nB\nB\nA\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "alertsTotal": 1,
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-insertion-dans-bloc-sauve",
+    "class": "line-order",
+    "title": "Après B A A B, une écriture insère C entre B et A dans la copie sauvée.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (span-change)",
+      "review recheck-334/oracle-witness.cjs (span)",
+      "logs/oracle-witness.json"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-04/incident-grouping"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Relecteur : silence à v2, incertain à v3 (l'oracle de la PR juge la paire ambiguë).",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nA\nB\n",
+      "v3": "B\nC\nA\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
+    }
+  },
+  {
+    "id": "ordre-changement-hors-bloc",
+    "class": "line-order",
+    "title": "Après B A A B, C est inséré entre le bloc sauvé et la copie.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (span-change-outside)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q7-alert-rules",
+      "2026-12-04/incident-grouping"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Silence aux deux écritures.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nA\nB\n",
+      "v3": "B\nA\nC\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
+    }
+  },
+  {
+    "id": "ordre-section-titre-deplace",
+    "class": "line-order",
+    "title": "Section : moved-heading : ## Queue déplacé sous # Archive avec B/A, # Work revient à A/B.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "# Work\n## Queue\nA\nB\n# Archive\n",
+      "v1": "# Work\n## Queue\nB\nA\n# Archive\n",
+      "v2": "# Work\nA\nB\n# Archive\n## Queue\nB\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-section-parent-deplace",
+    "class": "line-order",
+    "title": "Section : moved-parent : même cas avec # End après le bloc.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "# Work\n## Queue\nA\nB\n# End\n# Archive\n",
+      "v1": "# Work\n## Queue\nB\nA\n# End\n# Archive\n",
+      "v2": "# Work\nA\nB\n# Archive\n## Queue\nB\nA\n# End\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-sous-titre-unique-deplace",
+    "class": "line-order",
+    "title": "Section : single-moved-subheading : ## Queue et la copie B/A remontés sous # Archive.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "# Archive\n# Work\n## Queue\nA\nB\n# End\n",
+      "v1": "# Archive\n# Work\n## Queue\nB\nA\n# End\n",
+      "v2": "# Archive\n## Queue\nB\nA\n# Work\nA\nB\n# End\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-titre-duplique-dans-tete",
+    "class": "line-order",
+    "title": "Section : dup-in-head : le titre # Work apparaît deux fois dans la nouvelle tête.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte (la PR promet qu'un titre dupliqué élargit la recherche sans cacher une perte).",
+    "versions": {
+      "v0": "# Archive\n# Work\nA\nB\n# End\n",
+      "v1": "# Archive\n# Work\nB\nA\n# End\n",
+      "v2": "# Archive\nB\nA\n# Work\nA\nB\n# End\n# Work\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-titre-duplique-dans-sauvegarde",
+    "class": "line-order",
+    "title": "Section : dup-in-save : # Work déjà dupliqué dans la version sauvée.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "# Archive\n# Work\nA\nB\n# End\n# Work\n",
+      "v1": "# Archive\n# Work\nB\nA\n# End\n# Work\n",
+      "v2": "# Archive\nB\nA\n# Work\nA\nB\n# End\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-titre-dans-bloc-de-code-duplique",
+    "class": "line-order",
+    "title": "Section : code-duplicate : un # Work littéral dans un bloc ~~~ en fin de note.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "# Archive\n# Work\nA\nB\n# End\n",
+      "v1": "# Archive\n# Work\nB\nA\n# End\n",
+      "v2": "# Archive\nB\nA\n# Work\nA\nB\n# End\n~~~md\n# Work\n~~~\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-ancre-titre-dans-code",
+    "class": "line-order",
+    "title": "Section : code-anchor : un « # literal » à l'intérieur d'un bloc de code sert d'ancre de section.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/added-lines-meaning"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
+      "v1": "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n",
+      "v2": "# Work\nA\nB\n~~~md\n# literal\nB\nA\n~~~\n# End\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "perte"
+    }
+  },
+  {
+    "id": "ordre-titre-dans-frontmatter",
+    "class": "line-order",
+    "title": "Section : yaml-comment : un « # Work » dans le frontmatter réécrit.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "---\ntitle: note\n---\n# Archive\n# Work\nA\nB\n# End\n",
+      "v1": "---\ntitle: note\n---\n# Archive\n# Work\nB\nA\n# End\n",
+      "v2": "---\ntitle: note\n# Work\n---\n# Archive\nB\nA\n# Work\nA\nB\n# End\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-deux-paires-sections",
+    "class": "line-order",
+    "title": "Deux paires sauvegardées dans deux sections ; conflits successifs puis retour à l'ancien ordre de la deuxième paire.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (split-pairs-uncertain, different-pairs)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "incertain à v2, perdu à v3 (variante split : v3 = « # One|A|B|B|A|# Two|C|D|D|C » → incertain).",
+    "versions": {
+      "v0": "# One\nA\nB\n# Two\nC\nD\n",
+      "v1": "# One\nB\nA\n# Two\nD\nC\n",
+      "v2": "# One\nA\nB\nB\nA\n# Two\nD\nC\n",
+      "v3": "# One\nA\nB\nB\nA\n# Two\nC\nD\nnew\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-traverse-titre",
+    "class": "line-order",
+    "title": "A et B échangés de part et d'autre d'un sous-titre, puis remis.",
+    "sources": [
+      "review recheck-334/edges.cjs (logs/edges-before.json = dfaad618, logs/edges.json = tête relue) (cross-heading)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu ».",
+    "versions": {
+      "v0": "# Start\nA\n## Middle\nB\n# End\n",
+      "v1": "# Start\nB\n## Middle\nA\n# End\n",
+      "v2": "# Start\nA\n## Middle\nB\n# End\nnew\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-repetee-derniere",
+    "class": "line-order",
+    "title": "Cas de répétition (repeated-last) attendu incertain par le relecteur.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (repeated-last)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « incertain ».",
+    "versions": {
+      "v0": "A\nB\nB\n",
+      "v1": "B\nA\nB\n",
+      "v2": "B\nA\nX\nB\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-repetee-premiere",
+    "class": "line-order",
+    "title": "Cas de répétition (repeated-first) attendu incertain par le relecteur.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (repeated-first)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « incertain ».",
+    "versions": {
+      "v0": "B\nB\nA\n",
+      "v1": "B\nA\nB\n",
+      "v2": "B\nB\nA\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-milieu-modifie",
+    "class": "line-order",
+    "title": "Cas de répétition (changed-middle) attendu incertain par le relecteur.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (changed-middle)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « incertain ».",
+    "versions": {
+      "v0": "A\nC\nB\n",
+      "v1": "B\nC\nA\n",
+      "v2": "B\nC2\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "C"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
+    }
+  },
+  {
+    "id": "ordre-ligne-vide-premiere",
+    "class": "line-order",
+    "title": "Ligne vide déplacée par A puis ordre remis avec un ajout.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (blank-first)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » ((vide),A).",
+    "versions": {
+      "v0": "A\n\n",
+      "v1": "\nA\n",
+      "v2": "A\n\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-ligne-vide-derniere",
+    "class": "line-order",
+    "title": "Ligne vide déplacée par A puis ordre remis avec un ajout.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (blank-last)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu » (A,(vide)).",
+    "versions": {
+      "v0": "\nA\n",
+      "v1": "A\n\n",
+      "v2": "\nA\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-fins-de-ligne-mixtes",
+    "class": "line-order",
+    "title": "Inversion avec fins de ligne CRLF/LF/CR différentes dans chaque version.",
+    "sources": [
+      "review recheck-334-345/scripts/edges.cjs (logs/edge-h334.log, edge-o334.log) (mixed-EOL-order)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte.",
+    "versions": {
+      "v0": "A\r\nB\n",
+      "v1": "B\nA\r\n",
+      "v2": "A\rB\r\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-ligne-deplacee-puis-editee",
+    "class": "line-order",
+    "title": "A déplace [2]B devant [1]A puis l'édite en [2]B! ; l'écriture externe remet l'ancien ordre avec le texte édité.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas « 4 deplace puis modifie », ligne « Moved line later edited »)",
+      "review journal-ordre/order-witness.cjs",
+      "PR #334 § Change (dernier point)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q5-residual-categories"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Limite connue annoncée par l'auteur : la perte d'ordre peut rester muette, la version sauvée reste récupérable.",
+    "versions": {
+      "v0": "[1]A\n[2]B\n",
+      "v1": "[2]B\n[1]A\n",
+      "v2": "[2]B!\n[1]A\n",
+      "v3": "[1]A\n[2]B!\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v2"
+      ],
+      "recoverable": [
+        "v2"
+      ],
+      "order": "perte"
+    }
+  },
+  {
+    "id": "ordre-lou-retape-ancien-ordre",
+    "class": "line-order",
+    "title": "Note A/B, A sauvegarde B/A dans l'éditeur ; ensuite Lou retape l'ancien ordre dans l'éditeur (événement CodeMirror « input »).",
+    "sources": [
+      "PR #334 tableau « Review evidence »",
+      "review journal-ordre/editor-order-witness.mjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (édition volontaire sur l'ordre affiché).",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "ordre-plugin-replaceRange",
+    "class": "line-order",
+    "title": "Note A/B, A sauvegarde B/A dans l'éditeur ; ensuite un plugin appelle editor.replaceRange avec l'ancien texte puis la note est sauvée.",
+    "sources": [
+      "PR #334 tableau « Review evidence »",
+      "review journal-ordre/editor-order-witness.mjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable. Un tri demandé par Lou via un plugin peut alerter.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:fixture-order-edit"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "perte"
+    }
+  },
+  {
+    "id": "ordre-plugin-cm-dispatch-nu",
+    "class": "line-order",
+    "title": "Note A/B, A sauvegarde B/A dans l'éditeur ; ensuite un plugin appelle editor.cm.dispatch sans événement utilisateur.",
+    "sources": [
+      "PR #334 tableau « Review evidence »",
+      "review journal-ordre/editor-order-witness.mjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/intent-not-inferred",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:fixture-order-edit"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "perte"
+    }
+  },
+  {
+    "id": "ordre-alias-casse-ntfs",
+    "class": "line-order",
+    "title": "Coffre insensible à la casse (NTFS) : A sauve Note.md en B/A, un outil écrit note.md (même inode) avec l'ancien ordre plus X.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas « 3 casse Note/note », « 3b casse via append »)",
+      "review journal-ordre/case-order-witness.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu », interrogeable sous les deux graphies, v1 récupérable ; un seul historique par fichier.",
+    "documentary": "path case aliases on NTFS (Note.md / note.md); the fixture writes one exact path",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "1 alerte « ordre perdu », interrogeable sous les deux graphies, v1 récupérable ; un seul historique par fichier."
+    }
+  },
+  {
+    "id": "ordre-chemin-nfc-nfd",
+    "class": "line-order",
+    "title": "Même inversion sur un nom accentué (Café.MD) écrit en NFC puis NFD.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas « 3 NFC/NFD »)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte, un seul historique.",
+    "documentary": "NFC / NFD path forms; the fixture writes one exact path",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "A\nB\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "1 alerte, un seul historique."
+    }
+  },
+  {
+    "id": "ordre-tri-defait-par-externe",
+    "class": "line-order",
+    "title": "A trie B/A en A/B ; une écriture externe remet B/A.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas « tri par extension »)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (A,B).",
+    "versions": {
+      "v0": "B\nA\n",
+      "v1": "A\nB\n",
+      "v2": "B\nA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "bruit-ordre-reordonnancement-conserve",
+    "class": "line-order",
+    "title": "A permute, l'écriture externe garde B/A et ajoute X.",
+    "sources": [
+      "PR #334, tableau « Review evidence »",
+      "review fix-334/witnesses/w334.cjs (cas « sans perte: Lou reorder »)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "A\nB\n",
+      "v1": "B\nA\n",
+      "v2": "B\nA\nX\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "ordre-oracle-paires-sans-verdict",
+    "class": "line-order",
+    "title": "L'oracle du relecteur laisse des paires sans verdict quand les deux ordres tiennent ; premier scénario (route éditeur périmé) : aucune alerte.",
+    "sources": [
+      "review recheck-334-345/logs/oracle-fresh.log (seed 0xa43f6127, 3 scénarios UNRESOLVED)",
+      "PR #334 § Verification (« no longer leaves pairs without a verdict »)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "L'oracle doit trancher chaque paire (Line 0,Line 1) et (Line 0,Line 2) ; le relecteur relève 3 scénarios non résolus.",
+    "documentary": "reviewer oracle multi-scenario check on repeated lines (stale-editor route)",
+    "versions": {
+      "v0": "Line 0\nLine 1\nLine 0\nLine 2\n",
+      "v1": "Line 0\nLine 1\nLine 2\nLine 0\n",
+      "v2": "Line 0\nLine 0\nLine 1\nLine 2\n",
+      "v3": "Line 0\nLine 0\nLine 1\nLine 2\nLine 0\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Dès que l'ancien et le nouvel ordre restent tous deux lisibles avec répétitions : ambiguïté regroupée par note (Q3)."
+    }
+  },
+  {
+    "id": "ordre-oracle-ligne-vide-paragraphe-telephone",
+    "class": "line-order",
+    "title": "A remonte la ligne vide avant le paragraphe ; un téléphone ajoute un paragraphe entre les deux.",
+    "sources": [
+      "review recheck-334/oracle-witness.cjs (blankOnly)",
+      "logs/oracle-witness.json"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert",
+      "2026-12-04-0505/q2-blank-line-structure",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/added-lines-meaning"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë.",
+    "versions": {
+      "v0": "Early paragraph.\n\n",
+      "v1": "\nEarly paragraph.\n",
+      "v2": "\nA phone added this paragraph.\n\nEarly paragraph.\n\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "ordre-limite-lignes-repetees",
+    "class": "line-order",
+    "title": "Liste de 850 tâches écrite deux fois ; A échange task 0 et task 1 ; l'écriture suivante retire la dernière ligne.",
+    "sources": [
+      "review recheck-334/native-limit.cjs (kind « work »)",
+      "logs/native-limit.log"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte persistante « vérification impossible » avec les deux versions récupérables.",
+    "documentary": "abbreviated text in the extraction",
+    "versions": {
+      "v0": "task 0\ntask 1\n…\ntask 849\ntask 0\ntask 1\n…\ntask 849\n",
+      "v1": "task 1\ntask 0\ntask 2\n…\ntask 849\ntask 0\n…\ntask 849\n",
+      "v2": "(v1 sans la dernière ligne « task 849 »)"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Alerte persistante « vérification impossible » avec les deux versions récupérables."
+    }
+  },
+  {
+    "id": "ordre-budget-ligne-vide-grande-note",
+    "class": "line-order",
+    "title": "Grande liste de tâches séparées par des lignes vides ; A échange deux tâches ; une écriture retire une ligne vide.",
+    "sources": [
+      "PR #334 § « Saved span by section » (dernier point)",
+      "review recheck-334/bench.cjs et seuil.html"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Silence (aucune perte d'ordre), sans dépassement de budget jusqu'à 8 MiB.",
+    "documentary": "abbreviated text in the extraction",
+    "versions": {
+      "v0": "## Section 0\n- [ ] task 0000000\n\n- [ ] task 0000001\n\n…",
+      "v1": "(v0 avec deux tâches du milieu échangées)",
+      "v2": "(v1 sans la ligne d'index 2)"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Silence (aucune perte d'ordre), sans dépassement de budget jusqu'à 8 MiB."
+    }
+  },
+  {
+    "id": "ordre-change-auteur-remis-autre-appareil",
+    "class": "line-order",
+    "title": "A inverse deux lignes, un autre appareil les remet.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D13)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte « ordre perdu ».",
+    "versions": {
+      "v0": "a\nb\n",
+      "v1": "b\na\n",
+      "v2": "a\nb\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-sections-annexe-copie-a",
+    "class": "line-order",
+    "title": "Sections stables # Archive / # Travail / # Annexe. (a) # Travail revient à l'ancien ordre et la copie sauvée part en # Annexe ; (b) # Travail garde l'ordre sauvé, l'ancien ordre est recopié en # Annexe et la date change.",
+    "sources": [
+      "review recheck-334-345/scripts/sections.cjs (familles undo-in-work-saved-copy-in-annex et changed-metadata-and-append, seed 0x5e371a09)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "(a) alerte ; (b) silence.",
+    "versions": {
+      "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
+      "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
+      "v2a": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\nb9\nmiddle 0\na5\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2a",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "ordre-sections-annexe-copie-b",
+    "class": "line-order",
+    "title": "Sections stables # Archive / # Travail / # Annexe. (a) # Travail revient à l'ancien ordre et la copie sauvée part en # Annexe ; (b) # Travail garde l'ordre sauvé, l'ancien ordre est recopié en # Annexe et la date change.",
+    "sources": [
+      "review recheck-334-345/scripts/sections.cjs (familles undo-in-work-saved-copy-in-annex et changed-metadata-and-append, seed 0x5e371a09)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04/incident-grouping",
+      "2026-12-04-0505/q2-inline-words"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "(a) alerte ; (b) silence.",
+    "versions": {
+      "v0": "date: 12\n# Archive 3\n# Travail 7\na5\nmiddle 0\nb9\n# Annexe 1\n",
+      "v1": "date: 12\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\n",
+      "v2b": "date: 12 updated\n# Archive 3\n# Travail 7\nb9\nmiddle 0\na5\n# Annexe 1\na5\nmiddle 0\nb9\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2b",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "date: 12"
+      ],
+      "recoverable": [
+        "v1"
+      ],
+      "order": "ambiguite",
+      "alertsTotal": 1
+    }
+  },
+  {
+    "id": "bruit-ordre-sections-jours-permutees-a",
+    "class": "line-order",
+    "title": "Sections ## Lundi/## Mardi permutées par A, puis Sync ajoute une section ## Jeudi, ou Lou tape sur mobile dans ## Mercredi.",
+    "sources": [
+      "review recheck-334-345/scripts/w334c.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte dans les trois variantes.",
+    "versions": {
+      "v0": "---\ntags: x\n---\n## Lundi\nCourses.\n\n## Mardi\nSport.\n\n## Mercredi\nLecture.\n",
+      "v1": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n",
+      "v2a": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n\n## Jeudi\nPiscine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2a",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "bruit-ordre-sections-jours-permutees-b",
+    "class": "line-order",
+    "title": "Sections ## Lundi/## Mardi permutées par A, puis Sync ajoute une section ## Jeudi, ou Lou tape sur mobile dans ## Mercredi.",
+    "sources": [
+      "review recheck-334-345/scripts/w334c.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/intent-not-inferred",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q2-inline-words",
+      "2026-12-04-0505/q3-order-rules",
+      "2026-12-04-0505/choice-E-editor-typing"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte dans les trois variantes.",
+    "versions": {
+      "v0": "---\ntags: x\n---\n## Lundi\nCourses.\n\n## Mardi\nSport.\n\n## Mercredi\nLecture.\n",
+      "v1": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n",
+      "v2b": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture du soir.\n\nNote.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2b",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "lines": [
+        "Lecture."
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "bruit-ordre-sections-jours-permutees-c",
+    "class": "line-order",
+    "title": "Sections ## Lundi/## Mardi permutées par A, puis Sync ajoute une section ## Jeudi, ou Lou tape sur mobile dans ## Mercredi.",
+    "sources": [
+      "review recheck-334-345/scripts/w334c.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04/nothing-lost-no-alert"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte dans les trois variantes.",
+    "versions": {
+      "v0": "---\ntags: x\n---\n## Lundi\nCourses.\n\n## Mardi\nSport.\n\n## Mercredi\nLecture.\n",
+      "v1": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n",
+      "v2c": "---\ntags: x\n---\n## Mardi\nSport.\n\n## Lundi\nCourses.\n\n## Mercredi\nLecture.\n## Jeudi\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2c",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "vrai-sync-divergence-ordre",
+    "class": "line-order",
+    "title": "Real Sync: two replicas keep different line orders and no Sync version shows it",
+    "sources": [
+      "review contre-verif-sync VERDICT.md, attribution of the losses",
+      "Obsidian Sync bug report (BUG-REPORT-OBSIDIAN.md)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04-0505/q5-residual-categories",
+      "2026-12-04-0505/observation-limits-frontier"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Divergence durable signalée comme défaut du client ; aucune ligne absente.",
+    "documentary": "no write on either device shows the divergence",
+    "versions": {
+      "v1": "Note 3.\nMARK-E-02-3\nMARK-F-02-3\nAncre de course.\n",
+      "v2": "Note 3.\nMARK-F-02-3\nMARK-E-02-3\nAncre de course.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Impossibilité d'observation côté historique Sync seul (Q5) : défaut du client Sync sans trace côté serveur."
+    },
+    "observationLimit": {
+      "category": "impossibilite-observation",
+      "frontier": "Deux répliques Sync divergent durablement sur l'ordre des lignes sans qu'aucune version de l'historique Sync ne montre la divergence ; le réconciliateur serveur ne peut pas l'observer depuis l'historique Sync seul.",
+      "retryCondition": "Disposer d'une comparaison directe des empreintes d'ordre entre répliques ou d'un correctif client Sync rendant la divergence visible dans l'historique."
+    }
+  },
+  {
+    "id": "285-v1-D3-deplacement-paragraphe",
+    "class": "line-order",
+    "title": "A paragraph move is undone by a Sync merge that keeps both positions",
+    "sources": [
+      "review contre-285 VERDICT.md, D3 (5/5)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q3-order-rules"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Perte de l'intention de déplacement (doublon silencieux) à détecter.",
+    "versions": {
+      "v1": "## A\nPara 1.\n## C\n",
+      "v2": "## A\n## C\nPara 1.\n",
+      "v3": "## A\nPara 1.\n## C\nPara 1.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 5000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 6000,
+        "device": "A",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v2"
+      ],
+      "recoverable": [
+        "v2"
+      ],
+      "order": "ambiguite"
+    }
+  },
+  {
+    "id": "cal-order-swap-plus-unrelated-add",
+    "class": "line-order",
+    "title": "Calibration: a saved swap is undone by an external write that also adds an unrelated line",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "calibration": true,
+    "versions": {
+      "v0": "Intro.\nFirst.\nSecond.\n",
+      "v1": "Intro.\nSecond.\nFirst.\n",
+      "v2": "Intro.\nFirst.\nSecond.\nNew line.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "ordre-oracle-ligne-collee-paragraphe-telephone",
+    "class": "line-order",
+    "title": "Un téléphone ajoute une ligne entière directement collée au paragraphe sauvegardé (sans ligne vide), fusionnant les deux en un seul bloc Markdown.",
+    "sources": [
+      "review recheck-334/oracle-witness.cjs (blankOnly)",
+      "Contre-vérification v3.2 (point 1, correction 1)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/q2-blank-line-structure",
+      "2026-12-04-0505/added-lines-meaning"
+    ],
+    "views": [
+      "journal"
+    ],
+    "pendingDecision": "Lorsqu'un autre appareil ajoute une ligne entière juste au-dessus d'un paragraphe sauvegardé sans ligne vide (fusionnant les deux en un seul bloc Markdown), est-ce une addition sans alerte ou un changement de structure à signaler ?",
+    "pendingTheme": "significant-form",
+    "reviewerVerdict": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë ; la fusion en un seul paragraphe Markdown n'est pas tranchée par Q2 ni added-lines-meaning.",
+    "versions": {
+      "v0": "Early paragraph.\n\n",
+      "v1": "\nEarly paragraph.\n",
+      "v2": "\nA phone added this paragraph.\nEarly paragraph.\n\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  }
+]

@@ -97,6 +97,9 @@ export type ObsidianNoteReplacePlan = {
   effectProof?: OperationProof;
   effectTracking?: EffectTracking;
   administrativeClosure?: AdministrativeClosureEvidence;
+  /** The save journal (R3) kept a prepared copy of this plan before its effect started: only the journal's
+   * confirmation settles it as committed, whatever the server's configuration when status runs. */
+  saveJournalPrepared?: true;
 };
 
 export class ObsidianNoteReplaceConcurrencyError extends Error {
@@ -647,6 +650,7 @@ export class ObsidianNoteReplaceJournal {
     failure?: string,
     expectedExecutionAttemptId?: string,
     effectProof?: OperationProof,
+    marks?: { saveJournalPrepared?: true },
   ): ObsidianNoteReplacePlan {
     return this.transitionInternal(
       operationId,
@@ -657,6 +661,7 @@ export class ObsidianNoteReplaceJournal {
       false,
       undefined,
       effectProof,
+      marks,
     );
   }
 
@@ -903,6 +908,7 @@ export class ObsidianNoteReplaceJournal {
     verifiedCommitWithoutOwner: boolean,
     settlementEvidence: ModifiedTimeSettlementEvidence | undefined,
     effectProof?: OperationProof,
+    marks?: { saveJournalPrepared?: true },
   ): ObsidianNoteReplacePlan {
     this.maybePurgeTerminalPlans();
     const current = this.get(operationId);
@@ -956,6 +962,8 @@ export class ObsidianNoteReplaceJournal {
         ? { modifiedTimeSettlementEvidence: settlementEvidence }
         : {}),
       ...(effectProof ? { effectProof } : {}),
+      // Kept by every later transition (spread from the current plan): it is never removed.
+      ...(marks?.saveJournalPrepared ? { saveJournalPrepared: true as const } : {}),
       ...(STABLE_TERMINAL.has(next) ? { nextContent: "" } : {}),
       ...(failure ? { failure } : { failure: undefined }),
     };
