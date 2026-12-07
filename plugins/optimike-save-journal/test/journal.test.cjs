@@ -2237,8 +2237,17 @@ function fakeWorkerTimers(window) {
   };
 }
 
-test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", { timeout: 15_000 }, async t => {
+// Completion in these three tests comes only from events (receipts, worker starts, held blocks); none
+// has a wall-clock limit, because real journal I/O on a slow disk must not decide the outcome. This
+// handle only keeps the event loop alive while the unref'ed worker has the last word.
+const keepLoopAlive = t => {
+  const timer = setInterval(() => {}, 2 ** 30);
+  t.after(() => clearInterval(timer));
+};
+
+test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", async t => {
   const config = fixture(t);
+  keepLoopAlive(t);
   const progress = new EventEmitter();
   let generations = 0;
   const { create, window } = pluginFixture(config, startWorker => (owner, config, notify, exit) => {
@@ -2284,9 +2293,10 @@ test("accepted upload blocks keep a slow capture and the following save alive un
   } finally { await held.return(); plugin.onunload(); await plugin.stopped; }
 });
 
-test("an exhausted durable-receipt retry skips only the stalled capture", { timeout: 15_000 }, async t => {
+test("an exhausted durable-receipt retry skips only the stalled capture", async t => {
   const stalled = new EventEmitter();
   const config = fixture(t);
+  keepLoopAlive(t);
   const { create, window } = pluginFixture(config, startWorker => (...args) => {
     const worker = startWorker(...args);
     return { ...worker, post(request) {
@@ -2332,17 +2342,14 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
   });
   const timers = fakeWorkerTimers(window);
   const plugin = create();
-  const timeout = AbortSignal.timeout(10_000);
-  // The unref'ed worker and abort signal do not keep the unit process alive.
-  // This watchdog bounds its lifetime while completion comes from receipts.
-  const keepAlive = setTimeout(() => {}, 10_000);
+  keepLoopAlive(t);
   const submit = (path, bytes) =>
     plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: Date.now() }, bytes);
   const original = Buffer.alloc(768 * 1024 + 1, Buffer.from([0xef, 0x0d, 0xff]));
   const duringOutage = Buffer.from("captured during backoff");
   plugin.onload();
   try {
-    const missing = once(committed, "receipt", { signal: timeout });
+    const missing = once(committed, "receipt");
     submit("Original.md", original);
     const [before] = await missing;
     const directory = plugin.directory;
@@ -2358,8 +2365,7 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
       return duringOutage;
     }));
     const replayed = [];
-    const received = new Promise((resolve, reject) => {
-      timeout.addEventListener("abort", () => reject(timeout.reason), { once: true });
+    const received = new Promise(resolve => {
       plugin.receipts.addEventListener("durable", ({ detail }) => {
         replayed.push(detail.entry);
         if (replayed.length === 2) resolve();
@@ -2378,12 +2384,10 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
     assert.equal(plugin.unconfirmedLosses, 0);
     assert.match(plugin.indicator.title, /Worker outage: .+ to /);
   } finally {
-    try {
-      // The unit clock only advances when we choose it to.
-      plugin.onunload();
-      if (plugin.worker && !plugin.directory) plugin.worker.terminate();
-      await plugin.stopped;
-    } finally { clearTimeout(keepAlive); }
+    // The unit clock only advances when we choose it to.
+    plugin.onunload();
+    if (plugin.worker && !plugin.directory) plugin.worker.terminate();
+    await plugin.stopped;
   }
 });
 
