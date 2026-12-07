@@ -9,6 +9,7 @@ import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSel
 import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
 import { requireTargetBaseExecution } from "./headlessTargetBaseCompiler.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
+import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
 import { readMarkdownFrontmatter, proveBaseNoteProperties, resolveBaseNoteProperty } from "./readMarkdownFrontmatter.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
@@ -314,10 +315,13 @@ export class HeadlessBaseSelectionService {
     const page = clampInt(request.page ?? 1, 1, 1_000_000);
     const limit = clampInt(request.limit ?? selection.storedLimit ?? 20, 20, 500);
     const start = (page - 1) * limit;
+    // The same receipt as the direct reads. Without one, upstreamSync stays "unknown".
+    const sync = await readConfiguredHeadlessSync();
     return {
       source: "filesystem-selection",
       freshness: "local-disk",
-      upstreamSync: "unknown",
+      ...sync,
+      upstreamSync: sync?.upstreamSync ?? "unknown",
       warnings: [],
       baseSnapshot: { contractVersion: 1, path: baseId, sha256: sha256(before.content),
         bindingFingerprint: sha256("filesystem-selection\0" + root) },

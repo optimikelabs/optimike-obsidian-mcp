@@ -8,11 +8,11 @@ import type { SemanticEncoderProfile } from "./semanticEncoderProfile.js";
 import {
   fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration, type SemanticGenerationObservation,
 } from "./externalSemanticGeneration.js";
-import { fallback, type SemanticInput, type SemanticReply } from "./headlessHybridSearch.js";
+import { coverageRefusal, fallback, type Fallback, type SemanticInput, type SemanticReply } from "./headlessHybridSearch.js";
 import { validQueryVector } from "./semanticSearchHealth.js";
 
 export type SemanticJob = { query: string; scope: string; port: MessagePort; rejected?: string };
-export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true };
+export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true; fallback?: Fallback };
 export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
 let loaded: { generation: SemanticGenerationObservation; index: Index; norms: Float64Array } | undefined;
@@ -61,8 +61,10 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
       loaded = { generation: observed,
         index, norms: Float64Array.from(index.notes, item => norm(item.vec)) };
     }
-  } catch {
+  } catch (error) {
     loaded = undefined;
+    const refusal = coverageRefusal(error);
+    if (refusal) return { reason: refusal.reason, fallback: refusal };
     return { reason: "The external semantic generation failed validation.", cacheKey: generation?.cacheKey };
   }
   const { model } = generation.manifest;
@@ -139,7 +141,7 @@ parentPort!.on("message", async (job: SemanticJob) => {
     // The lexical request may already have closed its port. The supervisor
     // needs the outcome even after the caller received its lexical fallback.
     parentPort!.postMessage({ failure } satisfies SemanticWorkerMessage);
-    port.postMessage(("reason" in outcome ? fallback("unavailable", outcome.reason) : outcome) satisfies SemanticReply);
+    port.postMessage(("reason" in outcome ? outcome.fallback ?? fallback("unavailable", outcome.reason) : outcome) satisfies SemanticReply);
   } finally {
     port.close();
   }
