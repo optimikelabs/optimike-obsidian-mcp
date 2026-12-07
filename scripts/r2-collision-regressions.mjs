@@ -77,7 +77,7 @@ const r3Root = path.join(scratch, "r3");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 // --alerts : l’horloge du serveur avance de 10 s (préchargement, jamais une attente). Les effets Sync de ce témoin
 // sont ainsi hors de la fenêtre d’écriture de 2 s du rapprochement quand le plan suivant les lit. La fenêtre
-// elle-même est le témoin M14 de test-save-journal-alerts.mjs (une perte moins de 2 s avant un déclencheur est
+// elle-même est le témoin M9 de test-save-journal-alerts.mjs (une perte moins de 2 s avant un déclencheur est
 // enregistrée au déclencheur suivant).
 const clockAhead = path.join(scratch, "clock-ahead.mjs");
 

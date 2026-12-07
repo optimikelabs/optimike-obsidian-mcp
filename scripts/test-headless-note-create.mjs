@@ -605,7 +605,7 @@ try {
     if (wanted("r3-integration") && !viaTestModule && confirmsHere) await check("R3 actual MCP: a lost creation is recorded at the next plan and at restart, never by an alerts read",async()=>{
       // Its own save journal: the other cases' pending checks stay theirs.
       // The server's clock runs 60 s ahead (clockFile), never by waiting: the vault effects of this test are past the
-      // reconciliation's 2 s write window when the next event reads them (the window itself is M14 of
+      // reconciliation's 2 s write window when the next event reads them (the window itself is M9 of
       // test-save-journal-alerts.mjs: a loss less than 2 s before an event is recorded at the event after it).
       const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);
       const a2={...settings,[rootKey]:a2Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};

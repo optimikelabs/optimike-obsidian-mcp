@@ -18,14 +18,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 //   M6 no tool without MCP_SAVE_JOURNAL_DIR; an absent journal is an explicit answer
 //   M7 a read that lands between the truncation and the restoration of a created note opens no loss
 //   M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal
-//   M9 a real replacement of a created note is recorded as a loss once its write window has passed (clock moved, no wait)
+//   M9 a real replacement of a created note is skipped (recent-write, counted) inside its 2 s write window and recorded as a
+//      loss once the window has passed, with the creation's exact bytes kept (clock set or moved, no wait)
 //   M10 a symlink put between the open, the version check and the read of a created note is never journaled
 //   M11 a note changed between the version check and the read is not journaled from that read
 //   M12 a publication is not confirmed from a note that leads out of the vault
 //   M13 a symlink and a regular file swapped at each step of the read, or a hard link to a file out of the vault, never
 //       put the outside bytes into the journal (the bytes come from the file the kernel resolves as the note once open)
-//   M14 a loss less than 2 s before a trigger is not recorded at that trigger but at the next one; nothing is lost
-// M7 to M14 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
+// M7 to M13 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
 // clock and the file-system ordering controlled from a preload of the server process.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
@@ -626,16 +626,36 @@ if (file) {
     assert.deepEqual(rewritten.filter(entry => entry.text?.startsWith("Rewritten between")), [], "the rewritten bytes were not read as the checked file");
   });
 
-  await check("M9 a real replacement of a created note is judged once its write window has passed, not before", async () => {
-    const note = await createdNote("replaced", "Allowed/Replaced.md", "Agent creation, about to be replaced.\n");
-    await writeFile(note.file, "Another device's version.\n");
+  // The cost of the 2 s write window, shown as a property: a loss that happens less than RECENT_WRITE_MS before a trigger
+  // is not recorded at that trigger (the note is skipped, counted as recent-write), but at a trigger past the window, and
+  // the journal still gives back the creation's exact bytes. The server's clock is set from a file or moved, never by
+  // waiting, and only moves forward.
+  await check("M9 a real replacement of a created note is skipped inside its write window, then recorded as a loss once it has passed, nothing lost", async () => {
+    const original = "Agent creation, about to be replaced.\n", replaced = "Another device's version.\n";
+    const note = await createdNote("replaced", "Allowed/Replaced.md", original);
+    await writeFile(note.file, replaced);
     // The early server's clock stands 0.5 s after the replacement, however long the server takes to start.
     const clock = path.join(scratch, "clock-replaced");
     await setClock(clock, await changedAt(note.file) + 500, 0.001);
     const early = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, SJ_CLOCK_FILE: clock }));
-    try { await reconcileNow(early); assert.deepEqual(await openLossesOf(early, note.relative), [], "just written: not judged yet"); } finally { await early.close(); }
+    try {
+      const first = await reconcileNow(early);
+      assert.deepEqual([first.unread, first.skipped], [1, { "recent-write": 1 }], JSON.stringify(first));
+      assert.deepEqual(await openLossesOf(early, note.relative), [], "just written: not judged yet");
+    } finally { await early.close(); }
     const later = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, ...PAST_WINDOW }));
-    try { await reconcileNow(later); assert.equal((await openLossesOf(later, note.relative)).length, 1, "past the window: the loss is open"); } finally { await later.close(); }
+    try {
+      const second = await reconcileNow(later);
+      assert.deepEqual([second.unread, second.skipped], [0, {}], JSON.stringify(second));
+      const losses = await openLossesOf(later, note.relative);
+      assert.equal(losses.length, 1, "past the window: the loss is open");
+      const restored = (await call(later, { alertId: losses[0].alertId, includeBytes: true })).body.restored;
+      assert.equal(restored?.verified, true, JSON.stringify(restored));
+      assert.equal(restored.sha256, sha(original), "the journal gives back the creation's exact bytes");
+    } finally { await later.close(); }
+    const entries = await journaled(note);
+    assert.ok(entries.some(entry => entry.sha256 === sha(original)), "the creation's bytes are still in the journal");
+    assert.ok(entries.some(entry => entry.sha256 === sha(replaced)), "the version that replaced it is recorded too");
   });
 
   // The confirmation of a publication reads the note through the same guarded read: a note that is a symlink out of the
@@ -696,37 +716,6 @@ if (file) {
       else assert.equal(last.unread, 1, label + ": the note is left unread " + JSON.stringify(last));
     }
     assert.deepEqual(leaks, [], "the outside bytes were read back from the journal");
-  });
-
-  // The cost of the 2 s write window, shown as a property: a loss that happens less than RECENT_WRITE_MS before a trigger
-  // is not recorded at that trigger (the note is skipped, counted as recent-write), but at the next trigger past the
-  // window, and the journal still gives back the creation's exact bytes. The server's clock is set from a file, never
-  // by waiting, and only moves forward.
-  await check("M14 a loss less than 2 s before a trigger is recorded at the next trigger, not at that one, and nothing is lost", async () => {
-    const original = "Agent creation, lost just before a trigger.\n", replaced = "Another device's version, arrived just before a trigger.\n";
-    const note = await createdNote("window", "Allowed/Window.md", original);
-    const clock = path.join(scratch, "clock-window");
-    await setClock(clock, Date.now());
-    const instance = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, SJ_CLOCK_FILE: clock }));
-    try {
-      await writeFile(note.file, replaced);
-      const changed = await changedAt(note.file);
-      await setClock(clock, changed + 1_000, 0.001);                      // the trigger comes 1 s after the loss
-      const first = await reconcileNow(instance);
-      assert.deepEqual([first.unread, first.skipped], [1, { "recent-write": 1 }], JSON.stringify(first));
-      assert.deepEqual(await openLossesOf(instance, note.relative), [], "less than 2 s after the loss: not recorded at this trigger");
-      await setClock(clock, changed + 10_000);                            // the next trigger, past the window
-      const second = await reconcileNow(instance);
-      assert.deepEqual([second.unread, second.skipped], [0, {}], JSON.stringify(second));
-      const losses = await openLossesOf(instance, note.relative);
-      assert.equal(losses.length, 1, "the next trigger records the loss");
-      const restored = (await call(instance, { alertId: losses[0].alertId, includeBytes: true })).body.restored;
-      assert.equal(restored?.verified, true, JSON.stringify(restored));
-      assert.equal(restored.sha256, sha(original), "the journal gives back the creation's exact bytes");
-    } finally { await instance.close(); }
-    const entries = await journaled(note);
-    assert.ok(entries.some(entry => entry.sha256 === sha(original)), "the creation's bytes are still in the journal");
-    assert.ok(entries.some(entry => entry.sha256 === sha(replaced)), "the version that replaced it is recorded too");
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);
