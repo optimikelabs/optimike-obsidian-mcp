@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 // Témoins R2 « voie C » : chaque création perdue après un vrai Sync, et chaque collision
 // antérieure (deux sens, K3 compris), rejouée HORS vrai Sync sur un coffre synthétique.
 //
-//   node scripts/test-r2-collision-regressions.mjs --mode=<base|absent|prototype> [--scratch=<dossier>] [--only=K4-1,K5-3] [--alerts]
+//   node scripts/r2-collision-regressions.mjs --mode=<base|absent|prototype> [--scratch=<dossier>] [--only=K4-1,K5-3] [--alerts]
+//
+// Hors du motif test-*.mjs : run-mcp-2026-tests.mjs lance chaque scripts/test-*.mjs sans argument, et ce
+// témoin exige --mode (comme les autres scripts manuels à arguments, mutate-*, compare-*, operon-headless-parity).
 //
 // Le serveur MCP réel crée la note (plan, apply : vrai enfant écrivain sous le verrou R2).
 // Puis le témoin reproduit sur le disque de l'appareil du serveur (A) l'effet du client Sync
@@ -34,13 +37,14 @@ import { fileURLToPath } from "node:url";
 // HORS PORTÉE (sens 2 : un témoin hors Sync ne peut pas trancher, voir le rapport).
 //
 // --alerts (tranche A2) : la copie ne suffit plus, la perte doit aussi être signalée par le serveur
-// lui-même. Un cas du sens 1 n'est VERT que si, en plus de la copie : (1) juste après le status, le
-// magasin lu en lecture seule tient une alerte de perte ouverte qui nomme le plan et le chemin (le
-// status a rapproché) ; (2) l'outil existant obsidian_save_journal_alerts la donne ; (3) ses octets,
+// lui-même. Un cas du sens 1 n'est VERT que si, en plus de la copie : (1) juste après le plan de
+// création suivant (déclencheur écrivain ; ni le status ni la lecture des alertes ne rapprochent), le
+// magasin lu en lecture seule tient une alerte de perte ouverte qui nomme le plan et le chemin ; (2) l'outil existant obsidian_save_journal_alerts la donne ; (3) ses octets,
 // par l'outil (includeBytes) et par restoreDisappearance du magasin, ont le SHA-256 du plan. Sens 2 :
 // aucune alerte ne présente la version de B. Contrôles à part (BILAN-A2) : N0, création committed
-// sans effet Sync, aucune alerte ; D-lecture, perte vue par la seule lecture des alertes ;
-// D-démarrage, perte survenue serveur arrêté, enregistrée par le seul redémarrage.
+// sans effet Sync, aucune alerte ; D-lecture, une lecture des alertes seule ne trouve pas la perte, ne
+// change aucun octet du magasin et dit quand et par quoi le dernier rapprochement a eu lieu, puis le plan
+// suivant l'enregistre ; D-démarrage, perte survenue serveur arrêté, enregistrée par le seul redémarrage.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const mode = argument("mode");
 if (mode !== "base" && mode !== "absent" && mode !== "prototype") throw new Error("--mode=base|absent|prototype");
@@ -222,6 +226,23 @@ function elsewhere(needle) {
 
 // --alerts. Alertes de perte ouvertes qui nomment ce plan et ce chemin, lues dans le magasin en lecture seule.
 const journalDirectory = () => path.join(r3Root, vaultIdFor(vault));
+// Chaque fichier du magasin et son SHA-256 : une lecture pure n'en change aucun.
+function storeBytes(dir = r3Root, out = {}) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) storeBytes(full, out); else out[path.relative(r3Root, full)] = sha(readFileSync(full));
+  }
+  return out;
+}
+// Le déclencheur écrivain suivant : un plan de création (scellé, jamais appliqué ; le coffre ne change pas).
+let probes = 0;
+async function nextPlan(instance) {
+  await freshReceipt();
+  const label = `Sonde-${++probes}`;
+  const planned = await call(instance, "obsidian_note_create_plan", { path: `Agents/${label}.md`, idempotencyKey: `r2c-${label}-${process.pid}`, content: `${label}
+` });
+  assert.ok(planned.planRef, "plan de sonde refusé : " + JSON.stringify(planned).slice(0, 300));
+}
 function storedLosses(planId, relative) {
   if (!existsSync(path.join(journalDirectory(), DB_NAME))) return [];
   const reader = openAlertReader(journalDirectory());
@@ -312,8 +333,10 @@ try {
       result.statusAfter = status.outcome + (status.refusal?.reasonCode ? " / " + status.refusal.reasonCode : "");
       const planId = planned.planRef.split(":").at(-1);
       result.copy = judgeCopy(planId, c.path, planned.expectedContentSha256);
-      // --alerts : lu avant toute lecture par l'outil, qui rapproche aussi.
-      const afterStatus = alerts ? storedLosses(planId, c.path).length : 0;
+      // --alerts : le status ne rapproche plus (observation) ; le plan suivant, si.
+      if (alerts) result.afterStatusOnly = storedLosses(planId, c.path).length;
+      if (alerts) await nextPlan(instance);
+      const afterPlan = alerts ? storedLosses(planId, c.path).length : 0;
       result.serverBytesElsewhere = elsewhere(serverBytes);
       result.otherBytesOnA = elsewhere(other).concat(onDisk && sha(onDisk) === sha(other) ? ["vault:" + c.path] : [],
         c.otherName && (await bytesAt(c.otherName)) ? ["vault:" + c.otherName] : []);
@@ -338,7 +361,7 @@ try {
         if (result.afterSync === "version serveur") { result.verdict = "NON JOUÉ"; result.why = "simulation sans effet"; continue; }
         result.verdict = result.copy.present && result.copy.bound && result.copy.exact ? "VERT" : "ROUGE";
         if (alerts) {
-          result.alert = await judgeAlert(instance, planId, c.path, planned.expectedContentSha256, afterStatus);
+          result.alert = await judgeAlert(instance, planId, c.path, planned.expectedContentSha256, afterPlan);
           if (!result.alert.ok) result.verdict = "ROUGE";
         }
       } else {
@@ -357,13 +380,23 @@ try {
       }
     }
     if (alerts) {
-      // D-lecture : aucun status après l'effet ; seule la lecture des alertes rapproche.
+      // D-lecture : aucun status après l'effet ; la lecture des alertes seule ne rapproche rien, le plan suivant si.
       const read = await createCommitted(instance, { name: "D-lecture", path: "Agents/A2-D-lecture.md" });
       if (read.planId) {
         await EFFECTS["download-rename"](read, read.other);
         read.beforeRead = storedLosses(read.planId, read.path).length;
-        read.alert = await judgeAlert(instance, read.planId, read.path, read.expected, 1);
-        read.verdict = read.beforeRead === 0 && read.alert.ok ? "VERT" : "ROUGE";
+        const before = storeBytes();
+        const page = await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 });
+        const last = page.serverReconciliation?.last;
+        read.pureRead = { error: page.error?.code ?? page.error, found: (page.losses ?? []).filter(l => l.path === read.path).length,
+          stored: storedLosses(read.planId, read.path).length, unchanged: JSON.stringify(storeBytes()) === JSON.stringify(before),
+          last: last ? { trigger: last.trigger, at: last.at, done: last.done } : null };
+        const pure = !read.pureRead.error && Array.isArray(page.losses) && read.pureRead.found === 0 && read.pureRead.stored === 0 &&
+          read.pureRead.unchanged && last?.trigger === "obsidian_note_create_apply" && last.done === true && !Number.isNaN(Date.parse(last.at));
+        await nextPlan(instance);
+        const afterPlan = storedLosses(read.planId, read.path).length;
+        read.alert = await judgeAlert(instance, read.planId, read.path, read.expected, afterPlan);
+        read.verdict = read.beforeRead === 0 && pure && read.alert.ok ? "VERT" : "ROUGE";
       }
       // D-démarrage : la perte survient serveur arrêté ; le redémarrage seul doit l'enregistrer.
       const restart = await createCommitted(instance, { name: "D-démarrage", path: "Agents/A2-D-demarrage.md" });

@@ -534,9 +534,53 @@ try {
         assert.equal(linksFor(relative),1,"no new link");
       } finally { await fresh.close(); }
     });
+    // A2 with A1's variable: a creation lost after committed is recorded by a write event of this server (the next
+    // note-create plan, or its next startup), never by an alerts read, which changes no byte of the save journal and
+    // says when and by which event the last reconciliation ran. The test-only module path has no A2.
+    if (wanted("r3-integration") && !viaTestModule) await check("R3 actual MCP: a lost creation is recorded at the next plan and at restart, never by an alerts read",async()=>{
+      // Its own save journal: the other cases' pending checks stay theirs.
+      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);const a2={...settings,[rootKey]:a2Root};
+      const storeBytes=async(dir=a2Root,out={})=>{for(const e of await readdir(dir,{withFileTypes:true})){const full=path.join(dir,e.name);
+        if(e.isDirectory()) await storeBytes(full,out); else out[path.relative(a2Root,full)]=sha(await readFile(full));} return out;};
+      const alerts=async(instance,args={state:"open",limit:200})=>(await call(instance,"obsidian_save_journal_alerts",args)).body;
+      const lossesOf=(body,relative)=>{assert.ok(Array.isArray(body.losses),JSON.stringify(body));return body.losses.filter(l=>l.path===relative);};
+      const committed=async(instance,relative,id,text)=>{await freshReceipt();const planned=(await plan(instance,relative,id,text)).body;
+        assert.equal((await apply(instance,planned,id)).body.outcome,"committed");return planned;};
+      const restorable=async(instance,loss,planned)=>{assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
+        const restored=(await alerts(instance,{alertId:loss.alertId,includeBytes:true})).restored;
+        assert.equal(restored?.verified,true,JSON.stringify(restored));assert.equal(restored.sha256,planned.expectedContentSha256);};
+      let instance=await server(a2);
+      const lost="Allowed/A2-lost.md",stopped="Allowed/A2-stopped.md";let lostPlan,stoppedPlan;
+      try {
+        lostPlan=await committed(instance,lost,key("a2-lost"),"A2 server version.\n");
+        await writeFile(path.join(vault,lost),"Another device's version.\n");
+        const before=await storeBytes();
+        const read=await alerts(instance);
+        assert.deepEqual(lossesOf(read,lost),[],"an alerts read alone records no loss");
+        assert.deepEqual(await storeBytes(),before,"an alerts read changes no byte of the save journal");
+        assert.equal(read.serverReconciliation?.last?.trigger,"obsidian_note_create_apply",JSON.stringify(read.serverReconciliation));
+        assert.equal(read.serverReconciliation.last.done,true);assert.ok(!Number.isNaN(Date.parse(read.serverReconciliation.last.at)));
+        await freshReceipt();assert.ok((await plan(instance,"Allowed/A2-next.md",key("a2-next"),"Next plan, never applied.\n")).body.planRef);
+        const afterPlan=await alerts(instance);
+        assert.equal(afterPlan.serverReconciliation?.last?.trigger,"obsidian_note_create_plan");
+        const [loss]=lossesOf(afterPlan,lost);assert.ok(loss,"the next plan recorded the loss: "+JSON.stringify(afterPlan.losses));
+        await restorable(instance,loss,lostPlan);
+        stoppedPlan=await committed(instance,stopped,key("a2-stopped"),"A2 lost while the server is stopped.\n");
+      } finally { await instance.close(); }
+      await unlink(path.join(vault,stopped));
+      await freshReceipt();instance=await server(a2);
+      try {
+        const read=await alerts(instance);
+        assert.equal(read.serverReconciliation?.last?.trigger,"startup",JSON.stringify(read.serverReconciliation));
+        const [loss]=lossesOf(read,stopped);assert.ok(loss,"the restart recorded the loss: "+JSON.stringify(read.losses));
+        await restorable(instance,loss,stoppedPlan);
+      } finally { await instance.close(); }
+    });
     // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through
     // OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (this repository's store), no test seam of the product. The write
     // worker stops just after its link (PRODUCTION preload), so the journal never confirms during the apply.
+    // The next server starts after the awaited apply answer and close; an execution lease the writer left is
+    // passed by the advanced clock (clockFile), as in the r3-integration M3 case, never by waiting.
     if (wanted("r3-production")) {
       const home=path.join(scratch,"production-home");await mkdir(home,{recursive:true});
       const productionFile=path.join(scratch,"production.mjs");await writeFile(productionFile,PRODUCTION);
@@ -559,7 +603,6 @@ try {
         assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
         assert.equal(linksFor(relative),1);
         assert.equal(r3State(planned).state,"prepared","the production variable kept the copy before the effect");
-        await delay(1_200);
         const bare=await production({clock:true});
         try {
           const answer=(await status(bare,planned)).body;
@@ -595,7 +638,6 @@ try {
         assert.equal(linksFor(relative),1);
         const never=()=>{const j=openJournal({root:r3Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
         assert.equal(never(),null,"never prepared");
-        await delay(1_200);
         const journaled=await production({journal:true,clock:true});
         try {
           const answer=(await status(journaled,planned)).body;
@@ -947,6 +989,41 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
       assert.deepEqual(holder, { code: "VAULT_EFFECT_LOCK_REPLACED" }, "the holder's settlement under a replaced lock is not a constat");
     });
   }
+
+  // A plan journal that fails (not a concurrent change) while it records a verified creation: the apply answers
+  // outcome_unknown on the same plan, never a raw error, so status can settle it. Default path: no save journal.
+  if (wanted("journal-error")) await check("a plan-journal error after a committed creation answers outcome_unknown, never a raw error", async () => {
+    // The apply module loads the server configuration (through the save journal trial): it reads the environment of
+    // this process once, here, as a headless server on the test vault without a save journal; restored for later spawns.
+    const saved = { mode: process.env.OBSIDIAN_RUNTIME_MODE, vault: process.env.OBSIDIAN_VAULT };
+    process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
+    process.env.OBSIDIAN_VAULT = vault;
+    let applyHeadlessNoteCreate;
+    try { ({ applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js")); }
+    finally {
+      for (const [name, value] of [["OBSIDIAN_RUNTIME_MODE", saved.mode], ["OBSIDIAN_VAULT", saved.vault]]) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+    const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+    const { VERDICT } = await import("../dist/services/operations/headlessNoteCreate.js");
+    const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "journal-error", "plans.sqlite"));
+    try {
+      const content = "Recorded after the journal failed.\n";
+      const planned = journal.create({ idempotencyKey: key("journal-error"), requestDigest: sha("journal-error"), path: "Agents/Journal-error.md",
+        beforeSha256: sha(""), afterSha256: sha(content), nextContent: content, bindingFingerprint: sha("binding") });
+      let created = 0;
+      // The worker is the external boundary: it reports a verified creation.
+      const planner = { creationCommand: async () => ({ command: {} }),
+        createNote: async plan => { created += 1; return { operationId: plan.operationId, state: "settled", verdict: VERDICT.committed }; } };
+      journal.commitAfterVerifiedProof = () => { throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR" }); };
+      const answered = await applyHeadlessNoteCreate(journal, planner, planned).then(plan => ({ plan }), error => ({ error }));
+      assert.equal(answered.error, undefined, "raw error escaped the apply: " + answered.error?.stack);
+      assert.equal(created, 1);
+      assert.deepEqual([answered.plan.status, answered.plan.failure], ["outcome_unknown", "publication_unverified"]);
+      assert.equal(journal.get(planned.operationId)?.status, "outcome_unknown", "the durable plan is outcome_unknown, not left applying");
+    } finally { journal.close(); }
+  });
 
 
   if (wanted("audit-control")) await check("the audit sees promise, callback and synchronous calls on vault paths", async () => {

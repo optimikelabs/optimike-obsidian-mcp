@@ -805,14 +805,21 @@ configurable.
   création remplacée, supprimée ou renommée ailleurs depuis `committed` ouvre
   alors une alerte de perte qui nomme son plan (`report.planId`) et son chemin.
   `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
-  `includeBytes`) avec le SHA-256 du plan. Le rapprochement ne tourne qu’au
-  démarrage du serveur, à chaque `obsidian_note_create_status` d’une création
-  et à chaque lecture de `obsidian_save_journal_alerts`, jamais en tâche de
-  fond : le serveur ne voit pas les passes Sync, une perte apparaît donc au
-  prochain de ces appels, pas au moment où elle survient. Un chemin illisible
-  est sauté jusqu’au prochain appel (`serverReconciliation.unread`) ; un
-  rapprochement qui échoue est journalisé et signalé là (`done: false`), et la
-  réponse de l’appel ne change pas.
+  `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
+  magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à
+  chaque `obsidian_note_create_plan` et `obsidian_note_create_apply`, jamais en
+  tâche de fond ni pendant une lecture : `obsidian_note_create_status` et
+  `obsidian_save_journal_alerts` n’enregistrent rien. Le serveur ne voit pas
+  les passes Sync : une perte après `committed` apparaît au plus tard après le
+  prochain de ces événements (démarrage, plan ou apply), pas au moment où elle
+  survient. Chaque lecture des alertes donne `serverReconciliation.last` :
+  quand et par quel événement (`startup`, `obsidian_note_create_plan`,
+  `obsidian_note_create_apply`) ce serveur a rapproché pour la dernière fois,
+  ou `null` s’il ne l’a pas fait depuis son démarrage ; une liste vide veut
+  dire que rien n’a été trouvé à ce moment, pas que le coffre vient d’être
+  vérifié. Un chemin illisible est sauté jusqu’au prochain événement
+  (`last.unread`) ; un rapprochement qui échoue est journalisé et signalé là
+  (`done: false`), et la réponse de l’appel ne change pas.
 - Avec cette variable, `obsidian_save_journal_alerts` est disponible et lit ce
   magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
   version que le serveur n’a jamais reçue (celle d’un autre appareil,

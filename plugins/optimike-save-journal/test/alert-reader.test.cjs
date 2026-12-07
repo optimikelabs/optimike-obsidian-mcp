@@ -30,7 +30,7 @@ function setup(t) {
     const real = fs.realpathSync.native(dir);
     if (/^save-journal-alerts-[A-Za-z0-9]+$/.test(path.relative(parent, real))) fs.rmSync(real, { recursive: true, force: true });
   });
-  const open = () => journal = openJournal({ root, vault, syncRoots: [], now: () => clock, monotonicNow: () => clock - start });
+  const open = (options = {}) => journal = openJournal({ root, vault, syncRoots: [], now: () => clock, monotonicNow: () => clock - start, ...options });
   const reopen = () => { journal.close(); return open(); };
   const reader = () => {
     const opened = openAlertReader(journal.directory, { now: () => clock });
@@ -44,7 +44,7 @@ function setup(t) {
     return journal.preparePublication({ planId, vaultId: vaultIdFor(vault), path: notePath, bytes, sha256: sha256(bytes),
       baseSha256: null, observedMs: clock });
   };
-  return { open, reopen, reader, put, prepare, advance: ms => { clock += ms; }, journal: () => journal };
+  return { root, vault, open, reopen, reader, put, prepare, advance: ms => { clock += ms; }, journal: () => journal };
 }
 
 // A journal holding every kind of plan and alert the lists distinguish.
@@ -128,6 +128,47 @@ test("alert reader: the same publications to verify and loss alerts as the store
   assert.equal(Buffer.from(lost.bytes).toString(), "Base\nSaved line A\n");
   assert.equal(reader.restoreAlert({ seq: 999, triggerSeq: 999 }), null);
   assert.deepEqual(files(j.directory), before, "restoring changed no byte of the journal folder");
+});
+
+// A full journal tells its alerts outside the disappearances table: refused captures (capture_refusals),
+// alerts it could only count in its saturation marker, and earlier journal files. The reader gives them as the
+// store does, open and closed, or an agent would read no alert while Desktop shows versions that were not copied.
+test("alert reader: a full journal's refusals, counted alerts and earlier-file notices, as the store gives them", t => {
+  const s = setup(t);
+  const { DatabaseSync } = require("node:sqlite");
+  const { DB_NAME, DEVICE_NAME } = require("../store.cjs");
+  // Earlier files beside the journal: each is a notice until a person handles it.
+  const directory = path.join(s.root, vaultIdFor(s.vault));
+  fs.mkdirSync(directory, { recursive: true });
+  assert.notEqual(DB_NAME, "journal.sqlite");
+  assert.notEqual(DEVICE_NAME, "device.sqlite");
+  fs.writeFileSync(path.join(directory, "journal.sqlite"), "an earlier journal");
+  fs.writeFileSync(path.join(s.root, "device.sqlite"), "an earlier device file");
+  const j = s.open({ settings: { retentionDays: 30, maxBytes: 512 * 1024 } });
+  s.put("Notes/Kept.md", "kept\n", { origin: "editor-save" });
+  for (const note of ["Notes/Big.md", "Notes/Huge.md"]) {
+    assert.throws(() => s.put(note, "x".repeat(1024 * 1024), { origin: "editor-save" }), { code: "JOURNAL_CAPACITY" });
+  }
+  // An alert the journal could only count in its marker (its reserve was exhausted).
+  const db = new DatabaseSync(path.join(j.directory, DB_NAME));
+  db.prepare(`UPDATE retention_clock SET unrecorded = 2, unrecordedRefusal = ? WHERE slot = 1`)
+    .run(JSON.stringify({ n: 2, path: "Notes/Lost.md", origin: "editor-save", event: "modify", savedAt: new Date(start).toISOString() }));
+  db.close();
+  const synthetic = j.openDisappearances();
+  assert.deepEqual(synthetic.map(alert => alert.reasonCode).sort(),
+    ["earlier-journal", "earlier-journal", "journal-capacity", "journal-capacity", "journal-capacity"]);
+  // A person handles one refusal and one earlier-file notice: they stay as closed alerts.
+  j.resolveDisappearances(synthetic.filter(alert => alert.path === "Notes/Huge.md" || alert.path === "device.sqlite"), "ignored");
+  s.advance(1000);
+  const reader = s.reader();
+  const before = files(j.directory);
+  const open = reader.read(() => reader.losses("open"));
+  const closed = reader.read(() => reader.losses("closed"));
+  assert.deepEqual(files(j.directory), before, "reading changed no byte of the journal folder");
+  assert.deepEqual(open, j.openDisappearances());
+  assert.deepEqual(closed, j.closedDisappearances());
+  assert.deepEqual(open.map(alert => alert.path), ["Notes/Big.md", "Notes/Lost.md", "journal.sqlite"]);
+  assert.deepEqual(closed.map(alert => alert.path), ["Notes/Huge.md", "device.sqlite"]);
 });
 
 test("alert reader: the wait ends when the store's ends, after a restart too", t => {

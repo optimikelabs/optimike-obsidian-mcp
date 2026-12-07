@@ -11,6 +11,7 @@ import {
 } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { canonicalRejection } from "../../../services/obsidianFrontmatterFormat.js";
+import { config } from "../../../config/index.js";
 
 const Plan = z
   .object({
@@ -70,6 +71,11 @@ async function run(toolName: string, operation: () => Promise<unknown>) {
     };
   }
 }
+// Only with OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (otherwise the catalogue is unchanged): these write tools also
+// reconcile this server's earlier creations in that save journal (publicationJournalTrial.reconcileServerCreations).
+const reconciles = (runtime: NoteCreateOperationAdapter) => runtime.planningOnly && config.headlessCreateSaveJournalDirectory
+  ? " Each call also writes the save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR, never the vault: it records what the paths of this server's earlier creations hold now and runs the journal's loss check, so a creation replaced or removed after committed (for example by Sync) appears in obsidian_save_journal_alerts."
+  : "";
 export function registerNoteCreateTools(
   server: McpServer,
   runtime: NoteCreateOperationAdapter | undefined,
@@ -79,7 +85,7 @@ export function registerNoteCreateTools(
     "obsidian_note_create_plan",
     {
       description:
-        runtime.planningOnly ? "Seal an absent-only Markdown creation at the exact path. Dates are prepared in the sealed bytes. The vault is unchanged." :
+        runtime.planningOnly ? "Seal an absent-only Markdown creation at the exact path. Dates are prepared in the sealed bytes. The vault is unchanged." + reconciles(runtime) :
         `Seal one absent-only Markdown creation in the existing durable journal. Caller-supplied frontmatter must use Obsidian's canonical form; a refusal returns expectedFrontmatter for resubmission. Type issues are warnings. Does not create a note. Requires the separate Bridge creation grant and writable MCP policy; no automatic naming or parent-directory creation. ${NOTE_NAME_RULES_DESCRIPTION}`,
       inputSchema: mcpSchema(Plan.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
@@ -92,7 +98,7 @@ export function registerNoteCreateTools(
       "obsidian_note_create_apply",
       {
         description:
-          "Attempt the exact sealed exclusive creation once. Reuse the same idempotencyKey supplied to obsidian_note_create_plan; never generate a new key for apply. Never overwrite or add suffixes. On conflict or lost response, call obsidian_note_create_status on the existing planRef before any further action; never blindly replay. Only terminal/committed with postflight verified certifies completion. Committed means intended state observed, not attribution to this attempt; Obsidian indexing is not certified.",
+          "Attempt the exact sealed exclusive creation once. Reuse the same idempotencyKey supplied to obsidian_note_create_plan; never generate a new key for apply. Never overwrite or add suffixes. On conflict or lost response, call obsidian_note_create_status on the existing planRef before any further action; never blindly replay. Only terminal/committed with postflight verified certifies completion. Committed means intended state observed, not attribution to this attempt; Obsidian indexing is not certified." + reconciles(runtime),
         inputSchema: mcpSchema(Apply.shape),
         annotations: {
           ...GOVERNED_MUTATION_TOOL_ANNOTATIONS,

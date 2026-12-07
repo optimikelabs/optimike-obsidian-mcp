@@ -356,7 +356,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
     // A loss while the server was stopped opens its alert now, for creations and replacements alike: what each
     // prepared path holds is recorded before any status confirms it (save journal setting only; never throws).
-    if (this.authority.creation || configuredHeadlessMarkdownPublications().includes("note-replace")) await reconcileServerCreations();
+    if (this.authority.creation || configuredHeadlessMarkdownPublications().includes("note-replace")) await reconcileServerCreations("startup");
   }
 
   creationId(plan: ObsidianNoteReplacePlan) {

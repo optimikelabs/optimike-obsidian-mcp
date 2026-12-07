@@ -1,6 +1,7 @@
 const { DatabaseSync } = require("node:sqlite");
-const { join, basename } = require("node:path");
-const { DB_NAME, preparePortably } = require("./store.cjs");
+const { readdirSync, lstatSync } = require("node:fs");
+const { join, basename, dirname } = require("node:path");
+const { DB_NAME, DEVICE_NAME, preparePortably } = require("./store.cjs");
 const { verifiedBytes } = require("./disappearance.cjs");
 const { notePath, noteKey } = require("./paths.cjs");
 
@@ -140,7 +141,11 @@ function openReader(directory, { file = DB_NAME } = {}) {
 //   handled by a person, past their wait unless diverged or abandoned; an abandoned plan stays shown once
 //   observed, diverged or shown (it then has a publication_notices row). Closed: the notices a person
 //   handled (resolution and date), kept as history.
-// - losses(which): the loss alerts (disappearances), open or closed, in the store's order.
+// - losses(which): what the store's openDisappearances() / closedDisappearances() give, in their order: the loss
+//   alerts (disappearances), the refused captures (capture_refusals), the alert a full journal could only count in
+//   its saturation marker, and the notices of earlier journal and device files. An earlier file that a full journal
+//   could not record is found in the folder when the list is read (the store finds it when it opens), so its
+//   savedAt is the reader's clock.
 // The wait is read from the journal's own clock, as a journal connection that has not sampled it yet
 // reads it (store.cjs, retentionClock.peek): its age, plus the wall time since its last sample when that
 // gap is credible. No rule of its own: the parity is a test (test/alert-reader.test.cjs).
@@ -148,6 +153,10 @@ function openReader(directory, { file = DB_NAME } = {}) {
 // The constants below are the store's (store.cjs keeps them private).
 const PUBLICATION_WAIT_MS = 15 * 60_000;
 const PUBLICATION_ALERT = -2_000_000_000_000;
+const EARLIER_ALERT = -1_000_000_000_000;
+const UNRECORDED_ALERT = -999_999_999_999;
+const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
+const EARLIER_DEVICE = /^device(?:-format-\d+)?\.sqlite$/;
 const MAX_CLOSED_GAP_MS = 7 * 86_400_000;
 function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
   if (basename(file) !== file || !/\.sqlite$/.test(file)) throw new Error("Expected a journal file name in the journal folder");
@@ -224,7 +233,8 @@ function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
     return notices;
   }
 
-  function losses(which) {
+  const handledAs = (which, row) => which === "closed" ? { resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution } : {};
+  function disappearanceRows(which) {
     if (!hasTable("disappearances")) return [];
     const resolvable = columns("disappearances").has("resolution");
     if (which === "closed" && !resolvable) return [];
@@ -234,7 +244,84 @@ function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
       : db.prepare(`SELECT seq, triggerSeq, report, notifiedAt FROM disappearances
         ${resolvable ? "WHERE resolvedMs IS NULL" : ""} ORDER BY seq, triggerSeq`).all();
     return rows.map(row => ({ ...JSON.parse(row.report), seq: row.seq, triggerSeq: row.triggerSeq, notifiedAt: row.notifiedAt,
-      ...(which === "closed" ? { resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution } : {}) }));
+      ...handledAs(which, row) }));
+  }
+  // Refused captures (store.cjs refusalFinding), open until a person handles them, then kept as history.
+  function refusals(which) {
+    if (!hasTable("capture_refusals")) return [];
+    const cause = columns("capture_refusals").has("cause") ? "cause" : "NULL AS cause";
+    return db.prepare(`SELECT id, path, origin, event, lastMs, count, notifiedAt, resolvedMs, resolution, ${cause} FROM capture_refusals
+      WHERE resolvedMs IS ${which === "closed" ? "NOT NULL ORDER BY resolvedMs DESC, id" : "NULL ORDER BY id"}`).all().map(row => {
+      const { id, path, origin, event, lastMs, count, notifiedAt } = row;
+      const versions = count + (count === 1 ? " version was" : " versions were");
+      const reason = row.cause === "error"
+        ? "Save journal storage refused " + count + (count === 1 ? " version" : " versions") +
+          " for an error neither the size limit nor the disk explains; the journal has room." +
+          " Agent writes stay suspended: open the review and run the controlled recovery, which never writes in the vault." +
+          " If the error lasts, check the disk and the journal storage folder."
+        : row.cause === "disk"
+          ? "Save journal could not copy: the disk is full. " + versions + " not copied, and other notes may also have uncopied versions." +
+            " Free disk space, then reload the plugin."
+          : "Save journal is full: " + versions + " not copied, and other notes may also have uncopied versions." +
+            " Increase maxBytes in settings.json or free disk space, then reload the plugin.";
+      return { kind: "verification-impossible", reasonCode: "journal-capacity", ...(row.cause ? { refusalCause: row.cause } : {}),
+        reason, seq: 0, triggerSeq: -id, path, origin, event, savedAt: new Date(lastMs).toISOString(), sha256: null, notifiedAt,
+        ...handledAs(which, row) };
+    });
+  }
+  // Alerts the journal could only count in its saturation marker (store.cjs unrecordedAlerts): one alert.
+  function unrecorded(which) {
+    if (!hasTable("retention_clock") || !columns("retention_clock").has("unrecorded")) return [];
+    const m = db.prepare(`SELECT unrecorded, unrecordedNotified, unrecordedNotifiedAt, unrecordedHandled, unrecordedResolvedMs,
+      unrecordedResolution, unrecordedRefusal, unrecordedIntegrity FROM retention_clock WHERE slot = 1`).get();
+    const closed = which === "closed";
+    const count = !m ? 0 : closed ? m.unrecordedHandled : m.unrecorded - m.unrecordedHandled;
+    if (count <= 0 || (closed && m.unrecordedResolvedMs === null)) return [];
+    const after = closed ? 0 : m.unrecordedHandled, upTo = closed ? m.unrecordedHandled : m.unrecorded;
+    const pick = text => { const report = text && JSON.parse(text); return report && report.n > after && report.n <= upTo ? report : null; };
+    const refusal = pick(m.unrecordedRefusal), integrity = pick(m.unrecordedIntegrity);
+    const last = integrity ?? refusal ?? { path: DB_NAME, savedAt: null };
+    return [{ kind: "verification-impossible", reasonCode: integrity ? "blob-integrity" : "journal-capacity",
+      reason: "Save journal is full: " + count + (count === 1 ? " alert" : " alerts") +
+        " could not be recorded in full and " + (count === 1 ? "is" : "are") + " counted here." +
+        (integrity ? " Stored bytes failed their SHA-256 check (" + integrity.sha256 + ", " + integrity.path + ")." : "") +
+        (refusal ? " A version of " + refusal.path + " was not copied, and other notes may also have uncopied versions." : "") +
+        " Increase maxBytes in settings.json or free disk space, then reload the plugin.",
+      seq: 0, triggerSeq: UNRECORDED_ALERT, path: last.path, origin: last.origin ?? "external",
+      event: last.event ?? "modify", savedAt: last.savedAt, sha256: integrity?.sha256 ?? null, unrecorded: count,
+      notifiedAt: closed || m.unrecordedNotified >= m.unrecorded ? m.unrecordedNotifiedAt : null,
+      ...(closed ? { resolvedAt: new Date(m.unrecordedResolvedMs).toISOString(), resolution: m.unrecordedResolution } : {}) }];
+  }
+  // Earlier journal and device files (store.cjs earlierNotices): the recorded ones, and while open, those
+  // found beside the journal that a full journal could not record.
+  function earlier(which) {
+    const rows = hasTable("earlier_journals") ? db.prepare(`SELECT id, file, size, foundMs, notifiedAt, resolvedMs, resolution
+      FROM earlier_journals WHERE resolvedMs IS ${which === "closed" ? "NOT " : ""}NULL ORDER BY id`).all() : [];
+    if (which !== "closed") {
+      const known = new Set(hasTable("earlier_journals") ? db.prepare("SELECT file FROM earlier_journals").all().map(row => row.file) : []);
+      const found = [];
+      for (const [folder, pattern, current] of [[dirname(directory), EARLIER_DEVICE, DEVICE_NAME], [directory, EARLIER_JOURNAL, file]]) {
+        for (const name of readdirSync(folder)) {
+          const at = join(folder, name), stat = name !== current && pattern.test(name) && lstatSync(at);
+          if (stat && stat.isFile() && !known.has(at)) found.push({ file: at, size: stat.size });
+        }
+      }
+      rows.push(...found.map((row, index) => ({ ...row, id: 1_000_000 + index, foundMs: now(), notifiedAt: null })));
+    }
+    return rows.map(row => {
+      const name = basename(row.file);
+      return { kind: "verification-impossible", reasonCode: "earlier-journal",
+        reason: EARLIER_DEVICE.test(name)
+          ? "An earlier device file is kept unchanged at " + row.file + " (" + row.size + " bytes). It holds no saved version."
+          : "An earlier save journal is kept unchanged at " + row.file + " (" + row.size + " bytes). It records no new" +
+            " version; new saves go to " + DB_NAME + ". Its saved versions stay readable: node reader.cjs list \"" +
+            dirname(row.file) + "\" --file " + name,
+        seq: 0, triggerSeq: EARLIER_ALERT - row.id, path: name, origin: "external", event: "modify",
+        savedAt: new Date(row.foundMs).toISOString(), sha256: null, notifiedAt: row.notifiedAt ?? null, ...handledAs(which, row) };
+    });
+  }
+  function losses(which) {
+    return [...disappearanceRows(which), ...refusals(which), ...unrecorded(which), ...earlier(which)];
   }
 
   // The kept bytes of one notice (its plan's copy) or one loss (the lost version, as restoreDisappearance
