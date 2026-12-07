@@ -1,0 +1,73 @@
+/* The save journal side of a headless note replacement, run by the write worker under the vault effect lock
+ * (lock first, then the journal's own transaction, as underVaultEffectLock orders them). Before any effect:
+ * the version the plan replaces is captured, the replacing bytes are prepared with that version as their base,
+ * and both copies are read back. Any failure is a refusal: no receipt, no effect. The journal module and its
+ * contract (store.cjs, reader.cjs) are used as they are. */
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+
+/** Where the worker finds this repository's save journal, and the plan it prepares there. */
+export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string };
+type Journal = {
+  reconcile(name: string, bytes: Buffer | null): void;
+  preparePublication(request: { planId: string; path: string; bytes: Buffer; sha256: string; baseSha256: string }): unknown;
+  preparedStatus(planId: string): { copy: string } | null;
+  capacityStatus(): { saturated: boolean };
+  directory: string;
+  close(): void;
+};
+type Reader = { restore(hash: string): Buffer; close(): void };
+
+export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const causeOf = (error: unknown) => {
+  const code = (error as { code?: unknown })?.code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : "UNKNOWN";
+};
+function refused(cause: string) {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The save journal refused to keep this replacement, so the note was not changed.",
+    { reasonCode: SAVE_JOURNAL_PREPARE_REFUSED, cause, mutationMayHaveApplied: false, retryable: false });
+}
+
+function open(publication: ReplacePublication, vault: string) {
+  const require = createRequire(import.meta.url);
+  const store = require(publication.journalModule) as { openJournal(config: { root: string; vault: string; syncRoots: string[] }): Journal };
+  const reader = require(path.join(path.dirname(publication.journalModule), "reader.cjs")) as { openReader(directory: string): Reader };
+  return { journal: store.openJournal({ root: publication.journalRoot, vault, syncRoots: [] }), reader };
+}
+
+/** Capture the base, prepare the replacing bytes on it, read both copies back. Throws a refusal otherwise. */
+export function prepareReplacement(publication: ReplacePublication, vault: string, relativePath: string,
+  before: Uint8Array, after: Uint8Array) {
+  let opened: ReturnType<typeof open>;
+  try { opened = open(publication, vault); } catch (error) { throw refused(causeOf(error)); }
+  const { journal } = opened;
+  try {
+    const baseSha256 = sha(before), afterSha256 = sha(after);
+    if (journal.capacityStatus().saturated && !journal.preparedStatus(publication.planId)) throw refused("JOURNAL_SATURATED");
+    journal.reconcile(relativePath, Buffer.from(before));
+    journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(after), sha256: afterSha256, baseSha256 });
+    if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
+    const reader = opened.reader.openReader(journal.directory);
+    try {
+      if (sha(reader.restore(baseSha256)) !== baseSha256 || sha(reader.restore(afterSha256)) !== afterSha256) throw refused("COPY_UNREADABLE");
+    } finally { reader.close(); }
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    throw refused(causeOf(error));
+  } finally {
+    try { journal.close(); } catch { /* what was recorded stands */ }
+  }
+}
+
+/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. Best effort:
+ * the displaced file also stays on disk under its staging name. */
+export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array) {
+  try {
+    const { journal } = open(publication, vault);
+    try { journal.reconcile(relativePath, Buffer.from(displaced)); } finally { journal.close(); }
+    return true;
+  } catch { return false; }
+}

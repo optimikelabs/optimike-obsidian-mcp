@@ -796,6 +796,8 @@ export type GovernedNoteReplacePlanView = {
 
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
+  /** Without Obsidian, a complete replacement is published only with the note-replace option (off by default). */
+  get replacePublishable() { return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-replace"); }
 
   /** Startup refusal of a creation configuration that cannot work. */
   async checkStartup() {
@@ -1304,7 +1306,7 @@ export function createGovernedNoteReplaceRuntime(
   const families = configuredHeadlessMarkdownPlans();
   const authority = !obsidianService && families.length
     ? createFilesystemWriteAuthority(config.obsidianVaultPath!, undefined,
-      configuredHeadlessMarkdownPublications().length ? {
+      configuredHeadlessMarkdownPublications().includes("note-create") ? {
         prefixes: config.headlessMarkdownApplyAllowedPathPrefixes, protection: config.headlessCreateProtection,
         staging: config.headlessCreateStagingDirectory ?? path.join(defaultFilesystemAuthorityStateDirectory(), "staging"),
       } : undefined) : undefined;

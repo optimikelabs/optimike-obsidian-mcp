@@ -6,6 +6,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { config } from "../../config/index.js";
+import { logger } from "../../utils/internal/logger.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
@@ -18,8 +19,9 @@ import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName }
 import { operationDigest } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import type { FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
-import { headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
+import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
+import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
 import { reconcileServerCreations } from "./publicationJournalTrial.js";
@@ -305,11 +307,55 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       datePolicyDigest: checked.datePolicy, sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) } } };
   }
 
+  /** Pre-lock admission of a sealed replacement (note-replace option). The worker checks again, under the
+   * vault lock and before any effect: the base, the exchange, Sync, and the save journal. */
+  async replacementCommand(plan: ObsidianNoteReplacePlan):
+    Promise<{ refusal: string } | { command: Extract<FilesystemWriteCommand, { kind: "replace" }> }> {
+    const seal = plan.headlessMarkdown;
+    if (!seal || seal.family !== "note-replace" || seal.composedFrontmatter || seal.basis.sha256 === null) return { refusal: "seal" };
+    const checked = await this.checkSeal(plan, false);
+    if (checked.refusal) return { refusal: checked.refusal };
+    const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
+    if (maximumAge === undefined || !config.headlessCreateSaveJournalDirectory) return { refusal: "sync_receipt" };
+    return { command: { kind: "replace", operationId: this.replacementId(plan), relativePath: plan.path,
+      expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8"),
+      publication: {
+        journal: { planId: plan.operationId, journalRoot: config.headlessCreateSaveJournalDirectory,
+          journalModule: config.headlessCreateSaveJournalModule },
+        sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
+      } } };
+  }
+
+  private replacementId(plan: ObsidianNoteReplacePlan) {
+    return operationDigest({ headlessNoteReplace: plan.operationId, binding: this.authority.binding });
+  }
+
+  /** Reserve the worker's plan row (idempotent), then run the replacement under the vault lock. */
+  replaceNote(command: Extract<FilesystemWriteCommand, { kind: "replace" }>) {
+    const now = new Date().toISOString();
+    new HeadlessOperationJournal(this.authority).transaction(tx => {
+      if (!tx.read(command.operationId)) tx.insert({ id: command.operationId, key: command.operationId, phase: "planned",
+        payload: { planDigest: operationDigest(["replace", command.relativePath, command.expectedBefore, hash(command.bytes)]) },
+        createdAt: now, updatedAt: now });
+    });
+    return this.authority.lock.run(command);
+  }
+
+  /** The worker's row of a replacement, read only. */
+  replacementRow(plan: ObsidianNoteReplacePlan) {
+    return new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(this.replacementId(plan)));
+  }
+
   async checkCreation() {
-    if (!this.authority.creation) return;
-    await checkNoteCreationConfiguration(this.authority, this.authority.creation);
-    // A loss while the server was stopped opens its alert now (save journal setting only; never throws).
-    await reconcileServerCreations();
+    // Activation: a replacement whose worker stopped after its effect is settled now, without writing again.
+    if (configuredHeadlessMarkdownPublications().includes("note-replace")) {
+      try { await this.authority.lock.recoverOnStartup(); }
+      catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
+    }
+    if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
+    // A loss while the server was stopped opens its alert now, for creations and replacements alike: what each
+    // prepared path holds is recorded before any status confirms it (save journal setting only; never throws).
+    if (this.authority.creation || configuredHeadlessMarkdownPublications().includes("note-replace")) await reconcileServerCreations();
   }
 
   creationId(plan: ObsidianNoteReplacePlan) {

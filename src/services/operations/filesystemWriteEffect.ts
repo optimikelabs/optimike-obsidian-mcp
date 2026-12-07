@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstat, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
@@ -7,6 +8,9 @@ import { operationDigest } from "./contract.js";
 import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
+import { atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
+import { captureDisplaced, prepareReplacement, type ReplacePublication } from "./headlessReplacePublication.js";
+import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const validDigest = /^[a-f0-9]{64}$/u;
@@ -70,7 +74,28 @@ async function clearStage(stage: string, notePath: string) {
   }
 }
 
-async function replace(target: string, stage: string, picked: Uint8Array, mode: number, checkpoint: () => Promise<void>) {
+/** Test seams, inert unless NODE_ENV=test: stop the worker at a point, log an exchange, or write another
+ * version of the note right before the exchange, as a person saving it would. */
+const testing = () => process.env.NODE_ENV === "test";
+function crash(point: string) {
+  if (testing() && process.env.OPTIMIKE_TEST_R3_CRASH === point) process.kill(process.pid, "SIGKILL");
+}
+function beforeExchange(target: string) {
+  const directory = testing() ? process.env.OPTIMIKE_TEST_HEADLESS_FAULT_DIR : undefined;
+  if (!directory) return;
+  const fault = path.join(directory, "before-exchange");
+  let bytes: Buffer;
+  try { bytes = readFileSync(fault); } catch { return; }
+  unlinkSync(fault);
+  writeFileSync(target, bytes);
+}
+
+type Exchange = NonNullable<ReturnType<typeof nativeFilesystemExchange>>;
+
+/** With `exchange`, the note and the staged bytes swap names: the displaced file stays under the staging name
+ * and its bytes are returned, so the caller can compare them with the version it checked. */
+async function replace(target: string, stage: string, picked: Uint8Array, mode: number, checkpoint: () => Promise<void>,
+  exchange?: Exchange): Promise<Buffer | undefined> {
   const file = await open(stage, "wx", mode);
   try {
     await file.writeFile(picked);
@@ -80,12 +105,26 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
     await file.close();
   }
   await checkpoint();
-  await rename(stage, target);
+  if (exchange) {
+    beforeExchange(target);
+    exchange(target, stage);
+    if (testing() && process.env.OPTIMIKE_TEST_HEADLESS_EXCHANGE_LOG) appendFileSync(process.env.OPTIMIKE_TEST_HEADLESS_EXCHANGE_LOG, target + "\n");
+  } else {
+    await rename(stage, target);
+  }
   if (process.platform !== "win32") {
     const directory = await open(path.dirname(target), "r");
     try { await directory.sync(); } finally { await directory.close(); }
   }
+  if (!exchange) return undefined;
+  crash("after_exchange");
+  return readFile(stage);
 }
+
+/** The exchange displaced bytes other than the version checked: they stay under the staging name and in the
+ * save journal, and the operation is never committed. */
+export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
+type Publication = { exchange: Exchange; journal: ReplacePublication };
 
 
 const externalReason = "aborted_external_change";
@@ -127,7 +166,7 @@ function isFileChange(error: unknown) {
 async function finishEffect(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow,
   image: BeforeWrite, target: string, from: string, desired: Uint8Array, phase: "committed" | "abandoned", control: Control,
-  isReplacement: boolean,
+  isReplacement: boolean, publication?: Publication,
 ): Promise<FilesystemWriteResult> {
   const stage = path.join(path.dirname(target), image.stageName);
   const verify = async (expected: string) => {
@@ -147,7 +186,13 @@ async function finishEffect(
     if (!isReplacement) await clearStage(stage, image.relativePath);
     const desiredHash = digest(desired);
     if (from !== desiredHash) {
-      await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); });
+      const displaced = await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); },
+        publication?.exchange);
+      if (displaced && digest(displaced) !== from) {
+        captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
+        return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
+      }
+      if (displaced) await clearStage(stage, image.relativePath);
     }
     await verify(desiredHash);
     return settle(journal, row, phase);
@@ -258,12 +303,30 @@ export async function executeFilesystemWrite(
   if (command.kind === "recover" && command.disposition === "abandon") return settle(journal, row, "abandoned");
   if (!current.state.bytes) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The original note exceeds the 2 MiB recovery limit.",
-      { reasonCode: "headless_before_image_capacity", retryable: false });
+      { reasonCode: "headless_before_image_capacity", retryable: false, mutationMayHaveApplied: false });
+  }
+  let publication: Publication | undefined;
+  if (command.kind === "replace" && command.publication) {
+    // Published replacement: Linux exchange, fresh Sync, then the save journal keeps both versions; all before any effect.
+    const exchange = nativeFilesystemExchange();
+    if (!exchange) throw atomicExchangeUnavailable();
+    const { sync } = command.publication;
+    const verdict = await readHeadlessSyncWriteVerdict(context.root, sync.file, sync.maximumAge);
+    assertVaultBinding(context.root, context.binding);
+    if (!syncReceiptAdmitsSeal(verdict, sync.sealed)) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "A fresh Sync receipt that admits the seal is required before replacing a note.",
+        { reasonCode: verdict.refusal === "running" ? "headless_markdown_sync_running_retry" : "upstream_sync_write_blocked",
+          syncWriteRefusal: verdict.refusal ?? "receipt_changed", retryable: verdict.refusal === "running", mutationMayHaveApplied: false });
+    }
+    if (control.cancelled()) throw overdue();
+    prepareReplacement(command.publication.journal, context.root, plan.relativePath, current.state.bytes, plan.bytes);
+    crash("after_replace_prepare");
+    publication = { exchange, journal: command.publication.journal };
   }
   if (control.cancelled()) throw overdue();
   const image = { id: row.id, relativePath: plan.relativePath, stageName: ".optimike-" + randomUUID() + ".tmp",
     before: current.state.bytes, after: plan.bytes, mode: current.state.mode };
   const applying = journal.prepareWrite(row, image);
   control.prepared();
-  return finishEffect(context, journal, applying, image, current.target, from, image.after, "committed", control, true);
+  return finishEffect(context, journal, applying, image, current.target, from, image.after, "committed", control, true, publication);
 }
