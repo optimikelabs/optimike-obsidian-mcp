@@ -156,8 +156,8 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
 /** The same, when the save journal could not keep that version: the staging file is its only copy. */
 export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
-/** A stop while the staging file was written, before any exchange: the note still holds the version replaced, and
- * the staging file holds part of the sealed bytes. Kept, never taken for a version of the note. */
+/** A stop while the staging file was written, before any exchange: this replacement never changed the note, and the
+ * staging file holds a strict prefix of the sealed bytes. Kept, never taken for a version of the note. */
 export const STAGE_INCOMPLETE_KEPT = "staging_incomplete_kept";
 type Publication = { exchange: Exchange; journal: ReplacePublication; copies: SealedCopies };
 
@@ -293,8 +293,8 @@ async function resolvePending(
 }
 
 /** Recovery of a replacement published by exchange (H1 of the counter-review): its staging file is removed only on the
- * save journal's proof that its exact bytes are kept. Bytes other than the two sealed versions are another writer's
- * version: kept under that name and in the save journal, never removed, never committed. Without the save journal
+ * save journal's proof that its exact bytes are kept. Bytes other than the two sealed versions, or a strict prefix of
+ * the new one, are another writer's version: kept under that name and in the save journal, never removed, never committed. Without the save journal
  * the file and the reservation stay, and the plan stays unknown until a recovery with it. */
 async function resolvePublished(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, image: BeforeWrite,
@@ -312,7 +312,11 @@ async function resolvePublished(
   const from = current ? current.state.digest : null, before = digest(image.before), after = digest(image.after);
   control.prepared();
   if (staged && digest(staged) !== before && digest(staged) !== after) {
-    if (from === before) return settle(journal, row, "abandoned", STAGE_INCOMPLETE_KEPT);
+    // Decided by content, whatever the note holds now: a stop while the staging file was written leaves a strict
+    // prefix of the sealed bytes, before any exchange. Any other bytes are a version the exchange displaced.
+    if (staged.byteLength < image.after.byteLength && staged.equals(image.after.subarray(0, staged.byteLength))) {
+      return settle(journal, row, "abandoned", STAGE_INCOMPLETE_KEPT);
+    }
     const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
     return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
   }
