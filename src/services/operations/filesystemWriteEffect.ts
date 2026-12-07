@@ -8,7 +8,7 @@ import { operationDigest } from "./contract.js";
 import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
-import { atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
+import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { captureDisplaced, prepareReplacement, provenKept, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 
@@ -230,6 +230,12 @@ async function finishEffect(
     await verify(desiredHash);
     return settle(journal, row, phase);
   } catch (error) {
+    if (publication && error instanceof McpError && error.details?.reasonCode === ATOMIC_EXCHANGE_UNAVAILABLE) {
+      // Refused by the filesystem at the call: nothing was exchanged, and the staging file holds the sealed bytes the
+      // save journal keeps. It is removed and the reservation released before the refusal is answered.
+      if (await clearStage(stage, image.relativePath, written)) settle(journal, row, "abandoned", ATOMIC_EXCHANGE_UNAVAILABLE);
+      throw error;
+    }
     if (isFileChange(error)) {
       // Only remove this operation's ordinary staging entry. A replaced
       // parent must never redirect cleanup outside the physical vault.
