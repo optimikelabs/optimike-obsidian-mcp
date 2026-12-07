@@ -1107,11 +1107,18 @@ notes manque dans les résultats fusionnés. Un résultat purement sémantique c
 occurrence lexicale. `hybridSearch` indique la génération utilisée
 (`generationId`, la date de construction enregistrée par son producteur dans
 `generationBuiltAt`, et son âge en secondes entières à la réponse dans
-`generationAgeSeconds`) ou le motif du repli lexical. Une génération qui couvre
-moins de notes que `SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT` est refusée avec
-`reasonCode: semantic_coverage_insufficient` et `coverage` (`indexedNotes`,
-`candidateNotes`, `minCoveragePercent`) ; les autres échecs de validation gardent
-un motif générique. Un index ou un encodeur en chargement indique `slow`.
+`generationAgeSeconds`) ou le motif du repli lexical. Toute réponse hybride porte
+aussi `hybridSearch.coverage` : `indexedNotes`, `indexedSections`, `candidateNotes`,
+`coveragePercent` (arrondi à la baisse au dixième), `minCoveragePercent` (le seuil
+en vigueur, `SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT`), `defaultMinCoveragePercent`,
+`excludedNotes` (notes distinctes par raison d'exclusion, d'après la liste `skipped`
+du producteur ; des comptes, jamais des chemins ; les entrées de section ne sont pas
+des notes) et `unexplainedExcludedNotes` (`candidateNotes - indexedNotes` moins les
+exclusions expliquées, toujours présent, jamais ramené à 0). `skipped` n'est lu que
+pour l'affichage : absent ou mal formé, `excludedNotes` est absent, tout l'écart est
+inexpliqué et l'admission ne change pas. Une génération qui couvre moins de notes que
+le seuil est refusée avec `reasonCode: semantic_coverage_insufficient` et le même objet
+`coverage` ; les autres échecs de validation gardent un motif générique. Un index ou un encodeur en chargement indique `slow`.
 Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
 du cache selon `headlessRead`. Si la génération change pendant la requête,
 ses résultats sémantiques sont écartés. Un worker séparé conserve une génération

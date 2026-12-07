@@ -1018,10 +1018,18 @@ at least one lexical match is outside the fused results. A semantic-only
 hit has zero lexical matches. `hybridSearch` reports the generation used
 (`generationId`, the build time its producer recorded in `generationBuiltAt`, and
 its age in whole seconds at the reply in `generationAgeSeconds`), or
-reports lexical fallback and its reason. A generation that covers fewer notes than
-`SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT` is refused with
-`reasonCode: semantic_coverage_insufficient`, plus `coverage` (`indexedNotes`,
-`candidateNotes`, `minCoveragePercent`); other validation failures keep a generic reason. A still-loading generation or encoder
+reports lexical fallback and its reason. Every hybrid response also carries
+`hybridSearch.coverage`: `indexedNotes`, `indexedSections`, `candidateNotes`,
+`coveragePercent` (rounded down to a tenth), `minCoveragePercent` (the threshold
+in force, `SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT`), `defaultMinCoveragePercent`,
+`excludedNotes` (distinct notes per exclusion reason, from the producer's `skipped`
+list, counts only and never paths; section entries are not notes) and
+`unexplainedExcludedNotes` (`candidateNotes - indexedNotes` minus the explained
+exclusions, always present, never clamped). `skipped` is read for display only:
+if it is absent or malformed, `excludedNotes` is absent, the whole gap is
+unexplained and admission is unchanged. A generation that covers fewer notes than the
+threshold is refused with `reasonCode: semantic_coverage_insufficient` and the same
+`coverage` object; other validation failures keep a generic reason. A still-loading generation or encoder
 ordinarily reports `slow`. Semantic evidence is checked against the observed Markdown,
 which may be cached as described by `headlessRead`. A generation change during
 the request discards its semantic results. A separate worker keeps one validated

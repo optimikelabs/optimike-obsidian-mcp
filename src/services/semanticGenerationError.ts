@@ -6,7 +6,11 @@ export type SemanticGenerationReason =
   | "semantic_generation_disappeared"
   | "semantic_generation_busy";
 
-export type SemanticCoverage = { indexedNotes: number; candidateNotes: number; minCoveragePercent: number };
+export type SemanticCoverage = {
+  indexedNotes: number; indexedSections: number; candidateNotes: number; coveragePercent: number;
+  minCoveragePercent: number; defaultMinCoveragePercent: number;
+  excludedNotes?: Record<string, number>; unexplainedExcludedNotes: number;
+};
 
 export class SemanticGenerationError extends Error {
   readonly coverage?: SemanticCoverage;

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { MessagePort } from "node:worker_threads";
-import { resolveExternalSemanticGeneration, type SemanticGenerationObservation } from "./externalSemanticGeneration.js";
+import { resolveExternalSemanticGeneration, semanticCoverage, type SemanticGenerationObservation } from "./externalSemanticGeneration.js";
 import { comparePaths } from "./rankedVaultSearch.js";
 import { SemanticGenerationError, type SemanticCoverage } from "./semanticGenerationError.js";
 import { smartTextHash } from "./smartEnvV3.js";
@@ -9,7 +9,7 @@ type Document = { path: string; content: string };
 type Hit<T> = { document: T; matchCount: number; score: number | undefined };
 export type HybridSearchProvenance =
   | { mode: "hybrid"; semanticStatus: "ready" | "partial"; generationId: string;
-      generationBuiltAt: string; generationAgeSeconds: number; staleNotes: number;
+      generationBuiltAt: string; generationAgeSeconds: number; coverage: SemanticCoverage; staleNotes: number;
       freshness: "sha256" | "approximate"; reason?: string; lexicalTotal: number; lexicalTruncated: boolean }
   | { mode: "lexical"; semanticStatus: "slow" | "unavailable" | "stale" | "empty"; reason: string;
       reasonCode?: "semantic_coverage_insufficient"; coverage?: SemanticCoverage };
@@ -160,7 +160,7 @@ export function fuseHybrid<T extends Document>(
     provenance: { mode: "hybrid", semanticStatus: reason ? "partial" : "ready",
       generationId: generation.id, generationBuiltAt: generation.manifest.builtAt,
       generationAgeSeconds: Math.max(0, Math.floor((Date.now() - Date.parse(generation.manifest.builtAt)) / 1000)),
-      staleNotes, freshness: approximate ? "approximate" : "sha256",
+      coverage: semanticCoverage(generation.manifest), staleNotes, freshness: approximate ? "approximate" : "sha256",
       lexicalTotal: lexical.length, lexicalTruncated: lexical.some(({ document }) => !returned.has(document.path)),
       ...(reason && { reason }) },
   };

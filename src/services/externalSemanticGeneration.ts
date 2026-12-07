@@ -3,7 +3,7 @@ import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod/v3";
 import { readGenerationEncoderProfile, type SemanticEncoderProfile } from "./semanticEncoderProfile.js";
-import { SemanticGenerationError } from "./semanticGenerationError.js";
+import { SemanticGenerationError, type SemanticCoverage } from "./semanticGenerationError.js";
 import { semanticVaultBinding } from "./semanticVaultBinding.js";
 import { readSmartEnvV3, smartBlockVectorFile, smartModelFingerprint } from "./smartEnvV3.js";
 
@@ -17,10 +17,21 @@ const vectorFile = z.object({
   count: z.number().int().nonnegative().safe(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
 });
+// For display only: a missing or malformed `skipped` never changes admission.
+// Counts distinct notes by reason; section entries (blockKey) are not notes.
+const skippedNotes = z.array(z.object({ path: z.string(), reason: z.string(), blockKey: z.string().optional() }))
+  .transform(entries => {
+    const reasons = new Map<string, string>();
+    for (const { path, reason, blockKey } of entries) if (blockKey === undefined && !reasons.has(path)) reasons.set(path, reason);
+    const counts = new Map<string, number>();
+    for (const reason of reasons.values()) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    return Object.fromEntries(counts);
+  });
 const manifestSchema = z.object({
   generation: z.string().regex(generationIdPattern),
   createdAt: isoTime.optional().catch(undefined),
   builtAt: isoTime,
+  skipped: skippedNotes.optional().catch(undefined),
   coverage: z.object({ indexedNotes: count, indexedSections: count, candidateNotes: count.positive() }),
   vaultBinding: vectorFile.shape.sha256,
   model: z.object({
@@ -58,6 +69,7 @@ export function fitsSemanticGenerationBudget({ manifest, metadataBytes }: Extern
 export type SemanticGenerationObservation = Pick<ExternalSemanticGeneration,
   "id" | "directory" | "cacheKey" | "manifest" | "manifestDigest" | "manifestVersion">;
 
+export const DEFAULT_MIN_COVERAGE_PERCENT = 90;
 const admissionPolicy = z.object({
   maxAgeSeconds: z.coerce.number().int().positive().safe(),
   minCoveragePercent: z.coerce.number().positive().max(100),
@@ -69,7 +81,7 @@ export function validateGenerationAdmission(
 ): { checkedAt: string; ageSeconds: number } {
   const policy = admissionPolicy.safeParse({
     maxAgeSeconds: process.env.SMART_ENV_GENERATION_MAX_AGE_SECONDS ?? 86400,
-    minCoveragePercent: process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? 90,
+    minCoveragePercent: process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? DEFAULT_MIN_COVERAGE_PERCENT,
   });
   if (!policy.success) throw new Error("Invalid semantic generation age or coverage policy");
   const now = Date.now();
@@ -84,8 +96,20 @@ export function validateGenerationAdmission(
     throw new Error("Semantic generation coverage does not match its vector counts");
   if (indexedNotes / candidateNotes < policy.data.minCoveragePercent / 100)
     throw new SemanticGenerationError("semantic_coverage_insufficient", "Semantic generation coverage is below the configured minimum",
-      { coverage: { indexedNotes, candidateNotes, minCoveragePercent: policy.data.minCoveragePercent } });
+      { coverage: semanticCoverage(manifest) });
   return { checkedAt: new Date(now).toISOString(), ageSeconds };
+}
+
+/** Real coverage, effective threshold and the producer's exclusion reasons. A gap is shown, never absorbed. */
+export function semanticCoverage(manifest: ExternalSemanticGeneration["manifest"]): SemanticCoverage {
+  const { indexedNotes, indexedSections, candidateNotes } = manifest.coverage;
+  const minCoveragePercent = admissionPolicy.shape.minCoveragePercent.parse(
+    process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? DEFAULT_MIN_COVERAGE_PERCENT);
+  const excludedNotes = manifest.skipped;
+  const explained = Object.values(excludedNotes ?? {}).reduce((sum, notes) => sum + notes, 0);
+  return { indexedNotes, indexedSections, candidateNotes, coveragePercent: Math.floor(indexedNotes * 1000 / candidateNotes) / 10,
+    minCoveragePercent, defaultMinCoveragePercent: DEFAULT_MIN_COVERAGE_PERCENT,
+    ...(excludedNotes && { excludedNotes }), unexplainedExcludedNotes: candidateNotes - indexedNotes - explained };
 }
 
 async function validateVaultBinding(manifest: ExternalSemanticGeneration["manifest"]): Promise<void> {
