@@ -36,7 +36,8 @@ symboliques exigent une exclusion explicite. La traversée vers un autre volume
 est refusée.
 
 La règle jsbrains `SmartSource.should_embed` retient les notes dont la taille
-en octets dépasse `--min-note-chars` (300 par défaut, y compris avec la valeur 0).
+en octets dépasse `--min-note-chars` (300 par défaut, y compris avec la valeur 0 :
+pour encoder les notes courtes, passer `--min-note-chars 1`).
 Chaque note retenue est encodée avec son fil d’Ariane, suivi de `:\n` et du Markdown.
 Chaque bloc est encodé avec son fil d’Ariane parent et ses lignes d’origine,
 bornes incluses. La CLI utilise le parseur épinglé de jsbrains et sa règle
@@ -322,7 +323,36 @@ ce producteur, dont le condensat couvrait le binding seul ou incluait ces
 bibliothèques, est refusée avec `query_encoder_profile_mismatch`. La
 reconstruire avec `--rebuild`. Une entrée de plus de 512 jetons est écartée comme
 `document_too_long` avant l’inférence. Une note de plus de 512 jetons est
-écartée avec ses sections.
+écartée avec ses sections, sauf avec `--long-note-windows` (voir plus bas).
+
+L’encodeur scellé demande toujours `device: "cpu"` à `pipeline()`. Le condensat
+du runtime CPU ne couvre que la bibliothèque CPU d’ONNX Runtime, et le
+`config.json` du modèle n’est pas haché : un périphérique qui y serait nommé
+n’est jamais honoré.
+
+Transformers.js 4.3.1 lève `RangeError` en découpant une note de plusieurs
+centaines de milliers de caractères, ce qui ferait échouer toute la génération.
+L’encodeur compte donc les jetons par morceaux de 32 768 caractères, coupés au
+début d’une plage de blancs, et s’arrête dès que le total dépasse 512. Une note
+trop grande pour le tokenizer est refusée comme `document_too_long`, comme toute
+note trop longue. En dessous de 32 768 caractères, le compte reste un appel
+unique, comme avant.
+
+### Notes longues : `--long-note-windows`
+
+Désactivée par défaut, et acceptée seulement avec `--backend transformers` et
+sans `--exclude-heading`. Une note de plus de 512 jetons est alors découpée en
+fenêtres de lignes consécutives qui tiennent chacune dans le contexte, fil
+d’Ariane compris. Les fenêtres commencent après le frontmatter, comme les
+sections, et gardent les numéros de lignes du fichier. Elles deviennent les
+sections de la note (`#{w1}`, `#{w2}`, etc.) et la ligne de la note est leur
+moyenne, normalisée L2. Une ligne seule qui dépasse le contexte ne peut pas être
+coupée : elle est signalée dans `skipped` avec sa plage, et toute la note est
+refusée comme `document_too_long`, sans ligne de section. L’option entre dans le
+`lockHash` : une génération construite sans elle n’est pas reprise avec elle, et
+`--rebuild` est exigé. Le lecteur admet une telle génération sans changement. Les
+fenêtres augmentent la couverture d’un corpus de notes longues, mais le minimum
+d’admission (90 % par défaut) s’applique encore aux notes qui restent refusées.
 
 Pour la recherche hybride headless, régler `TRANSFORMERS_MODEL_DIR` sur le
 même dossier. Le worker de recherche charge le modèle à la première requête et

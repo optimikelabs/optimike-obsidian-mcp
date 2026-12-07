@@ -35,7 +35,8 @@ entries require an explicit path exclusion. Directory traversal across devices
 is refused.
 
 The jsbrains `SmartSource.should_embed` rule selects notes whose file size in
-bytes exceeds `--min-note-chars` (300 by default, including when set to 0).
+bytes exceeds `--min-note-chars` (300 by default, including when set to 0:
+to encode short notes, pass `--min-note-chars 1`).
 Note inputs use the vault-relative breadcrumb followed by `:\n` and the
 Markdown. Block inputs use the parent breadcrumb followed by a newline and the
 original inclusive line range. The producer uses the pinned jsbrains parser and
@@ -303,7 +304,34 @@ install skips it. A generation sealed by an earlier build of this producer,
 whose digest covered the binding alone or included those provider libraries,
 is refused with `query_encoder_profile_mismatch`. Rebuild it with `--rebuild`.
 An input over 512 tokens is skipped as `document_too_long` before inference.
-A note over 512 tokens is skipped with its sections.
+A note over 512 tokens is skipped with its sections, unless
+`--long-note-windows` is set (see below).
+
+The sealed encoder always asks `pipeline()` for `device: "cpu"`. The CPU
+runtime digest covers only the ONNX Runtime CPU library, and the model's
+`config.json` is not hashed: a device named there is never honoured.
+
+Transformers.js 4.3.1 raises `RangeError` while tokenizing a note of several
+hundred thousand characters, which would abort the whole generation. The
+encoder therefore counts tokens in chunks of 32 768 characters cut where a
+whitespace run starts, and stops once the total passes 512. A note too large for
+the tokenizer is refused as `document_too_long` like any other over-length note.
+Below 32 768 characters the count is a single call, as before.
+
+### Long notes: `--long-note-windows`
+
+Off by default, and accepted only with `--backend transformers` and no
+`--exclude-heading`. A note over 512 tokens is then cut into consecutive line
+windows that each fit the context, with the breadcrumb counted. Windows start
+after the frontmatter, like sections, and keep the line numbers of the file.
+They become the sections of the note (`#{w1}`, `#{w2}`, and so on) and the note
+row is their mean, L2-normalized. A single line over the context cannot be
+split: the line is reported in `skipped` with its range, and the whole note is
+refused as `document_too_long`, with no section row. The option enters the
+`lockHash`: a generation built without it is not resumed under it, and
+`--rebuild` is required. The reader admits such a generation without change.
+Windows raise the coverage of a corpus of long notes, but the admission minimum
+(90 % by default) still applies to the notes that remain refused.
 
 For the headless hybrid search, set `TRANSFORMERS_MODEL_DIR` to the same
 directory. The search worker loads the model on the first query and stops at

@@ -186,7 +186,8 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
       env: object; pipeline: (task: string, model: string, options: object) => Promise<SealedPipeline>;
     };
     Object.assign(env, { localModelPath: modelDir, allowRemoteModels: false, useFSCache: false });
-    return pipeline("feature-extraction", modelId, { dtype: spec.dtype, local_files_only: true });
+    // The sealed identity covers only the CPU runtime library: an unhashed local config.json must not pick another device.
+    return pipeline("feature-extraction", modelId, { dtype: spec.dtype, device: "cpu", local_files_only: true });
     // A failed load forgets the file hashes too: the next load hashes the files it will read.
   })().catch(error => { extractor = undefined; profile = undefined; throw error; });
 

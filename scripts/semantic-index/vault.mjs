@@ -193,16 +193,21 @@ export async function verifySources(vault, excludedPaths, initial, hashes, exclu
 const breadcrumbs = value => value.split("/").join(" > ").replace(".md", "");
 export const noteInput = (relative, text) => breadcrumbs(relative) + ":\n" + text;
 
+const frontmatterPattern = /^---\r?\n([\s\S]*?)^---[^\S\r\n]*(?:\r?\n|$)/mu;
+
 // Consecutive line windows of a note whose whole input exceeds the context.
 // Each window input (breadcrumb + lines) fits maxTokens, so nothing is
 // truncated. A single line over the context is reported, never split.
+// Like sections, windows start after the frontmatter; ranges are file lines.
 export async function lineWindows(relative, raw, maxTokens, tokens) {
   const lines = raw.split("\n");
+  const frontmatter = frontmatterPattern.exec(raw);
+  const first = frontmatter?.index === 0 ? frontmatter[0].replace(/\n$/u, "").split("\n").length : 0;
   const prefix = breadcrumbs(relative) + "\n";
   const windows = [];
   const overLength = [];
   const fits = async (start, end) => await tokens(prefix + lines.slice(start, end).join("\n")) <= maxTokens;
-  for (let start = 0; start < lines.length;) {
+  for (let start = first; start < lines.length;) {
     if (!lines[start].trim()) {
       start++;
       continue;
@@ -242,7 +247,7 @@ export async function readSourceParts(vault, relative, expected, chunking) {
 }
 
 function tagsFrom(text) {
-  const frontmatter = /^---\r?\n([\s\S]*?)^---[^\S\r\n]*(?:\r?\n|$)/mu.exec(text);
+  const frontmatter = frontmatterPattern.exec(text);
   const hasFrontmatter = frontmatter?.index === 0;
   const tags = hasFrontmatter ? parseDocument(frontmatter[1]).get("tags") : undefined;
   const frontmatterTags = Array.isArray(tags?.items) ? tags.items.map(tag => tag?.value) : [tags];

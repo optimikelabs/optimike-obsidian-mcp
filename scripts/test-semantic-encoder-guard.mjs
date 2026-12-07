@@ -225,7 +225,7 @@ async function loaderOverFixtureInstall(root, runtimeFiles, tokenizerStub = fals
   await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
   // The stub tokenizer counts one token per word and, like Transformers.js 4.3.1, raises RangeError on a huge input.
   await writeFile(path.join(hf, "index.js"), tokenizerStub
-    ? "export const env = {};\nexport async function pipeline() {\n  const run = async () => ({ data: [1] });\n" +
+    ? "export const env = {};\nexport const calls = [];\nexport async function pipeline(task, model, options) {\n  calls.push(options);\n  const run = async () => ({ data: [1] });\n" +
       "  run.tokenizer = text => {\n    const n = 2 + (text.match(/\\S+/g) ?? []).length;\n" +
       "    if (n > 20000) throw new RangeError(\"Maximum call stack size exceeded\");\n    return { input_ids: { dims: [1, n] } };\n  };\n  return run;\n}\n"
     : "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
@@ -241,7 +241,7 @@ async function loaderOverFixtureInstall(root, runtimeFiles, tokenizerStub = fals
   await mkdir(path.dirname(path.join(modelDir, e5, spec.weightsFile)), { recursive: true });
   await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights A");
   await writeFile(path.join(modelDir, e5, "tokenizer.json"), "{}");
-  return { bin, modelDir, ...(await import(pathToFileURL(loader).href)) };
+  return { bin, modelDir, stub: pathToFileURL(path.join(hf, "index.js")).href, ...(await import(pathToFileURL(loader).href)) };
 }
 
 test("a failed sealed Transformers load forgets its file hashes", async () => {
@@ -271,6 +271,22 @@ test("a note too large for the tokenizer is counted in chunks and refused, not a
     assert.ok(refused.tokens > 512 && !refused.vector);
     assert.ok(await encoder.tokens("x".repeat(40_000)) > 512);
     assert.ok(await encoder.tokens("x".repeat(40_000).replace(/x/gu, "\u0001") + " ok") <= 512);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the sealed Transformers encoder asks for the CPU device, whatever an unhashed config.json says", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, stub, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding" }, true);
+    await writeFile(path.join(modelDir, e5, "config.json"), JSON.stringify({ device: "cuda", "transformers.js_config": { device: "webgpu" } }));
+    const { calls } = await import(stub);
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    assert.equal((await encoder.encode("one note")).tokens, 4);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], { dtype: spec.dtype, device: "cpu", local_files_only: true });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
