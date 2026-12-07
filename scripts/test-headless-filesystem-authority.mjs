@@ -421,8 +421,11 @@ async function testAuthority(scratch) {
     imageDb.prepare("UPDATE before_write SET before=? WHERE id=?").run(Buffer.from(secretMarker), damaged.id);
   } finally { imageDb.close(); }
   await writeFile(note, replacement);
-  assert.equal((await second.lock.recoverOnStartup()).reason, "recovery_image_unavailable",
-    "recovery must close a corrupt image without restoring it");
+  // Closed, never refused: a corrupt image of an ordinary replacement taken for a published one would only be
+  // refused (no save journal here), leaving its reservation. That refusal fails this same assertion, with its message.
+  const closed = await second.lock.recoverOnStartup()
+    .catch(error => ({ reason: `refused (${error?.details?.reasonCode}): ${error?.message}` }));
+  assert.equal(closed.reason, "recovery_image_unavailable", "recovery must close a corrupt image without restoring it");
   assert.deepEqual(await readFile(note), replacement);
   assert.equal(writes.transaction(tx => tx.pending()), undefined);
   assert.ok(!(await readFile(backupPath)).includes(Buffer.from(secretMarker)),

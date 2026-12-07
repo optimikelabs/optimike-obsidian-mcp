@@ -266,6 +266,7 @@ export class HeadlessOperationJournal {
         CREATE TABLE IF NOT EXISTS headless_file_postflight (
           id TEXT PRIMARY KEY, verified INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS headless_file_staged (id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS headless_file_revision (
           id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
         );
@@ -373,6 +374,12 @@ class HeadlessJournalTransaction {
     return this.db.prepare("SELECT verified FROM headless_file_postflight WHERE id = ?").get(id)?.verified === 1;
   }
 
+  /** A published replacement's staging file is complete and its exchange may run from now on. Durable before the
+   * exchange: without this mark, the exchange never ran, whatever the files hold. */
+  markStaged(id: string): void { this.db.prepare("INSERT OR IGNORE INTO headless_file_staged VALUES (?)").run(id); }
+
+  staged(id: string): boolean { return this.db.prepare("SELECT 1 AS found FROM headless_file_staged WHERE id=?").get(id) !== undefined; }
+
   beforeWrite(id: string): BeforeWrite | undefined {
     return this.db.prepare("SELECT * FROM recovery.before_write WHERE id=?").get(id) as BeforeWrite | undefined;
   }
@@ -444,6 +451,7 @@ class HeadlessJournalTransaction {
     this.db.prepare("DELETE FROM headless_file_settlement_reserve WHERE id=?").run(row.id);
     const result = this.settle(row, phase, reason);
     this.db.prepare("DELETE FROM recovery.before_write WHERE id=?").run(row.id);
+    this.db.prepare("DELETE FROM headless_file_staged WHERE id=?").run(row.id);
     return result;
   }
 

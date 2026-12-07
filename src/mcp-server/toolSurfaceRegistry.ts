@@ -708,7 +708,8 @@ export function toolCanRegisterInMode(
   return entry.registrationModes.includes(registrationMode) ||
     (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
       (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
-        (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))));
+        ((entry.lifecycleRole === "apply" || entry.lifecycleRole === "recover") &&
+          publishingFamilies.includes(entry.family))));
 }
 
 function staticRequirementsSatisfied(

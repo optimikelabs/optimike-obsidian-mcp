@@ -7,6 +7,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { SealedSyncReceipt, SyncWriteVerdict } from "../upstreamSyncReceipt.js";
 import type { CreateProtection } from "./headlessCreateProtection.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
+import type { ReplacePublication } from "./headlessReplacePublication.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
 
@@ -66,6 +67,9 @@ export function filesystemLockDirectory(root: string, binding: string) {
 export type NoteCreationContext = { prefixes: string[]; protection?: CreateProtection; staging: string };
 export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string; creation?: NoteCreationContext };
 type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
+/** A published replacement (note-replace option): the save journal that keeps both versions before the
+ * effect, and the sealed Sync receipt rechecked under the lock. */
+export type ReplacementPublication = { journal: ReplacePublication; sync: NoteCreationCommand["sync"] };
 /** One sealed note creation, rechecked under the lock before any effect. */
 export type NoteCreationCommand = {
   relativePath: string;
@@ -82,8 +86,8 @@ export type NoteCreationResult = {
   privateFile?: { name: string; path: string | null; sha256: string };
 };
 export type FilesystemWriteCommand =
-  | { kind: "startup-recover"; operationId: string }
-  | { kind: "replace"; operationId: string } & Replacement
+  | { kind: "startup-recover"; operationId: string; saveJournal?: ReplacePublication }
+  | { kind: "replace"; operationId: string; publication?: ReplacementPublication } & Replacement
   | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
   | { kind: "create-note"; operationId: string } & NoteCreationCommand
   | { kind: "reconcile-note-create"; operationId: string; fence: boolean };
@@ -113,8 +117,9 @@ export function overdue() {
 class VaultWriteLock {
   constructor(private readonly request: Omit<FilesystemWriteWorkerRequest, "command" | "waitMs" | "holdMs">) {}
 
-  recoverOnStartup(): Promise<FilesystemWriteResult> {
-    return this.run({ kind: "startup-recover", operationId: "0".repeat(64) });
+  /** `saveJournal`: where a displaced version found by the recovery is kept (published replacements). */
+  recoverOnStartup(saveJournal?: ReplacePublication): Promise<FilesystemWriteResult> {
+    return this.run({ kind: "startup-recover", operationId: "0".repeat(64), ...(saveJournal ? { saveJournal } : {}) });
   }
 
   async run(command: FilesystemWriteCommand, options?: FilesystemWriteDeadlines): Promise<FilesystemWriteResult> {

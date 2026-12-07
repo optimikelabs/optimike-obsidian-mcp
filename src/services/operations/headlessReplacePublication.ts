@@ -1,0 +1,110 @@
+/* The save journal side of a headless note replacement, run by the write worker under the vault effect lock
+ * (lock first, then the journal's own transaction, as underVaultEffectLock orders them). Before any effect:
+ * the version the plan replaces is captured, the replacing bytes are prepared with that version as their base,
+ * and both copies are read back. Any failure is a refusal: no receipt, no effect. The journal module and its
+ * contract (store.cjs, reader.cjs) are used as they are. */
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+
+/** Where the worker finds this repository's save journal, and the plan it prepares there. */
+export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string };
+type Journal = {
+  reconcile(name: string, bytes: Buffer | null): void;
+  preparePublication(request: { planId: string; path: string; bytes: Buffer; sha256: string; baseSha256: string }): unknown;
+  preparedStatus(planId: string): { copy: string } | null;
+  capacityStatus(): { saturated: boolean };
+  directory: string;
+  close(): void;
+};
+type Reader = { restore(hash: string): Buffer; close(): void };
+
+export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
+/** The marker of a test vault, at its root. It holds that vault's own identity (path, device, inode, birth time), so a
+ * copy in another vault does not match: replacements are published only where it matches. */
+export const TEST_VAULT_MARKER = ".optimike-headless-test-vault";
+export const VAULT_UNMARKED = "headless_replace_vault_unmarked";
+export function markedTestVault(root: string, binding: string) {
+  try { return readFileSync(path.join(root, TEST_VAULT_MARKER), "utf8").trim() === binding; } catch { return false; }
+}
+declare const keptBrand: unique symbol;
+/** The save journal's proof that these exact bytes (by SHA-256) are kept there, read back from it. The only key that
+ * removes the staging file of a published replacement: nothing outside this module can build one. */
+export type KeptCopy = { readonly sha256: string; readonly [keptBrand]: true };
+const keptCopy = (sha256: string) => ({ sha256 }) as KeptCopy;
+/** Both sealed versions, read back from the save journal before any effect. */
+export type SealedCopies = { readonly before: KeptCopy; readonly after: KeptCopy };
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const causeOf = (error: unknown) => {
+  const code = (error as { code?: unknown })?.code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : "UNKNOWN";
+};
+function refused(cause: string) {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The save journal refused to keep this replacement, so the note was not changed.",
+    { reasonCode: SAVE_JOURNAL_PREPARE_REFUSED, cause, mutationMayHaveApplied: false, retryable: false });
+}
+
+function open(publication: ReplacePublication, vault: string) {
+  const require = createRequire(import.meta.url);
+  const store = require(publication.journalModule) as { openJournal(config: { root: string; vault: string; syncRoots: string[] }): Journal };
+  const reader = require(path.join(path.dirname(publication.journalModule), "reader.cjs")) as { openReader(directory: string): Reader };
+  return { journal: store.openJournal({ root: publication.journalRoot, vault, syncRoots: [] }), reader };
+}
+
+/** Capture the base, prepare the replacing bytes on it, read both copies back. Throws a refusal otherwise. */
+export function prepareReplacement(publication: ReplacePublication, vault: string, relativePath: string,
+  before: Uint8Array, after: Uint8Array): SealedCopies {
+  let opened: ReturnType<typeof open>;
+  try { opened = open(publication, vault); } catch (error) { throw refused(causeOf(error)); }
+  const { journal } = opened;
+  try {
+    const baseSha256 = sha(before), afterSha256 = sha(after);
+    if (journal.capacityStatus().saturated && !journal.preparedStatus(publication.planId)) throw refused("JOURNAL_SATURATED");
+    journal.reconcile(relativePath, Buffer.from(before));
+    journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(after), sha256: afterSha256, baseSha256 });
+    if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
+    const reader = opened.reader.openReader(journal.directory);
+    try {
+      if (sha(reader.restore(baseSha256)) !== baseSha256 || sha(reader.restore(afterSha256)) !== afterSha256) throw refused("COPY_UNREADABLE");
+    } finally { reader.close(); }
+    return { before: keptCopy(baseSha256), after: keptCopy(afterSha256) };
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    throw refused(causeOf(error));
+  } finally {
+    try { journal.close(); } catch { /* what was recorded stands */ }
+  }
+}
+
+/** At recovery: the save journal reads these exact bytes back now. Undefined when it cannot (absent, closed, no copy). */
+export function provenKept(publication: ReplacePublication, vault: string, bytes: Uint8Array): KeptCopy | undefined {
+  try {
+    const { journal, reader } = open(publication, vault);
+    try {
+      const copy = reader.openReader(journal.directory);
+      try { return Buffer.from(bytes).equals(copy.restore(sha(bytes))) ? keptCopy(sha(bytes)) : undefined; } finally { copy.close(); }
+    } finally { journal.close(); }
+  } catch { return undefined; }
+}
+
+/** The staging name of a published replacement, from its plan alone: a receipt names the file kept there even after
+ * the worker's images are erased. */
+export function stagingNameOf(planId: string) {
+  const id = sha(Buffer.from("note-replace-staging\0" + planId, "utf8"));
+  return `.optimike-${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20, 32)}.tmp`;
+}
+
+/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. True only once the
+ * save journal reads them back; the displaced file stays on disk under its staging name either way. */
+export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array) {
+  // Test seam, inert unless NODE_ENV=test: the save journal refuses this capture.
+  const faults = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_FAULT_DIR : undefined;
+  if (faults && existsSync(path.join(faults, "fail-capture"))) return false;
+  try {
+    const { journal } = open(publication, vault);
+    try { journal.reconcile(relativePath, Buffer.from(displaced)); } finally { journal.close(); }
+  } catch { return false; }
+  return provenKept(publication, vault, displaced) !== undefined;
+}

@@ -7,12 +7,16 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
-import { ObsidianNoteReplaceOperationAdapter } from "../dist/services/operations/obsidianNoteReplaceOperationAdapter.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   operationDigest,
 } from "../dist/services/operations/contract.js";
 import { BaseErrorCode } from "../dist/types-global/errors.js";
+// The adapter loads the configuration when imported (live mode needs a key): a hermetic key for that import only.
+const savedApiKey = process.env.OBSIDIAN_API_KEY;
+process.env.OBSIDIAN_API_KEY ||= "p1-idempotency-test-only";
+const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
+if (savedApiKey === undefined) delete process.env.OBSIDIAN_API_KEY;
 
 function sha256(value) {
   return createHash("sha256").update(value, "utf8").digest("hex");

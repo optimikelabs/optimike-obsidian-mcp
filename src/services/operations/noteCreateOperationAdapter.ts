@@ -158,7 +158,7 @@ export class NoteCreateOperationAdapter {
   private async applyCreation(ref: string, key: string) {
     let row = this.require(ref, key);
     if (row.headlessMarkdown || this.headlessPlanner) {
-      if (!this.headlessPlanner || !headlessMarkdownPublishable(row.headlessMarkdown)) unavailable();
+      if (!this.headlessPlanner || row.headlessMarkdown?.family !== "note-create" || !headlessMarkdownPublishable(row.headlessMarkdown)) unavailable();
       if (row.status === "planned") {
         // The sealed content holds the dates the engine prepared from the date
         // policy; the seal refuses those keys from the caller. Every other key,

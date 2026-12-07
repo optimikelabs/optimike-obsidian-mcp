@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ObsidianNoteReplaceOperationAdapter } from "../dist/services/operations/obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
 
@@ -16,6 +15,7 @@ process.env.MCP_WRITE_MODE ||= "full";
 const { BASE_FORMULA_ATOMIC_PROFILE, GovernedBaseFormulaRuntime } =
   await import("../dist/services/baseFormulaProjectionRuntime.js");
 const { config } = await import("../dist/config/index.js");
+const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
 const root = mkdtempSync(path.join(os.tmpdir(), "optimike-base-p2-"));
 const bindingFingerprint = "b".repeat(64);
 let yaml =

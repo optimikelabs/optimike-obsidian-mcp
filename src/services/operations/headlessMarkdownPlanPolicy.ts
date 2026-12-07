@@ -20,16 +20,19 @@ export function configuredHeadlessMarkdownPlans() {
   return HEADLESS_MARKDOWN_FAMILIES.filter(family => config.headlessMarkdownPlanFamilies.includes(family));
 }
 
-/** The filesystem may publish new notes in agent directories. Edits to existing
- * notes can still be planned, but publication needs the Desktop backend. */
+/** The filesystem may publish new notes in agent directories. A complete replacement of an existing note
+ * (note-replace) is published only when it is named in OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES (off by
+ * default); its worker then refuses before any effect without the Linux exchange or the save journal.
+ * Patches (text-patch, frontmatter-patch) can still be planned, but publication needs the Desktop backend. */
 export function configuredHeadlessMarkdownPublications(): HeadlessMarkdownFamily[] {
-  return configuredHeadlessMarkdownPlans().filter(family => family === "note-create" && config.headlessMarkdownApplyFamilies.includes(family));
+  return configuredHeadlessMarkdownPlans().filter(family => (family === "note-create" || family === "note-replace")
+    && config.headlessMarkdownApplyFamilies.includes(family));
 }
 
-/** Only a sealed creation of a new note, without composed frontmatter edits, can be published. */
+/** Only a sealed creation or complete replacement, without composed frontmatter edits, can be published. */
 export function headlessMarkdownPublishable(seal: { family: HeadlessMarkdownFamily; composedFrontmatter: boolean } | undefined) {
-  return Boolean(seal && seal.family === "note-create" && !seal.composedFrontmatter
-    && configuredHeadlessMarkdownPublications().includes("note-create"));
+  return Boolean(seal && (seal.family === "note-create" || seal.family === "note-replace") && !seal.composedFrontmatter
+    && configuredHeadlessMarkdownPublications().includes(seal.family));
 }
 
 export async function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, target: string) {
