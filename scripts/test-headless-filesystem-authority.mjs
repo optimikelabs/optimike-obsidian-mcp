@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
 import { once } from "node:events";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { access, link, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
@@ -430,6 +430,54 @@ async function testAuthority(scratch) {
   assert.equal(writes.transaction(tx => tx.pending()), undefined);
   assert.ok(!(await readFile(backupPath)).includes(Buffer.from(secretMarker)),
     "secure deletion removes the private payload from allocated database pages");
+
+  // The "staged" mark commits in rollback-journal mode: only EXTRA also syncs the directory once the rollback journal is
+  // deleted, the step that makes the commit durable (SQLite 3.50.4, node:sqlite, observed under a tracing preload).
+  // The modes are read on the worker's own connections, right before they close. No power loss is played here.
+  const closeConnection = DatabaseSync.prototype.close;
+  const modes = [];
+  DatabaseSync.prototype.close = function (...args) {
+    if (this.isOpen) {
+      const attached = this.prepare("PRAGMA database_list").all().some(item => item.name === "recovery");
+      modes.push({ main: this.prepare("PRAGMA synchronous").get().synchronous,
+        recovery: attached ? this.prepare("PRAGMA recovery.synchronous").get().synchronous : undefined });
+    }
+    return closeConnection.apply(this, args);
+  };
+  try {
+    writes.transaction(tx => tx.pending());
+    writes.transaction(tx => tx.pending(), true);
+  } finally { DatabaseSync.prototype.close = closeConnection; }
+  assert.deepEqual(modes, [{ main: 3, recovery: undefined }, { main: 3, recovery: 3 }],
+    "the staged mark's commit must sync the directory after the rollback journal is deleted (synchronous = EXTRA)");
+
+  // A published replacement whose staging file no save journal proves kept is refused, and the refusal tells what the
+  // worker's durable staged mark says: with the mark the exchange may have run, without it it never did. Lowest layer:
+  // the receipt of a plan does not carry this flag.
+  for (const [label, marked, withSaveJournal] of [["marked, save journal cannot prove", true, true],
+    ["unmarked, save journal cannot prove", false, true], ["marked, no save journal", true, false], ["unmarked, no save journal", false, false]]) {
+    const sealed = Buffer.from("# Published, sealed\n");
+    const row = { ...plan, id: hash("unproven " + label), key: hash("unproven " + label + " key"),
+      payload: { planDigest: operationDigest(["replace-exchange", "Original.md", hash(originalBytes), hash(sealed)]) } };
+    const image = { id: row.id, relativePath: "Original.md", stageName: `.optimike-${randomUUID()}.tmp`, before: originalBytes, after: sealed, mode: 0o600 };
+    writes.transaction(tx => { tx.insert(row); tx.prepareWrite(row, image); if (marked) tx.markStaged(row.id); }, true);
+    await writeFile(path.join(root, image.stageName), sealed);
+    const saveJournal = withSaveJournal ? { planId: "unproven", journalRoot: path.join(scratch, "no-save-journal"),
+      journalModule: path.join(scratch, "no-save-journal", "store.cjs") } : undefined;
+    try {
+      await assert.rejects(executeFilesystemWrite(authority, { kind: "startup-recover", operationId: row.id, saveJournal },
+        { cancelled: () => false, prepared: () => {} }), error => {
+        assert.equal(error.details?.reasonCode, "headless_replace_recovery_unproven", label);
+        assert.equal(error.details.mutationMayHaveApplied, marked,
+          `the unproven recovery refusal must report that the exchange may have run exactly when the staged mark exists (${label})`);
+        return true;
+      });
+      assert.deepEqual(await readFile(path.join(root, image.stageName)), sealed, "nothing was removed: " + label);
+    } finally {
+      await rm(path.join(root, image.stageName), { force: true });
+      writes.transaction(tx => tx.finishWrite({ ...row, phase: "applying" }, "abandoned"), true);
+    }
+  }
 
   const absent = await prepareOnly("missing backup");
   const orphaned = writes.transaction(tx => tx.beforeWrite(absent.id), true);

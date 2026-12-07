@@ -12,11 +12,11 @@ import {
   operationDigest,
 } from "../dist/services/operations/contract.js";
 import { BaseErrorCode } from "../dist/types-global/errors.js";
+import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 // The adapter loads the configuration when imported (live mode needs a key): a hermetic key for that import only.
-const savedApiKey = process.env.OBSIDIAN_API_KEY;
-process.env.OBSIDIAN_API_KEY ||= "p1-idempotency-test-only";
+const restoreApiKey = hermeticApiKey("p1-idempotency-test-only");
 const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
-if (savedApiKey === undefined) delete process.env.OBSIDIAN_API_KEY;
+restoreApiKey();
 
 function sha256(value) {
   return createHash("sha256").update(value, "utf8").digest("hex");

@@ -918,6 +918,10 @@ replacements of existing notes, on Linux only (`renameat2` exchange). It needs:
 worker, `obsidian_note_replace_recover` settles the replacement without writing
 the note again. A receipt that keeps a file names it in `refusal.keptFile`.
 
+Known limit, not closed: between the moment recovery reads a staging file's bytes
+to check them and the moment it removes that file, another writer can change the
+file, and that version is then removed unseen. Only a race can show it.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable

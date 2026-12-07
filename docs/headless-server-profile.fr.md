@@ -1000,6 +1000,11 @@ worker arrêté, `obsidian_note_replace_recover` règle le remplacement sans
 réécrire la note. Un reçu qui garde un fichier le nomme dans
 `refusal.keptFile`.
 
+Limite connue, non fermée : entre le moment où la reprise relit les octets d'un
+fichier d'étape pour les vérifier et celui où elle le supprime, un autre
+écrivain peut modifier ce fichier, et cette version est alors supprimée sans
+avoir été vue. Seule une course peut le montrer.
+
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour

@@ -195,7 +195,9 @@ export class HeadlessOperationJournal {
     }
     const db = new DatabaseSync(journal);
     try {
-      db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;");
+      // EXTRA, not FULL: in rollback-journal mode only EXTRA syncs the directory after the rollback journal is deleted, the
+      // step that commits. The "staged" mark must survive a power loss that follows the exchange it announces.
+      db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = EXTRA;");
       const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size);
       const maximumPages = Math.floor(MAX_JOURNAL_BYTES / pageSize);
       if (Number(db.prepare("PRAGMA page_count").get()?.page_count) > maximumPages) throw journalFull();
@@ -231,7 +233,7 @@ export class HeadlessOperationJournal {
             "Close other SQLite connections and retry. A remaining WAL sidecar can affect the detected journal mode. If it persists, restore rollback-journal mode.");
         }
         const recoveryPageSize = Number(db.prepare("PRAGMA recovery.page_size").get()?.page_size);
-        db.exec(`PRAGMA recovery.synchronous = FULL; PRAGMA recovery.secure_delete = ON;
+        db.exec(`PRAGMA recovery.synchronous = EXTRA; PRAGMA recovery.secure_delete = ON;
           PRAGMA recovery.max_page_count = ${Math.floor(5 * 1024 * 1024 / recoveryPageSize)};`);
       }
       db.exec("BEGIN IMMEDIATE");

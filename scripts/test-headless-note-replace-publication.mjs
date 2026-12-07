@@ -867,6 +867,13 @@ try {
   // Truth of a receipt once the exchange ran: never "rejected", never "did not change the note", never an invitation to
   // remove a kept file; the mutation stays possible unless committed.
   const neverSaysUntouched = (answer, label) => {
+    if (answer.body?.outcome === undefined) {
+      // An error envelope carries no outcome and no refusal: it must tell the same truth.
+      assert.ok(answer.error, `${label}: neither a receipt nor an error envelope: ${JSON.stringify(answer.body)}`);
+      assert.notEqual(answer.body?.error?.details?.mutationMayHaveApplied, false, `${label}: ${JSON.stringify(answer.body)}`);
+      assert.doesNotMatch(JSON.stringify(answer.body), /did not change the note|never changed the note|can then be removed/u, label);
+      return;
+    }
     assert.notEqual(answer.body?.outcome, "rejected", `${label}: ${JSON.stringify(answer.body)}`);
     if (answer.body?.outcome === "committed") return;
     assert.equal(answer.body?.refusal?.mutationMayHaveApplied, true, `${label}: ${JSON.stringify(answer.body)}`);
@@ -969,7 +976,7 @@ try {
       for (const [label, answer] of [["status", await status(restarted, p)], ["recover", await recover(restarted, p, id)],
         ["apply", await apply(restarted, p, id)], ["status again", await status(restarted, p)]]) {
         assert.notEqual(answer.body?.outcome, "committed", label);
-        if (answer.body?.outcome !== undefined) neverSaysUntouched(answer, "Z4 " + label);
+        neverSaysUntouched(answer, "Z4 " + label);
       }
     } finally { await restarted.close(); }
     assert.deepEqual(await note(relative), Buffer.from(after), "the note holds the sealed bytes, written once");

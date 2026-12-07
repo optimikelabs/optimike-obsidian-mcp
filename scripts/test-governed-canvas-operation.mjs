@@ -7,10 +7,11 @@ import os from "node:os";
 import path from "node:path";
 import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
+import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 
 const digest = (value) =>
   createHash("sha256").update(value, "utf8").digest("hex");
-process.env.OBSIDIAN_API_KEY ||= "governed-canvas-test-only";
+const restoreApiKey = hermeticApiKey("governed-canvas-test-only");
 process.env.MCP_WRITE_MODE ||= "guarded";
 process.env.MCP_GUARDED_MAX_BATCH_OPERATIONS ||= "200";
 const { CANVAS_ATOMIC_PROFILE, GovernedCanvasRuntime } = await import(
@@ -18,6 +19,7 @@ const { CANVAS_ATOMIC_PROFILE, GovernedCanvasRuntime } = await import(
 );
 const { config } = await import("../dist/config/index.js");
 const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
+restoreApiKey();
 const root = mkdtempSync(path.join(os.tmpdir(), "optimike-canvas-p3-"));
 const bindingFingerprint = "c".repeat(64);
 let content = `${JSON.stringify(
