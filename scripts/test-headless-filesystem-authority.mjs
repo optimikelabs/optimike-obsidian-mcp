@@ -422,9 +422,9 @@ async function testAuthority(scratch) {
   } finally { imageDb.close(); }
   await writeFile(note, replacement);
   // Closed, never refused: a corrupt image of an ordinary replacement taken for a published one would only be
-  // refused (no save journal here), leaving its reservation. That refusal fails this same assertion.
+  // refused (no save journal here), leaving its reservation. That refusal fails this same assertion, with its message.
   const closed = await second.lock.recoverOnStartup()
-    .catch(error => ({ reason: "refused: " + (error?.details?.reasonCode ?? error?.message) }));
+    .catch(error => ({ reason: `refused (${error?.details?.reasonCode}): ${error?.message}` }));
   assert.equal(closed.reason, "recovery_image_unavailable", "recovery must close a corrupt image without restoring it");
   assert.deepEqual(await readFile(note), replacement);
   assert.equal(writes.transaction(tx => tx.pending()), undefined);
