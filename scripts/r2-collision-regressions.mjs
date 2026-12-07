@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 // Témoins R2 « voie C » : chaque création perdue après un vrai Sync, et chaque collision
 // antérieure (deux sens, K3 compris), rejouée HORS vrai Sync sur un coffre synthétique.
 //
-//   node scripts/test-r2-collision-regressions.mjs --mode=<base|absent|prototype> [--scratch=<dossier>] [--only=K4-1,K5-3] [--alerts]
+//   node scripts/r2-collision-regressions.mjs --mode=<base|absent|prototype> [--scratch=<dossier>] [--only=K4-1,K5-3] [--alerts]
+//
+// Hors du motif test-*.mjs : run-mcp-2026-tests.mjs lance chaque scripts/test-*.mjs sans argument, et ce
+// témoin exige --mode (comme les autres scripts manuels à arguments, mutate-*, compare-*, operon-headless-parity).
 //
 // Le serveur MCP réel crée la note (plan, apply : vrai enfant écrivain sous le verrou R2).
 // Puis le témoin reproduit sur le disque de l'appareil du serveur (A) l'effet du client Sync
