@@ -86,7 +86,7 @@ export type NoteCreationResult = {
   privateFile?: { name: string; path: string | null; sha256: string };
 };
 export type FilesystemWriteCommand =
-  | { kind: "startup-recover"; operationId: string }
+  | { kind: "startup-recover"; operationId: string; saveJournal?: ReplacePublication }
   | { kind: "replace"; operationId: string; publication?: ReplacementPublication } & Replacement
   | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
   | { kind: "create-note"; operationId: string } & NoteCreationCommand
@@ -117,8 +117,9 @@ export function overdue() {
 class VaultWriteLock {
   constructor(private readonly request: Omit<FilesystemWriteWorkerRequest, "command" | "waitMs" | "holdMs">) {}
 
-  recoverOnStartup(): Promise<FilesystemWriteResult> {
-    return this.run({ kind: "startup-recover", operationId: "0".repeat(64) });
+  /** `saveJournal`: where a displaced version found by the recovery is kept (published replacements). */
+  recoverOnStartup(saveJournal?: ReplacePublication): Promise<FilesystemWriteResult> {
+    return this.run({ kind: "startup-recover", operationId: "0".repeat(64), ...(saveJournal ? { saveJournal } : {}) });
   }
 
   async run(command: FilesystemWriteCommand, options?: FilesystemWriteDeadlines): Promise<FilesystemWriteResult> {

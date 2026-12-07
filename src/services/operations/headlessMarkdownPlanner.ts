@@ -349,7 +349,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
   async checkCreation() {
     // Activation: a replacement whose worker stopped after its effect is settled now, without writing again.
     if (configuredHeadlessMarkdownPublications().includes("note-replace")) {
-      try { await this.authority.lock.recoverOnStartup(); }
+      const root = config.headlessCreateSaveJournalDirectory;
+      try { await this.authority.lock.recoverOnStartup(root ? { planId: "startup-recover", journalRoot: root, journalModule: config.headlessCreateSaveJournalModule } : undefined); }
       catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
     }
     if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);

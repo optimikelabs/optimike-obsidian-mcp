@@ -211,7 +211,7 @@ async function finishEffect(
 
 async function resolvePending(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow,
-  control: Control, expected?: string | null, disposition?: "abandon" | "finish",
+  control: Control, expected?: string | null, disposition?: "abandon" | "finish", saveJournal?: ReplacePublication,
 ): Promise<FilesystemWriteResult> {
   let image: BeforeWrite | undefined;
   try { image = journal.transaction(tx => tx.beforeWrite(row.id), true); }
@@ -227,6 +227,19 @@ async function resolvePending(
     // No trusted stage locator remains. Do not inspect, rename or remove any
     // vault entry. Record the loss and release the metadata reservation.
     return settle(journal, row, "conflict", missingImage);
+  }
+  // After an exchange, the staging name holds the displaced file. Bytes other than the two sealed versions
+  // are another writer's version: kept under that name and in the save journal, never removed, never committed.
+  const stage = await stageFor(context, image);
+  const staged = await lstat(stage).catch(() => undefined);
+  if (staged?.isFile() && staged.nlink === 1) {
+    const displaced = await readFile(stage);
+    const known = digest(displaced);
+    if (known !== digest(image.before) && known !== digest(image.after)) {
+      control.prepared();
+      if (saveJournal) captureDisplaced(saveJournal, context.root, image.relativePath, displaced);
+      return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
+    }
   }
   const current = await currentFile(context.root, image.relativePath);
   assertVaultBinding(context.root, context.binding);
@@ -264,14 +277,15 @@ export async function executeFilesystemWrite(
   });
   if (control.cancelled()) throw overdue();
   if (command.kind === "startup-recover") {
-    return pending ? resolvePending(context, journal, pending, control) : { operationId: command.operationId, phase: "idle" };
+    return pending ? resolvePending(context, journal, pending, control, undefined, undefined, command.saveJournal)
+      : { operationId: command.operationId, phase: "idle" };
   }
   if (!row) throw new McpError(BaseErrorCode.NOT_FOUND, "The headless write plan is unavailable.");
 
   // An inherited reservation can only be inspected after the old owner has
   // released the kernel lock. A new plan first reconciles that reservation.
   if (command.kind === "replace" && pending && pending.id !== row.id) {
-    const recovered = await resolvePending(context, journal, pending, control);
+    const recovered = await resolvePending(context, journal, pending, control, undefined, undefined, command.publication?.journal);
     if (recovered.reason === missingImage) {
       const filePath = journal.recoveryPath();
       throw new McpError(BaseErrorCode.CONFLICT, `The previous recovery image at "${filePath}" was unavailable. The reservation was released without touching any note. Inspect orphaned staging files before submitting the plan again.`,
@@ -282,7 +296,8 @@ export async function executeFilesystemWrite(
     return { operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) };
   }
   if (row.phase === "applying") {
-    if (command.kind !== "recover") return resolvePending(context, journal, row, control);
+    if (command.kind !== "recover") return resolvePending(context, journal, row, control, undefined, undefined,
+      command.kind === "replace" ? command.publication?.journal : undefined);
     if (command.disposition !== "finish" && command.disposition !== "abandon") throw changed();
     return resolvePending(context, journal, row, control, command.expectedCurrent, command.disposition);
   }
