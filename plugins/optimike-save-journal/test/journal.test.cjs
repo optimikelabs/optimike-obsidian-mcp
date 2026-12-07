@@ -19,19 +19,23 @@ const DAY = 86_400_000;
 const start = Date.UTC(2026, 11, 1);
 const hex = data => sha256(Buffer.from(data));
 
+// A plugin started on a fixture is released before its directory is removed (see releaseAfter).
+const releases = new WeakMap();
+
 function fixture(t) {
   const parent = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "save-journal-unit-"));
-  t.after(() => {
-    const real = fs.realpathSync.native(dir);
-    if (/^save-journal-unit-[A-Za-z0-9]+$/.test(path.relative(parent, real))) {
-      fs.rmSync(real, { recursive: true, force: true });
+  const config = { dir, root: path.join(dir, "local"), vault: path.join(dir, "vault"), syncRoots: [] };
+  t.after(async () => {
+    try { await releases.get(config)?.(); } finally {
+      const real = fs.realpathSync.native(dir);
+      if (/^save-journal-unit-[A-Za-z0-9]+$/.test(path.relative(parent, real))) {
+        fs.rmSync(real, { recursive: true, force: true });
+      }
     }
   });
-  const vault = path.join(dir, "vault");
-  const root = path.join(dir, "local");
-  fs.mkdirSync(vault);
-  return { dir, root, vault, syncRoots: [] };
+  fs.mkdirSync(config.vault);
+  return config;
 }
 
 function append(journal, bytes, traits = {}) {
@@ -2237,7 +2241,39 @@ function fakeWorkerTimers(window) {
   };
 }
 
-test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", { timeout: 15_000 }, async t => {
+// Completion in these three tests comes only from events (receipts, worker starts, held blocks), never
+// from a wall-clock limit, because real journal I/O on a slow disk must not decide the outcome. The
+// `timeout` on each is only a hang guard: at least 120 s and three times the longest run measured with
+// every disk and SQLite operation delayed by 150 ms (19.9 s, 53.3 s, 29.7 s). When it fires, the test
+// body stays suspended on the event that never came, so its own `finally` never runs. The plugin and its
+// worker are therefore released by the `t.after` cleanup of fixture(t), which node:test also runs after
+// a timeout: a broken product that drops the awaited event fails red and the process ends just after the
+// guard, instead of holding the job until its timeout-minutes. The release runs inside that cleanup, before
+// the directory is removed: on Windows the worker's open SQLite files cannot be unlinked (EBUSY), and a
+// failed `t.after` hook makes node:test skip the hooks registered after it, so a separate release hook
+// would never run and the process would never end. The release has its own hang guard: unloading the
+// plugin only asks the worker to close once every capture has its receipt, and the plugin's deadline for
+// a missing receipt runs on the test's fake clock, so a receipt that never comes would hold `stopped`
+// forever. Past RELEASE_GUARD_MS the release fails and terminates the worker, as the plugin's own deadline
+// would. It never orders events: a release that drains on time ignores it. The interval only keeps the
+// event loop alive while the unref'ed worker has the last word; both are cleared after the release.
+const RELEASE_GUARD_MS = 30_000;
+const releaseAfter = (config, plugin, release) => {
+  const timer = setInterval(() => {}, 2 ** 30);
+  releases.set(config, async () => {
+    const expired = Symbol("release guard");
+    let guard;
+    const deadline = new Promise(resolve => { guard = setTimeout(resolve, RELEASE_GUARD_MS, expired); });
+    try {
+      if (await Promise.race([release(), deadline]) === expired) {
+        plugin.worker?.terminate();
+        throw new Error("The plugin did not stop within " + RELEASE_GUARD_MS + " ms after the test; its worker was terminated");
+      }
+    } finally { clearTimeout(guard); clearInterval(timer); }
+  });
+};
+
+test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", { timeout: 120_000 }, async t => {
   const config = fixture(t);
   const progress = new EventEmitter();
   let generations = 0;
@@ -2253,38 +2289,37 @@ test("accepted upload blocks keep a slow capture and the following save alive un
   const plugin = create();
   const held = on(progress, "held");
   const receipts = [];
+  releaseAfter(config, plugin, async () => { await held.return(); plugin.onunload(); await plugin.stopped; });
   plugin.onload();
+  await plugin.initialDiskCheck;
+  assert.ok(plugin.directory, plugin.lastGap);
+  const reader = openReader(plugin.directory);
   try {
-    await plugin.initialDiskCheck;
-    assert.ok(plugin.directory, plugin.lastGap);
-    const reader = openReader(plugin.directory);
-    try {
-      const done = Promise.withResolvers();
-      plugin.receipts.addEventListener("durable", ({ detail: { entry } }) => {
-        receipts.push([entry, [...reader.entries({ path: entry.path })].map(row => row.seq)]);
-        if (receipts.length === 2) done.resolve();
-      });
-      const big = Buffer.alloc(32 * 1024 * 1024, 97);
-      for (const [path, value] of [["Big.md", big], ["Tiny.md", "Following save"]]) {
-        plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, value);
-      }
-      for (let elapsed = 0; elapsed < 16_000; elapsed += 125) {
-        await held.next();
-        timers.advance(125);
-        assert.equal(generations, 1, "one valid block at a time keeps the first connection alive");
-        assert.equal(plugin.gapActive, false);
-      }
-      await done.promise;
-      assert.deepEqual(receipts.map(([entry, visible]) => [entry.path, visible]),
-        [["Big.md", [receipts[0][0].seq]], ["Tiny.md", [receipts[1][0].seq]]]);
-      assert.deepEqual(reader.restore(receipts[0][0].sha256), big);
-      assert.equal(reader.restore(receipts[1][0].sha256).toString(), "Following save");
-      assert.equal(plugin.unconfirmedLosses, 0);
-    } finally { reader.close(); }
-  } finally { await held.return(); plugin.onunload(); await plugin.stopped; }
+    const done = Promise.withResolvers();
+    plugin.receipts.addEventListener("durable", ({ detail: { entry } }) => {
+      receipts.push([entry, [...reader.entries({ path: entry.path })].map(row => row.seq)]);
+      if (receipts.length === 2) done.resolve();
+    });
+    const big = Buffer.alloc(32 * 1024 * 1024, 97);
+    for (const [path, value] of [["Big.md", big], ["Tiny.md", "Following save"]]) {
+      plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, value);
+    }
+    for (let elapsed = 0; elapsed < 16_000; elapsed += 125) {
+      await held.next();
+      timers.advance(125);
+      assert.equal(generations, 1, "one valid block at a time keeps the first connection alive");
+      assert.equal(plugin.gapActive, false);
+    }
+    await done.promise;
+    assert.deepEqual(receipts.map(([entry, visible]) => [entry.path, visible]),
+      [["Big.md", [receipts[0][0].seq]], ["Tiny.md", [receipts[1][0].seq]]]);
+    assert.deepEqual(reader.restore(receipts[0][0].sha256), big);
+    assert.equal(reader.restore(receipts[1][0].sha256).toString(), "Following save");
+    assert.equal(plugin.unconfirmedLosses, 0);
+  } finally { reader.close(); }
 });
 
-test("an exhausted durable-receipt retry skips only the stalled capture", { timeout: 15_000 }, async t => {
+test("an exhausted durable-receipt retry skips only the stalled capture", { timeout: 165_000 }, async t => {
   const stalled = new EventEmitter();
   const config = fixture(t);
   const { create, window } = pluginFixture(config, startWorker => (...args) => {
@@ -2297,29 +2332,28 @@ test("an exhausted durable-receipt retry skips only the stalled capture", { time
   const timers = fakeWorkerTimers(window);
   const plugin = create();
   const attempts = on(stalled, "blocked");
+  releaseAfter(config, plugin, async () => { await attempts.return(); plugin.onunload(); await plugin.stopped; });
   plugin.onload();
-  try {
-    const received = once(plugin.receipts, "durable");
-    for (const path of ["Stalled.md", "Following.md"]) {
-      plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, path);
-    }
-    for (let i = 0; i < 6; i++) {
-      await attempts.next();
-      timers.advance(15_000);
-      if (timers.delays().length) timers.fire();
-    }
-    assert.equal(plugin.unconfirmedLosses, 1);
-    assert.match(plugin.lastLoss, /Stalled.md/);
-    assert.doesNotMatch(plugin.lastLoss, /Following.md/);
-    const [{ detail: { entry } }] = await received;
-    assert.equal(entry.path, "Following.md");
-    const reader = openReader(plugin.directory);
-    try { assert.deepEqual([...reader.entries()], [entry]); }
-    finally { reader.close(); }
-  } finally { await attempts.return(); plugin.onunload(); await plugin.stopped; }
+  const received = once(plugin.receipts, "durable");
+  for (const path of ["Stalled.md", "Following.md"]) {
+    plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: start }, path);
+  }
+  for (let i = 0; i < 6; i++) {
+    await attempts.next();
+    timers.advance(15_000);
+    if (timers.delays().length) timers.fire();
+  }
+  assert.equal(plugin.unconfirmedLosses, 1);
+  assert.match(plugin.lastLoss, /Stalled.md/);
+  assert.doesNotMatch(plugin.lastLoss, /Following.md/);
+  const [{ detail: { entry } }] = await received;
+  assert.equal(entry.path, "Following.md");
+  const reader = openReader(plugin.directory);
+  try { assert.deepEqual([...reader.entries()], [entry]); }
+  finally { reader.close(); }
 });
 
-test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", async t => {
+test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", { timeout: 120_000 }, async t => {
   const config = fixture(t);
   const committed = new EventEmitter();
   let generation = 0;
@@ -2332,59 +2366,51 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
   });
   const timers = fakeWorkerTimers(window);
   const plugin = create();
-  const timeout = AbortSignal.timeout(10_000);
-  // The unref'ed worker and abort signal do not keep the unit process alive.
-  // This watchdog bounds its lifetime while completion comes from receipts.
-  const keepAlive = setTimeout(() => {}, 10_000);
   const submit = (path, bytes) =>
     plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: Date.now() }, bytes);
   const original = Buffer.alloc(768 * 1024 + 1, Buffer.from([0xef, 0x0d, 0xff]));
   const duringOutage = Buffer.from("captured during backoff");
+  // The unit clock only advances when we choose it to.
+  releaseAfter(config, plugin, async () => {
+    plugin.onunload();
+    if (plugin.worker && !plugin.directory) plugin.worker.terminate();
+    await plugin.stopped;
+  });
   plugin.onload();
-  try {
-    const missing = once(committed, "receipt", { signal: timeout });
-    submit("Original.md", original);
-    const [before] = await missing;
-    const directory = plugin.directory;
-    const [deadline] = timers.delays();
-    assert.ok(deadline >= 5_000 && deadline <= 30_000, "a missing receipt must have a bounded deadline");
-    timers.fire();
-    assert.equal(plugin.indicator.text, "Save journal: capture gap");
-    assert.match(plugin.notice?.noticeEl?.textContent ?? "", /did not confirm Original.md/);
-    assert.match(plugin.indicator.title, /outage began at \d{4}-\d{2}-\d{2}/);
+  const missing = once(committed, "receipt");
+  submit("Original.md", original);
+  const [before] = await missing;
+  const directory = plugin.directory;
+  const [deadline] = timers.delays();
+  assert.ok(deadline >= 5_000 && deadline <= 30_000, "a missing receipt must have a bounded deadline");
+  timers.fire();
+  assert.equal(plugin.indicator.text, "Save journal: capture gap");
+  assert.match(plugin.notice?.noticeEl?.textContent ?? "", /did not confirm Original.md/);
+  assert.match(plugin.indicator.title, /outage began at \d{4}-\d{2}-\d{2}/);
 
-    submit("Backoff.md", plugin.stageSnapshot(async reserve => {
-      reserve(duringOutage.length);
-      return duringOutage;
-    }));
-    const replayed = [];
-    const received = new Promise((resolve, reject) => {
-      timeout.addEventListener("abort", () => reject(timeout.reason), { once: true });
-      plugin.receipts.addEventListener("durable", ({ detail }) => {
-        replayed.push(detail.entry);
-        if (replayed.length === 2) resolve();
-      });
+  submit("Backoff.md", plugin.stageSnapshot(async reserve => {
+    reserve(duringOutage.length);
+    return duringOutage;
+  }));
+  const replayed = [];
+  const received = new Promise(resolve => {
+    plugin.receipts.addEventListener("durable", ({ detail }) => {
+      replayed.push(detail.entry);
+      if (replayed.length === 2) resolve();
     });
-    timers.fire();
-    await received;
-    assert.deepEqual(replayed.map(entry => entry.path), ["Original.md", "Backoff.md"]);
-    assert.equal(replayed[0].seq, before.entry.seq, "replay must acknowledge the original COMMIT");
-    const reader = openReader(directory);
-    try {
-      assert.deepEqual([...reader.entries()].map(entry => entry.seq), replayed.map(entry => entry.seq));
-      assert.deepEqual(reader.restore(replayed[0].sha256), original);
-      assert.deepEqual(reader.restore(replayed[1].sha256), duringOutage);
-    } finally { reader.close(); }
-    assert.equal(plugin.unconfirmedLosses, 0);
-    assert.match(plugin.indicator.title, /Worker outage: .+ to /);
-  } finally {
-    try {
-      // The unit clock only advances when we choose it to.
-      plugin.onunload();
-      if (plugin.worker && !plugin.directory) plugin.worker.terminate();
-      await plugin.stopped;
-    } finally { clearTimeout(keepAlive); }
-  }
+  });
+  timers.fire();
+  await received;
+  assert.deepEqual(replayed.map(entry => entry.path), ["Original.md", "Backoff.md"]);
+  assert.equal(replayed[0].seq, before.entry.seq, "replay must acknowledge the original COMMIT");
+  const reader = openReader(directory);
+  try {
+    assert.deepEqual([...reader.entries()].map(entry => entry.seq), replayed.map(entry => entry.seq));
+    assert.deepEqual(reader.restore(replayed[0].sha256), original);
+    assert.deepEqual(reader.restore(replayed[1].sha256), duringOutage);
+  } finally { reader.close(); }
+  assert.equal(plugin.unconfirmedLosses, 0);
+  assert.match(plugin.indicator.title, /Worker outage: .+ to /);
 });
 
 test("bounded restart failure counts discarded captures and names their paths in the visible notice", async t => {
@@ -2775,6 +2801,9 @@ test("a folder deletion reads siblings and new children after one child moves du
   };
   const native = installNativeCapture(vault, View.prototype, capture, manager);
   observeVault(vault, File, capture, native);
+  // The folder's preimages share one budget, read from performance.now() and a timer; the test holds both
+  // still, so a slow disk read cannot expire it. The budget itself is driven in the next test.
+  t.mock.method(require("node:perf_hooks").performance, "now", () => 0);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
     await manager.trashFile(folder);

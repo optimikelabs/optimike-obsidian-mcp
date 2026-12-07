@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 const { test } = require("node:test");
 const { installAgentGate, installNativeCapture, AGENT_WRITES_SUSPENDED } = require("../capture.cjs");
 
@@ -17,6 +18,11 @@ const REASON = "the save journal is full: a capture or a check could not be reco
 // A vault on a real temporary folder, a capture stub that keeps what the hooks submit, and helpers.
 // `under` installs what another plugin put on the adapter before the journal.
 function harness(t, notes = { "Note.md": "Original.\n" }, under) {
+  // Each write reads its preimage within a 100 ms budget, measured with performance.now() and a timer.
+  // The test owns both and never advances them: a slow disk read cannot turn a linked capture into an
+  // unlinked one. The budget is not the subject here; journal.test.cjs drives it on purpose.
+  t.mock.method(performance, "now", () => 0);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const parent = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "save-journal-guard-"));
   t.after(() => {

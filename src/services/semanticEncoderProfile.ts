@@ -6,6 +6,23 @@ const nonempty = z.string().min(1);
 const context = z.number().int().positive().safe();
 const device = z.enum(["cpu", "cuda"]);
 export const bitNetQueryPrefix = "Instruct: Given a search query, retrieve relevant documents that answer the query\nQuery: ";
+const bitNetOverLength = "skip inputs that exceed the BitNet context";
+export const transformersOverLength = "skip inputs that exceed the model context";
+
+// In-process Transformers.js encoders that a producer generation may seal.
+// Each entry pins the files loaded from a local model directory.
+export const sealedTransformersModels: Record<string, {
+  revision: string; weightsFile: string; weightsSha256: string; tokenizerSha256: string; dtype: string;
+  dimensions: number; maxTokens: number; pooling: "mean" | "cls"; documentPrefix: string; queryPrefix: string;
+}> = {
+  "Xenova/multilingual-e5-small": {
+    revision: "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+    weightsFile: "onnx/model_quantized.onnx",
+    weightsSha256: "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+    tokenizerSha256: "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+    dtype: "q8", dimensions: 384, maxTokens: 512, pooling: "mean", documentPrefix: "", queryPrefix: "query: ",
+  },
+};
 
 const bitNetHealth = z.object({
   model: nonempty,
@@ -78,7 +95,7 @@ const encodingRole = z.object({
 
 export const semanticEncoderProfileSchema = z.object({
   version: z.literal(1),
-  provider: z.literal("ollama"),
+  provider: z.enum(["ollama", "transformers"]),
   model: nonempty,
   dimensions: context.max(65536),
   revision: nonempty,
@@ -121,8 +138,30 @@ const producerProfileSchema = z.object({
   }),
 });
 
-const generationIdentitySchema = producerProfileSchema.extend({
-  chunking: z.object({ overLength: z.literal("skip inputs that exceed the BitNet context") }),
+const transformersProfileSchema = z.object({
+  model: producerProfileSchema.shape.model.extend({ provider_key: z.literal("transformers") }),
+  identity: z.object({
+    revision: nonempty,
+    modelSha256: sha256Schema,
+    tokenizerSha256: sha256Schema,
+    dtype: nonempty,
+    documentPrefix: z.string(),
+    queryPrefix: nonempty,
+    pooling: z.enum(["mean", "cls"]),
+    normalization: z.literal("L2"),
+    queryContext: context,
+    runtime: nonempty,
+    backend: nonempty,
+    queryDevice: z.literal("cpu"),
+    documentDevice: z.literal("cpu"),
+    cpuRuntimeSha256: sha256Schema,
+  }).strict(),
+});
+export type TransformersProducerProfile = z.infer<typeof transformersProfileSchema>;
+
+const generationSealSchema = z.object({
+  model: z.object({ provider_key: z.string() }).passthrough(),
+  chunking: z.object({ overLength: z.string() }).passthrough(),
   lockHash: sha256Schema,
 }).passthrough();
 
@@ -133,14 +172,43 @@ export function semanticEncoderSha256(text: string): string {
 // Project the existing producer seal onto the fields that define the two
 // encoding roles. Keep the seal check on the original JSON field order.
 export function readGenerationEncoderProfile(raw: Record<string, unknown>): SemanticEncoderProfile | undefined {
-  const parsed = generationIdentitySchema.safeParse(raw);
+  const parsed = generationSealSchema.safeParse(raw);
   if (!parsed.success) return undefined;
-  const { lockHash } = parsed.data;
-  if (lockHash !== semanticEncoderSha256(JSON.stringify({
-    model: raw.model, identity: raw.identity, chunking: raw.chunking,
-  }))) return undefined;
+  const { lockHash, model, chunking } = parsed.data;
+  const local = model.provider_key === "transformers";
+  if (chunking.overLength !== (local ? transformersOverLength : bitNetOverLength) ||
+      lockHash !== semanticEncoderSha256(JSON.stringify({
+        model: raw.model, identity: raw.identity, chunking: raw.chunking,
+      }))) return undefined;
 
-  return projectEncoderProfile(parsed.data);
+  return local ? projectTransformersEncoderProfile(raw) : projectBitNetEncoderProfile(raw);
+}
+
+export function projectTransformersEncoderProfile(raw: unknown): SemanticEncoderProfile | undefined {
+  const parsed = transformersProfileSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  const { model, identity } = parsed.data;
+  const runtime = {
+    runtime: identity.runtime, backend: `${identity.backend} dtype=${identity.dtype}`, device: "cpu" as const,
+    binarySha256: identity.cpuRuntimeSha256, blasSha256: null, flashAttention: null, blasAttention: null,
+  };
+  const role = (prefix: string, roleContext: number) => ({
+    prefix, prefixApplications: prefix ? 1 : 0, context: roleContext, truncation: "reject",
+    weightsSha256: identity.modelSha256, runtime,
+  });
+  return {
+    version: 1,
+    provider: "transformers",
+    model: model.model_key,
+    dimensions: model.dimensions,
+    revision: identity.revision,
+    modelSha256: identity.modelSha256,
+    tokenizer: `tokenizer.json sha256:${identity.tokenizerSha256}`,
+    pooling: identity.pooling,
+    normalization: identity.normalization,
+    document: role(identity.documentPrefix, model.max_tokens),
+    query: role(identity.queryPrefix, identity.queryContext),
+  };
 }
 
 export function projectBitNetEncoderProfile(raw: unknown): SemanticEncoderProfile | undefined {

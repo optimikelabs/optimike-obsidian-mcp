@@ -1,3 +1,14 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExternalSemanticQueryEncoder } from "../../services/externalSemanticQueryEncoder.js";
+import {
+  projectTransformersEncoderProfile, sealedTransformersModels, type TransformersProducerProfile,
+} from "../../services/semanticEncoderProfile.js";
+
 type EmbedFunction = (text: string) => Promise<number[]>;
 
 // Query-side profile of the Smart Connections built-in models (Smart Environment
@@ -115,3 +126,92 @@ export const getEmbedder = async (model: string): Promise<EmbedFunction> => {
   embedderCache.set(modelId, embed);
   return embed;
 };
+
+async function fileSha256(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+// ONNX Runtime loads a shared provider library (CUDA, TensorRT and their bridge) only for a session that
+// asks for that provider; the CPU path never does. onnxruntime-node's postinstall adds three of them to the
+// binding's directory on linux/x64, unless the install skips it, so they stay outside the identity.
+const SHARED_PROVIDER = /^(?:lib)?onnxruntime_providers_\w+\.(?:so|dll|dylib)$/u;
+
+// The N-API binding loads the ONNX Runtime library beside it, which may load the DLLs shipped there on Windows:
+// the CPU runtime identity covers every other file of the binding's directory, by name and content.
+async function runtimeSha256(binding: string): Promise<string> {
+  const directory = path.dirname(binding);
+  const names = (await readdir(directory)).filter(name => !SHARED_PROVIDER.test(name)).sort();
+  if (!names.includes(path.basename(binding))) throw new Error("The ONNX Runtime binding is missing");
+  const hash = createHash("sha256");
+  for (const name of names) hash.update(name + "\0" + await fileSha256(path.join(directory, name)) + "\n");
+  return hash.digest("hex");
+}
+
+type SealedPipeline = FeatureExtractor & { tokenizer: (text: string) => { input_ids: { dims: number[] } } };
+
+// A producer generation may seal one of these models. The weights come only
+// from modelDir, are hashed before loading and run with the sealed dtype.
+export function createSealedTransformersEncoder(modelDir: string, modelId: string) {
+  const spec = sealedTransformersModels[modelId];
+  if (!spec || !path.isAbsolute(modelDir)) throw new Error("Unknown sealed Transformers model or relative model directory");
+  const root = path.join(modelDir, modelId);
+  let profile: Promise<TransformersProducerProfile> | undefined;
+  let extractor: Promise<SealedPipeline> | undefined;
+  const readProfile = () => profile ??= (async () => {
+    assertPackageInstalled();
+    const transformers = fileURLToPath(import.meta.resolve(TRANSFORMERS_PACKAGE));
+    const ort = createRequire(transformers).resolve("onnxruntime-node");
+    const binding = path.resolve(path.dirname(ort), "..", "bin", "napi-v6", process.platform, process.arch,
+      "onnxruntime_binding.node");
+    return {
+      model: { provider_key: "transformers", model_key: modelId, dimensions: spec.dimensions, max_tokens: spec.maxTokens },
+      identity: {
+        revision: spec.revision,
+        modelSha256: await fileSha256(path.join(root, spec.weightsFile)),
+        tokenizerSha256: await fileSha256(path.join(root, "tokenizer.json")),
+        dtype: spec.dtype, documentPrefix: spec.documentPrefix, queryPrefix: spec.queryPrefix,
+        pooling: spec.pooling, normalization: "L2", queryContext: spec.maxTokens,
+        runtime: "onnxruntime-node", backend: TRANSFORMERS_PACKAGE, queryDevice: "cpu", documentDevice: "cpu",
+        cpuRuntimeSha256: await runtimeSha256(binding),
+      },
+    } as const;
+  })().catch(error => { profile = undefined; throw error; });
+  const load = () => extractor ??= (async () => {
+    const { identity } = await readProfile();
+    if (identity.modelSha256 !== spec.weightsSha256 || identity.tokenizerSha256 !== spec.tokenizerSha256)
+      throw new Error("Local Transformers model files do not match the sealed model");
+    const { env, pipeline } = (await import(TRANSFORMERS_PACKAGE)) as {
+      env: object; pipeline: (task: string, model: string, options: object) => Promise<SealedPipeline>;
+    };
+    Object.assign(env, { localModelPath: modelDir, allowRemoteModels: false, useFSCache: false });
+    return pipeline("feature-extraction", modelId, { dtype: spec.dtype, local_files_only: true });
+    // A failed load forgets the file hashes too: the next load hashes the files it will read.
+  })().catch(error => { extractor = undefined; profile = undefined; throw error; });
+
+  return {
+    profile: readProfile,
+    // An input over the model context is refused before inference.
+    async encode(input: string): Promise<{ tokens: number; vector?: number[] }> {
+      const run = await load();
+      const tokens = run.tokenizer(input).input_ids.dims.at(-1)!;
+      if (tokens > spec.maxTokens) return { tokens };
+      const output = await run(input, { pooling: spec.pooling, normalize: true });
+      return { tokens, vector: Array.from(output.data) };
+    },
+  };
+}
+
+export function createTransformersQueryEncoder(modelDir: string, modelId: string): ExternalSemanticQueryEncoder {
+  const encoder = createSealedTransformersEncoder(modelDir, modelId);
+  return {
+    readProfile: async () => projectTransformersEncoderProfile(await encoder.profile()),
+    async encodeQuery(query) {
+      const input = sealedTransformersModels[modelId]!.queryPrefix + query;
+      const { tokens, vector } = await encoder.encode(input);
+      return { vector, tokens, truncated: !vector, prefix_applied: false, device: "cpu",
+        input_sha256: createHash("sha256").update(input).digest("hex") };
+    },
+  };
+}

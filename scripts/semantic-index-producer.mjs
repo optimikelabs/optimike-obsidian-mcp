@@ -4,7 +4,9 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm } from "nod
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { modelFingerprint, smartTextHash } from "../dist/services/smartEnvV3.js";
+import { transformersOverLength } from "../dist/services/semanticEncoderProfile.js";
 import { bitnetClient, isSha256 } from "./semantic-index/bitnet.mjs";
+import { transformersClient } from "./semantic-index/transformers.mjs";
 import { defaultSampleLimit, maxSampleLimit, scanBootstrap, verifyBootstrap } from "./semantic-index/bootstrap.mjs";
 import { exclusionMatcher, readSmartEnvSelection } from "./semantic-index/smart-env-selection.mjs";
 import {
@@ -21,6 +23,10 @@ const help = `Usage: optimike-semantic-index --enable --vault DIR --index DIR --
        [--min-note-chars N] [--min-block-chars N]
        [--max-deletion-percent 10] [--max-deletions 50]
        [--allow-deletions] [--allow-insecure-http]
+
+       --backend transformers replaces --endpoint with --model-dir DIR: a local
+       directory holding MODEL/ files of a sealed Transformers.js model, encoded
+       in process without download.
 
        optimike-semantic-index service --enable <same options, except --rebuild and --allow-deletions>
        [--poll-ms 15000] [--debounce-ms 5000]
@@ -288,7 +294,8 @@ async function build(options, vault, index, client, smartEnv, { service, signal,
     sections: smartEnvSelection ? "Smart Environment v3 range selection outside frontmatter and excluded headings"
       : "SmartBlock.should_embed selection outside frontmatter and excluded heading ranges",
     minBlockChars: options["min-block-chars"] ?? smartEnvSelection?.minBlockChars ?? 300,
-    overLength: "skip inputs that exceed the BitNet context",
+    overLength: profile.model.provider_key === "transformers" ? transformersOverLength
+      : "skip inputs that exceed the BitNet context",
     excludedPaths: [...new Set(options["exclude-path"])].sort(),
     excludedHeadings: [...new Set([...(smartEnvSelection?.headings ?? []), ...options["exclude-heading"]])].sort(),
     ...(smartEnvSelection && { smartEnvSelection, blockMaxTokens: profile.model.max_tokens }),
@@ -440,6 +447,8 @@ async function main() {
     vault: { type: "string" },
     index: { type: "string" },
     endpoint: { type: "string" },
+    backend: { type: "string", default: "bitnet" },
+    "model-dir": { type: "string" },
     model: { type: "string" },
     revision: { type: "string" },
     "model-sha256": { type: "string" },
@@ -496,7 +505,10 @@ async function main() {
       Number(options["max-samples"]) < 20 || Number(options["max-samples"]) > maxSampleLimit)) {
     throw Error(`--max-samples requires bootstrap and an integer from 20 to ${maxSampleLimit}`);
   }
-  if (["vault", "index", "endpoint", "model", "revision"].some(key => !options[key]?.trim()) ||
+  const local = options.backend === "transformers";
+  if (!["bitnet", "transformers"].includes(options.backend) ||
+      ["vault", "index", local ? "model-dir" : "endpoint", "model", "revision"].some(key => !options[key]?.trim()) ||
+      options[local ? "endpoint" : "model-dir"] !== undefined ||
       !isSha256(options["model-sha256"])) throw Error("Missing or invalid required option. Run with --help");
   if (options["exclude-path"].some(relative => relative.includes("\\") ||
       relative.split("/").some(part => !part || part === "." || part === ".."))) {
@@ -513,9 +525,11 @@ async function main() {
     options[key] = value;
   }
   const controller = new AbortController();
-  const client = bitnetClient(
-    options.endpoint, options.model, options.revision, options["model-sha256"], controller.signal, options["allow-insecure-http"],
-  );
+  const client = local
+    ? transformersClient(options["model-dir"], options.model, options.revision, options["model-sha256"])
+    : bitnetClient(
+      options.endpoint, options.model, options.revision, options["model-sha256"], controller.signal, options["allow-insecure-http"],
+    );
   const { vault, index } = await resolveRoots(options.vault, options.index);
   const smartEnv = bootstrap ? (await resolveRoots(options["from-smart-env"], index)).vault : undefined;
   await mkdir(index, { recursive: true, mode: 0o700 });
