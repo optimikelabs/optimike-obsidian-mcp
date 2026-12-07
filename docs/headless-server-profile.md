@@ -748,10 +748,34 @@ effect on the vault. The journal module is this repository's
   `serverReconciliation.last`: when and by which event (`startup`,
   `obsidian_note_create_plan`, `obsidian_note_create_apply`) this server last
   reconciled, or `null` if not since it started; an empty list means nothing
-  was found then, not that the vault was checked now. A path that cannot be
-  read is skipped until the next event (`last.unread`); a reconciliation that
+  was found then, not that the vault was checked now. A reconciliation that
   fails is logged and reported there (`done: false`), and the answer of the
   call is unchanged.
+- What enters the journal from the vault (at a reconciliation, or when a
+  publication is confirmed) comes only from the file that the kernel, once
+  the note is open, resolves as exactly the note's real path in the vault
+  (`/proc/self/fd`, checked after the open and again after the read). The
+  note is opened once without following a final symbolic link; it must be a
+  regular file with a single link, and its version (device, inode, size,
+  mtime and ctime in nanoseconds) must not change during the read. A note
+  that does not pass is skipped until the next event, never read elsewhere:
+  `last.unread` counts the skipped paths and `last.skipped` gives them by
+  reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
+  `link-count`, `too-large`, `recent-write`, `changed-while-read`,
+  `unreadable`). A publication whose note is skipped stays unconfirmed. This
+  check needs Linux: on another system the identity cannot be read, every
+  note is skipped (`identity-unavailable`), no loss is recorded and no
+  publication is confirmed.
+- A note changed less than 2 seconds (mtime or ctime) before a
+  reconciliation is not judged at it (`recent-write`): an in-place write can
+  be caught half-way. A loss that happens less than 2 seconds before an event
+  is therefore recorded at the next event, not at that one; nothing is lost
+  meanwhile, since the journal keeps the creation's copy and records the
+  version that replaced it once judged.
+  A note rewritten continually, less than 2 seconds apart, is skipped at every
+  event (`recent-write`, counted): no loss is recorded for it while the
+  rewriting lasts, and the versions that replace each other meanwhile are not
+  read. Once a version stays 2 seconds in place, the next event reads it.
 - With this variable, `obsidian_save_journal_alerts` is available, and reads
   this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
   version the server never received (another device's version, replaced

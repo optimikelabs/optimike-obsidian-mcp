@@ -435,6 +435,22 @@ try {
     const clockFile = path.join(scratch,"advance-clock.mjs");
     await writeFile(clockFile,"const before=Date.now.bind(Date);Date.now=()=>before()+60000;\n");
     const recovered = () => server({...settings,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href});
+    // The save journal's guarded read of a note needs Linux (publicationJournalTrial.ts, guardedRead; documented in
+    // docs/headless-server-profile.md). Elsewhere the identity of the opened file cannot be checked, so every watched note is
+    // skipped (identity-unavailable) and a publication is never confirmed. That closure is what these cases verify there:
+    // outcome_unknown (save_journal_publication_pending), the creation written once, the journal's copy still "prepared".
+    const confirmsHere = process.platform === "linux";
+    const pending = answer => {
+      assert.notEqual(answer?.outcome, "committed", JSON.stringify(answer));
+      assert.equal(answer?.outcome, "outcome_unknown", JSON.stringify(answer));
+      assert.equal(answer.refusal?.reasonCode, "save_journal_publication_pending", JSON.stringify(answer));
+      assert.equal(answer.refusal?.mutationMayHaveApplied, true, JSON.stringify(answer));
+    };
+    /** Linux: the answer is committed and the journal publishes. Elsewhere: the documented closure. Returns the journal's state. */
+    const settledHere = answer => {
+      if (confirmsHere) { assert.equal(answer?.outcome, "committed", JSON.stringify(answer)); return "published"; }
+      pending(answer); return "prepared";
+    };
     let copyPlan;
     if (wanted("r3-integration")) await check("R3 actual MCP: durable prepared copy exists before any vault effect", async()=>{
       await freshReceipt();
@@ -453,12 +469,14 @@ try {
       const resumed=await server(settings);
       try {
         const answer=(await apply(resumed,copyPlan,id)).body;
-        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
-        assert.equal(r3State(copyPlan).state,"published");
-        // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
-        const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
-        assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
-        assert.equal(kept?.saveJournalSha256,copyPlan.expectedContentSha256,JSON.stringify(kept));
+        assert.equal(r3State(copyPlan).state,settledHere(answer));
+        if (confirmsHere) {
+          // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
+          const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
+          assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
+          assert.equal(kept?.saveJournalSha256,copyPlan.expectedContentSha256,JSON.stringify(kept));
+        } else pending((await status(resumed,copyPlan)).body);
+        assert.equal(sha(await bytes(relative)),copyPlan.expectedContentSha256);
         assert.equal(linksFor(relative),1);
       } finally { await resumed.close(); }
     });
@@ -499,9 +517,9 @@ try {
       const fresh=await recovered();
       try {
         const answer=(await status(fresh,planned)).body;
-        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
-        assert.equal(r3State(planned).state,"published");
-        assert.equal((await apply(fresh,planned,id)).body.outcome,"committed");
+        assert.equal(r3State(planned).state,settledHere(answer));
+        const replay=(await apply(fresh,planned,id)).body;
+        if (confirmsHere) assert.equal(replay.outcome,"committed"); else pending(replay);
         assert.equal(linksFor(relative),1,"status and replay made no new link");
       } finally { await fresh.close(); }
     });
@@ -529,17 +547,68 @@ try {
       const fresh=await recovered();
       try {
         const answer=(await status(fresh,planned)).body;
-        assert.equal(answer.outcome,"committed",JSON.stringify(answer));
-        assert.equal(r3State(planned).state,"published");
+        assert.equal(r3State(planned).state,settledHere(answer));
         assert.equal(linksFor(relative),1,"no new link");
       } finally { await fresh.close(); }
     });
     // A2 with A1's variable: a creation lost after committed is recorded by a write event of this server (the next
     // note-create plan, or its next startup), never by an alerts read, which changes no byte of the save journal and
     // says when and by which event the last reconciliation ran. The test-only module path has no A2.
-    if (wanted("r3-integration") && !viaTestModule) await check("R3 actual MCP: a lost creation is recorded at the next plan and at restart, never by an alerts read",async()=>{
+    if (wanted("r3-integration") && !viaTestModule && !confirmsHere) await check("R3 actual MCP (outside Linux): no creation is confirmed, read or recorded as lost; each skipped note is counted as identity-unavailable",async()=>{
+      // Same sequence as the Linux case below, with the documented closure: the server's clock runs 60 s ahead (clockFile),
+      // so the 2 s write window is not what skips a note. Nothing is read from the vault: no loss, no byte changed.
+      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);
+      const a2={...settings,[rootKey]:a2Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};
+      const storeBytes=async(dir=a2Root,out={})=>{for(const e of await readdir(dir,{withFileTypes:true})){const full=path.join(dir,e.name);
+        if(e.isDirectory()) await storeBytes(full,out); else out[path.relative(a2Root,full)]=sha(await readFile(full));} return out;};
+      const alerts=async instance=>(await call(instance,"obsidian_save_journal_alerts",{state:"open",limit:200})).body;
+      const journalState=planned=>{const j=openJournal({root:a2Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
+      const unconfirmed=async(instance,relative,id,text)=>{await freshReceipt();const planned=(await plan(instance,relative,id,text)).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));pending((await apply(instance,planned,id)).body);
+        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);return planned;};
+      // Only identity-unavailable, and every skipped note is counted: unread is the sum of the counts.
+      const onlyUnavailable=(body,atLeast)=>{const last=body.serverReconciliation?.last;assert.ok(last,JSON.stringify(body.serverReconciliation));
+        assert.equal(last.done,true,JSON.stringify(last));assert.ok(!Number.isNaN(Date.parse(last.at)));
+        assert.deepEqual(Object.keys(last.skipped).filter(reason=>reason!=="identity-unavailable"),[],JSON.stringify(last));
+        assert.equal(last.unread,last.skipped["identity-unavailable"]??0,JSON.stringify(last));
+        assert.ok(last.unread>=atLeast,JSON.stringify(last));return last;};
+      const noLoss=(body,relative)=>{assert.ok(Array.isArray(body.losses),JSON.stringify(body));assert.deepEqual(body.losses.filter(l=>l.path===relative),[],JSON.stringify(body.losses));};
+      let instance=await server(a2);
+      const lost="Allowed/A2-lost.md",stopped="Allowed/A2-stopped.md";let lostPlan,stoppedPlan;
+      try {
+        lostPlan=await unconfirmed(instance,lost,key("a2-lost"),"A2 server version.\n");
+        await writeFile(path.join(vault,lost),"Another device's version.\n");
+        const before=await storeBytes();
+        const read=await alerts(instance);
+        noLoss(read,lost);
+        assert.deepEqual(await storeBytes(),before,"an alerts read changes no byte of the save journal");
+        assert.equal(read.serverReconciliation?.last?.trigger,"obsidian_note_create_apply",JSON.stringify(read.serverReconciliation));
+        onlyUnavailable(read,0);
+        await freshReceipt();assert.ok((await plan(instance,"Allowed/A2-next.md",key("a2-next"),"Next plan, never applied.\n")).body.planRef);
+        const afterPlan=await alerts(instance);
+        assert.equal(afterPlan.serverReconciliation?.last?.trigger,"obsidian_note_create_plan",JSON.stringify(afterPlan.serverReconciliation));
+        noLoss(afterPlan,lost);onlyUnavailable(afterPlan,1);
+        const kept=journalState(lostPlan);
+        assert.equal(kept.state,"prepared","nothing from the vault was journaled: the plan is neither published nor diverged");
+        assert.equal(kept.copy,"intact");assert.equal(kept.publishedSeq,undefined);
+        stoppedPlan=await unconfirmed(instance,stopped,key("a2-stopped"),"A2 lost while the server is stopped.\n");
+      } finally { await instance.close(); }
+      await unlink(path.join(vault,stopped));
+      await freshReceipt();instance=await server(a2);
+      try {
+        const read=await alerts(instance);
+        assert.equal(read.serverReconciliation?.last?.trigger,"startup",JSON.stringify(read.serverReconciliation));
+        noLoss(read,stopped);noLoss(read,lost);onlyUnavailable(read,1);
+        assert.equal(journalState(stoppedPlan).state,"prepared");
+      } finally { await instance.close(); }
+    });
+    if (wanted("r3-integration") && !viaTestModule && confirmsHere) await check("R3 actual MCP: a lost creation is recorded at the next plan and at restart, never by an alerts read",async()=>{
       // Its own save journal: the other cases' pending checks stay theirs.
-      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);const a2={...settings,[rootKey]:a2Root};
+      // The server's clock runs 60 s ahead (clockFile), never by waiting: the vault effects of this test are past the
+      // reconciliation's 2 s write window when the next event reads them (the window itself is M9 of
+      // test-save-journal-alerts.mjs: a loss less than 2 s before an event is recorded at the event after it).
+      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);
+      const a2={...settings,[rootKey]:a2Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};
       const storeBytes=async(dir=a2Root,out={})=>{for(const e of await readdir(dir,{withFileTypes:true})){const full=path.join(dir,e.name);
         if(e.isDirectory()) await storeBytes(full,out); else out[path.relative(a2Root,full)]=sha(await readFile(full));} return out;};
       const alerts=async(instance,args={state:"open",limit:200})=>(await call(instance,"obsidian_save_journal_alerts",args)).body;
@@ -615,11 +684,13 @@ try {
         const journaled=await production({journal:true,clock:true});
         try {
           const answer=(await status(journaled,planned)).body;
-          assert.equal(answer.outcome,"committed",JSON.stringify(answer));
-          assert.equal(answer.effectProof?.details?.saveJournalPlanId,operationId(planned),JSON.stringify(answer));
-          assert.equal(answer.effectProof?.details?.saveJournalSha256,planned.expectedContentSha256,JSON.stringify(answer));
+          const settled=settledHere(answer);
+          if (confirmsHere) {
+            assert.equal(answer.effectProof?.details?.saveJournalPlanId,operationId(planned),JSON.stringify(answer));
+            assert.equal(answer.effectProof?.details?.saveJournalSha256,planned.expectedContentSha256,JSON.stringify(answer));
+          } else pending((await status(journaled,planned)).body);
         } finally { await journaled.close(); }
-        assert.equal(r3State(planned).state,"published");
+        assert.equal(r3State(planned).state,confirmsHere?"published":"prepared");
         assert.equal(linksFor(relative),1,"no new link");
       });
       // The other way round: a creation published by a server without the variable is never committed by a server
@@ -676,9 +747,12 @@ try {
           assert.equal(first.outcome,"outcome_unknown",JSON.stringify(first));
           assert.equal(second.outcome,"outcome_unknown",JSON.stringify(second));
           // The recovered server names the kept copy: plan, version digest, and the same status action.
+          // Outside Linux the server reads nothing of the note: it cannot name the copy, and the answer stays pending.
           const proof=[first.effectProof,first.refusal?.effectProof].flat().filter(Boolean).find(item=>item.kind==="save-journal-prepared-copy");
-          assert.ok(proof,"status names the kept copy: "+JSON.stringify(first));
-          assert.equal(proof.digest,expected);assert.equal(proof.details.planId,planId);
+          if (confirmsHere) {
+            assert.ok(proof,"status names the kept copy: "+JSON.stringify(first));
+            assert.equal(proof.digest,expected);assert.equal(proof.details.planId,planId);
+          } else pending(first);
           assert.equal(first.refusal?.reasonCode,"save_journal_publication_pending",JSON.stringify(first));
         } finally { await fresh.close(); }
         // Never a false "published" nor a false "never published", and no second write.
@@ -876,10 +950,10 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
         assert.ok(planned.planRef,JSON.stringify(planned));
         const answer=(await apply(instance,planned,id)).body;
         assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
-        assert.equal(answer?.outcome,"committed",JSON.stringify(answer));
+        const settled=settledHere(answer);
         assert.ok(await bytes(relative));assert.equal(linksFor(relative),1);
         const j=openJournal({root:closeRoot,vault,syncRoots:[]});
-        try { assert.equal(j.preparedStatus(operationId(planned)).state,"published"); } finally { j.close(); }
+        try { assert.equal(j.preparedStatus(operationId(planned)).state,settled); } finally { j.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
     // Item 5: a preparation that fails without one of the journal's refusals, after its receipt became durable,
@@ -903,10 +977,10 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
         const j=openJournal({root:unsureRoot,vault,syncRoots:[]});
         try { assert.equal(j.preparedStatus(operationId(planned)).state,"prepared","the receipt was durable"); } finally { j.close(); }
         const again=(await apply(instance,planned,id)).body;
-        assert.equal(again?.outcome,"committed",JSON.stringify(again));
+        const settled=settledHere(again);
         assert.equal(linksFor(relative),1);
         const k=openJournal({root:unsureRoot,vault,syncRoots:[]});
-        try { assert.equal(k.preparedStatus(operationId(planned)).state,"published"); } finally { k.close(); }
+        try { assert.equal(k.preparedStatus(operationId(planned)).state,settled); } finally { k.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
     // H2: a replay of a plan whose receipt is kept meets a transient SQLITE_FULL. The journal says the receipt is kept
@@ -932,10 +1006,10 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
         const j=openJournal({root:fullRoot,vault,syncRoots:[]});
         try { const kept=j.preparedStatus(operationId(planned)); assert.equal(kept.state,"prepared"); assert.equal(kept.copy,"intact"); } finally { j.close(); }
         const again=(await apply(instance,planned,id)).body;
-        assert.equal(again?.outcome,"committed",JSON.stringify(again));
+        const settled=settledHere(again);
         assert.equal(linksFor(relative),1);
         const k=openJournal({root:fullRoot,vault,syncRoots:[]});
-        try { assert.equal(k.preparedStatus(operationId(planned)).state,"published"); } finally { k.close(); }
+        try { assert.equal(k.preparedStatus(operationId(planned)).state,settled); } finally { k.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
   }
