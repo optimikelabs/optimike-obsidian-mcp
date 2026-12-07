@@ -190,16 +190,39 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
     // A failed load forgets the file hashes too: the next load hashes the files it will read.
   })().catch(error => { extractor = undefined; profile = undefined; throw error; });
 
+  // Transformers.js 4.3.1 spreads every token of an input into one array push: a very long note raises RangeError
+  // instead of being refused. No vocabulary piece holds "▁" after its first character, so the Unigram lattice breaks
+  // at every space and an input cut where a whitespace run starts counts exactly, chunk by chunk. A word of
+  // CHUNK non-control characters holds more than maxTokens tokens: a piece spans at most 16 characters and, assumed
+  // rather than proved, a normalizer rule maps at most 4 characters to one. Past maxTokens the count is a lower bound.
+  const CHUNK = 4 * 16 * spec.maxTokens;
+  const space = /[ \t\n\r]/u;
+  async function count(input: string): Promise<number> {
+    const { tokenizer } = await load();
+    const one = (text: string) => tokenizer(text).input_ids.dims.at(-1)!;
+    let total = 2;
+    for (let start = 0; start < input.length;) {
+      let end = input.length;
+      if (end - start > CHUNK) for (end = start + CHUNK; end > start && !(space.test(input[end]!) && !space.test(input[end - 1]!)); end--);
+      if (end === start) {
+        const word = /^\s*\S*/u.exec(input.slice(start))![0];
+        if (word.replace(/\p{Cc}/gu, "").length >= CHUNK) return spec.maxTokens + 1;
+        end = start + word.length;
+      }
+      total += one(input.slice(start, end)) - 2;
+      if (total > spec.maxTokens) return total;
+      start = end;
+    }
+    return total;
+  }
+
   return {
     profile: readProfile,
-    // Token count of an input, special tokens included, without inference.
-    async tokens(input: string): Promise<number> {
-      return (await load()).tokenizer(input).input_ids.dims.at(-1)!;
-    },
+    tokens: count,
     // An input over the model context is refused before inference.
     async encode(input: string): Promise<{ tokens: number; vector?: number[] }> {
       const run = await load();
-      const tokens = run.tokenizer(input).input_ids.dims.at(-1)!;
+      const tokens = await count(input);
       if (tokens > spec.maxTokens) return { tokens };
       const output = await run(input, { pooling: spec.pooling, normalize: true });
       return { tokens, vector: Array.from(output.data) };

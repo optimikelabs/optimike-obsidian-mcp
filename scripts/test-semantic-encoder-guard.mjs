@@ -215,7 +215,7 @@ test("a sealed Transformers profile pins dtype, prefixes, weights and tokenizer"
 
 // A copy of the built loader over a synthetic install: fixture packages stand in for @huggingface/transformers
 // and onnxruntime-node at the module boundary, so the loader hashes real files and no model is downloaded.
-async function loaderOverFixtureInstall(root, runtimeFiles) {
+async function loaderOverFixtureInstall(root, runtimeFiles, tokenizerStub = false) {
   const hf = path.join(root, "node_modules", "@huggingface", "transformers");
   const ort = path.join(root, "node_modules", "onnxruntime-node");
   const bin = path.join(ort, "bin", "napi-v6", process.platform, process.arch);
@@ -223,13 +223,20 @@ async function loaderOverFixtureInstall(root, runtimeFiles) {
   for (const directory of [hf, path.join(ort, "dist"), bin, path.dirname(loader), path.join(root, "dist", "services")])
     await mkdir(directory, { recursive: true });
   await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
-  await writeFile(path.join(hf, "index.js"), "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
+  // The stub tokenizer counts one token per word and, like Transformers.js 4.3.1, raises RangeError on a huge input.
+  await writeFile(path.join(hf, "index.js"), tokenizerStub
+    ? "export const env = {};\nexport async function pipeline() {\n  const run = async () => ({ data: [1] });\n" +
+      "  run.tokenizer = text => {\n    const n = 2 + (text.match(/\\S+/g) ?? []).length;\n" +
+      "    if (n > 20000) throw new RangeError(\"Maximum call stack size exceeded\");\n    return { input_ids: { dims: [1, n] } };\n  };\n  return run;\n}\n"
+    : "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
   await writeFile(path.join(ort, "package.json"), JSON.stringify({ name: "onnxruntime-node", main: "dist/index.js" }));
   await writeFile(path.join(ort, "dist", "index.js"), "module.exports = {};\n");
   for (const [name, content] of Object.entries(runtimeFiles)) await writeFile(path.join(bin, name), content);
   await copyFile(new URL("../dist/adapters/embed/transformers.js", import.meta.url), loader);
-  await writeFile(path.join(root, "dist", "services", "semanticEncoderProfile.js"),
-    `export * from ${JSON.stringify(new URL("../dist/services/semanticEncoderProfile.js", import.meta.url).href)};\n`);
+  const real = JSON.stringify(new URL("../dist/services/semanticEncoderProfile.js", import.meta.url).href);
+  await writeFile(path.join(root, "dist", "services", "semanticEncoderProfile.js"), `export * from ${real};\n` + (tokenizerStub
+    ? `import { sealedTransformersModels as sealed } from ${real};\nexport const sealedTransformersModels = { [${JSON.stringify(e5)}]: ` +
+      `{ ...sealed[${JSON.stringify(e5)}], weightsSha256: ${JSON.stringify(sha256("weights A"))}, tokenizerSha256: ${JSON.stringify(sha256("{}"))} } };\n` : ""));
   const modelDir = path.join(root, "models");
   await mkdir(path.dirname(path.join(modelDir, e5, spec.weightsFile)), { recursive: true });
   await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights A");
@@ -246,6 +253,24 @@ test("a failed sealed Transformers load forgets its file hashes", async () => {
     await assert.rejects(encoder.encode("text"), /do not match the sealed model/u);
     await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights B");
     assert.equal((await encoder.profile()).identity.modelSha256, sha256("weights B"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a note too large for the tokenizer is counted in chunks and refused, not a RangeError", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root, { "onnxruntime_binding.node": "binding" }, true);
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    // 300 words of 150 characters: three chunks, and the same count as one call.
+    assert.equal(await encoder.tokens(Array.from({ length: 300 }, () => "w".repeat(150)).join("  \n ")), 302);
+    assert.equal(await encoder.tokens("a b\n\n c"), 5);
+    // 2 000 000 characters, 1 000 000 tokens: the stub raises RangeError when asked for them at once.
+    const refused = await encoder.encode("w ".repeat(1_000_000));
+    assert.ok(refused.tokens > 512 && !refused.vector);
+    assert.ok(await encoder.tokens("x".repeat(40_000)) > 512);
+    assert.ok(await encoder.tokens("x".repeat(40_000).replace(/x/gu, "\u0001") + " ok") <= 512);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
