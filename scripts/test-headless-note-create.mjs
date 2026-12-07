@@ -539,7 +539,11 @@ try {
     // says when and by which event the last reconciliation ran. The test-only module path has no A2.
     if (wanted("r3-integration") && !viaTestModule) await check("R3 actual MCP: a lost creation is recorded at the next plan and at restart, never by an alerts read",async()=>{
       // Its own save journal: the other cases' pending checks stay theirs.
-      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);const a2={...settings,[rootKey]:a2Root};
+      // The server's clock runs 60 s ahead (clockFile), never by waiting: the vault effects of this test are past the
+      // reconciliation's 2 s write window when the next event reads them (the window itself is M14 of
+      // test-save-journal-alerts.mjs: a loss less than 2 s before an event is recorded at the event after it).
+      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);
+      const a2={...settings,[rootKey]:a2Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};
       const storeBytes=async(dir=a2Root,out={})=>{for(const e of await readdir(dir,{withFileTypes:true})){const full=path.join(dir,e.name);
         if(e.isDirectory()) await storeBytes(full,out); else out[path.relative(a2Root,full)]=sha(await readFile(full));} return out;};
       const alerts=async(instance,args={state:"open",limit:200})=>(await call(instance,"obsidian_save_journal_alerts",args)).body;

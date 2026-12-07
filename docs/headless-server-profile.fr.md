@@ -817,9 +817,30 @@ configurable.
   `obsidian_note_create_apply`) ce serveur a rapproché pour la dernière fois,
   ou `null` s’il ne l’a pas fait depuis son démarrage ; une liste vide veut
   dire que rien n’a été trouvé à ce moment, pas que le coffre vient d’être
-  vérifié. Un chemin illisible est sauté jusqu’au prochain événement
-  (`last.unread`) ; un rapprochement qui échoue est journalisé et signalé là
+  vérifié. Un rapprochement qui échoue est journalisé et signalé là
   (`done: false`), et la réponse de l’appel ne change pas.
+- Ce qui entre dans le magasin depuis le coffre (à un rapprochement, ou à la
+  confirmation d’une publication) vient seulement du fichier que le noyau,
+  une fois la note ouverte, résout exactement comme le chemin réel de la note
+  dans le coffre (`/proc/self/fd`, contrôlé après l’ouverture et de nouveau
+  après la lecture). La note est ouverte une seule fois sans suivre un lien
+  symbolique final ; elle doit être un fichier ordinaire à un seul lien, et sa
+  version (périphérique, inode, taille, mtime et ctime en nanosecondes) ne
+  doit pas changer pendant la lecture. Une note qui ne passe pas est sautée
+  jusqu’au prochain événement, jamais lue ailleurs : `last.unread` compte les
+  chemins sautés et `last.skipped` les donne par raison (`identity-mismatch`,
+  `identity-unavailable`, `not-regular-file`, `link-count`, `too-large`,
+  `recent-write`, `changed-while-read`, `unreadable`). Une publication dont
+  la note est sautée reste non confirmée. Ce contrôle exige Linux : sur un
+  autre système, l’identité ne peut pas être lue, chaque note est sautée
+  (`identity-unavailable`), aucune perte n’est enregistrée et aucune
+  publication n’est confirmée.
+- Une note modifiée moins de 2 secondes (mtime ou ctime) avant un
+  rapprochement n’y est pas jugée (`recent-write`) : une écriture sur place
+  peut être prise à mi-chemin. Une perte survenue moins de 2 secondes avant
+  un événement est donc enregistrée à l’événement suivant, pas à celui-là ;
+  rien n’est perdu entre-temps, car le magasin garde la copie de la création
+  et consigne la version qui l’a remplacée une fois jugée.
 - Avec cette variable, `obsidian_save_journal_alerts` est disponible et lit ce
   magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
   version que le serveur n’a jamais reçue (celle d’un autre appareil,
