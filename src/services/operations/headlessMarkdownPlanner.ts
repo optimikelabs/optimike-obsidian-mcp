@@ -350,6 +350,18 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return this.authority.lock.recoverOnStartup(root ? { planId: "startup-recover", journalRoot: root, journalModule: config.headlessCreateSaveJournalModule } : undefined);
   }
 
+  /** A6: a staging file is never removed without the save journal's proof, and a lost worker state leaves it named by
+   * no row. Each activation lists those under the publication prefixes on stderr, for a person to check. */
+  private async reportStagingFiles() {
+    const found: string[] = [];
+    for (const prefix of config.headlessMarkdownApplyAllowedPathPrefixes ?? []) {
+      for (const name of await readdir(path.join(this.authority.root, prefix), { recursive: true }).catch(() => [] as string[])) {
+        if (/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(path.basename(name))) found.push(path.posix.join(prefix, name.split(path.sep).join("/")));
+      }
+    }
+    if (found.length) process.stderr.write(`Kept staging files of note replacements, never removed by this server (one may hold another version of a note; check before removing): ${found.join(", ")}\n`);
+  }
+
   /** The vault root holds the test vault marker with this vault's identity (the worker checks it again under the lock). */
   testVaultMarked() { return markedTestVault(this.authority.root, this.authority.binding); }
 
@@ -366,6 +378,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
       try { await this.recoverReplacements(); }
       catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
+      await this.reportStagingFiles();
     }
     if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
     // A loss while the server was stopped opens its alert now, for creations and replacements alike: what each
