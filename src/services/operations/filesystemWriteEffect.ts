@@ -154,6 +154,9 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 /** The exchange displaced bytes other than the version checked: they stay under the staging name and in the
  * save journal, and the operation is never committed. */
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
+/** A stop while the staging file was written, before any exchange: the note still holds the version replaced, and
+ * the staging file holds part of the sealed bytes. Kept, never taken for a version of the note. */
+export const STAGE_INCOMPLETE_KEPT = "staging_incomplete_kept";
 type Publication = { exchange: Exchange; journal: ReplacePublication; copies: SealedCopies };
 
 
@@ -301,6 +304,7 @@ async function resolvePublished(
   const from = current ? current.state.digest : null, before = digest(image.before), after = digest(image.after);
   control.prepared();
   if (staged && digest(staged) !== before && digest(staged) !== after) {
+    if (from === before) return settle(journal, row, "abandoned", STAGE_INCOMPLETE_KEPT);
     captureDisplaced(saveJournal, context.root, image.relativePath, staged);
     return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
   }

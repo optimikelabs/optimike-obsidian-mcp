@@ -3,7 +3,7 @@ import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
 import { SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
-import { DISPLACED_VERSION_KEPT } from "./filesystemWriteEffect.js";
+import { DISPLACED_VERSION_KEPT, STAGE_INCOMPLETE_KEPT } from "./filesystemWriteEffect.js";
 import type { FilesystemWriteResult } from "./headlessWriteAuthority.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
@@ -52,7 +52,7 @@ function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
   if (result.phase === "conflict") return move(journal, plan, "conflict", result.reason ?? "aborted_external_change");
   // Abandoned (a stop before the exchange, settled by recovery): the note keeps the version it had.
   try { abandonTrialPublication(plan); } catch { return move(journal, plan, "outcome_unknown", "save_journal_publication_pending"); }
-  return move(journal, plan, "rejected", "publication_not_started");
+  return move(journal, plan, "rejected", result.reason ?? "publication_not_started");
 }
 
 /** Apply one sealed replacement. A refusal before the effect leaves the note untouched. */
@@ -122,6 +122,7 @@ const MESSAGES: Record<string, string> = {
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
   headless_before_image_capacity: "The note exceeds the 2 MiB recovery limit, so it was not changed.",
   [DISPLACED_VERSION_KEPT]: "Another version of the note was saved while it was being replaced. The note now holds the sealed bytes, but the operation is not committed: the other version is kept, exactly, in the save journal and on disk next to the note, and the save journal lists the plan as a publication to verify.",
+  [STAGE_INCOMPLETE_KEPT]: "The replacement stopped while its staging file was being written, before any exchange: the note keeps the version it had. The staging file next to the note holds only part of the sealed bytes, not a version of the note; it is kept for inspection and can then be removed.",
   publication_unverified: "The replacement was interrupted. Request status: it settles the replacement from the journal without writing again.",
   save_journal_publication_pending: "The save journal could not confirm this replacement: another version may have replaced the note before confirmation. Nothing was written again. The exact bytes stay in the save journal, which lists the plan as a publication to verify.",
 };
