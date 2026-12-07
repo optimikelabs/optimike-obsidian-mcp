@@ -332,19 +332,21 @@ n’est jamais honoré.
 
 Transformers.js 4.3.1 lève `RangeError` en découpant une note de plusieurs
 centaines de milliers de caractères, ce qui ferait échouer toute la génération.
-L’encodeur compte donc les jetons par morceaux de 32 768 caractères, coupés au
-début d’une plage de blancs, et s’arrête dès que le total dépasse 512. Une note
-trop grande pour le tokenizer est refusée comme `document_too_long`, comme toute
-note trop longue. En dessous de 32 768 caractères, le compte reste un appel
-unique, comme avant.
+Une entrée de plus de 32 768 caractères (le contexte de 512 jetons fois 64) est
+donc refusée comme `document_too_long` sans appeler le tokenizer : rien n’est
+tronqué en silence, et chaque refus figure dans `skipped`. Une entrée de 32 768
+caractères ou moins est comptée par un appel direct, comme avant. Le refus peut
+tomber sur un texte qui tiendrait dans 512 jetons, mais une entrée aussi longue
+est faite surtout de caractères que le normaliseur retire.
 
 ### Notes longues : `--long-note-windows`
 
 Désactivée par défaut, et acceptée seulement avec `--backend transformers` et
 sans `--exclude-heading`. Une note de plus de 512 jetons est alors découpée en
 fenêtres de lignes consécutives qui tiennent chacune dans le contexte, fil
-d’Ariane compris. Les fenêtres commencent après le frontmatter, comme les
-sections, et gardent les numéros de lignes du fichier. Elles deviennent les
+d’Ariane compris. Les fenêtres commencent après le frontmatter, que le parseur
+des sections situe lui-même (un frontmatter non fermé est écarté en entier), et
+gardent les numéros de lignes du fichier. Elles deviennent les
 sections de la note (`#{w1}`, `#{w2}`, etc.) et la ligne de la note est leur
 moyenne, normalisée L2. Une ligne seule qui dépasse le contexte ne peut pas être
 coupée : elle est signalée dans `skipped` avec sa plage, et toute la note est

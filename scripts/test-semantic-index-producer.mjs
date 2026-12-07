@@ -18,6 +18,7 @@ import { bitnetClient } from "./semantic-index/bitnet.mjs";
 import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
 import { inventory, lineWindows } from "./semantic-index/vault.mjs";
+import { parse_markdown_blocks } from "./semantic-index/vendor/jsbrains-markdown.mjs";
 import { pruneGenerations } from "./semantic-index/service.mjs";
 
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
@@ -1846,10 +1847,40 @@ test("long-note line windows each fit the context and cover every nonblank line"
   assert.deepEqual((await lineWindows("Dir/Only.md", wide.replace("Body line\n", ""), 80, tokens)).windows, []);
 });
 
+test("long-note windows leave out the frontmatter the section parser leaves out, and nothing else", async () => {
+  const body = Array.from({ length: 40 }, (_, i) => "line " + i).join("\n");
+  const rule = body + "\n\n---\n\nEnd.\n";
+  const cases = {
+    "closing fence indented": "---\ntags: [a]\n ---\n" + rule,
+    "BOM": "\ufeff---\ntags: [a]\n---\n" + rule,
+    "opening fence with trailing spaces": "--- \ntags: [a]\n---\n" + rule,
+    "unclosed": "---\ntags: [a]\n" + body + "\n",
+    "empty": "---\n---\n" + rule,
+    "CRLF": ("---\ntags: [a]\n---\n" + rule).replace(/\n/gu, "\r\n"),
+    "none": rule,
+  };
+  const tokens = async input => input.length;
+  for (const [name, raw] of Object.entries(cases)) {
+    const lines = raw.split("\n");
+    // The section parser's own frontmatter range: the lines it leaves to no section.
+    const found = Object.entries(parse_markdown_blocks(raw, { smart_env_v3: false }).blocks).find(([key]) => /^#+---frontmatter---/u.test(key));
+    const end = found ? found[1][1] ?? lines.length : 0;
+    const { windows, overLength } = await lineWindows("Dir/Fm.md", raw, 80, tokens);
+    const covered = new Set(windows.flatMap(window => Array.from({ length: window.range[1] - window.range[0] + 1 }, (_, i) => window.range[0] + i)));
+    lines.forEach((line, i) => {
+      if (i < end) assert.ok(!covered.has(i + 1), `${name}: frontmatter line ${i + 1} is in a window`);
+      else assert.ok(!line.trim() || covered.has(i + 1) || overLength.includes(i + 1), `${name}: line ${i + 1} is neither in a window nor reported`);
+    });
+    assert.ok(name === "none" || end > 0 || name === "unclosed", name);
+  }
+});
+
 // The producer runs for real; only the in-process Transformers.js client is swapped for a fake with a 40-token context.
-const fakeTransformers = fileURLToPath(new URL("./test-support/fake-transformers-register.mjs", import.meta.url));
+// `--import` takes a URL: Node on Windows reads a path such as C:\... as a URL of scheme "c:" and refuses it.
+const fakeTransformers = new URL("./test-support/fake-transformers-register.mjs", import.meta.url).href;
 
 test("--long-note-windows publishes windows as sections and their normalized mean as the note row", { timeout: 60_000 }, async t => {
+  assert.match(fakeTransformers, /^file:\/\/\//u);
   const f = await fixture(t);
   const local = (...args) => promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", fakeTransformers,
     cli, "--enable", "--backend", "transformers", "--model-dir", f.root, "--vault", f.vault, "--index", f.index, "--model", "fake-e5",

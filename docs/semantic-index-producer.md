@@ -312,18 +312,21 @@ runtime digest covers only the ONNX Runtime CPU library, and the model's
 `config.json` is not hashed: a device named there is never honoured.
 
 Transformers.js 4.3.1 raises `RangeError` while tokenizing a note of several
-hundred thousand characters, which would abort the whole generation. The
-encoder therefore counts tokens in chunks of 32 768 characters cut where a
-whitespace run starts, and stops once the total passes 512. A note too large for
-the tokenizer is refused as `document_too_long` like any other over-length note.
-Below 32 768 characters the count is a single call, as before.
+hundred thousand characters, which would abort the whole generation. An input of
+more than 32 768 characters (the 512-token context times 64) is therefore refused
+as `document_too_long` without calling the tokenizer: nothing is truncated
+silently, and every refusal is listed in `skipped`. An input of 32 768
+characters or fewer is counted by one direct call, as before. The refusal can
+fall on a text that would fit in 512 tokens, but one that long is made mostly of
+characters the normalizer removes.
 
 ### Long notes: `--long-note-windows`
 
 Off by default, and accepted only with `--backend transformers` and no
 `--exclude-heading`. A note over 512 tokens is then cut into consecutive line
 windows that each fit the context, with the breadcrumb counted. Windows start
-after the frontmatter, like sections, and keep the line numbers of the file.
+after the frontmatter, which the section parser itself locates (an unclosed
+frontmatter is left out whole), and keep the line numbers of the file.
 They become the sections of the note (`#{w1}`, `#{w2}`, and so on) and the note
 row is their mean, L2-normalized. A single line over the context cannot be
 split: the line is reported in `skipped` with its range, and the whole note is

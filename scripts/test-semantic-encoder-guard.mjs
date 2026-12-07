@@ -225,8 +225,8 @@ async function loaderOverFixtureInstall(root, runtimeFiles, tokenizerStub = fals
   await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
   // The stub tokenizer counts one token per word and, like Transformers.js 4.3.1, raises RangeError on a huge input.
   await writeFile(path.join(hf, "index.js"), tokenizerStub
-    ? "export const env = {};\nexport const calls = [];\nexport async function pipeline(task, model, options) {\n  calls.push(options);\n  const run = async () => ({ data: [1] });\n" +
-      "  run.tokenizer = text => {\n    const n = 2 + (text.match(/\\S+/g) ?? []).length;\n" +
+    ? "export const env = {};\nexport const calls = [];\nexport const tokenized = [];\nexport async function pipeline(task, model, options) {\n  calls.push(options);\n  const run = async () => ({ data: [1] });\n" +
+      "  run.tokenizer = text => {\n    tokenized.push(text.length);\n    const n = 2 + (text.match(/\\S+/g) ?? []).length;\n" +
       "    if (n > 20000) throw new RangeError(\"Maximum call stack size exceeded\");\n    return { input_ids: { dims: [1, n] } };\n  };\n  return run;\n}\n"
     : "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
   await writeFile(path.join(ort, "package.json"), JSON.stringify({ name: "onnxruntime-node", main: "dist/index.js" }));
@@ -258,19 +258,30 @@ test("a failed sealed Transformers load forgets its file hashes", async () => {
   }
 });
 
-test("a note too large for the tokenizer is counted in chunks and refused, not a RangeError", async () => {
+test("an input over the character limit is refused without a tokenizer call, one up to it gets a single direct call", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
   try {
-    const { modelDir, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root, { "onnxruntime_binding.node": "binding" }, true);
+    const { modelDir, stub, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding" }, true);
+    const { tokenized } = await import(stub);
     const encoder = createSealedTransformersEncoder(modelDir, e5);
-    // 300 words of 150 characters: three chunks, and the same count as one call.
-    assert.equal(await encoder.tokens(Array.from({ length: 300 }, () => "w".repeat(150)).join("  \n ")), 302);
-    assert.equal(await encoder.tokens("a b\n\n c"), 5);
-    // 2 000 000 characters, 1 000 000 tokens: the stub raises RangeError when asked for them at once.
+    const limit = 4 * 16 * spec.maxTokens;
+    // 2 000 000 characters: the stub raises RangeError when asked for 1 000 000 tokens at once.
     const refused = await encoder.encode("w ".repeat(1_000_000));
-    assert.ok(refused.tokens > 512 && !refused.vector);
-    assert.ok(await encoder.tokens("x".repeat(40_000)) > 512);
-    assert.ok(await encoder.tokens("x".repeat(40_000).replace(/x/gu, "\u0001") + " ok") <= 512);
+    assert.ok(refused.tokens > spec.maxTokens && !refused.vector);
+    // One character over the limit: refused too, and the tokenizer is never asked.
+    assert.equal(await encoder.tokens("w ".repeat(limit / 2) + "w"), spec.maxTokens + 1);
+    assert.deepEqual(tokenized, []);
+    // Exactly the limit, and under it: the count of one direct call, as on main.
+    assert.equal(await encoder.tokens("w ".repeat(limit / 2)), 2 + limit / 2);
+    assert.equal(await encoder.tokens("a b\n\n c"), 5);
+    assert.deepEqual(tokenized, [limit, 7]);
+    // A \v is no whitespace to the normalizer, and a split before it undercounts: no split, one call under the
+    // limit, a refusal over it.
+    const vt = "développement\v".repeat(400);
+    assert.equal(await encoder.tokens("lab > longue:\n" + vt), 2 + 3 + 400);
+    assert.equal(await encoder.tokens("lab > longue:\n" + vt + "\u0001".repeat(33_000)), spec.maxTokens + 1);
+    assert.deepEqual(tokenized, [limit, 7, 14 + vt.length]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

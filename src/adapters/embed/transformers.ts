@@ -192,29 +192,13 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
   })().catch(error => { extractor = undefined; profile = undefined; throw error; });
 
   // Transformers.js 4.3.1 spreads every token of an input into one array push: a very long note raises RangeError
-  // instead of being refused. No vocabulary piece holds "▁" after its first character, so the Unigram lattice breaks
-  // at every space and an input cut where a whitespace run starts counts exactly, chunk by chunk. A word of
-  // CHUNK non-control characters holds more than maxTokens tokens: a piece spans at most 16 characters and, assumed
-  // rather than proved, a normalizer rule maps at most 4 characters to one. Past maxTokens the count is a lower bound.
-  const CHUNK = 4 * 16 * spec.maxTokens;
-  const space = /[ \t\n\r]/u;
+  // instead of being refused. An input of over MAX_CHARS characters is refused without calling the tokenizer.
+  // Refusing is the safe direction: nothing is truncated silently and every refusal is reported. An input that long
+  // which fits in maxTokens would be made mostly of characters the normalizer removes, not of text.
+  const MAX_CHARS = 4 * 16 * spec.maxTokens;
   async function count(input: string): Promise<number> {
     const { tokenizer } = await load();
-    const one = (text: string) => tokenizer(text).input_ids.dims.at(-1)!;
-    let total = 2;
-    for (let start = 0; start < input.length;) {
-      let end = input.length;
-      if (end - start > CHUNK) for (end = start + CHUNK; end > start && !(space.test(input[end]!) && !space.test(input[end - 1]!)); end--);
-      if (end === start) {
-        const word = /^\s*\S*/u.exec(input.slice(start))![0];
-        if (word.replace(/\p{Cc}/gu, "").length >= CHUNK) return spec.maxTokens + 1;
-        end = start + word.length;
-      }
-      total += one(input.slice(start, end)) - 2;
-      if (total > spec.maxTokens) return total;
-      start = end;
-    }
-    return total;
+    return input.length > MAX_CHARS ? spec.maxTokens + 1 : tokenizer(input).input_ids.dims.at(-1)!;
   }
 
   return {
