@@ -70,7 +70,9 @@ export type ToolAnnotationClass =
   | "governed-mutation";
 
 export type GovernedLifecycleRole = "plan" | "apply" | "status" | "recover";
-export type ToolStaticRequirement = "vault-cache" | "asset-policy" | "direct-vault-read";
+/** save-journal: MCP_SAVE_JOURNAL_DIR names the save journal folder of this machine, or
+ * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this server's creations in one. */
+export type ToolStaticRequirement = "vault-cache" | "asset-policy" | "direct-vault-read" | "save-journal";
 
 export interface ToolAvailabilityRule {
   modes: readonly ToolRegistrationMode[];
@@ -195,6 +197,7 @@ const GOVERNED_OPERATION_TOOL_NAMES = [
 const DIAGNOSTIC_TOOL_NAMES = [
   "obsidian_runtime_status",
   "obsidian_list_pending_operations",
+  "obsidian_save_journal_alerts",
   "obsidian_validate_format",
   "bases_check",
   "operon_get_diagnostics",
@@ -578,6 +581,14 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
     "runtime.status",
     "operation-cockpit",
     LIVE_MODES,
+  ),
+  // Read-only alerts of the save journal: registered only when its folder is configured.
+  defineTool(
+    "obsidian_save_journal_alerts",
+    "runtime.status",
+    "save-journal-alerts",
+    ALL_MODES,
+    { availabilityRules: [{ modes: ALL_MODES, requires: ["save-journal"] }] },
   ),
   defineTool(
     "obsidian_runtime_maintenance",

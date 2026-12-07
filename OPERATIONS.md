@@ -612,6 +612,45 @@ Supported maintenance actions:
 - `refresh_tasks_cache`
 - `refresh_all`
 
+### Save journal alerts (read-only)
+
+`obsidian_save_journal_alerts` reads the alerts of the save journal kept by the
+Obsidian Desktop extension `optimike-save-journal`, in two separate lists:
+
+- `losses`: loss alerts (a saved version that disappeared), open or closed;
+- `publicationsToVerify`: agent publications no server confirmed. This is an
+  uncertainty, not a loss, and it is never counted as one. Each one gives its
+  plan, its state (`prepared`, `observed`, `diverged`, with `abandonedAt` when a
+  server abandoned it), the store's reason, the SHA-256, size and check of the
+  kept copy, the `reader.cjs get` command, and `obsidian_note_create_status` on
+  its plan.
+
+The lists are the journal's own (`publicationsToVerify()` of the store, wait
+included). `state` is `open` (default), `closed` (handled, kept as history with
+the resolution) or `all`; `limit` bounds a page and `nextCursor` resumes it,
+after a restart too, for the same state and journal only. With `alertId` and
+`includeBytes`, one alert's kept bytes come back with their SHA-256 recomputed.
+
+Read-only: the tool never marks an alert shown or handled, never settles or
+confirms a plan, and never writes to the journal or the vault; it answers while
+the journal is suspended. Restoring into the vault stays a governed write.
+
+Settings:
+
+- `MCP_SAVE_JOURNAL_DIR`: the journal folder of this machine (the folder that
+  holds `journal-format-4.sqlite`). Without it, the tool is not registered. A
+  folder without a journal gets an explicit `save_journal_absent` error, never
+  an empty list.
+- `MCP_SAVE_JOURNAL_READER_MODULE` (optional): the `reader.cjs` to load. By
+  default, the one of this repository (`plugins/optimike-save-journal`). A
+  module inside the vault is refused (`save_journal_reader_in_vault`): no code
+  is loaded from the vault. An npm installation does not ship the plugin
+  folder: set this path, or the tool answers `save_journal_reader_unavailable`.
+
+Limit: the server sees the journal only when it runs on the same machine as the
+Obsidian Desktop that keeps it. No export, copy or other channel brings the
+journal to a server elsewhere.
+
 ### Closing uncertain operations
 
 1. Install the Bridge and MCP of the same release, restart Obsidian, then the

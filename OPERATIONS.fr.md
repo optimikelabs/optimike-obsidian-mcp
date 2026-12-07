@@ -651,6 +651,51 @@ Actions de maintenance supportées :
 - `refresh_tasks_cache`
 - `refresh_all`
 
+### Alertes du journal de sauvegarde (lecture seule)
+
+`obsidian_save_journal_alerts` lit les alertes du journal de sauvegarde tenu
+par l’extension Obsidian Desktop `optimike-save-journal`, en deux listes
+séparées :
+
+- `losses` : les alertes de perte (une version enregistrée qui a disparu),
+  ouvertes ou closes ;
+- `publicationsToVerify` : les publications d’agent qu’aucun serveur n’a
+  confirmées. C’est une incertitude, pas une perte, et elle n’est jamais
+  comptée comme telle. Chacune donne son plan, son état (`prepared`,
+  `observed`, `diverged`, avec `abandonedAt` quand un serveur l’a abandonnée),
+  la raison du store, l’empreinte SHA-256, la taille et le contrôle de la copie
+  gardée, la commande `reader.cjs get`, et `obsidian_note_create_status` sur
+  son plan.
+
+Les listes sont celles du journal (`publicationsToVerify()` du store, attente
+comprise). `state` vaut `open` (par défaut), `closed` (traitées, gardées comme
+historique avec leur résolution) ou `all` ; `limit` borne une page et
+`nextCursor` la reprend, y compris après un redémarrage, pour le même état et
+le même journal seulement. Avec `alertId` et `includeBytes`, les octets gardés
+d’une alerte reviennent avec leur SHA-256 recalculé.
+
+Lecture seule : l’outil ne marque jamais une alerte comme vue ou traitée, ne
+règle ni ne confirme aucun plan, et n’écrit ni dans le journal ni dans le
+coffre ; il répond pendant une suspension du journal. La restauration dans le
+coffre reste une écriture gouvernée.
+
+Réglages :
+
+- `MCP_SAVE_JOURNAL_DIR` : le dossier du journal sur cette machine (celui qui
+  contient `journal-format-4.sqlite`). Sans lui, l’outil n’est pas enregistré.
+  Un dossier sans journal reçoit une erreur explicite `save_journal_absent`,
+  jamais une liste vide.
+- `MCP_SAVE_JOURNAL_READER_MODULE` (facultatif) : le `reader.cjs` à charger.
+  Par défaut, celui de ce dépôt (`plugins/optimike-save-journal`). Un module
+  situé dans le coffre est refusé (`save_journal_reader_in_vault`) : aucun code
+  n’est chargé depuis le coffre. Une installation npm ne contient pas le
+  dossier de l’extension : réglez ce chemin, sinon l’outil répond
+  `save_journal_reader_unavailable`.
+
+Limite : le serveur ne voit le journal que s’il tourne sur la même machine que
+l’Obsidian Desktop qui le tient. Aucun export, aucune copie ni aucun autre
+canal n’apporte le journal à un serveur situé ailleurs.
+
 ### Journaux d’opérations orphelins
 
 Chaque profil d’exécution (`sha256({mode, baseUrl, vault})`) a ses propres fichiers de journal durables dans le dossier d’état. `npm run maintenance:foreign-journals` liste ceux des autres profils sans rien ouvrir, modifier ni supprimer, et signale comme candidats au déplacement ceux sans opération non terminale ; voir [suivi d’audit](docs/audit-followups-20261027.md#2-orphan-durable-journals). Les tests qui lancent le vrai runtime importent `scripts/test-support/isolated-state.mjs` pour n’en laisser aucun.

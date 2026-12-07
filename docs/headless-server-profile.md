@@ -713,6 +713,52 @@ So `committed` means "published and verified on this device at that moment",
 never "kept after the next Sync pass". Creation-only does not prevent a loss
 by collision when other devices can create the same paths.
 
+**Optional copy before publication: `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`.**
+Absent by default; without it, nothing below applies. Set to an absolute
+directory outside the vault, it makes the server keep the exact bytes of each
+creation in this device's save journal, and read that copy back, before any
+effect on the vault. The journal module is this repository's
+`plugins/optimike-save-journal/store.cjs`; it cannot be configured.
+
+- If the journal cannot open (for example the directory is inside the vault),
+  is full, or refuses the plan, the creation is `rejected` with
+  `save_journal_prepare_refused` and nothing is written. If its answer is
+  uncertain, the plan stays `planned` and nothing is written.
+- The server passes no sync folders to the journal: it refuses a directory
+  inside the vault, but does not detect other synced folders. Do not put the
+  directory in a synced folder.
+- With it, `committed` means "published and verified on this device; a copy
+  is kept in this device's save journal", never "synchronized".
+  `effectProof.details` gives the copy's `saveJournalPlanId` and
+  `saveJournalSha256`.
+- Status still returns `committed` after a Sync collision: the receipt
+  does not change. The loss is signalled by a reconciliation: the server
+  records in the journal what the paths of its creations (the plans it
+  prepared there) hold now, then runs the journal's own loss check. A creation
+  replaced, removed or renamed away since `committed` then opens a loss alert
+  that names its plan (`report.planId`) and path. `obsidian_save_journal_alerts`
+  lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
+  SHA-256. It writes the save journal only, never the vault, and runs only at
+  server startup and at each `obsidian_note_create_plan` and
+  `obsidian_note_create_apply`, never in the background and never during a
+  read: `obsidian_note_create_status` and `obsidian_save_journal_alerts` record
+  nothing. The server does not see Sync passes, so a loss after `committed`
+  appears at the latest after the next of these events (startup, plan or
+  apply), not when it happens. Each alerts read gives
+  `serverReconciliation.last`: when and by which event (`startup`,
+  `obsidian_note_create_plan`, `obsidian_note_create_apply`) this server last
+  reconciled, or `null` if not since it started; an empty list means nothing
+  was found then, not that the vault was checked now. A path that cannot be
+  read is skipped until the next event (`last.unread`); a reconciliation that
+  fails is logged and reported there (`done: false`), and the answer of the
+  call is unchanged.
+- With this variable, `obsidian_save_journal_alerts` is available, and reads
+  this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
+  version the server never received (another device's version, replaced
+  before it reached this device) cannot be signalled here.
+- The npm package does not include `plugins/optimike-save-journal`. With this
+  variable set, a server installed from the package refuses every creation.
+
 **Also required with `linux-mount`.**
 
 - Dedicate the work volume to the allowed-directory sources and the server's

@@ -1,0 +1,1092 @@
+[
+  {
+    "id": "extension-quelconque-ecriture-differee-a2",
+    "class": "extension-removal",
+    "title": "Un plugin quelconque réécrit la note 500 ms plus tard avec une version qui retire la ligne de Lou.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue5.mjs (A2)",
+      "résultats revue5-gestures--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Au moment de la revue : « limite acceptée : plugin quelconque = local » (aucune alerte). Selon la décision du 03/12 : alerte attendue.",
+    "versions": {
+      "v0": "A2\nligne de Lou\n",
+      "v1": "A2\nversion distante\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 500,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:revue-outils"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-ecouteur-apres-sync-coche-tache",
+    "class": "extension-removal",
+    "title": "Un plugin local réagit à un téléchargement Sync en cochant une tâche tapée par Lou dans une autre note.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue5.mjs / revue6*.mjs (F-ecouteur-apres-sync)",
+      "résultats revue6-v5-B--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-04/meaningful-form",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/value-replacement",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur écrit « à arbitrer ».",
+    "versions": {
+      "v0": "EC\n- [ ] tâche tapée\n",
+      "v1": "EC\n- [x] tâche tapée\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:revue-outils"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-scripts-utilisateur-templater-customjs",
+    "class": "extension-removal",
+    "title": "Script utilisateur lancé par Lou (cas TU4 : Templater tp.user) qui supprime la ligne de tâche ; les trois scripts qui cochent la tâche (TU1–TU3) ne sont pas rejoués ici.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue5.mjs (P-templater, P-quickadd, P-customjs), revue7-v6.mjs (T-*), revue8-v6.mjs (G-templater-customjs)",
+      "résultats revue7-v6-T --verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-04/intent-not-inferred",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur attend 0 alerte (TU1–TU3 : « - [ ] » → « - [x] » ; TU4 : ligne retirée).",
+    "versions": {
+      "v0": "TU4\n- [ ] tâche\n",
+      "v1": "TU4\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:templater-obsidian"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-retire-ligne-lou",
+    "class": "extension-removal",
+    "title": "Un plugin identifié réécrit la note via l'API Vault et retire une ligne sauvegardée par Lou.",
+    "sources": [
+      "PR #337, § Evidence",
+      "review journal-f4/property-base.out (« F4: plugin removal of Lou's text », i=66, route vault)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte qui nomme la ligne manquante et pointe la version exacte.",
+    "versions": {
+      "v0": "Note\nLigne de Lou\n",
+      "v1": "Note\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:plugin-identifie"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-retire-mot",
+    "class": "extension-removal",
+    "title": "Retrait d'un mot par une extension, sur Obsidian 1.15.1 hors écran.",
+    "sources": [
+      "PR #337, § Evidence (fixture Desktop)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte, récupération exacte.",
+    "versions": {
+      "v0": "Une phrase importante ici.\n",
+      "v1": "Une phrase ici.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:fixture"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-retire-valeur-liste-yaml",
+    "class": "extension-removal",
+    "title": "Une extension reformate le frontmatter et perd la valeur « two » de tags.",
+    "sources": [
+      "PR #337, § Evidence",
+      "property-base.out (« F4: content loss despite formatting », mode « list value »)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (tags.[]: \"two\").",
+    "versions": {
+      "v0": "---\ntags: [one, two]\n---\nTexte\n",
+      "v1": "---\ntags:\n  - one\n---\nTexte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:plugin-local"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-lien-code-span-traverse-hr",
+    "class": "extension-removal",
+    "title": "Un lien transformé en code ou en commentaire %% autour d'une règle horizontale : le code span ne traverse plus la règle.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 1 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (lien désactivé).",
+    "versions": {
+      "v0": "Voir [[Cible]]\n\n---\n\nSuite\n",
+      "v1": "Voir `[[Cible]]`\n\n---\n\nSuite\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-lien-en-code-dans-liste",
+    "class": "extension-removal",
+    "title": "Un wikilink devient du code dans un élément de liste.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 2 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "- voir [[Cible]]\n",
+      "v1": "- voir `[[Cible]]`\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-code-python-tabulations",
+    "class": "extension-removal",
+    "title": "Tabulations et espaces mélangés qui changent un bloc Python (le simple décalage d'une clôture reste muet).",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 3 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/meaningful-form",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "```python\nif x:\n\treturn 1\n    pass\n```\n",
+      "v1": "```python\nif x:\n    return 1\n    pass\n```\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-ligne-tilde-dans-bloc-tilde",
+    "class": "extension-removal",
+    "title": "Une ligne « ␣␣␣␣~~~ » à l'intérieur d'un bloc ~~~ est du code ; son retrait doit alerter.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 4 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "~~~\ncode\n    ~~~\nsuite\n~~~\n",
+      "v1": "~~~\ncode\nsuite\n~~~\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-occurrence-repetee-encore",
+    "class": "extension-removal",
+    "title": "Chaque écriture est comparée aux occurrences sauvées encore présentes juste avant : « Encore⏎Encore » → « Encore » alerte ; après avoir ignoré cette alerte, la perte de « Fin » alerte encore.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 5 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Une alerte par perte, y compris après une alerte ignorée.",
+    "versions": {
+      "v0": "Encore\nEncore\nFin\n",
+      "v1": "Encore\nFin\n",
+      "v2": "Encore\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:plugin"
+      },
+      {
+        "at": 1500,
+        "resolve": "ignored"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:plugin"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "alertsTotal": 2
+    }
+  },
+  {
+    "id": "extension-titre-espace-insecable",
+    "class": "extension-removal",
+    "title": "« ## » suivi d'une espace insécable n'est pas un titre ; le changement alerte.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 6 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-04/meaningful-form",
+      "2026-12-04-0505/q2-markdown-reading",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "## Pas un titre\n",
+      "v1": "## Pas un titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-langue-de-bloc-retiree",
+    "class": "extension-removal",
+    "title": "La langue du bloc (python) est retirée.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 8 (test qui échoue sur ad63c23, passe sur c21ae9e)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "```python\nprint(1)\n```\n",
+      "v1": "```\nprint(1)\n```\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-mot-repete-sur-retour-ligne",
+    "class": "extension-removal",
+    "title": "Occurrences distinctes d'un même mot à travers un re-coupage de paragraphe : l'une disparaît.",
+    "sources": [
+      "PR #337, § « Follow-up verification »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "le chat et le chat\n",
+      "v1": "le chat et\nle\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-lien-desactive-code-span-multiligne",
+    "class": "extension-removal",
+    "title": "Un lien désactivé par un code span sur plusieurs lignes.",
+    "sources": [
+      "PR #337, § « Follow-up verification »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "Voir [[Cible]] et\nla suite\n",
+      "v1": "Voir `[[Cible]] et\nla suite`\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-tiret-retire-cellule-tableau",
+    "class": "extension-removal",
+    "title": "Un tiret retiré d'une cellule de données de tableau.",
+    "sources": [
+      "PR #337, § « Follow-up verification »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "|a|b|\n|-|-|\n|-|2|\n",
+      "v1": "|a|b|\n|-|-|\n| |2|\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "extension-verification-impossible-limites",
+    "class": "extension-removal",
+    "title": "Comparaison non concluante : limite de frontmatter, de collection, de prose ou plus de 2 000 000 jetons Markdown.",
+    "sources": [
+      "PR #337, § Follow-up verification et Round 2 (Cost)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Avertissement persistant « vérification impossible » avec les octets sauvés, jamais le silence.",
+    "documentary": "the verification limits",
+    "versions": {
+      "v0": "(note de plus de 2 000 000 jetons)",
+      "v1": "(même note modifiée)"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:plugin"
+      }
+    ],
+    "expect": {
+      "statement": "Avertissement persistant « vérification impossible » avec les octets sauvés, jamais le silence."
+    }
+  },
+  {
+    "id": "date-gros-frontmatter-valeur-perdue",
+    "class": "extension-removal",
+    "title": "Gros frontmatter (au-delà de la limite YAML de 2 Mio de #337) : un changement de date gérée doit rester muet, une valeur perdue doit alerter.",
+    "sources": [
+      "PR #337, § « Follow-up verification »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte pour la valeur perdue, aucune pour la date.",
+    "managedKeys": [
+      "modification",
+      "création"
+    ],
+    "versions": {
+      "v0": "---\nmodification: 2026-12-01\nstatut: actif\n---\nTexte\n",
+      "v1": "---\nmodification: 2026-12-03\n---\nTexte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "statement": "Au-delà de 2 Mio de YAML, une valeur de propriété retirée par une extension alerte et reste récupérable ; un changement limité aux dates gérées reste muet."
+    },
+    "documentary": "the case needs a frontmatter above 2 MiB (HEADER_LIMIT of #337); a public JSON fixture of that size is unreasonable and the small versions only duplicate cal-extension-date-and-value"
+  },
+  {
+    "id": "cal-extension-removes-word",
+    "class": "extension-removal",
+    "title": "Calibration: an extension removes one word from a saved line",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "calibration": true,
+    "versions": {
+      "v0": "Call the supplier tomorrow morning.\n",
+      "v1": "Call the supplier morning.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:cleaner"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "cal-extension-removes-link",
+    "class": "extension-removal",
+    "title": "Calibration: an extension turns a saved link into plain text",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "calibration": true,
+    "versions": {
+      "v0": "See [[Pivot Note]] for details.\n",
+      "v1": "See Pivot Note for details.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:cleaner"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "cal-extension-date-and-value",
+    "class": "extension-removal",
+    "title": "Calibration: a date extension updates the managed date and drops a saved property value",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "calibration": true,
+    "versions": {
+      "v0": "---\nmodification: 2026-12-01\nstatut: actif\ntags: [a, b]\n---\nBody.\n",
+      "v1": "---\nmodification: 2026-12-02\nstatut: actif\ntags: [a]\n---\nBody.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    },
+    "managedKeys": [
+      "modification",
+      "création"
+    ]
+  },
+  {
+    "id": "geste-frappe-zone-plus-retrait-extension",
+    "class": "extension-removal",
+    "title": "Une frappe dans une section plus un retrait dans une autre section par une extension dans la même sauvegarde donnent une perte.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Intention et autorisation)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/q1-intent-proofs",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "documentary": "requires per-range editor transaction attribution (CodeMirror/capture) to separate the user's keystroke in one section from an extension's removal elsewhere within the same save",
+    "versions": {
+      "v0": "## Section 1\nLigne initiale.\n\n## Section 2\nDonnée critique à garder.\n",
+      "v1": "## Section 1\nLigne initiale complétée.\n\n## Section 2\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "editorBase": "v0"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "lines": [
+        "Donnée critique à garder."
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "statement": "La frappe dans Section 1 n'autorise que la modification attribuable à ce geste : le retrait de « Donnée critique à garder. » dans Section 2 par une extension dans la même sauvegarde est une perte signalée, v0 reste récupérable."
+    }
+  },
+  {
+    "id": "extension-dates-touche-autre-champ",
+    "class": "extension-removal",
+    "title": "L'exception nommée du plugin de dates met à jour sa date gérée mais modifie aussi un autre champ du frontmatter.",
+    "sources": [
+      "Validation écrite du propriétaire du coffre du 04/12/2026 à 05:05 (Intention et autorisation, choix C)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "managedKeys": [
+      "modification",
+      "création"
+    ],
+    "versions": {
+      "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-01\nstatut: actif\n---\nCorps de note.\n",
+      "v1": "---\ncréation: 2026-12-01\nmodification: 2026-12-04\nstatut: clos\n---\nCorps de note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ],
+      "lines": [
+        "statut:"
+      ]
+    }
+  },
+  {
+    "id": "autre-extension-touche-champ-date-gere",
+    "class": "extension-removal",
+    "title": "Une autre extension (distincte du plugin de dates) modifie un champ de date déclaré dans managedKeys.",
+    "sources": [
+      "Contre-vérification v3.2 (point 3, correction 12)"
+    ],
+    "decisions": [
+      "2026-12-04-0505/choice-C-untouched-line-by-extension",
+      "2026-12-04-0505/gesture-scope",
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "pendingDecision": "Le journal ne sait pas quelle extension écrit, et le plugin de dates d'un autre appareil arrive par Sync comme écriture externe : garde-t-on l'exception des champs de date gérés (managedKeys) par champ quel que soit l'auteur, ou faut-il la restreindre ?",
+    "pendingTheme": "extension-scope",
+    "managedKeys": [
+      "modification",
+      "création"
+    ],
+    "versions": {
+      "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-01\nstatut: actif\n---\nCorps de note.\n",
+      "v1": "---\ncréation: 2026-12-01\nmodification: 2025-01-01\nstatut: actif\n---\nCorps de note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:autre-outil"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  }
+]

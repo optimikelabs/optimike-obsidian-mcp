@@ -1,0 +1,128 @@
+[
+  {
+    "id": "285-v6-N24-copie-conflit-disparue",
+    "class": "alert-identity",
+    "title": "A conflict copy deleted later leaves a stale finding",
+    "sources": [
+      "review contre-285-v6/VERDICT.md §Défauts (N24)"
+    ],
+    "decisions": [
+      "2026-12-03/unique-alert-id"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a conflict copy path and the finding identity across updates",
+    "reviewerVerdict": "Constat et notification périmés ; inclure raison, gravité et certitude dans l'identité du constat.",
+    "versions": {
+      "v1": "---\ntags: []\n---\n",
+      "v2": "---\ntags:\n  - urgent\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 1000,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 1500,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 600000,
+        "upload": null,
+        "device": "node-k"
+      },
+      {
+        "at": 601000,
+        "device": "server",
+        "write": null,
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v7-R21-nouvelle-perte-apres-restauration",
+    "class": "alert-identity",
+    "title": "A server line lost, restored by the person, then lost again on another device",
+    "sources": [
+      "review contre-285-v7/VERDICT.md §Défauts (R21)",
+      "v8 V25",
+      "v7 R13"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Nouvelle perte certaine sans notification (haute) ; clore l'épisode lors d'un contrôle qui vérifie la restauration et dédupliquer au sein d'un même épisode.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 60000,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 600000,
+        "upload": "v2",
+        "device": "phone"
+      },
+      {
+        "at": 1200000,
+        "upload": "v1",
+        "device": "tablet"
+      },
+      {
+        "at": 1201000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Ligne serveur."
+      ],
+      "closed": false
+    }
+  }
+]

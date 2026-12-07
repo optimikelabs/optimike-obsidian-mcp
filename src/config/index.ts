@@ -146,6 +146,10 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_CREATE_PROTECTION: z.preprocess(value => value === "" ? undefined : value, z.enum(CREATE_PROTECTIONS).optional()),
     OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: z.string().optional()
       .refine(value => value === undefined || value === "" || path.isAbsolute(value), "Use an absolute staging directory."),
+    // Optional: keep a copy of every headless creation, before publication, in this device's save journal
+    // (this repository's plugins/optimike-save-journal/store.cjs, never another module). Absent by default.
+    OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: z.string().optional()
+      .refine(value => !value?.trim() || path.isAbsolute(value.trim()), "Use an absolute save journal directory."),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -205,6 +209,12 @@ const EnvSchema = z
       // unavailable/degraded state until Local REST becomes reachable.
       .default("false"),
     MCP_EXTERNAL_ROOTS_FILE: z.string().optional(),
+    // Read-only alerts of the save journal (obsidian_save_journal_alerts). The folder that holds the
+    // journal of the Obsidian Desktop extension optimike-save-journal, on this machine. Without it the
+    // tool is not registered. The reader module comes from this repository unless the operator names
+    // another file; a module inside the vault is refused.
+    MCP_SAVE_JOURNAL_DIR: z.string().optional(),
+    MCP_SAVE_JOURNAL_READER_MODULE: z.string().optional(),
     // Vault agent instructions (AGENTS.md cascade). The mode is this server's
     // default; a client may choose another one per request (stdio proxy
     // header), never below the administrative minimum.
@@ -610,6 +620,8 @@ export const config = {
   headlessMarkdownApplyFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessCreateProtection: env.OBSIDIAN_HEADLESS_CREATE_PROTECTION,
   headlessCreateStagingDirectory: env.OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY || undefined,
+  headlessCreateSaveJournalDirectory: env.OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR?.trim() || undefined,
+  headlessCreateSaveJournalModule: path.join(projectRoot, "plugins", "optimike-save-journal", "store.cjs"),
   headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
     .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
       part && !part.startsWith(".") && !/[\\:\x00-\x1f]/u.test(part))))].sort(),
@@ -648,6 +660,9 @@ export const config = {
   obsidianStartupRetryDelayMs: env.OBSIDIAN_STARTUP_RETRY_DELAY_MS,
   obsidianStartupBlocking: env.OBSIDIAN_STARTUP_BLOCKING,
   externalRootsFile: env.MCP_EXTERNAL_ROOTS_FILE,
+  saveJournalDirectory: env.MCP_SAVE_JOURNAL_DIR?.trim() || undefined,
+  saveJournalReaderModule: env.MCP_SAVE_JOURNAL_READER_MODULE?.trim() ||
+    path.join(projectRoot, "plugins", "optimike-save-journal", "reader.cjs"),
   vaultInstructionsSource: env.MCP_VAULT_INSTRUCTIONS_SOURCE,
   vaultInstructionsMode: env.MCP_VAULT_INSTRUCTIONS,
   vaultInstructionsMinimumMode: env.MCP_VAULT_INSTRUCTIONS_MIN,

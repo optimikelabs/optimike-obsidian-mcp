@@ -779,6 +779,54 @@ moment », jamais « conservée après la passe Sync suivante ». La création s
 n’empêche pas une perte par collision quand d’autres appareils peuvent créer
 les mêmes chemins.
 
+**Copie facultative avant publication : `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`.**
+Absente par défaut ; sans elle, rien de ce qui suit ne s’applique. Réglée sur
+un dossier absolu hors du coffre, elle fait conserver par le serveur les
+octets exacts de chaque création dans le magasin de versions de cet appareil,
+et relire cette copie, avant tout effet sur le coffre. Le module du magasin est
+`plugins/optimike-save-journal/store.cjs` de ce dépôt ; il n’est pas
+configurable.
+
+- Si le magasin ne peut pas s’ouvrir (par exemple un dossier dans le coffre),
+  est plein ou refuse le plan, la création est `rejected` avec
+  `save_journal_prepare_refused` et rien n’est écrit. Si sa réponse est
+  incertaine, le plan reste `planned` et rien n’est écrit.
+- Le serveur ne transmet aucun dossier synchronisé au magasin : celui-ci
+  refuse un dossier dans le coffre, mais ne détecte pas les autres dossiers
+  synchronisés. Ne placez pas le dossier dans un dossier synchronisé.
+- Avec elle, `committed` signifie « publiée et vérifiée sur cet appareil ;
+  copie conservée dans le magasin de cet appareil », jamais « synchronisée ».
+  `effectProof.details` donne `saveJournalPlanId` et `saveJournalSha256` de la
+  copie.
+- Après une collision Sync, le statut reste `committed` : le reçu ne change
+  pas. La perte est signalée par un rapprochement : le serveur consigne dans
+  le magasin ce que tiennent maintenant les chemins de ses créations (les
+  plans qu’il y a préparés), puis lance le contrôle de pertes du magasin. Une
+  création remplacée, supprimée ou renommée ailleurs depuis `committed` ouvre
+  alors une alerte de perte qui nomme son plan (`report.planId`) et son chemin.
+  `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
+  `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
+  magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à
+  chaque `obsidian_note_create_plan` et `obsidian_note_create_apply`, jamais en
+  tâche de fond ni pendant une lecture : `obsidian_note_create_status` et
+  `obsidian_save_journal_alerts` n’enregistrent rien. Le serveur ne voit pas
+  les passes Sync : une perte après `committed` apparaît au plus tard après le
+  prochain de ces événements (démarrage, plan ou apply), pas au moment où elle
+  survient. Chaque lecture des alertes donne `serverReconciliation.last` :
+  quand et par quel événement (`startup`, `obsidian_note_create_plan`,
+  `obsidian_note_create_apply`) ce serveur a rapproché pour la dernière fois,
+  ou `null` s’il ne l’a pas fait depuis son démarrage ; une liste vide veut
+  dire que rien n’a été trouvé à ce moment, pas que le coffre vient d’être
+  vérifié. Un chemin illisible est sauté jusqu’au prochain événement
+  (`last.unread`) ; un rapprochement qui échoue est journalisé et signalé là
+  (`done: false`), et la réponse de l’appel ne change pas.
+- Avec cette variable, `obsidian_save_journal_alerts` est disponible et lit ce
+  magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
+  version que le serveur n’a jamais reçue (celle d’un autre appareil,
+  remplacée avant d’atteindre cet appareil) ne peut pas être signalée ici.
+- Le paquet npm n’embarque pas `plugins/optimike-save-journal`. Avec cette
+  variable, un serveur installé depuis le paquet refuse toute création.
+
 **Également requis avec `linux-mount`.**
 
 - Dédier le volume de travail aux sources des dossiers autorisés et au dossier

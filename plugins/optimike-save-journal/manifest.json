@@ -1,0 +1,9 @@
+{
+  "id": "optimike-save-journal",
+  "name": "Optimike Save Journal",
+  "version": "0.1.0",
+  "minAppVersion": "1.14.5",
+  "description": "Keeps a recoverable local journal of Markdown saves outside the vault.",
+  "author": "Optimike Labs",
+  "isDesktopOnly": true
+}
