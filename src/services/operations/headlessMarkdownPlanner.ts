@@ -22,6 +22,7 @@ import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentit
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { PUBLISHED_REPLACEMENT } from "./filesystemWriteEffect.js";
+import { markedTestVault } from "./headlessReplacePublication.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
@@ -348,6 +349,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const root = config.headlessCreateSaveJournalDirectory;
     return this.authority.lock.recoverOnStartup(root ? { planId: "startup-recover", journalRoot: root, journalModule: config.headlessCreateSaveJournalModule } : undefined);
   }
+
+  /** The vault root holds the test vault marker with this vault's identity (the worker checks it again under the lock). */
+  testVaultMarked() { return markedTestVault(this.authority.root, this.authority.binding); }
 
   /** The worker's row of a replacement, read only. */
   replacementRow(plan: ObsidianNoteReplacePlan) {

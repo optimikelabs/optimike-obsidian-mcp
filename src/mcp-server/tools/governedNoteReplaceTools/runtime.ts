@@ -796,8 +796,11 @@ export type GovernedNoteReplacePlanView = {
 
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
-  /** Without Obsidian, a complete replacement is published only with the note-replace option (off by default). */
-  get replacePublishable() { return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-replace"); }
+  /** Without Obsidian, a complete replacement is published only with the note-replace option (off by default), in a
+   * test vault whose root marker holds its own identity. */
+  get replacePublishable() {
+    return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-replace") && this.backend.headlessPlanner!.testVaultMarked();
+  }
 
   /** Startup refusal of a creation configuration that cannot work. */
   async checkStartup() {

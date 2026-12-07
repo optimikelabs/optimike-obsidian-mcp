@@ -4,7 +4,7 @@
  * and both copies are read back. Any failure is a refusal: no receipt, no effect. The journal module and its
  * contract (store.cjs, reader.cjs) are used as they are. */
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -22,6 +22,13 @@ type Journal = {
 type Reader = { restore(hash: string): Buffer; close(): void };
 
 export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
+/** The marker of a test vault, at its root. It holds that vault's own identity (path, device, inode, birth time), so a
+ * copy in another vault does not match: replacements are published only where it matches. */
+export const TEST_VAULT_MARKER = ".optimike-headless-test-vault";
+export const VAULT_UNMARKED = "headless_replace_vault_unmarked";
+export function markedTestVault(root: string, binding: string) {
+  try { return readFileSync(path.join(root, TEST_VAULT_MARKER), "utf8").trim() === binding; } catch { return false; }
+}
 declare const keptBrand: unique symbol;
 /** The save journal's proof that these exact bytes (by SHA-256) are kept there, read back from it. The only key that
  * removes the staging file of a published replacement: nothing outside this module can build one. */

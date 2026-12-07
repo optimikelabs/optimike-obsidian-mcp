@@ -9,7 +9,7 @@ import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
-import { captureDisplaced, prepareReplacement, provenKept, stagingNameOf, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
+import { captureDisplaced, markedTestVault, prepareReplacement, provenKept, stagingNameOf, TEST_VAULT_MARKER, VAULT_UNMARKED, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -386,7 +386,9 @@ export async function executeFilesystemWrite(
   }
   let publication: Publication | undefined;
   if (command.kind === "replace" && command.publication) {
-    // Published replacement: Linux exchange, fresh Sync, then the save journal keeps both versions; all before any effect.
+    // Published replacement: test vault, Linux exchange, fresh Sync, then the save journal keeps both versions; all
+    // before any effect.
+    if (!markedTestVault(context.root, context.binding)) throw new McpError(BaseErrorCode.FORBIDDEN, `Note replacements are published only in a test vault whose root holds ${TEST_VAULT_MARKER} with its own identity, so the note was not changed.`, { reasonCode: VAULT_UNMARKED, mutationMayHaveApplied: false, retryable: false });
     const exchange = nativeFilesystemExchange();
     if (!exchange) throw atomicExchangeUnavailable();
     const { sync } = command.publication;
