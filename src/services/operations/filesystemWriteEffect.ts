@@ -5,7 +5,7 @@ import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { assertVaultBinding } from "./filesystemVaultIdentity.js";
+import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
@@ -62,7 +62,10 @@ type PlainTemporary = { readonly [plainBrand]: true };
 /** What removes a staging file. After an exchange, a published replacement's staging file may hold another writer's
  * version, and a stop may leave part of the sealed bytes in it: only the save journal's proof that its exact bytes are
  * kept removes it (KeptCopy). Without the save journal no such proof exists, so the file stays. */
-type Removal = KeptCopy | PlainTemporary;
+type Removal = KeptCopy | PlainTemporary | OwnStage;
+/** The staging file of a published replacement while it is still the file this worker created (same identity, so the
+ * exchange never ran on it) and holds a prefix of the sealed bytes the save journal keeps: removing it loses nothing. */
+type OwnStage = { readonly identity: string; readonly sealed: Uint8Array; readonly kept: KeptCopy };
 
 /** Tag of the worker row of a replacement published by exchange (note-replace option). Recovery reads it from the
  * durable row, never from the settings of the server that restarts. */
@@ -81,7 +84,11 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   if (!entry) return true;
   if (!entry.isFile() || entry.nlink !== 1) throw blockedFile(relative,
     "Move the unexpected staging entry aside without touching the note.");
-  if ("sha256" in removal && digest(await readFile(stage)) !== removal.sha256) return false;
+  if ("identity" in removal) {
+    const own = await lstat(stage, { bigint: true }), bytes = await readFile(stage);
+    if (filesystemIdentity(own) !== removal.identity || digest(removal.sealed) !== removal.kept.sha256
+      || bytes.byteLength > removal.sealed.byteLength || !bytes.equals(removal.sealed.subarray(0, bytes.byteLength))) return false;
+  } else if ("sha256" in removal && digest(await readFile(stage)) !== removal.sha256) return false;
   try { await rm(stage); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
     if (["EACCES", "EBUSY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
@@ -117,12 +124,33 @@ function beforeExchange(target: string) {
 
 type Exchange = NonNullable<ReturnType<typeof nativeFilesystemExchange>>;
 
+/** Published replacement: the staging file is created empty before the worker row says `applying`, and its identity
+ * (device, inode, birth time) is durable with that row. The exchange swaps names, not files: at recovery, the name under
+ * which that file is found says whether the exchange ran, whatever bytes each name holds. */
+async function reserveStage(stage: string, relative: string, mode: number): Promise<string> {
+  try {
+    const file = await open(stage, "wx", mode);
+    try { await file.sync(); return filesystemIdentity(await file.stat({ bigint: true })); } finally { await file.close(); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // A stop between this creation and the row: the row is still `planned`, so no exchange ever ran for this plan, and
+    // an empty ordinary file holds no byte to lose. It is adopted.
+    const entry = await lstat(stage, { bigint: true });
+    if (!entry.isFile() || entry.nlink !== 1n || entry.size !== 0n) throw blockedFile(relative, "Move the unexpected staging entry aside without touching the note.");
+    return filesystemIdentity(entry);
+  }
+}
+
 /** With `exchange`, the note and the staged bytes swap names: the displaced file stays under the staging name
  * and its bytes are returned, so the caller can compare them with the version it checked. */
 async function replace(target: string, stage: string, picked: Uint8Array, mode: number, checkpoint: () => Promise<void>,
-  exchange?: Exchange): Promise<Buffer | undefined> {
-  const file = await open(stage, "wx", mode);
+  exchange?: Exchange, reserved?: { identity: string; exchanged: boolean }): Promise<Buffer | undefined> {
+  const file = await open(stage, reserved ? "r+" : "wx", mode);
   try {
+    if (reserved) {
+      const entry = await file.stat({ bigint: true });
+      if (filesystemIdentity(entry) !== reserved.identity || entry.size !== 0n || entry.nlink !== 1n) throw changed();
+    }
     if (testing() && process.env.OPTIMIKE_TEST_R3_CRASH === "during_stage_write") {
       await file.write(picked.subarray(0, picked.byteLength >> 1));
       await file.sync();
@@ -138,6 +166,7 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
   if (exchange) {
     beforeExchange(target);
     exchange(target, stage);
+    if (reserved) reserved.exchanged = true;
     if (testing() && process.env.OPTIMIKE_TEST_HEADLESS_EXCHANGE_LOG) appendFileSync(process.env.OPTIMIKE_TEST_HEADLESS_EXCHANGE_LOG, target + "\n");
   } else {
     await rename(stage, target);
@@ -159,7 +188,13 @@ export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
 /** A stop while the staging file was written, before any exchange: this replacement never changed the note, and the
  * staging file holds a strict prefix of the sealed bytes. Kept, never taken for a version of the note. */
 export const STAGE_INCOMPLETE_KEPT = "staging_incomplete_kept";
-type Publication = { exchange: Exchange; journal: ReplacePublication; copies: SealedCopies };
+/** The exchange ran (the file this worker created is the note), then the note changed again. */
+export const CHANGED_AFTER_EXCHANGE = "changed_after_exchange";
+/** The file this worker created is under neither name: nothing says whether the exchange ran. */
+export const EFFECT_UNPROVEN = "replacement_effect_unproven";
+/** A staging file whose bytes nothing identifies (not this worker's own file, or changed by another process): kept. */
+export const STAGE_UNIDENTIFIED_KEPT = "staging_unidentified_kept";
+type Publication = { exchange: Exchange; journal: ReplacePublication; copies: SealedCopies; reserved: { identity: string; exchanged: boolean } };
 
 
 const externalReason = "aborted_external_change";
@@ -222,7 +257,7 @@ async function finishEffect(
     const desiredHash = digest(desired);
     if (from !== desiredHash) {
       const displaced = await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); },
-        publication?.exchange);
+        publication?.exchange, publication?.reserved);
       if (displaced && digest(displaced) !== from) {
         const captured = captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
         return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
@@ -242,9 +277,11 @@ async function finishEffect(
       // Only remove this operation's ordinary staging entry. A replaced
       // parent must never redirect cleanup outside the physical vault.
       await clearStage(await stageFor(context, image), image.relativePath, written);
-      settle(journal, row, "conflict", externalReason);
+      // Before the exchange the note was never changed by this plan; after it, it was.
+      const reason = publication?.reserved.exchanged ? CHANGED_AFTER_EXCHANGE : externalReason;
+      settle(journal, row, "conflict", reason);
       throw new McpError(BaseErrorCode.CONFLICT, error instanceof Error ? error.message : "The file changed.",
-        { reasonCode: "headless_operation_file_changed", outcome: externalReason, retryable: false });
+        { reasonCode: "headless_operation_file_changed", outcome: reason, retryable: false });
     }
     throw error;
   }
@@ -303,29 +340,55 @@ async function resolvePublished(
   if (expected !== undefined || disposition !== undefined) throw changed();
   if (!saveJournal) throw recoveryUnproven(image);
   const stage = await stageFor(context, image);
-  const entry = await lstat(stage).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
-  if (entry && (!entry.isFile() || entry.nlink !== 1)) throw blockedFile(path.posix.join(path.posix.dirname(image.relativePath),
+  const entry = await lstat(stage, { bigint: true }).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
+  if (entry && (!entry.isFile() || entry.nlink !== 1n)) throw blockedFile(path.posix.join(path.posix.dirname(image.relativePath),
     image.stageName), "Move the unexpected staging entry aside without touching the note.");
   const staged = entry ? await readFile(stage) : undefined;
   const current = await currentFile(context.root, image.relativePath);
   assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null, before = digest(image.before), after = digest(image.after);
+  // Decided by which name holds the file this worker created, never by content: the staging name (no exchange ran),
+  // the note's name (the exchange ran), or neither (unknown: everything is kept and nothing is said to be untouched).
+  const reserved = journal.transaction(tx => tx.stageIdentity(row.id));
+  const noteEntry = current ? await lstat(current.target, { bigint: true }).catch(() => undefined) : undefined;
+  const where = !reserved ? "unknown"
+    : entry && filesystemIdentity(entry) === reserved ? "staged"
+    // A staging name that holds another file can only have received it from the exchange.
+    : (noteEntry && filesystemIdentity(noteEntry) === reserved) || entry ? "exchanged" : "unknown";
   control.prepared();
-  if (staged && digest(staged) !== before && digest(staged) !== after) {
-    // Decided by content, whatever the note holds now: a stop while the staging file was written leaves a strict
-    // prefix of the sealed bytes, before any exchange. Any other bytes are a version the exchange displaced.
-    if (staged.byteLength < image.after.byteLength && staged.equals(image.after.subarray(0, staged.byteLength))) {
-      return settle(journal, row, "abandoned", STAGE_INCOMPLETE_KEPT);
+  if (where === "staged") {
+    // No exchange ran: this plan never changed the note. The staging file is this worker's own; when it holds a
+    // prefix of the sealed bytes the save journal keeps, it is removed on that proof.
+    const kept = provenKept(saveJournal, context.root, image.after);
+    if (!kept) throw recoveryUnproven(image);
+    if (!await clearStage(stage, image.relativePath, { identity: reserved!, sealed: image.after, kept })) {
+      return settle(journal, row, "conflict", STAGE_UNIDENTIFIED_KEPT);
     }
-    const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
-    return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+    if (from === after) return settle(journal, row, "committed");
+    return from === before ? settle(journal, row, "abandoned") : settle(journal, row, "conflict", externalReason);
+  }
+  if (where === "exchanged") {
+    // The exchange ran: whatever the staging name holds is the file it displaced, even bytes that look like a
+    // fragment or like the sealed version.
+    if (staged && digest(staged) !== before) {
+      const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
+      return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+    }
+    if (staged) {
+      const proof = provenKept(saveJournal, context.root, staged);
+      if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image);
+    }
+    return from === after ? settle(journal, row, "committed") : settle(journal, row, "conflict", CHANGED_AFTER_EXCHANGE);
+  }
+  if (staged && digest(staged) !== before && digest(staged) !== after) {
+    captureDisplaced(saveJournal, context.root, image.relativePath, staged);
+    return settle(journal, row, "conflict", STAGE_UNIDENTIFIED_KEPT);
   }
   if (staged) {
     const proof = provenKept(saveJournal, context.root, staged);
     if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image);
   }
-  if (!current || (from !== before && from !== after)) return settle(journal, row, "conflict", externalReason);
-  return settle(journal, row, from === after ? "committed" : "abandoned");
+  return from === after ? settle(journal, row, "committed") : settle(journal, row, "conflict", EFFECT_UNPROVEN);
 }
 
 /** Fixed commands only. Effects cannot call a subprocess, a plugin or an external handler. */
@@ -405,16 +468,19 @@ export async function executeFilesystemWrite(
     }
     if (control.cancelled()) throw overdue();
     const copies = prepareReplacement(command.publication.journal, context.root, plan.relativePath, current.state.bytes, plan.bytes);
+    const identity = await reserveStage(path.join(path.dirname(current.target), stagingNameOf(command.publication.journal.planId)),
+      path.posix.join(path.posix.dirname(plan.relativePath), stagingNameOf(command.publication.journal.planId)), current.state.mode);
     crash("after_replace_prepare");
-    publication = { exchange, journal: command.publication.journal, copies };
+    publication = { exchange, journal: command.publication.journal, copies, reserved: { identity, exchanged: false } };
   }
-  const written = publication?.copies.after ?? plainTemporary(row, plan.relativePath, plan.expectedBefore, afterHash);
+  const written: Removal | undefined = publication ? { identity: publication.reserved.identity, sealed: plan.bytes, kept: publication.copies.after }
+    : plainTemporary(row, plan.relativePath, plan.expectedBefore, afterHash);
   if (!written) throw changed();
   if (control.cancelled()) throw overdue();
   const image = { id: row.id, relativePath: plan.relativePath,
     stageName: publication ? stagingNameOf(publication.journal.planId) : ".optimike-" + randomUUID() + ".tmp",
     before: current.state.bytes, after: plan.bytes, mode: current.state.mode };
-  const applying = journal.prepareWrite(row, image);
+  const applying = journal.prepareWrite(row, image, publication?.reserved.identity);
   control.prepared();
   return finishEffect(context, journal, applying, image, current.target, from, image.after, "committed", control, true, written, publication);
 }

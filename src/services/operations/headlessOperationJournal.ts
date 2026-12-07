@@ -128,8 +128,8 @@ export class HeadlessOperationJournal {
   }
 
   /** Called under the vault lock, before any vault file has been staged. */
-  prepareWrite(row: HeadlessRow, image: BeforeWrite): HeadlessRow {
-    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image), true);
+  prepareWrite(row: HeadlessRow, image: BeforeWrite, stageIdentity?: string): HeadlessRow {
+    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image, stageIdentity), true);
     try { return prepare(); } catch (error) {
       if (!(error instanceof McpError) || !sqliteCorruption(error.cause)) throw error;
       const discarded = this.transaction(tx => {
@@ -266,6 +266,9 @@ export class HeadlessOperationJournal {
         CREATE TABLE IF NOT EXISTS headless_file_postflight (
           id TEXT PRIMARY KEY, verified INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS headless_file_stage_identity (
+          id TEXT PRIMARY KEY, identity TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS headless_file_revision (
           id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
         );
@@ -377,7 +380,12 @@ class HeadlessJournalTransaction {
     return this.db.prepare("SELECT * FROM recovery.before_write WHERE id=?").get(id) as BeforeWrite | undefined;
   }
 
-  prepareWrite(row: HeadlessRow, image: BeforeWrite): HeadlessRow {
+  /** The identity of the staging file a published replacement created, durable with its `applying` row. */
+  stageIdentity(id: string): string | undefined {
+    return this.db.prepare("SELECT identity FROM headless_file_stage_identity WHERE id=?").get(id)?.identity as string | undefined;
+  }
+
+  prepareWrite(row: HeadlessRow, image: BeforeWrite, stageIdentity?: string): HeadlessRow {
     if (image.before.byteLength > MAX_RECOVERY_NOTE_BYTES || image.after.byteLength > MAX_RECOVERY_NOTE_BYTES) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Headless recovery supports at most 2 MiB per file image.");
     }
@@ -385,6 +393,7 @@ class HeadlessJournalTransaction {
     this.db.prepare("INSERT INTO headless_file_settlement_reserve VALUES (?, zeroblob(65536))").run(row.id);
     this.db.prepare("INSERT INTO recovery.before_write VALUES (?, ?, ?, ?, ?, ?)")
       .run(row.id, image.relativePath, image.stageName, image.before, image.after, image.mode);
+    if (stageIdentity) this.db.prepare("INSERT INTO headless_file_stage_identity VALUES (?, ?)").run(row.id, stageIdentity);
     return reserved;
   }
 
@@ -444,6 +453,7 @@ class HeadlessJournalTransaction {
     this.db.prepare("DELETE FROM headless_file_settlement_reserve WHERE id=?").run(row.id);
     const result = this.settle(row, phase, reason);
     this.db.prepare("DELETE FROM recovery.before_write WHERE id=?").run(row.id);
+    this.db.prepare("DELETE FROM headless_file_stage_identity WHERE id=?").run(row.id);
     return result;
   }
 
