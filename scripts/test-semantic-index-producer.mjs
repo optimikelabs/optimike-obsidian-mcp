@@ -540,6 +540,11 @@ test("remote BitNet needs HTTPS or an explicit cleartext override", async t => {
   assert.doesNotThrow(() => bitnetClient("https://example.test", model, "fixture", weights, signal));
   assert.doesNotThrow(() => bitnetClient("http://[::1]:8080", model, "fixture", weights, signal));
   assert.doesNotThrow(() => bitnetClient("http://192.0.2.1:8080", model, "fixture", weights, signal, true));
+  // The query encoder refuses a cleartext host name under the same reason code and says why.
+  const { createBitNetQueryEncoder } = await import("../dist/adapters/embed/bitnet.js");
+  assert.throws(() => createBitNetQueryEncoder("http://localhost:8080", model, { revision: "fixture" }),
+    { reasonCode: "query_encoder_profile_unknown", message: /literal loopback .*not a host name such as localhost/u });
+  assert.doesNotThrow(() => createBitNetQueryEncoder("http://127.0.0.1:8080", model, { revision: "fixture" }));
 });
 
 test("the producer excludes MCP default and configured paths before encoding", async t => {
@@ -645,10 +650,22 @@ test("included content drift is retried with the debounce instead of embedding b
   const first = await f.run();
   await f.withService(async () => {
     await f.until(status => status.generation === first.generation && status.pendingChanges === 0);
-    f.beforeEncode(() => f.put("Edit.md", note("Final contents.")));
+    // Encoder requests order each step. The first build's request changes the note, so that build drifts.
+    // The retry's request, which encodes the final text, is held: the service published the drift before
+    // starting the retry and cannot clear it while the retry runs, so the status is read without racing it.
+    const retried = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.beforeEncode(async () => {
+      await f.put("Edit.md", note("Final contents."));
+      f.beforeEncode(async () => { retried.resolve(); await release.promise; },
+        items => items.some(item => item.input.includes("Final contents.")));
+    });
     await f.put("Edit.md", note("First edit."));
+    await retried.promise;
     const drift = await f.until(status => status.lastError === "source_drift");
+    assert.equal(drift.generation, first.generation);
     assert.equal(drift.retryAt, null, "source drift does not schedule exponential backoff");
+    release.resolve();
     const next = await f.until(status => status.generation !== first.generation && status.pendingChanges === 0);
     assert.equal((await f.manifest(next.generation)).sources["Edit.md"].sha256, hash(note("Final contents.")));
     assert.deepEqual(new Set(await readdir(path.join(f.index, "generations"))), new Set([first.generation, next.generation]));
