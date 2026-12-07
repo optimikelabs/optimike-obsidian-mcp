@@ -21,6 +21,7 @@ import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from 
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
+import { PUBLISHED_REPLACEMENT } from "./filesystemWriteEffect.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
@@ -335,7 +336,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const now = new Date().toISOString();
     new HeadlessOperationJournal(this.authority).transaction(tx => {
       if (!tx.read(command.operationId)) tx.insert({ id: command.operationId, key: command.operationId, phase: "planned",
-        payload: { planDigest: operationDigest(["replace", command.relativePath, command.expectedBefore, hash(command.bytes)]) },
+        payload: { planDigest: operationDigest([command.publication ? PUBLISHED_REPLACEMENT : "replace", command.relativePath, command.expectedBefore, hash(command.bytes)]) },
         createdAt: now, updatedAt: now });
     });
     return this.authority.lock.run(command);

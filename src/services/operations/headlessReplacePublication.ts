@@ -22,6 +22,13 @@ type Journal = {
 type Reader = { restore(hash: string): Buffer; close(): void };
 
 export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
+declare const keptBrand: unique symbol;
+/** The save journal's proof that these exact bytes (by SHA-256) are kept there, read back from it. The only key that
+ * removes the staging file of a published replacement: nothing outside this module can build one. */
+export type KeptCopy = { readonly sha256: string; readonly [keptBrand]: true };
+const keptCopy = (sha256: string) => ({ sha256 }) as KeptCopy;
+/** Both sealed versions, read back from the save journal before any effect. */
+export type SealedCopies = { readonly before: KeptCopy; readonly after: KeptCopy };
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const causeOf = (error: unknown) => {
   const code = (error as { code?: unknown })?.code;
@@ -41,7 +48,7 @@ function open(publication: ReplacePublication, vault: string) {
 
 /** Capture the base, prepare the replacing bytes on it, read both copies back. Throws a refusal otherwise. */
 export function prepareReplacement(publication: ReplacePublication, vault: string, relativePath: string,
-  before: Uint8Array, after: Uint8Array) {
+  before: Uint8Array, after: Uint8Array): SealedCopies {
   let opened: ReturnType<typeof open>;
   try { opened = open(publication, vault); } catch (error) { throw refused(causeOf(error)); }
   const { journal } = opened;
@@ -55,12 +62,24 @@ export function prepareReplacement(publication: ReplacePublication, vault: strin
     try {
       if (sha(reader.restore(baseSha256)) !== baseSha256 || sha(reader.restore(afterSha256)) !== afterSha256) throw refused("COPY_UNREADABLE");
     } finally { reader.close(); }
+    return { before: keptCopy(baseSha256), after: keptCopy(afterSha256) };
   } catch (error) {
     if (error instanceof McpError) throw error;
     throw refused(causeOf(error));
   } finally {
     try { journal.close(); } catch { /* what was recorded stands */ }
   }
+}
+
+/** At recovery: the save journal reads these exact bytes back now. Undefined when it cannot (absent, closed, no copy). */
+export function provenKept(publication: ReplacePublication, vault: string, bytes: Uint8Array): KeptCopy | undefined {
+  try {
+    const { journal, reader } = open(publication, vault);
+    try {
+      const copy = reader.openReader(journal.directory);
+      try { return Buffer.from(bytes).equals(copy.restore(sha(bytes))) ? keptCopy(sha(bytes)) : undefined; } finally { copy.close(); }
+    } finally { journal.close(); }
+  } catch { return undefined; }
 }
 
 /** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. Best effort:
