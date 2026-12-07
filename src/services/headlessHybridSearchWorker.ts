@@ -1,5 +1,10 @@
+import path from "node:path";
 import { parentPort, type MessagePort } from "node:worker_threads";
+import { createBitNetQueryEncoder } from "../adapters/embed/bitnet.js";
 import { getQueryEmbedder } from "../adapters/embed/index.js";
+import { createTransformersQueryEncoder } from "../adapters/embed/transformers.js";
+import { SemanticQueryEncoderError, verifyExternalSemanticQueryEncoder } from "./externalSemanticQueryEncoder.js";
+import type { SemanticEncoderProfile } from "./semanticEncoderProfile.js";
 import {
   fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration, type SemanticGenerationObservation,
 } from "./externalSemanticGeneration.js";
@@ -64,13 +69,13 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
   parentPort!.postMessage("encoding" satisfies SemanticWorkerMessage);
   port.postMessage("encoding");
   try {
-    const selection = await getQueryEmbedder({
+    const sealed = generation.manifest.encoderProfile;
+    const vector = sealed === undefined ? await (await getQueryEmbedder({
       vaultProvider: model.provider_key, vaultModel: model.model_key, dimension: model.dimensions,
       ollamaBaseUrl: env.OLLAMA_BASE_URL, openaiApiKey: env.OPENAI_API_KEY,
       openaiBaseUrl: env.OPENAI_BASE_URL,
       openaiDimensions: env.OPENAI_EMBEDDING_DIMENSIONS ? Number(env.OPENAI_EMBEDDING_DIMENSIONS) : undefined,
-    });
-    const vector = await selection.embed(query);
+    })).embed(query) : await (await sealedQueryEncoder(sealed, model.model_key))(query);
     if (!validQueryVector(vector, model.dimensions))
       return { reason: "The query embedding is incompatible with the external generation.", retry: true };
     const { index, norms } = loaded;
@@ -96,9 +101,34 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
       });
     }
     return { generation: loaded.generation, notes, sections };
-  } catch {
-    return { reason: "The configured semantic query encoder failed.", retry: true };
+  } catch (error) {
+    return { reason: error instanceof SemanticQueryEncoderError
+      ? `The semantic query encoder was refused (${error.reasonCode}${
+        error.message === error.reasonCode ? "" : ": " + error.message}).`
+      : "The configured semantic query encoder failed.", retry: true };
   }
+}
+
+// A sealed generation accepts only a query encoder that declares the same
+// profile. A local model is verified once per directory and profile.
+const verifiedLocal = new Map<string, Promise<(query: string) => Promise<number[]>>>();
+function sealedQueryEncoder(profile: SemanticEncoderProfile | null, model: string) {
+  const env = process.env;
+  if (profile?.provider !== "transformers") {
+    return verifyExternalSemanticQueryEncoder(profile ?? undefined, profile && env.OLLAMA_BASE_URL
+      ? createBitNetQueryEncoder(env.OLLAMA_BASE_URL, model, { revision: profile.revision }) : undefined);
+  }
+  const directory = env.TRANSFORMERS_MODEL_DIR;
+  if (!directory || !path.isAbsolute(directory))
+    return Promise.reject(new SemanticQueryEncoderError("query_encoder_profile_unknown"));
+  const key = JSON.stringify([directory, profile]);
+  let verified = verifiedLocal.get(key);
+  if (!verified) {
+    verified = verifyExternalSemanticQueryEncoder(profile, createTransformersQueryEncoder(directory, model));
+    verifiedLocal.set(key, verified);
+    verified.catch(() => verifiedLocal.delete(key));
+  }
+  return verified;
 }
 
 parentPort!.on("message", async (job: SemanticJob) => {
