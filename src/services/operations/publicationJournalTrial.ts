@@ -4,7 +4,6 @@
 import { createRequire } from "node:module";
 import { config } from "../../config/index.js";
 import { logger } from "../../utils/internal/logger.js";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
@@ -24,6 +23,27 @@ type Journal = {
   close(): void;
 };
 const require = createRequire(import.meta.url);
+/** Same window as reconcileChanged in plugins/optimike-save-journal/worker.cjs (not exported: that file is a worker). */
+const RECENT_WRITE_MS = 2_000;
+type Snapshot = { bytes: Buffer; version: string };
+type Capture = { readReconciliationSnapshot(vault: string, name: string, mode: "metadata" | "snapshot"): Promise<string | Snapshot | null> };
+/** What this server's save journal reads of a watched note in the vault, through the extension's own guarded read
+ * (capture.cjs, as reconcileChanged in worker.cjs): the real path must stay in the vault (a symlink on the note or on a
+ * parent folder that leads out of it is refused), and the file read must be the one whose version was taken just before.
+ * `null` bytes: the note is absent. `undefined`: not readable now (changed while read, or, with `settled`, written within
+ * RECENT_WRITE_MS: an in-place write can be caught half-way); the caller leaves it for a later run. Other failures throw. */
+async function guardedRead(name: string, settled: boolean): Promise<{ bytes: Buffer | null } | undefined> {
+  const { readReconciliationSnapshot } = require(path.join(path.dirname(config.headlessCreateSaveJournalModule), "capture.cjs")) as Capture;
+  const vault = config.obsidianVaultPath!;
+  const state = await readReconciliationSnapshot(vault, name, "metadata") as string | null;
+  if (settled && state !== null) {
+    const now = Date.now();
+    if (state.split(":", 3).slice(1).some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) return undefined;
+  }
+  const snapshot = state === null ? null : await readReconciliationSnapshot(vault, name, "snapshot") as Snapshot | null;
+  if ((snapshot?.version ?? null) !== state) return undefined;
+  return { bytes: snapshot?.bytes ?? null };
+}
 function trial(): Journal | undefined {
   const testModule = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
   const root = config.headlessCreateSaveJournalDirectory ?? (testModule ? process.env.OPTIMIKE_TEST_R3_ROOT : undefined);
@@ -97,10 +117,12 @@ export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Pr
   if (!journal) return { confirmed: plan.saveJournalPrepared !== true };
   try {
     crash("after_publication");
-    // R2 has attested its effect; current file bytes are only the R3 reconciliation input.
-    const bytes = await readFile(path.join(config.obsidianVaultPath!, ...plan.path.split("/")))
-      .catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
-    const status = journal.confirmPublication({planId:plan.operationId,bytes});
+    // R2 has attested its effect; current file bytes are only the R3 reconciliation input. A note that cannot be read
+    // through the guarded read is left unconfirmed (uncertain, retried by the next status), never confirmed from a read
+    // that left the vault or caught the file changing.
+    const read = await guardedRead(plan.path, false);
+    if (!read) return { confirmed: false };
+    const status = journal.confirmPublication({planId:plan.operationId,bytes:read.bytes});
     return { confirmed: status.state === "published" && status.copy === "intact", kept: status };
   } catch { return { confirmed: false }; }
   finally { journal.close(); }
@@ -134,7 +156,8 @@ export function serverJournalDirectory(): string {
  * alert that names its plan and path; its kept copy is restorable. Run at startup and at each note-create plan and
  * apply, never by a read-only tool and never in the background: a loss is recorded at the latest at the next of these
  * events. It writes the save journal only, never the vault. The store, its schema and the receipt are unchanged.
- * Never throws: a failure is logged and returned. A path that cannot be read is skipped (unread) until the next run. */
+ * Never throws: a failure is logged and returned. A path that cannot be read, that was written within the last
+ * RECENT_WRITE_MS or that changed while read is skipped (unread) until the next run. */
 export async function reconcileServerCreations(trigger: ReconciliationTrigger): Promise<ServerReconciliation | undefined> {
   if (!config.headlessCreateSaveJournalDirectory) return undefined;
   const result = await reconcile();
@@ -148,9 +171,14 @@ async function reconcile(): Promise<ServerReconciliation> {
     let unread = 0;
     for (const name of journal.watchedPaths()) {
       let bytes: Buffer | null;
-      try { bytes = await readFile(path.join(config.obsidianVaultPath!, ...name.split("/"))); } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "ENOENT" && code !== "ENOTDIR") { unread++; continue; }
+      try {
+        // Guarded read, and a note written within the last RECENT_WRITE_MS is not judged yet: a loss that happened
+        // less than that before this run is recorded at the next one.
+        const read = await guardedRead(name, true);
+        if (!read) { unread++; continue; }
+        bytes = read.bytes;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") { unread++; continue; }
         bytes = null;
       }
       journal.reconcile(name, bytes);
