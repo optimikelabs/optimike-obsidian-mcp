@@ -2782,6 +2782,9 @@ test("a folder deletion reads siblings and new children after one child moves du
   };
   const native = installNativeCapture(vault, View.prototype, capture, manager);
   observeVault(vault, File, capture, native);
+  // The folder's preimages share one budget, read from performance.now() and a timer; the test holds both
+  // still, so a slow disk read cannot expire it. The budget itself is driven in the next test.
+  t.mock.method(require("node:perf_hooks").performance, "now", () => 0);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
     await manager.trashFile(folder);
