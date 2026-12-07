@@ -133,11 +133,16 @@ async function fileSha256(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-// The N-API binding loads the ONNX Runtime library beside it (libonnxruntime, onnxruntime.dll and its
-// providers): the CPU runtime identity covers every file of the binding's directory, by name and content.
+// ONNX Runtime loads a shared provider library (CUDA, TensorRT and their bridge) only for a session that
+// asks for that provider; the CPU path never does. onnxruntime-node's postinstall adds three of them to the
+// binding's directory on linux/x64, unless the install skips it, so they stay outside the identity.
+const SHARED_PROVIDER = /^(?:lib)?onnxruntime_providers_\w+\.(?:so|dll|dylib)$/u;
+
+// The N-API binding loads the ONNX Runtime library beside it, which may load the DLLs shipped there on Windows:
+// the CPU runtime identity covers every other file of the binding's directory, by name and content.
 async function runtimeSha256(binding: string): Promise<string> {
   const directory = path.dirname(binding);
-  const names = (await readdir(directory)).sort();
+  const names = (await readdir(directory)).filter(name => !SHARED_PROVIDER.test(name)).sort();
   if (!names.includes(path.basename(binding))) throw new Error("The ONNX Runtime binding is missing");
   const hash = createHash("sha256");
   for (const name of names) hash.update(name + "\0" + await fileSha256(path.join(directory, name)) + "\n");

@@ -4,11 +4,12 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import workerThreads from "node:worker_threads";
 import { sealGeneration, sourceLine, vectorFiles } from "./semantic-index/generation.mjs";
@@ -209,6 +210,61 @@ test("a sealed Transformers profile pins dtype, prefixes, weights and tokenizer"
     assert.throws(() => createSealedTransformersEncoder(modelDir, "TaylorAI/bge-micro-v2"), /Unknown sealed/u);
   } finally {
     await rm(modelDir, { recursive: true, force: true });
+  }
+});
+
+// A copy of the built loader over a synthetic install: fixture packages stand in for @huggingface/transformers
+// and onnxruntime-node at the module boundary, so the loader hashes real files and no model is downloaded.
+async function loaderOverFixtureInstall(root, runtimeFiles) {
+  const hf = path.join(root, "node_modules", "@huggingface", "transformers");
+  const ort = path.join(root, "node_modules", "onnxruntime-node");
+  const bin = path.join(ort, "bin", "napi-v6", process.platform, process.arch);
+  const loader = path.join(root, "dist", "adapters", "embed", "transformers.js");
+  for (const directory of [hf, path.join(ort, "dist"), bin, path.dirname(loader), path.join(root, "dist", "services")])
+    await mkdir(directory, { recursive: true });
+  await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
+  await writeFile(path.join(hf, "index.js"), "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
+  await writeFile(path.join(ort, "package.json"), JSON.stringify({ name: "onnxruntime-node", main: "dist/index.js" }));
+  await writeFile(path.join(ort, "dist", "index.js"), "module.exports = {};\n");
+  for (const [name, content] of Object.entries(runtimeFiles)) await writeFile(path.join(bin, name), content);
+  await copyFile(new URL("../dist/adapters/embed/transformers.js", import.meta.url), loader);
+  await writeFile(path.join(root, "dist", "services", "semanticEncoderProfile.js"),
+    `export * from ${JSON.stringify(new URL("../dist/services/semanticEncoderProfile.js", import.meta.url).href)};\n`);
+  const modelDir = path.join(root, "models");
+  await mkdir(path.dirname(path.join(modelDir, e5, spec.weightsFile)), { recursive: true });
+  await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights A");
+  await writeFile(path.join(modelDir, e5, "tokenizer.json"), "{}");
+  return { bin, modelDir, ...(await import(pathToFileURL(loader).href)) };
+}
+
+test("a failed sealed Transformers load forgets its file hashes", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root, { "onnxruntime_binding.node": "binding" });
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    assert.equal((await encoder.profile()).identity.modelSha256, sha256("weights A"));
+    await assert.rejects(encoder.encode("text"), /do not match the sealed model/u);
+    await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights B");
+    assert.equal((await encoder.profile()).identity.modelSha256, sha256("weights B"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the CPU runtime identity covers the ONNX Runtime library but no GPU provider library", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { bin, modelDir, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding", "libonnxruntime.so.1": "runtime" });
+    const identity = async () => (await createSealedTransformersEncoder(modelDir, e5).profile()).identity.cpuRuntimeSha256;
+    const installed = await identity();
+    // onnxruntime-node's postinstall adds these on linux/x64 unless the install skips it.
+    for (const provider of ["cuda", "shared", "tensorrt"]) await writeFile(path.join(bin, `libonnxruntime_providers_${provider}.so`), provider);
+    assert.equal(await identity(), installed);
+    await appendFile(path.join(bin, "libonnxruntime.so.1"), " patched");
+    assert.notEqual(await identity(), installed);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

@@ -293,7 +293,15 @@ document prefix. Place its files under `DIR/Xenova/multilingual-e5-small/`
 `--model-sha256 f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`.
 The weights and `tokenizer.json` are hashed before loading. A different file
 is refused. The generation records `provider_key: "transformers"`, both
-digests, the `dtype`, the prefixes and the ONNX Runtime binary digest.
+digests, the `dtype`, the prefixes and the CPU runtime digest
+`cpuRuntimeSha256`. That digest covers, by name and content, every file in the
+directory of the `onnxruntime-node` binding: the binding, the ONNX Runtime
+library and the DLLs shipped beside it on Windows. It leaves out the shared GPU
+provider libraries (`libonnxruntime_providers_*`), which the CPU path never
+loads and which the package's `postinstall` adds on Linux x64 unless the
+install skips it. A generation sealed by an earlier build of this producer,
+whose digest covered the binding alone or included those provider libraries,
+is refused with `query_encoder_profile_mismatch`. Rebuild it with `--rebuild`.
 An input over 512 tokens is skipped as `document_too_long` before inference.
 A note over 512 tokens is skipped with its sections.
 
