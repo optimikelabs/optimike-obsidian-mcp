@@ -45,11 +45,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // sans effet Sync, aucune alerte ; D-lecture, une lecture des alertes seule ne trouve pas la perte, ne
 // change aucun octet du magasin et dit quand et par quoi le dernier rapprochement a eu lieu, puis le plan
 // suivant l'enregistre ; D-démarrage, perte survenue serveur arrêté, enregistrée par le seul redémarrage.
+//
+// --strict (CI, mode base seulement) : le processus sort en échec si un cas n'est ni VERT ni HORS PORTÉE (un ROUGE,
+// un NON JOUÉ ou un cas sans verdict), si la contre-épreuve du juge n'est pas « ROUGE (attendu) », ou, avec --alerts,
+// si un contrôle de BILAN-A2 n'est pas vert. Sans --strict, le bilan est seulement affiché, comme avant.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const mode = argument("mode");
 if (mode !== "base" && mode !== "absent" && mode !== "prototype") throw new Error("--mode=base|absent|prototype");
 const only = argument("only")?.split(",");
 const alerts = process.argv.includes("--alerts");
+const strict = process.argv.includes("--strict");
+if (strict && mode !== "base") throw new Error("--strict juge le mode base, où chaque cas du sens 1 doit être VERT");
 if (alerts && process.argv.includes("--reconcile")) throw new Error("--alerts juge le rapprochement du serveur : sans --reconcile");
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
@@ -437,6 +443,16 @@ try {
   if (alerts) {
     for (const r of controls) console.log(JSON.stringify({ ...r, other: undefined }));
     console.log("BILAN-A2 " + JSON.stringify(Object.fromEntries(controls.map(r => [r.name, r.verdict ?? "NON JOUÉ"]))));
+  }
+  if (strict) {
+    const cases = results.filter(r => r.case !== "CT");
+    const failures = [
+      ...cases.filter(r => r.verdict !== "VERT" && r.verdict !== "HORS PORTÉE").map(r => `${r.case}: ${r.verdict ?? "sans verdict"}`),
+      ...(results.at(-1)?.case === "CT" && results.at(-1).verdict === "ROUGE (attendu)" ? [] : ["CT: " + (results.at(-1)?.case === "CT" ? results.at(-1).verdict : "non jouée")]),
+      ...(alerts ? controls.filter(r => !String(r.verdict ?? "").startsWith("VERT")).map(r => `${r.name}: ${r.verdict ?? "NON JOUÉ"}`) : []),
+    ];
+    if (!cases.length) failures.push("aucun cas joué");
+    if (failures.length) { console.log("ÉCHEC --strict : " + failures.join(" ; ")); process.exitCode = 1; }
   }
   if (!process.env.KEEP_SCRATCH) await rm(scratch, { recursive: true, force: true }).catch(() => {});
 }

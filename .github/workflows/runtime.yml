@@ -447,11 +447,13 @@ jobs:
       - run: node scripts/test-headless-note-create.mjs
       # The collision regressions of the save journal on the real server (base mode
       # with the alerts), about 30 seconds. Linux only: they reach the guarded read
-      # of a created note (/proc/self/fd). The alerts suite itself runs in the
-      # MCP 2026 matrix, M1 to M13 on Linux and M1 to M6 on Windows.
+      # of a created note (/proc/self/fd). --strict fails the step on any case that
+      # is not green (or out of scope), on the judge's counter-check and on any A2
+      # control. The alerts suite itself runs in the MCP 2026 matrix, M1 to M13 on
+      # Linux and M1 to M6 on Windows.
       - name: Test the save journal collision regressions (alerts)
         if: runner.os == 'Linux'
-        run: node scripts/r2-collision-regressions.mjs --mode=base --alerts
+        run: node scripts/r2-collision-regressions.mjs --mode=base --alerts --strict
 
   packaging:
     needs: changes
