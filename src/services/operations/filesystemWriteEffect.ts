@@ -228,16 +228,17 @@ async function resolvePending(
     // vault entry. Record the loss and release the metadata reservation.
     return settle(journal, row, "conflict", missingImage);
   }
-  // After an exchange, the staging name holds the displaced file. Bytes other than the two sealed versions
-  // are another writer's version: kept under that name and in the save journal, never removed, never committed.
-  const stage = await stageFor(context, image);
-  const staged = await lstat(stage).catch(() => undefined);
-  if (staged?.isFile() && staged.nlink === 1) {
+  // A published replacement only moves bytes by exchange: after one, the staging name holds the displaced
+  // file. Bytes other than the two sealed versions are another writer's version: kept under that name and in
+  // the save journal, never removed, never committed. Without a save journal the stage is a plain temporary.
+  const stage = saveJournal && await stageFor(context, image);
+  const staged = stage ? await lstat(stage).catch(() => undefined) : undefined;
+  if (saveJournal && stage && staged?.isFile() && staged.nlink === 1) {
     const displaced = await readFile(stage);
     const known = digest(displaced);
     if (known !== digest(image.before) && known !== digest(image.after)) {
       control.prepared();
-      if (saveJournal) captureDisplaced(saveJournal, context.root, image.relativePath, displaced);
+      captureDisplaced(saveJournal, context.root, image.relativePath, displaced);
       return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
     }
   }
