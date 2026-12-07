@@ -24,6 +24,12 @@ type Journal = {
   close(): void;
 };
 const require = createRequire(import.meta.url);
+/** Same window as reconcileChanged in plugins/optimike-save-journal/worker.cjs (not exported: that file is a worker). */
+const RECENT_WRITE_MS = 2_000;
+/** Under NODE_ENV=test only, OPTIMIKE_TEST_R3_CLOCK_OFFSET_MS moves this clock so a write window is judged without waiting. */
+const nowMs = () => Date.now() + (process.env.NODE_ENV === "test" ? Number(process.env.OPTIMIKE_TEST_R3_CLOCK_OFFSET_MS) || 0 : 0);
+type Snapshot = { bytes: Buffer; version: string };
+type Capture = { readReconciliationSnapshot(vault: string, name: string, mode: "metadata" | "snapshot"): Promise<string | Snapshot | null> };
 function trial(): Journal | undefined {
   const testModule = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
   const root = config.headlessCreateSaveJournalDirectory ?? (testModule ? process.env.OPTIMIKE_TEST_R3_ROOT : undefined);
@@ -125,11 +131,22 @@ export async function reconcileServerCreations(): Promise<ServerReconciliation |
   try {
     journal = trial()!;
     let unread = 0;
+    const capture = require(path.join(path.dirname(config.headlessCreateSaveJournalModule), "capture.cjs")) as Capture;
+    const vault = config.obsidianVaultPath!;
     for (const name of journal.watchedPaths()) {
       let bytes: Buffer | null;
-      try { bytes = await readFile(path.join(config.obsidianVaultPath!, ...name.split("/"))); } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "ENOENT" && code !== "ENOTDIR") { unread++; continue; }
+      try {
+        // The extension's own guarded read (capture.cjs, as reconcileChanged in worker.cjs): the real path must stay in the
+        // vault (a symlink on the note or a parent folder out of it is refused), and a note written within the last
+        // RECENT_WRITE_MS, or changed while read, is not judged yet: an in-place write can be caught half-way.
+        const state = await capture.readReconciliationSnapshot(vault, name, "metadata") as string | null;
+        const now = nowMs();
+        if (state !== null && state.split(":", 3).slice(1).some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) { unread++; continue; }
+        const snapshot = state === null ? null : await capture.readReconciliationSnapshot(vault, name, "snapshot") as Snapshot | null;
+        if ((snapshot?.version ?? null) !== state) { unread++; continue; }
+        bytes = snapshot?.bytes ?? null;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") { unread++; continue; }
         bytes = null;
       }
       journal.reconcile(name, bytes);

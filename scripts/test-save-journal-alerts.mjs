@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 //   M6 no tool without MCP_SAVE_JOURNAL_DIR; an absent journal is an explicit answer
 //   M7 a read that lands between the truncation and the restoration of a created note opens no loss
 //   M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal
+//   M9 a real replacement of a created note is recorded as a loss once its write window has passed (clock moved, no wait)
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
 const wanted = name => !only || only.includes(name);
@@ -479,6 +480,15 @@ try {
       } finally { reader.close(); }
     }
     assert.deepEqual(leaks, [], "the target's bytes were read back from the journal");
+  });
+
+  await check("M9 a real replacement of a created note is judged once its write window has passed, not before", async () => {
+    const note = await createdNote("replaced", "Allowed/Replaced.md", "Agent creation, about to be replaced.\n");
+    await writeFile(note.file, "Another device's version.\n");
+    const early = await server({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root });
+    try { assert.deepEqual(await openLossesOf(early, note.relative), [], "just written: not judged yet"); } finally { await early.close(); }
+    const later = await server({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, OPTIMIKE_TEST_R3_CLOCK_OFFSET_MS: "10000" });
+    try { assert.equal((await openLossesOf(later, note.relative)).length, 1, "past the window: the loss is open"); } finally { await later.close(); }
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);

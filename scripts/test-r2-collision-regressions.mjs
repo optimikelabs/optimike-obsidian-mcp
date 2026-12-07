@@ -90,6 +90,8 @@ const env = () => ({
   TMP: scratch, TEMP: scratch, TMPDIR: scratch,
   // Tranche A1 (absente par défaut) : dossier du magasin R3 de cet appareil.
   ...(mode === "absent" ? {} : { OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: r3Root }),
+  // La reconnaissance du serveur attend 2 s après une écriture : le Sync simulé est jugé à horloge avancée, sans attente.
+  OPTIMIKE_TEST_R3_CLOCK_OFFSET_MS: "10000",
   ...(mode === "prototype" ? { OPTIMIKE_TEST_R3_MODULE: path.join(plugin, "store.cjs"), OPTIMIKE_TEST_R3_ROOT: r3Root } : {}),
 });
 
