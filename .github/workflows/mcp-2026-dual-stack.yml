@@ -49,6 +49,8 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           working-directory: plugins/obsidian-bases-bridge
+      # Windows: TEMP and TMP on the work disk (RUNNER_TEMP), not the slower system disk.
+      - uses: ./.github/actions/windows-temp-on-runner-disk
       - run: npm run build:bridges
       - name: Record exact candidate
         run: node -e "const fs=require('fs'); const cp=require('child_process'); fs.mkdirSync(process.env.MCP_EVIDENCE_DIR,{recursive:true}); fs.writeFileSync(process.env.MCP_EVIDENCE_DIR+'/candidate-sha.txt',cp.execFileSync('git',['rev-parse','HEAD']));"

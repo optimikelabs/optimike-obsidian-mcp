@@ -76,6 +76,9 @@ jobs:
           cache: npm
       - if: env.RUN_SUITE == 'true'
         uses: ./.github/actions/npm-ci
+      # Windows: TEMP and TMP on the work disk (RUNNER_TEMP), not the slower system disk.
+      - if: env.RUN_SUITE == 'true'
+        uses: ./.github/actions/windows-temp-on-runner-disk
       - if: env.RUN_SUITE == 'true'
         run: node .github/scripts/check-workflow-npm-ci.mjs
       - if: env.RUN_SUITE == 'true'
@@ -233,6 +236,9 @@ jobs:
         if: matrix.journal-node == '22.13.1'
         shell: bash
         run: test "$(node --version)" = v22.13.1
+      # Windows: TEMP and TMP on the work disk (RUNNER_TEMP), not the slower system disk.
+      # The suite builds its journals in os.tmpdir(); the change stays on until the job ends.
+      - uses: ./.github/actions/windows-temp-on-runner-disk
       # Node expands the quoted pattern itself, on either shell: a new test file runs without
       # being listed here.
       - name: Test the save journal on Node ${{ matrix.journal-node }}
