@@ -332,14 +332,19 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return operationDigest({ headlessNoteReplace: plan.operationId, binding: this.authority.binding });
   }
 
-  /** Reserve the worker's plan row (idempotent), then run the replacement under the vault lock. */
-  replaceNote(command: Extract<FilesystemWriteCommand, { kind: "replace" }>) {
+  /** Reserve the worker's plan row (idempotent). */
+  reserveReplacement(command: Extract<FilesystemWriteCommand, { kind: "replace" }>) {
     const now = new Date().toISOString();
     new HeadlessOperationJournal(this.authority).transaction(tx => {
       if (!tx.read(command.operationId)) tx.insert({ id: command.operationId, key: command.operationId, phase: "planned",
         payload: { planDigest: operationDigest([command.publication ? PUBLISHED_REPLACEMENT : "replace", command.relativePath, command.expectedBefore, hash(command.bytes)]) },
         createdAt: now, updatedAt: now });
     });
+  }
+
+  /** Reserve the worker's plan row (idempotent), then run the replacement under the vault lock. */
+  replaceNote(command: Extract<FilesystemWriteCommand, { kind: "replace" }>) {
+    this.reserveReplacement(command);
     return this.authority.lock.run(command);
   }
 

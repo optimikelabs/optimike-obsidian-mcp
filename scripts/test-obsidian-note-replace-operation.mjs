@@ -12,13 +12,17 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ObsidianNoteReplaceOperationAdapter } from "../dist/services/operations/obsidianNoteReplaceOperationAdapter.js";
 import {
   ObsidianNoteReplaceConcurrencyError,
   ObsidianNoteReplaceJournal,
 } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { requestLogMetadata } from "../dist/services/obsidianRestAPI/requestLogMetadata.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
+// The adapter loads the configuration when imported (live mode needs a key): a hermetic key for that import only.
+const savedApiKey = process.env.OBSIDIAN_API_KEY;
+process.env.OBSIDIAN_API_KEY ||= "fixture-api-key";
+const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
+if (savedApiKey === undefined) delete process.env.OBSIDIAN_API_KEY;
 
 function sha256(content) {
   return createHash("sha256").update(content, "utf8").digest("hex");

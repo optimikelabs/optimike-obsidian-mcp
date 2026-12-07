@@ -62,7 +62,10 @@ type PlainTemporary = { readonly [plainBrand]: true };
 /** What removes a staging file. After an exchange, a published replacement's staging file may hold another writer's
  * version, and a stop may leave part of the sealed bytes in it: only the save journal's proof that its exact bytes are
  * kept removes it (KeptCopy). Without the save journal no such proof exists, so the file stays. */
-type Removal = KeptCopy | PlainTemporary;
+type Removal = KeptCopy | PlainTemporary | SealedPrefix;
+/** A staging file before any exchange: removed only when its bytes, read right before the removal, are a prefix of the
+ * sealed bytes the save journal read back. Whoever wrote it, removing it then loses nothing. */
+type SealedPrefix = { readonly sealed: Uint8Array; readonly kept: KeptCopy };
 
 /** Tag of the worker row of a replacement published by exchange (note-replace option). Recovery reads it from the
  * durable row, never from the settings of the server that restarts. */
@@ -81,7 +84,11 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   if (!entry) return true;
   if (!entry.isFile() || entry.nlink !== 1) throw blockedFile(relative,
     "Move the unexpected staging entry aside without touching the note.");
-  if ("sha256" in removal && digest(await readFile(stage)) !== removal.sha256) return false;
+  if ("sealed" in removal) {
+    const bytes = await readFile(stage);
+    if (digest(removal.sealed) !== removal.kept.sha256 || bytes.byteLength > removal.sealed.byteLength
+      || !bytes.equals(removal.sealed.subarray(0, bytes.byteLength))) return false;
+  } else if ("sha256" in removal && digest(await readFile(stage)) !== removal.sha256) return false;
   try { await rm(stage); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
     if (["EACCES", "EBUSY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
@@ -156,9 +163,12 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
 /** The same, when the save journal could not keep that version: the staging file is its only copy. */
 export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
-/** A stop while the staging file was written, before any exchange: this replacement never changed the note, and the
- * staging file holds a strict prefix of the sealed bytes. Kept, never taken for a version of the note. */
-export const STAGE_INCOMPLETE_KEPT = "staging_incomplete_kept";
+/** The exchange ran (the staging name held the replaced version), then the note changed again. */
+export const CHANGED_AFTER_EXCHANGE = "changed_after_exchange";
+/** The exchange may have run, and nothing proves whether it did. */
+export const EFFECT_UNPROVEN = "replacement_effect_unproven";
+/** No exchange ran, and the staging name holds bytes that are not part of the sealed ones: kept, offered as a version. */
+export const STAGE_UNIDENTIFIED_KEPT = "staging_unidentified_kept";
 type Publication = { exchange: Exchange; journal: ReplacePublication; copies: SealedCopies };
 
 
@@ -215,14 +225,20 @@ async function finishEffect(
     if (isReplacement) settle(journal, row, "abandoned");
     throw overdue();
   };
+  // Set once the exchange call has returned: from then on the note may hold this plan's bytes.
+  let exchanged = false;
+  const exchange: Exchange | undefined = publication && ((note, staging) => { publication.exchange(note, staging); exchanged = true; });
   try {
     await verify(from);
     await cancel();
     if (!isReplacement) await clearStage(stage, image.relativePath, written);
     const desiredHash = digest(desired);
     if (from !== desiredHash) {
-      const displaced = await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); },
-        publication?.exchange);
+      const displaced = await replace(target, stage, desired, image.mode, async () => {
+        await verify(from); await cancel();
+        // Durable before the exchange: recovery takes the absence of this mark as the proof that it never ran.
+        if (publication) journal.transaction(tx => tx.markStaged(row.id));
+      }, exchange);
       if (displaced && digest(displaced) !== from) {
         const captured = captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
         return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
@@ -242,9 +258,10 @@ async function finishEffect(
       // Only remove this operation's ordinary staging entry. A replaced
       // parent must never redirect cleanup outside the physical vault.
       await clearStage(await stageFor(context, image), image.relativePath, written);
-      settle(journal, row, "conflict", externalReason);
+      const reason = exchanged ? CHANGED_AFTER_EXCHANGE : externalReason;
+      settle(journal, row, "conflict", reason);
       throw new McpError(BaseErrorCode.CONFLICT, error instanceof Error ? error.message : "The file changed.",
-        { reasonCode: "headless_operation_file_changed", outcome: externalReason, retryable: false });
+        { reasonCode: "headless_operation_file_changed", outcome: reason, retryable: false });
     }
     throw error;
   }
@@ -293,9 +310,10 @@ async function resolvePending(
 }
 
 /** Recovery of a replacement published by exchange (H1 of the counter-review): its staging file is removed only on the
- * save journal's proof that its exact bytes are kept. Bytes other than the two sealed versions, or a strict prefix of
- * the new one, are another writer's version: kept under that name and in the save journal, never removed, never committed. Without the save journal
- * the file and the reservation stay, and the plan stays unknown until a recovery with it. */
+ * save journal's proof that its bytes are kept. Whether the exchange may have run is read from the worker's durable
+ * mark, never from content. Once it may have, bytes other than the two sealed versions are another writer's version:
+ * kept under that name and in the save journal, never removed, never committed. Without the save journal the file and
+ * the reservation stay, and the plan stays unknown until a recovery with it. */
 async function resolvePublished(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, image: BeforeWrite,
   control: Control, expected: string | null | undefined, disposition: "abandon" | "finish" | undefined, saveJournal?: ReplacePublication,
@@ -310,13 +328,22 @@ async function resolvePublished(
   const current = await currentFile(context.root, image.relativePath);
   assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null, before = digest(image.before), after = digest(image.after);
+  const marked = journal.transaction(tx => tx.staged(row.id));
   control.prepared();
-  if (staged && digest(staged) !== before && digest(staged) !== after) {
-    // Decided by content, whatever the note holds now: a stop while the staging file was written leaves a strict
-    // prefix of the sealed bytes, before any exchange. Any other bytes are a version the exchange displaced.
-    if (staged.byteLength < image.after.byteLength && staged.equals(image.after.subarray(0, staged.byteLength))) {
-      return settle(journal, row, "abandoned", STAGE_INCOMPLETE_KEPT);
+  if (!marked) {
+    // No exchange ran (the mark is durable before it), whatever the files hold: this plan never changed the note.
+    const kept = provenKept(saveJournal, context.root, image.after);
+    if (!kept) throw recoveryUnproven(image);
+    if (!await clearStage(stage, image.relativePath, { sealed: image.after, kept })) {
+      captureDisplaced(saveJournal, context.root, image.relativePath, await readFile(stage));
+      return settle(journal, row, "conflict", STAGE_UNIDENTIFIED_KEPT);
     }
+    if (from === after) return settle(journal, row, "committed");
+    return from === before ? settle(journal, row, "abandoned") : settle(journal, row, "conflict", externalReason);
+  }
+  // The exchange may have run: any bytes other than the two sealed versions are a version it displaced, even bytes
+  // that look like a fragment.
+  if (staged && digest(staged) !== before && digest(staged) !== after) {
     const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
     return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
   }
@@ -324,8 +351,9 @@ async function resolvePublished(
     const proof = provenKept(saveJournal, context.root, staged);
     if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image);
   }
-  if (!current || (from !== before && from !== after)) return settle(journal, row, "conflict", externalReason);
-  return settle(journal, row, from === after ? "committed" : "abandoned");
+  if (from === after) return settle(journal, row, "committed");
+  // The staging name held the replaced version: the exchange ran. Otherwise nothing says whether it did.
+  return settle(journal, row, "conflict", staged && digest(staged) === before ? CHANGED_AFTER_EXCHANGE : EFFECT_UNPROVEN);
 }
 
 /** Fixed commands only. Effects cannot call a subprocess, a plugin or an external handler. */

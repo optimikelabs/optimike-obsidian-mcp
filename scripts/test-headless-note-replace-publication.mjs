@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -585,7 +585,7 @@ try {
     await rm(path.join(vault, kept[0]));
   });
 
-  await check("X2 a stop while the staging file is written keeps that incomplete file without taking it for a version of the note", async () => {
+  await check("X2 a stop while the staging file is written (Z6): the receipt proves the note untouched, and the fragment is never a version of the note", async () => {
     if (linuxOnly()) return;
     const root = await newRoot("x2");
     const relative = "Allowed/X2.md", before = "Before X2, the version on disk.\n", after = "After X2, the sealed bytes of the plan.\n";
@@ -601,20 +601,19 @@ try {
     const restarted = await server(root);
     let answer;
     try { answer = await status(restarted, p); } finally { await restarted.close(); }
-    const kept = await stagesHolding(fragment);
+    // No exchange ran (no durable staged mark): the receipt says so, and the fragment, a prefix of the sealed bytes the
+    // save journal keeps, leaves the vault without loss.
     assert.equal(answer.body.outcome, "rejected", JSON.stringify(answer.body));
-    assert.equal(answer.body.refusal?.reasonCode, "staging_incomplete_kept", JSON.stringify(answer.body));
     assert.equal(answer.body.refusal?.mutationMayHaveApplied, false);
-    assert.equal(kept.length, 1, "the incomplete staging file is kept");
-    assert.equal(answer.body.refusal?.keptFile, kept[0], JSON.stringify(answer.body));
+    assert.deepEqual(await stagesHolding(fragment), [], "the fragment leaves the vault on the save journal's proof");
     assert.deepEqual(await note(relative), Buffer.from(before), "the note was never changed");
     assert.equal(exchangesAt(relative), 0);
     const judge = journalOf(root);
     try {
       assert.equal(judge.restore(sha(fragment)) ?? null, null, "the fragment is not a version of the note");
+      assert.deepEqual(judge.restore(sha(after)), Buffer.from(after), "the sealed bytes it was cut from stay kept");
       assert.ok(!judge.notices().some(notice => notice.planId === operationId(p)), JSON.stringify(judge.notices()));
     } finally { judge.close(); }
-    await rm(path.join(vault, kept[0]));
   });
 
   await check("X3 a stop right after the exchange is settled on the same server by recover, never by status", async () => {
@@ -754,7 +753,7 @@ try {
     await rm(path.join(vault, kept[0]));
   });
 
-  await check("Y7 a stop while the staging file is written, then a person's save: the fragment is never kept as a version of the note", async () => {
+  await check("Y7 a stop while the staging file is written, then a person's save (Z3): the receipt proves the note untouched by the plan, and the fragment is never a version of the note", async () => {
     if (linuxOnly()) return;
     const root = await newRoot("y7");
     const relative = "Allowed/Y7.md", before = "Before Y7, the version on disk.\n", after = "After Y7, the sealed bytes of the plan.\n";
@@ -771,17 +770,14 @@ try {
     const restarted = await server(root);
     let answer;
     try { answer = await status(restarted, p); } finally { await restarted.close(); }
-    const kept = await stagesHolding(fragment);
-    assert.equal(answer.body.refusal?.reasonCode, "staging_incomplete_kept", JSON.stringify(answer.body));
-    assert.equal(answer.body.outcome, "rejected");
-    assert.equal(answer.body.refusal?.mutationMayHaveApplied, false);
-    assert.equal(kept.length, 1, "the fragment is kept");
-    assert.equal(answer.body.refusal?.keptFile, kept[0]);
+    assert.notEqual(answer.body.outcome, "committed", JSON.stringify(answer.body));
+    assert.equal(answer.body.refusal?.mutationMayHaveApplied, false, "no exchange ran, and the receipt proves it");
+    assert.doesNotMatch(answer.body.refusal?.message ?? "", /can then be removed/u);
+    assert.deepEqual(await stagesHolding(fragment), [], "the fragment leaves the vault on the save journal's proof");
     assert.deepEqual(await note(relative), Buffer.from(external), "the person's version stays in the note");
     assert.equal(exchangesAt(relative), 0);
     const judge = journalOf(root);
     try { assert.equal(judge.restore(sha(fragment)) ?? null, null, "the fragment is not a version of the note"); } finally { judge.close(); }
-    await rm(path.join(vault, kept[0]));
   });
 
   await check("Y4a a stop right after the exchange, then the save journal's copy of the replaced version damaged: the staging file stays until that copy is proven", async () => {
@@ -853,6 +849,8 @@ try {
         beforeSha256: sha("Before.\n"), afterSha256: sha("After.\n"), nextContent: "After.\n", bindingFingerprint: sha("vault") });
       const worker = {
         replacementCommand: async () => ({ command: { kind: "replace" } }),
+        // The worker's row is reserved before the plan says applying; this stand-in keeps no journal.
+        reserveReplacement: () => {},
         replaceNote: async () => {
           now += 2_000;
           throw new McpError(BaseErrorCode.FORBIDDEN, "Refused before any effect.",
@@ -864,6 +862,119 @@ try {
       assert.equal(answered.status, "rejected", JSON.stringify(answered));
       assert.equal(answered.failure, "headless_replace_vault_unmarked");
     } finally { journal.close(); }
+  });
+
+  // Truth of a receipt once the exchange ran: never "rejected", never "did not change the note", never an invitation to
+  // remove a kept file; the mutation stays possible unless committed.
+  const neverSaysUntouched = (answer, label) => {
+    assert.notEqual(answer.body?.outcome, "rejected", `${label}: ${JSON.stringify(answer.body)}`);
+    if (answer.body?.outcome === "committed") return;
+    assert.equal(answer.body?.refusal?.mutationMayHaveApplied, true, `${label}: ${JSON.stringify(answer.body)}`);
+    assert.doesNotMatch(answer.body.refusal.message, /did not change the note|never changed the note|can then be removed/u, label);
+  };
+  const keptName = planned => "Allowed/" + stagingNameOfPlan(operationId(planned));
+  const { stagingNameOf: stagingNameOfPlan } = await import("../dist/services/operations/headlessReplacePublication.js");
+
+  // Another writer saves a complete version that is a strict prefix of the sealed bytes, in the window, then the worker
+  // stops right after the exchange (Codex example, then two appends). Content alone cannot tell it from a fragment.
+  const appended = "# Q1\n\nLine one.\nLine two.\n";
+  for (const [name, before, after, external] of [
+    ["Z1", "Before Z1.\n", "# Heading\nMore text\n", "# Heading\n"],
+    ["Q1b", appended, appended + "Line three, appended.\n", "# Q1\n\nLine one.\n"],
+    ["Q1c", appended, appended + "Line three, appended.\n", appended + "Line three"],
+  ]) {
+    await check(`${name} a displaced version that is a strict prefix of the sealed bytes, then a stop right after the exchange: kept as a version, never a removable fragment`, async () => {
+      if (linuxOnly()) return;
+      const root = await newRoot(name.toLowerCase()), relative = `Allowed/${name}.md`;
+      const { p } = await stopAfterExchange(root, relative, before, after, external);
+      const restarted = await server(root);
+      let answer;
+      try { answer = await status(restarted, p); } finally { await restarted.close(); }
+      assert.deepEqual(await note(relative), Buffer.from(after), "the note holds the sealed bytes");
+      assert.equal(exchangesAt(relative), 1);
+      assert.notEqual(answer.body.outcome, "committed", "a displaced version forbids committed");
+      neverSaysUntouched(answer, name);
+      assert.deepEqual(await readFile(path.join(vault, keptName(p))), Buffer.from(external), "the displaced version stays on disk");
+      const judge = journalOf(root);
+      try { assert.deepEqual(judge.restore(sha(external)), Buffer.from(external), "the save journal restores it"); } finally { judge.close(); }
+      await rm(path.join(vault, keptName(p)));
+    });
+  }
+
+  // The worker stops right after the exchange, then a person saves the note before the restart, in place (also Q10 of
+  // the recheck: settled by the activation alone, then by recover) or by rename (another file under the note's name).
+  for (const [name, how] of [["Z2", "in place"], ["Z2b", "by rename"]]) {
+    await check(`${name} a stop right after the exchange, then a person saves the note ${how}: the receipt never says the note was untouched`, async () => {
+      if (linuxOnly()) return;
+      const root = await newRoot(name.toLowerCase()), relative = `Allowed/${name}.md`;
+      const before = `Before ${name}.\n`, after = `After ${name}, sealed.\n`, person = `Person ${name}, later.\n`;
+      const { p, id } = await stopAfterExchange(root, relative, before, after);
+      assert.deepEqual(await note(relative), Buffer.from(after), "the sealed bytes were published");
+      if (how === "in place") await writeFile(path.join(vault, relative), person);
+      else { await writeFile(path.join(vault, "Allowed/editor.swap"), person); await rename(path.join(vault, "Allowed/editor.swap"), path.join(vault, relative)); }
+      const restarted = await server(root);
+      try {
+        const read = await status(restarted, p);
+        neverSaysUntouched(read, name + " status");
+        const settled = await recover(restarted, p, id);
+        neverSaysUntouched(settled, name + " recover");
+        assert.notEqual(settled.body.outcome, "committed");
+      } finally { await restarted.close(); }
+      assert.deepEqual(await note(relative), Buffer.from(person), "the person's version is intact");
+      assert.equal(exchangesAt(relative), 1);
+      const judge = journalOf(root);
+      try { assert.deepEqual(judge.restore(sha(before)), Buffer.from(before), "the replaced version is restorable"); } finally { judge.close(); }
+    });
+  }
+
+  await check("R-stage a stop while the staging file is written, then another file takes the staging name: it is never removed, and is offered as a version", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("r-stage");
+    const relative = "Allowed/R-stage.md", before = "Before R-stage.\n", after = "After R-stage, the sealed bytes of the plan.\n";
+    const other = "Another file under the staging name.\n";
+    let p;
+    const stopping = await server(root, { OPTIMIKE_TEST_R3_CRASH: "during_stage_write" });
+    try {
+      let id;
+      ({ planned: p, id } = await planned(stopping, relative, before, after));
+      await apply(stopping, p, id).catch(() => undefined);
+    } finally { await stopping.close(); }
+    await writeFile(path.join(vault, "Allowed/other.swap"), other);
+    await rename(path.join(vault, "Allowed/other.swap"), path.join(vault, keptName(p)));
+    const restarted = await server(root);
+    let answer;
+    try { answer = await status(restarted, p); } finally { await restarted.close(); }
+    assert.deepEqual(await stagesHolding(other), [keptName(p)], "a file whose bytes are not part of the sealed ones stays");
+    assert.equal(answer.body.refusal?.keptFile, keptName(p), JSON.stringify(answer.body));
+    assert.notEqual(answer.body.outcome, "committed");
+    assert.doesNotMatch(answer.body.refusal?.message ?? "", /can then be removed/u);
+    assert.deepEqual(await note(relative), Buffer.from(before));
+    assert.equal(exchangesAt(relative), 0);
+    const judge = journalOf(root);
+    try { assert.deepEqual(judge.restore(sha(other)), Buffer.from(other), "offered to the save journal as a possible version"); } finally { judge.close(); }
+    await rm(path.join(vault, keptName(p)));
+  });
+
+  // Last: it erases the worker's journal of this vault.
+  await check("Z4 a stop right after the exchange, then the worker's journal is lost (plan journal kept): every answer stays uncertain, nothing is written again", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("z4"), relative = "Allowed/Z4.md", before = "Before Z4.\n", after = "After Z4, sealed.\n";
+    const { p, id } = await stopAfterExchange(root, relative, before, after);
+    const binding = vaultIdentity(vault);
+    const lost = (await readdir(state, { recursive: true })).filter(name => path.basename(name) === binding + ".sqlite" || name.includes(path.join("recovery", binding)));
+    assert.ok(lost.length > 0, "the worker's journal was found");
+    for (const name of lost) await rm(path.join(state, name), { recursive: true, force: true });
+    const restarted = await server(root);
+    try {
+      for (const [label, answer] of [["status", await status(restarted, p)], ["recover", await recover(restarted, p, id)],
+        ["apply", await apply(restarted, p, id)], ["status again", await status(restarted, p)]]) {
+        assert.notEqual(answer.body?.outcome, "committed", label);
+        if (answer.body?.outcome !== undefined) neverSaysUntouched(answer, "Z4 " + label);
+      }
+    } finally { await restarted.close(); }
+    assert.deepEqual(await note(relative), Buffer.from(after), "the note holds the sealed bytes, written once");
+    assert.equal(exchangesAt(relative), 1, "never written again");
+    assert.deepEqual(await stagesHolding(before), [keptName(p)], "the replaced version stays under the staging name");
   });
 } finally {
   await rm(scratch, { recursive: true, force: true });
