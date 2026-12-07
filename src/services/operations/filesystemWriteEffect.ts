@@ -84,8 +84,11 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   if (!entry) return true;
   if (!entry.isFile() || entry.nlink !== 1) throw blockedFile(relative,
     "Move the unexpected staging entry aside without touching the note.");
-  // Known window, not closed here: a writer can change the staging file between this read and the `rm` below, and that
-  // version is then removed unseen. Nothing but a race can show it; the guard narrows it to the span of one read.
+  // Known windows, not closed here. The first runs from the opening of the re-read below to the `rm`, on recovery and on
+  // the apply path right after the exchange: a writer that held the note open by descriptor before the exchange writes
+  // into this file (the displaced note), and what it writes after the re-read, or after the removal, is lost unseen.
+  // Nothing but a race can show it. The second: after the exchange, finishEffect ignores the returned false, so a staging
+  // file kept because it changed stays on disk and appears in no receipt; only the startup listing names it.
   if ("sealed" in removal) {
     const bytes = await readFile(stage);
     if (digest(removal.sealed) !== removal.kept.sha256 || bytes.byteLength > removal.sealed.byteLength

@@ -868,10 +868,10 @@ try {
   // remove a kept file; the mutation stays possible unless committed.
   const neverSaysUntouched = (answer, label) => {
     if (answer.body?.outcome === undefined) {
-      // An error envelope carries no outcome and no refusal: it must tell the same truth.
+      // An error envelope carries no outcome and no refusal: it must tell the same truth, as a receipt does, so the flag
+      // must be present and true. Its message is not judged: the public envelope replaces it.
       assert.ok(answer.error, `${label}: neither a receipt nor an error envelope: ${JSON.stringify(answer.body)}`);
-      assert.notEqual(answer.body?.error?.details?.mutationMayHaveApplied, false, `${label}: ${JSON.stringify(answer.body)}`);
-      assert.doesNotMatch(JSON.stringify(answer.body), /did not change the note|never changed the note|can then be removed/u, label);
+      assert.equal(answer.body?.error?.details?.mutationMayHaveApplied, true, `${label}: ${JSON.stringify(answer.body)}`);
       return;
     }
     assert.notEqual(answer.body?.outcome, "rejected", `${label}: ${JSON.stringify(answer.body)}`);

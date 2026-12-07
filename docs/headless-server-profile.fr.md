@@ -1000,10 +1000,16 @@ worker arrêté, `obsidian_note_replace_recover` règle le remplacement sans
 réécrire la note. Un reçu qui garde un fichier le nomme dans
 `refusal.keptFile`.
 
-Limite connue, non fermée : entre le moment où la reprise relit les octets d'un
-fichier d'étape pour les vérifier et celui où elle le supprime, un autre
-écrivain peut modifier ce fichier, et cette version est alors supprimée sans
-avoir été vue. Seule une course peut le montrer.
+Limites connues, non fermées. Avant de supprimer un fichier d'étape, le serveur
+relit ses octets pour les vérifier, et le fichier peut changer entre
+l'ouverture de cette relecture et l'`unlink`. La fenêtre existe à la reprise et
+aussi à l'application, juste après l'échange. Un écrivain qui gardait la note
+ouverte par descripteur avant l'échange écrit alors dans le fichier d'étape, qui
+contient maintenant la note déplacée : ce qu'il écrit après la relecture, ou
+après le retrait, est perdu sans avoir été vu. Seule une course peut le montrer.
+À l'application, après l'échange, le résultat de ce retrait n'est pas lu non
+plus : un fichier d'étape gardé parce qu'il a changé reste sur le disque mais
+n'apparaît dans aucun reçu ; seul le listage du démarrage (stderr) le nomme.
 
 ## Provenance des horodatages sur activation
 
