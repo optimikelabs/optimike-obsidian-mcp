@@ -862,7 +862,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "headless_publication_create_only")
-    return "Headless publication only creates new Markdown notes in configured agent directories.";
+    return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")
     return "Headless publication requires a visible, vault-relative Markdown path.";
   if (reasonCode === "headless_create_target_exists")

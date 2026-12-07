@@ -165,8 +165,9 @@ function lifecycleRolesByFamily(
 }
 
 function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, headless: HeadlessFamilies): boolean {
-  const required = !headless.planningOnly.includes(family) ? governedLifecycleRoles(family)
-    : headless.publishing.includes(family) ? ["plan", "apply", "status"] : ["plan", "status"];
+  // A published headless family registers its whole lifecycle, recover included (note-replace).
+  const required = !headless.planningOnly.includes(family) || headless.publishing.includes(family)
+    ? governedLifecycleRoles(family) : ["plan", "status"];
   return roles.size === required.length && required.every((role) => roles.has(role));
 }
 
