@@ -351,6 +351,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     // Activation: a replacement whose worker stopped after its effect is settled now, without writing again.
     if (configuredHeadlessMarkdownPublications().includes("note-replace")) {
       const root = config.headlessCreateSaveJournalDirectory;
+      // Fail closed: without the save journal, recovery can prove nothing about a staging file, so it keeps them all.
+      if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
       try { await this.authority.lock.recoverOnStartup(root ? { planId: "startup-recover", journalRoot: root, journalModule: config.headlessCreateSaveJournalModule } : undefined); }
       catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
     }
