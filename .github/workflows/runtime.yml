@@ -233,6 +233,28 @@ jobs:
         if: matrix.journal-node == '22.13.1'
         shell: bash
         run: test "$(node --version)" = v22.13.1
+      # Experiment (read-only): which volume holds the temporary folders of the
+      # tests on the Windows runner. Prints paths and volumes, writes nothing.
+      - name: Show the volumes of the temporary folders
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          "Runner image: $env:ImageOS $env:ImageVersion"
+          $paths = [ordered]@{
+            'os.tmpdir()' = (node -p "require('os').tmpdir()")
+            TEMP = $env:TEMP
+            TMP = $env:TMP
+            RUNNER_TEMP = $env:RUNNER_TEMP
+            GITHUB_WORKSPACE = $env:GITHUB_WORKSPACE
+          }
+          foreach ($entry in $paths.GetEnumerator()) {
+            $full = (Get-Item -LiteralPath $entry.Value).FullName
+            $letter = $full.Substring(0, 1)
+            $volume = Get-Volume -DriveLetter $letter
+            $disk = Get-Partition -DriveLetter $letter | Get-Disk
+            '{0,-16} {1} | volume {2}: {3} {4} {5:N1} GB, {6:N1} GB free | disk {7} "{8}" bus {9}' -f $entry.Key, $full, $letter, $volume.DriveType, $volume.FileSystemType, ($volume.Size / 1GB), ($volume.SizeRemaining / 1GB), $disk.Number, $disk.FriendlyName, $disk.BusType
+          }
       # Node expands the quoted pattern itself, on either shell: a new test file runs without
       # being listed here.
       - name: Test the save journal on Node ${{ matrix.journal-node }}
@@ -241,6 +263,74 @@ jobs:
       # and unless each deliberately faulty journal fails for its own cause.
       # Bash stops at the first failing command; PowerShell would keep going.
       - name: Judge the save journal on Node ${{ matrix.journal-node }} (R3 corpus)
+        shell: bash
+        run: |
+          node scripts/r3-regression-corpus/selftest.mjs
+          node scripts/r3-regression-corpus/faulty-stores.mjs --purge . --check
+          node scripts/r3-regression-corpus/run.mjs --purge .
+
+  # Experiment, not required: the same Windows Node 22 save journal job, with
+  # TEMP and TMP moved under RUNNER_TEMP when it sits on another volume than
+  # the default os.tmpdir(), otherwise under GITHUB_WORKSPACE. Compare its test
+  # step with the one of save-journal (windows-latest, 22, 22) in the same run.
+  save-journal-tmp-ab:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - name: Show the volumes of the temporary folders
+        shell: pwsh
+        run: |
+          "Runner image: $env:ImageOS $env:ImageVersion"
+          $paths = [ordered]@{
+            'os.tmpdir()' = (node -p "require('os').tmpdir()")
+            TEMP = $env:TEMP
+            TMP = $env:TMP
+            RUNNER_TEMP = $env:RUNNER_TEMP
+            GITHUB_WORKSPACE = $env:GITHUB_WORKSPACE
+          }
+          foreach ($entry in $paths.GetEnumerator()) {
+            $full = (Get-Item -LiteralPath $entry.Value).FullName
+            $letter = $full.Substring(0, 1)
+            $volume = Get-Volume -DriveLetter $letter
+            $disk = Get-Partition -DriveLetter $letter | Get-Disk
+            '{0,-16} {1} | volume {2}: {3} {4} {5:N1} GB, {6:N1} GB free | disk {7} "{8}" bus {9}' -f $entry.Key, $full, $letter, $volume.DriveType, $volume.FileSystemType, ($volume.Size / 1GB), ($volume.SizeRemaining / 1GB), $disk.Number, $disk.FriendlyName, $disk.BusType
+          }
+      - name: Move TEMP and TMP for the experiment
+        shell: pwsh
+        run: |
+          $default = (Get-Item -LiteralPath (node -p "require('os').tmpdir()")).FullName
+          $runnerTemp = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
+          $defaultRoot = [IO.Path]::GetPathRoot($default)
+          $runnerRoot = [IO.Path]::GetPathRoot($runnerTemp)
+          if ($defaultRoot -ne $runnerRoot) {
+            $target = Join-Path $env:RUNNER_TEMP 'tmp-ab'
+            "RUNNER_TEMP is on ${runnerRoot}, os.tmpdir() on ${defaultRoot}: variant uses ${target}"
+          } else {
+            $target = Join-Path $env:GITHUB_WORKSPACE '.tmp-ab'
+            $workspaceRoot = [IO.Path]::GetPathRoot((Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName)
+            "RUNNER_TEMP shares $defaultRoot with os.tmpdir(): variant uses $target on $workspaceRoot"
+            if ($workspaceRoot -eq $defaultRoot) { "GITHUB_WORKSPACE is on the same volume too: this variant measures no volume change." }
+          }
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          "TEMP=$target" >> $env:GITHUB_ENV
+          "TMP=$target" >> $env:GITHUB_ENV
+      - name: Check the temporary folder of the experiment
+        shell: pwsh
+        run: node -p "require('os').tmpdir()"
+      - name: Test the save journal on Node 22 (temporary folder moved)
+        run: node --test "plugins/optimike-save-journal/test/*.test.cjs"
+      - name: Judge the save journal on Node 22 (R3 corpus, temporary folder moved)
         shell: bash
         run: |
           node scripts/r3-regression-corpus/selftest.mjs

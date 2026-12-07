@@ -17,14 +17,30 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Experiment: the complete list is split into 3 disjoint fragments per OS
+  # (script i goes to fragment (i % 3) + 1, same order inside a fragment, same
+  # 300 s budget per script). `matrix-shards` checks that the union of the
+  # fragments is the complete list, without duplicates, and fails if any
+  # fragment fails.
   matrix:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        shard: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      MCP_SHARD_TOTAL: "3"
+    # One output key per fragment: matrix legs share the job outputs.
+    outputs:
+      played-ubuntu-latest-1: ${{ steps.qualification.outputs.played-ubuntu-latest-1 }}
+      played-ubuntu-latest-2: ${{ steps.qualification.outputs.played-ubuntu-latest-2 }}
+      played-ubuntu-latest-3: ${{ steps.qualification.outputs.played-ubuntu-latest-3 }}
+      played-windows-latest-1: ${{ steps.qualification.outputs.played-windows-latest-1 }}
+      played-windows-latest-2: ${{ steps.qualification.outputs.played-windows-latest-2 }}
+      played-windows-latest-3: ${{ steps.qualification.outputs.played-windows-latest-3 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,14 +70,53 @@ jobs:
         run: node -e "const fs=require('fs'); const cp=require('child_process'); fs.mkdirSync(process.env.MCP_EVIDENCE_DIR,{recursive:true}); fs.writeFileSync(process.env.MCP_EVIDENCE_DIR+'/candidate-sha.txt',cp.execFileSync('git',['rev-parse','HEAD']));"
         env:
           MCP_EVIDENCE_DIR: ${{ runner.temp }}/mcp-2026-evidence
-      - run: npm run test:mcp-2026:all
+      - id: qualification
+        run: npm run test:mcp-2026:all
         env:
           MCP_EVIDENCE_DIR: ${{ runner.temp }}/mcp-2026-evidence
+          MCP_SHARD_INDEX: ${{ matrix.shard }}
+          MCP_SHARD_OUTPUT_KEY: ${{ matrix.os }}-${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mcp-2026-evidence-${{ runner.os }}
+          name: mcp-2026-evidence-${{ runner.os }}-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/mcp-2026-evidence
+          if-no-files-found: error
+  matrix-shards:
+    needs: matrix
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MCP_SHARD_TOTAL: "3"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Rebuilds the expected list from the same commit and compares it with
+      # the list each fragment reports it played.
+      - name: Verify that the fragments partition the complete list
+        run: node scripts/run-mcp-2026-tests.mjs verify-shards
+        env:
+          MCP_SHARD_MODE: all
+          MCP_SHARD_OSES: '["ubuntu-latest","windows-latest"]'
+          MCP_SHARD_RESULTS: ${{ toJSON(needs.matrix.outputs) }}
+          MCP_EVIDENCE_DIR: ${{ runner.temp }}/mcp-2026-shards
+      - name: Require every fragment to succeed
+        if: always()
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.matrix.result }}
+        run: test "$MATRIX_RESULT" = success
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mcp-2026-shard-verification
+          path: ${{ runner.temp }}/mcp-2026-shards
           if-no-files-found: error
   gateway:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
