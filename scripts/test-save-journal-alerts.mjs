@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -19,10 +19,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 //   M7 a read that lands between the truncation and the restoration of a created note opens no loss
 //   M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal
 //   M9 a real replacement of a created note is recorded as a loss once its write window has passed (clock moved, no wait)
-//   M10 a symlink put between the version check and the read of a created note is never journaled
+//   M10 a symlink put between the open, the version check and the read of a created note is never journaled
 //   M11 a note changed between the version check and the read is not journaled from that read
 //   M12 a publication is not confirmed from a note that leads out of the vault
-// M7 to M12 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
+//   M13 a symlink and a regular file swapped at each step of the read, or a hard link to a file out of the vault, never
+//       put the outside bytes into the journal (the bytes come from the file the kernel resolves as the note once open)
+//   M14 a loss less than 2 s before a trigger is not recorded at that trigger but at the next one; nothing is lost
+// M7 to M14 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
 // clock and the file-system ordering controlled from a preload of the server process.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
@@ -452,34 +455,81 @@ try {
     assert.deepEqual([last.trigger, last.done], ["obsidian_note_create_plan", true], JSON.stringify(last));
     return last;
   }
-  // Time and file-system ordering are controlled from a preload of the server process, never by waiting: the clock is
-  // moved past the 2 s write window, and a file-system call of the guarded read hands control to a swap at its most
-  // unfavorable moment (just after the stat of the note, or just after the real path of the note was resolved), once
-  // armed: the reconciliation of the server's startup has passed, the one of the next plan is the one that is swapped.
+  // Time and file-system ordering are controlled from a preload of the server process, never by waiting. The clock is
+  // moved past the 2 s write window (SJ_CLOCK_SHIFT_MS), or set from a file the test rewrites (SJ_CLOCK_FILE:
+  // "<anchor ms> <set at, real ms> <rate>", read at each Date.now; always moved forward). A step of the guarded read on
+  // the note hands control to a swap at its most unfavorable moment, once armed (the reconciliation of the server's
+  // startup has passed, the one of the next plan is the one that is swapped): after the stat, real path or open of the
+  // note's path, after the first stat of the descriptor opened on it (fstat: its version taken), or after a readlink of
+  // that descriptor in /proc/self/fd. SJ_SWAP_AFTER=each swaps after every one of these steps (toggle: a symlink out of
+  // the vault and a regular file replace each other). The mark lists the steps at which a swap happened.
   const preload = path.join(scratch, "reconcile-preload.mjs");
-  await writeFile(preload, `import { createRequire } from "node:module";
+  await writeFile(preload, `import { createRequire, syncBuiltinESMExports } from "node:module";
 const require = createRequire(import.meta.url);
 const fs = require("node:fs"), fsp = require("node:fs/promises"), path = require("node:path");
-const shift = Number(process.env.SJ_CLOCK_SHIFT_MS) || 0;
-if (shift) { const now = Date.now.bind(Date); Date.now = () => now() + shift; }
+const shift = Number(process.env.SJ_CLOCK_SHIFT_MS) || 0, clock = process.env.SJ_CLOCK_FILE;
+if (shift || clock) {
+  const now = Date.now.bind(Date);
+  Date.now = () => {
+    if (clock) { const [anchor, at, rate] = fs.readFileSync(clock, "utf8").split(" ").map(Number); return Math.floor(anchor + (now() - at) * rate); }
+    return now() + shift;
+  };
+}
 const file = process.env.SJ_SWAP_FILE;
 if (file) {
-  let fired = false;
+  const target = process.env.SJ_SWAP_TARGET, after = process.env.SJ_SWAP_AFTER, log = [];
   const swap = {
-    "link-file": () => { fs.rmSync(file); fs.symlinkSync(process.env.SJ_SWAP_TARGET, file); },
-    "link-folder": () => { const dir = path.dirname(file); fs.renameSync(dir, dir + "-moved"); fs.symlinkSync(process.env.SJ_SWAP_TARGET, dir); },
+    "link-file": () => { fs.rmSync(file); fs.symlinkSync(target, file); },
+    "link-folder": () => { const dir = path.dirname(file); fs.renameSync(dir, dir + "-moved"); fs.symlinkSync(target, dir); },
     rewrite: () => fs.writeFileSync(file, "Rewritten between the version check and the read.\\n"),
+    toggle: () => { const linked = fs.lstatSync(file).isSymbolicLink(); fs.rmSync(file);
+      if (linked) fs.writeFileSync(file, "Regular file in the vault.\\n"); else fs.symlinkSync(target, file);
+      return linked ? "symlink replaced by a regular file" : "regular file replaced by a symlink"; },
   }[process.env.SJ_SWAP_ACTION];
-  const real = fsp[process.env.SJ_SWAP_AFTER];
-  fsp[process.env.SJ_SWAP_AFTER] = async function (name, ...rest) {
-    const result = await real.call(this, name, ...rest);
-    if (!fired && String(name) === file && fs.existsSync(process.env.SJ_SWAP_ARM)) { fired = true; swap(); fs.writeFileSync(process.env.SJ_SWAP_MARK, "swapped"); }
+  const record = line => { log.push(line); fs.writeFileSync(process.env.SJ_SWAP_MARK, log.join("\\n")); };
+  const step = name => {
+    if (!fs.existsSync(process.env.SJ_SWAP_ARM) || (after !== "each" && (after !== name || log.length))) return;
+    record(name + ": " + (swap() ?? process.env.SJ_SWAP_ACTION));
+  };
+  const handles = new WeakSet(), fds = new Set();
+  const probe = await fsp.open(process.execPath), proto = Object.getPrototypeOf(probe); await probe.close();
+  for (const name of ["stat", "lstat", "realpath"]) {
+    const real = fsp[name];
+    fsp[name] = async function (target, ...rest) { const result = await real.call(this, target, ...rest); if (String(target) === file) step(name); return result; };
+  }
+  const realOpen = fsp.open;
+  fsp.open = async function (target, ...rest) {
+    let handle;
+    // An open of the note that is refused is recorded (no swap: there is no descriptor to swap under).
+    try { handle = await realOpen.call(this, target, ...rest); } catch (error) {
+      if (String(target) === file && after === "each" && fs.existsSync(process.env.SJ_SWAP_ARM)) record("open refused: " + error.code);
+      throw error;
+    }
+    if (String(target) === file) { handles.add(handle); fds.add(handle.fd); step("open"); }
+    return handle;
+  };
+  const realReadlink = fsp.readlink;
+  fsp.readlink = async function (target, ...rest) {
+    const result = await realReadlink.call(this, target, ...rest);
+    if (fds.has(Number(/^\\/proc\\/self\\/fd\\/(\\d+)$/.exec(String(target))?.[1]))) step("readlink");
     return result;
   };
+  const realStat = proto.stat, realClose = proto.close, stated = new WeakSet();
+  proto.stat = async function (...rest) {
+    const result = await realStat.apply(this, rest);
+    if (handles.has(this) && !stated.has(this)) { stated.add(this); step("fstat"); }
+    return result;
+  };
+  proto.close = function (...rest) { if (handles.has(this)) fds.delete(this.fd); return realClose.apply(this, rest); };
+  syncBuiltinESMExports();
 }
 `);
   const preloaded = extra => ({ ...extra, NODE_OPTIONS: [inherited.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ") });
   const PAST_WINDOW = { SJ_CLOCK_SHIFT_MS: "10000" };
+  // The server clock as a file: anchor at the given time and move at the given rate (0.001: 1 ms per real second).
+  const setClock = (clock, anchor, rate = 1) => writeFile(clock, `${Math.floor(anchor)} ${Date.now()} ${rate}`);
+  // The kernel time of a file's last change (its ctime), against which the server's 2 s write window is measured.
+  const changedAt = async file => Number((await stat(file, { bigint: true })).ctimeNs / 1_000_000n);
   const journaled = async note => {
     const reader = openReader(note.directory);
     try { return [...reader.entries({ path: note.relative })].map(entry => ({ sha256: entry.sha256, size: entry.size, text: reader.restore(entry.sha256)?.toString() })); }
@@ -489,9 +539,12 @@ if (file) {
   await check("M7 a read between the truncation and the restoration of a created note opens no loss", async () => {
     const original = "Agent creation, rewritten in place with the same bytes.\n";
     const note = await createdNote("overlap", "Allowed/Overlap.md", original);
-    const first = await server({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root });
+    const clock = path.join(scratch, "clock-overlap");
+    await setClock(clock, Date.now());
+    const first = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, SJ_CLOCK_FILE: clock }));
     try {
       await writeFile(note.file, "");           // truncated: the in-place write has not restored its bytes yet
+      await setClock(clock, await changedAt(note.file) + 500, 0.001); // the read lands 0.5 s after the truncation
       await reconcileNow(first);                // the read lands here
       await writeFile(note.file, original);     // the completed write gives back the exact original bytes
     } finally { await first.close(); }
@@ -529,15 +582,18 @@ if (file) {
     assert.deepEqual(leaks, [], "the target's bytes were read back from the journal");
   });
 
-  // The swap of M8 caught between the version check and the read, in the order the guarded read takes: the note is
-  // checked (stat), its real path resolved and inside the vault, then opened. A substitution after either step reads
-  // another file than the one checked, whose version differs: nothing of it is journaled.
-  await check("M10 a symlink out of the vault put between the check and the read is never journaled", async () => {
+  // The swap of M8 caught inside the guarded read, in the order it takes: the note's path is opened once (a final
+  // symlink is not followed), the descriptor's version is taken (fstat), the path the kernel resolves for that descriptor
+  // is compared with the note's real path, the bytes are read, then version and path are checked again. A substitution
+  // after the open or after the version was taken leaves the descriptor on a file that is no longer the note: nothing of
+  // it is journaled. (Before, the note was checked by stat and realpath before the open; those steps are gone, and the
+  // symlink already in place at the open is M8 and M13.)
+  await check("M10 a symlink out of the vault put between the open, the check and the read is never journaled", async () => {
     const leaks = [];
     for (const [label, relative, after, action, target] of [
-      ["after-stat-file", "Allowed/SwapStat.md", "stat", "link-file", path.join(outside, "target.md")],
-      ["after-realpath-file", "Allowed/SwapReal.md", "realpath", "link-file", path.join(outside, "target.md")],
-      ["after-realpath-folder", "Allowed/SwapFolder/Inside.md", "realpath", "link-folder", path.join(outside, "dir")],
+      ["after-open-file", "Allowed/SwapOpen.md", "open", "link-file", path.join(outside, "target.md")],
+      ["after-fstat-file", "Allowed/SwapStat.md", "fstat", "link-file", path.join(outside, "target.md")],
+      ["after-fstat-folder", "Allowed/SwapFolder/Inside.md", "fstat", "link-folder", path.join(outside, "dir")],
     ]) {
       const note = await createdNote(label, relative, "Agent creation " + label + ".\n");
       const mark = path.join(scratch, "swapped-" + label), arm = path.join(scratch, "arm-" + label);
@@ -547,7 +603,7 @@ if (file) {
         await writeFile(arm, "");
         assert.equal((await reconcileNow(instance)).unread, 1, label + ": the swapped note is left unread");
       } finally { await instance.close(); }
-      assert.equal(await readFile(mark, "utf8"), "swapped", label + ": the swap happened inside the guarded read");
+      assert.equal(await readFile(mark, "utf8"), after + ": " + action, label + ": the swap happened inside the guarded read");
       const leaked = (await journaled(note)).filter(entry => entry.sha256 === sha(secret));
       if (leaked.length) leaks.push(label);
     }
@@ -558,12 +614,12 @@ if (file) {
     const note = await createdNote("changed", "Allowed/Changed.md", "Agent creation, checked and then rewritten.\n");
     const mark = path.join(scratch, "swapped-changed"), arm = path.join(scratch, "arm-changed");
     const instance = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, ...PAST_WINDOW,
-      SJ_SWAP_FILE: note.file, SJ_SWAP_AFTER: "stat", SJ_SWAP_ACTION: "rewrite", SJ_SWAP_MARK: mark, SJ_SWAP_ARM: arm }));
+      SJ_SWAP_FILE: note.file, SJ_SWAP_AFTER: "fstat", SJ_SWAP_ACTION: "rewrite", SJ_SWAP_MARK: mark, SJ_SWAP_ARM: arm }));
     try {
       await writeFile(arm, "");
       assert.equal((await reconcileNow(instance)).unread, 1, "the rewritten note is left unread");
     } finally { await instance.close(); }
-    assert.equal(await readFile(mark, "utf8"), "swapped", "the rewrite happened between the check and the read");
+    assert.equal(await readFile(mark, "utf8"), "fstat: rewrite", "the rewrite happened between the check and the read");
     const rewritten = await journaled(note);
     assert.deepEqual(rewritten.filter(entry => entry.text?.startsWith("Rewritten between")), [], "the rewritten bytes were not read as the checked file");
   });
@@ -571,7 +627,10 @@ if (file) {
   await check("M9 a real replacement of a created note is judged once its write window has passed, not before", async () => {
     const note = await createdNote("replaced", "Allowed/Replaced.md", "Agent creation, about to be replaced.\n");
     await writeFile(note.file, "Another device's version.\n");
-    const early = await server({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root });
+    // The early server's clock stands 0.5 s after the replacement, however long the server takes to start.
+    const clock = path.join(scratch, "clock-replaced");
+    await setClock(clock, await changedAt(note.file) + 500, 0.001);
+    const early = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, SJ_CLOCK_FILE: clock }));
     try { await reconcileNow(early); assert.deepEqual(await openLossesOf(early, note.relative), [], "just written: not judged yet"); } finally { await early.close(); }
     const later = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, ...PAST_WINDOW }));
     try { await reconcileNow(later); assert.equal((await openLossesOf(later, note.relative)).length, 1, "past the window: the loss is open"); } finally { await later.close(); }
@@ -598,6 +657,74 @@ if (file) {
     const linked = prepare("plan-confirm-link", "Allowed/ConfirmLink.md");
     await symlink(path.join(outside, "same-bytes.md"), path.join(vault, linked.path));
     assert.equal((await confirmTrialPublication(linked)).confirmed, false, "a note that leads out of the vault is not confirmed");
+  });
+
+  // One invariant for the whole family: the bytes that enter the journal come from the file the kernel resolves, once
+  // open, as exactly the note's real path in the vault. Two substitutions in a row (the double substitution: a symlink at
+  // one step, a regular file at the next, the symlink again at the open) or a hard link sharing a file out of the vault
+  // must leave the note unread with its reason, and never put the outside bytes into the journal.
+  await check("M13 a symlink and a regular file swapped at each step, or a hard link out of the vault, never journal the outside bytes", async () => {
+    const leaks = [];
+    const hardTarget = path.join(outside, "hard-target.md");
+    await writeFile(hardTarget, secret);
+    for (const [label, relative, start] of [
+      ["double-from-link", "Allowed/DoubleLink.md", "link"],
+      ["double-from-file", "Allowed/DoubleFile.md", "file"],
+      ["hard-link", "Allowed/HardLink.md", "hard"],
+    ]) {
+      const note = await createdNote(label, relative, "Agent creation " + label + ".\n");
+      await rm(note.file);
+      if (start === "link") await symlink(path.join(outside, "target.md"), note.file);
+      else if (start === "hard") await link(hardTarget, note.file);
+      else await writeFile(note.file, "Regular file in the vault.\n");
+      const mark = path.join(scratch, "swapped-" + label), arm = path.join(scratch, "arm-" + label);
+      const swaps = start === "hard" ? {} : { SJ_SWAP_FILE: note.file, SJ_SWAP_AFTER: "each", SJ_SWAP_ACTION: "toggle",
+        SJ_SWAP_TARGET: path.join(outside, "target.md"), SJ_SWAP_MARK: mark, SJ_SWAP_ARM: arm };
+      const instance = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, ...PAST_WINDOW, ...swaps }));
+      let last;
+      try {
+        await writeFile(arm, "");
+        last = await reconcileNow(instance);
+      } finally { await instance.close(); }
+      const steps = start === "hard" ? "static hard link" : (await readFile(mark, "utf8")).split("\n").join(" | ");
+      console.log(`  M13 ${label}: ${steps}; unread ${last.unread} ${JSON.stringify(last.skipped ?? null)}`);
+      if (start !== "hard") assert.ok(steps.length > 0, label + ": the guarded read reached the note (a swap, or its open refused)");
+      const leaked = (await journaled(note)).filter(entry => entry.sha256 === sha(secret));
+      if (leaked.length) leaks.push(label + " (" + leaked.map(entry => entry.text.trim()).join("|") + ")");
+      else assert.equal(last.unread, 1, label + ": the note is left unread " + JSON.stringify(last));
+    }
+    assert.deepEqual(leaks, [], "the outside bytes were read back from the journal");
+  });
+
+  // The cost of the 2 s write window, shown as a property: a loss that happens less than RECENT_WRITE_MS before a trigger
+  // is not recorded at that trigger (the note is skipped, counted as recent-write), but at the next trigger past the
+  // window, and the journal still gives back the creation's exact bytes. The server's clock is set from a file, never
+  // by waiting, and only moves forward.
+  await check("M14 a loss less than 2 s before a trigger is recorded at the next trigger, not at that one, and nothing is lost", async () => {
+    const original = "Agent creation, lost just before a trigger.\n", replaced = "Another device's version, arrived just before a trigger.\n";
+    const note = await createdNote("window", "Allowed/Window.md", original);
+    const clock = path.join(scratch, "clock-window");
+    await setClock(clock, Date.now());
+    const instance = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, SJ_CLOCK_FILE: clock }));
+    try {
+      await writeFile(note.file, replaced);
+      const changed = await changedAt(note.file);
+      await setClock(clock, changed + 1_000, 0.001);                      // the trigger comes 1 s after the loss
+      const first = await reconcileNow(instance);
+      assert.deepEqual([first.unread, first.skipped], [1, { "recent-write": 1 }], JSON.stringify(first));
+      assert.deepEqual(await openLossesOf(instance, note.relative), [], "less than 2 s after the loss: not recorded at this trigger");
+      await setClock(clock, changed + 10_000);                            // the next trigger, past the window
+      const second = await reconcileNow(instance);
+      assert.deepEqual([second.unread, second.skipped], [0, {}], JSON.stringify(second));
+      const losses = await openLossesOf(instance, note.relative);
+      assert.equal(losses.length, 1, "the next trigger records the loss");
+      const restored = (await call(instance, { alertId: losses[0].alertId, includeBytes: true })).body.restored;
+      assert.equal(restored?.verified, true, JSON.stringify(restored));
+      assert.equal(restored.sha256, sha(original), "the journal gives back the creation's exact bytes");
+    } finally { await instance.close(); }
+    const entries = await journaled(note);
+    assert.ok(entries.some(entry => entry.sha256 === sha(original)), "the creation's bytes are still in the journal");
+    assert.ok(entries.some(entry => entry.sha256 === sha(replaced)), "the version that replaced it is recorded too");
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);
