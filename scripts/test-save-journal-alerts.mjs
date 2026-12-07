@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 //   M13 a symlink and a regular file swapped at each step of the read, or a hard link to a file out of the vault, never
 //       put the outside bytes into the journal (the bytes come from the file the kernel resolves as the note once open)
 // M7 to M13 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
-// clock and the file-system ordering controlled from a preload of the server process.
+// clock and the file-system ordering controlled from a preload of the server process. They run on Linux only.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
 const wanted = name => !only || only.includes(name);
@@ -100,6 +100,14 @@ async function check(name, run) {
     outcomes.push({ name, ok: false });
     console.log("FAIL " + name + "\n  " + String(error?.stack ?? error).split("\n").slice(0, 8).join("\n  "));
   }
+}
+// M7 to M13 exercise the guarded read of a created note (/proc/self/fd, symbolic links), which exists on Linux only.
+// Elsewhere that read answers identity-unavailable, checked on Windows by test-headless-note-create.mjs: they are
+// listed as skipped, never counted as passed. M1 to M6 run on every platform.
+const skippedOffLinux = [];
+async function checkOnLinux(name, run) {
+  if (process.platform === "linux") return check(name, run);
+  if (wanted(name.split(" ")[0])) skippedOffLinux.push(name.split(" ")[0]);
 }
 
 async function freshReceipt() {
@@ -536,7 +544,7 @@ if (file) {
     finally { reader.close(); }
   };
 
-  await check("M7 a read between the truncation and the restoration of a created note opens no loss", async () => {
+  await checkOnLinux("M7 a read between the truncation and the restoration of a created note opens no loss", async () => {
     const original = "Agent creation, rewritten in place with the same bytes.\n";
     const note = await createdNote("overlap", "Allowed/Overlap.md", original);
     const clock = path.join(scratch, "clock-overlap");
@@ -562,7 +570,7 @@ if (file) {
   await writeFile(path.join(outside, "target.md"), secret);
   await writeFile(path.join(outside, "dir", "Inside.md"), secret);
 
-  await check("M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal", async () => {
+  await checkOnLinux("M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal", async () => {
     const leaks = [];
     for (const [label, relative, replace] of [
       ["link-file", "Allowed/LinkFile.md", async note => { await rm(note.file); await symlink(path.join(outside, "target.md"), note.file); }],
@@ -588,7 +596,7 @@ if (file) {
   // after the open or after the version was taken leaves the descriptor on a file that is no longer the note: nothing of
   // it is journaled. (Before, the note was checked by stat and realpath before the open; those steps are gone, and the
   // symlink already in place at the open is M8 and M13.)
-  await check("M10 a symlink out of the vault put between the open, the check and the read is never journaled", async () => {
+  await checkOnLinux("M10 a symlink out of the vault put between the open, the check and the read is never journaled", async () => {
     const leaks = [];
     for (const [label, relative, after, action, target] of [
       ["after-open-file", "Allowed/SwapOpen.md", "open", "link-file", path.join(outside, "target.md")],
@@ -612,7 +620,7 @@ if (file) {
     assert.deepEqual(leaks, [], "the target's bytes were read back from the journal");
   });
 
-  await check("M11 a note changed between the version check and the read is not journaled from that read", async () => {
+  await checkOnLinux("M11 a note changed between the version check and the read is not journaled from that read", async () => {
     const note = await createdNote("changed", "Allowed/Changed.md", "Agent creation, checked and then rewritten.\n");
     const mark = path.join(scratch, "swapped-changed"), arm = path.join(scratch, "arm-changed");
     const instance = await server(preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root, ...PAST_WINDOW,
@@ -630,7 +638,7 @@ if (file) {
   // is not recorded at that trigger (the note is skipped, counted as recent-write), but at a trigger past the window, and
   // the journal still gives back the creation's exact bytes. The server's clock is set from a file or moved, never by
   // waiting, and only moves forward.
-  await check("M9 a real replacement of a created note is skipped inside its write window, then recorded as a loss once it has passed, nothing lost", async () => {
+  await checkOnLinux("M9 a real replacement of a created note is skipped inside its write window, then recorded as a loss once it has passed, nothing lost", async () => {
     const original = "Agent creation, about to be replaced.\n", replaced = "Another device's version.\n";
     const note = await createdNote("replaced", "Allowed/Replaced.md", original);
     await writeFile(note.file, replaced);
@@ -660,7 +668,7 @@ if (file) {
 
   // The confirmation of a publication reads the note through the same guarded read: a note that is a symlink out of the
   // vault is never confirmed as published from the bytes behind it, even when they are the plan's own.
-  await check("M12 a publication is not confirmed from a note that leads out of the vault", async () => {
+  await checkOnLinux("M12 a publication is not confirmed from a note that leads out of the vault", async () => {
     const confirmRoot = path.join(scratch, "r3-confirm");
     Object.assign(process.env, env({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: confirmRoot }));
     const { confirmTrialPublication } = await import("../dist/services/operations/publicationJournalTrial.js");
@@ -685,7 +693,7 @@ if (file) {
   // open, as exactly the note's real path in the vault. Two substitutions in a row (the double substitution: a symlink at
   // one step, a regular file at the next, the symlink again at the open) or a hard link sharing a file out of the vault
   // must leave the note unread with its reason, and never put the outside bytes into the journal.
-  await check("M13 a symlink and a regular file swapped at each step, or a hard link out of the vault, never journal the outside bytes", async () => {
+  await checkOnLinux("M13 a symlink and a regular file swapped at each step, or a hard link out of the vault, never journal the outside bytes", async () => {
     const leaks = [];
     const hardTarget = path.join(outside, "hard-target.md");
     await writeFile(hardTarget, secret);
@@ -719,7 +727,7 @@ if (file) {
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);
-  console.log(`\n${outcomes.length - failed.length}/${outcomes.length} passed on ${process.platform}${failed.length ? "; failed: " + failed.map(item => item.name.split(" ")[0]).join(", ") : ""}`);
+  console.log(`\n${outcomes.length - failed.length}/${outcomes.length} passed on ${process.platform}${failed.length ? "; failed: " + failed.map(item => item.name.split(" ")[0]).join(", ") : ""}${skippedOffLinux.length ? "; skipped off Linux: " + skippedOffLinux.join(", ") : ""}`);
   if (process.env.MCP_TEST_KEEP_STATE !== "1") await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   else console.log("kept " + scratch);
   if (failed.length) process.exitCode = 1;
