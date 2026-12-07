@@ -110,6 +110,12 @@ export class NoteCreateOperationAdapter {
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
+    // A loss of an earlier creation (for example replaced by Sync after committed) opens its alert at the next
+    // plan or apply, which already write (save journal setting only; journal only, never the vault; never throws).
+    try { return await this.planCreation(input); }
+    finally { if (this.headlessPlanner) await reconcileServerCreations("obsidian_note_create_plan"); }
+  }
+  private async planCreation(input: NoteCreatePlanInput) {
     if (this.headlessPlanner) await headlessMarkdownPolicy("note-create", input.path);
     assertNewNotePath(input.path);
     validateNoteCreate(input.path, input.content, { version: 1, utcOffsetMinutes: 0, fields: [] });
@@ -145,6 +151,11 @@ export class NoteCreateOperationAdapter {
     return this.receipt(row);
   }
   async apply(ref: string, key: string) {
+    // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
+    if (this.headlessPlanner) await reconcileServerCreations("obsidian_note_create_apply");
+    return this.applyCreation(ref, key);
+  }
+  private async applyCreation(ref: string, key: string) {
     let row = this.require(ref, key);
     if (row.headlessMarkdown || this.headlessPlanner) {
       if (!this.headlessPlanner || !headlessMarkdownPublishable(row.headlessMarkdown)) unavailable();
@@ -195,8 +206,6 @@ export class NoteCreateOperationAdapter {
     let row = this.require(ref);
     if (row.headlessMarkdown && this.headlessPlanner) {
       row = await reconcileHeadlessNoteCreate(this.journal, this.headlessPlanner, row);
-      // After settling: a creation replaced or removed since (for example by Sync) opens a loss alert. The receipt is unchanged.
-      await reconcileServerCreations();
       return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
     }
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);

@@ -738,13 +738,20 @@ effect on the vault. The journal module is this repository's
   replaced, removed or renamed away since `committed` then opens a loss alert
   that names its plan (`report.planId`) and path. `obsidian_save_journal_alerts`
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
-  SHA-256. It runs only at server startup, at each
-  `obsidian_note_create_status` of a creation, and at each read of
-  `obsidian_save_journal_alerts`, never in the background: the server does not
-  see Sync passes, so a loss appears at the next of these calls, not when it
-  happens. A path that cannot be read is skipped until the next call
-  (`serverReconciliation.unread`); a reconciliation that fails is logged and
-  reported there (`done: false`), and the answer of the call is unchanged.
+  SHA-256. It writes the save journal only, never the vault, and runs only at
+  server startup and at each `obsidian_note_create_plan` and
+  `obsidian_note_create_apply`, never in the background and never during a
+  read: `obsidian_note_create_status` and `obsidian_save_journal_alerts` record
+  nothing. The server does not see Sync passes, so a loss after `committed`
+  appears at the latest after the next of these events (startup, plan or
+  apply), not when it happens. Each alerts read gives
+  `serverReconciliation.last`: when and by which event (`startup`,
+  `obsidian_note_create_plan`, `obsidian_note_create_apply`) this server last
+  reconciled, or `null` if not since it started; an empty list means nothing
+  was found then, not that the vault was checked now. A path that cannot be
+  read is skipped until the next event (`last.unread`); a reconciliation that
+  fails is logged and reported there (`done: false`), and the answer of the
+  call is unchanged.
 - With this variable, `obsidian_save_journal_alerts` is available, and reads
   this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
   version the server never received (another device's version, replaced
