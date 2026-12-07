@@ -98,6 +98,11 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
   exchange?: Exchange): Promise<Buffer | undefined> {
   const file = await open(stage, "wx", mode);
   try {
+    if (testing() && process.env.OPTIMIKE_TEST_R3_CRASH === "during_stage_write") {
+      await file.write(picked.subarray(0, picked.byteLength >> 1));
+      await file.sync();
+      crash("during_stage_write");
+    }
     await file.writeFile(picked);
     await file.chmod(mode);
     await file.sync();

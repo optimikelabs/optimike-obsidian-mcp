@@ -33,10 +33,12 @@ export function nativeFilesystemExchange(): Exchange | undefined {
     const koffi: NativeFfi = createRequire(import.meta.url)("koffi");
     const call = koffi.load(null).func("int renameat2(int olddirfd, str oldpath, int newdirfd, str newpath, unsigned int flags)");
     exchange = (target, stage) => {
-      // AT_FDCWD = -100, RENAME_EXCHANGE = 2.
-      if (call(-100, target, -100, stage, 2) === 0) return;
-      const error = koffi.errno();
       const errno = constants.errno;
+      // Test seam, inert unless NODE_ENV=test: a filesystem that refuses the exchange at the call (errno name).
+      const refused = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_EXCHANGE_ERRNO : undefined;
+      // AT_FDCWD = -100, RENAME_EXCHANGE = 2.
+      if (!refused && call(-100, target, -100, stage, 2) === 0) return;
+      const error = refused ? errno[refused as keyof typeof errno] : koffi.errno();
       if (error === errno.ENOENT) throw new McpError(BaseErrorCode.CONFLICT, "The exchange target no longer exists.",
         { reasonCode: "headless_operation_file_changed", retryable: false });
       if ([errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.EXDEV].includes(error)) throw atomicExchangeUnavailable();

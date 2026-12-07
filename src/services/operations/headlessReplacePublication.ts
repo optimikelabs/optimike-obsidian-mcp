@@ -4,6 +4,7 @@
  * and both copies are read back. Any failure is a refusal: no receipt, no effect. The journal module and its
  * contract (store.cjs, reader.cjs) are used as they are. */
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -65,6 +66,9 @@ export function prepareReplacement(publication: ReplacePublication, vault: strin
 /** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. Best effort:
  * the displaced file also stays on disk under its staging name. */
 export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array) {
+  // Test seam, inert unless NODE_ENV=test: the save journal refuses this capture.
+  const faults = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_FAULT_DIR : undefined;
+  if (faults && existsSync(path.join(faults, "fail-capture"))) return false;
   try {
     const { journal } = open(publication, vault);
     try { journal.reconcile(relativePath, Buffer.from(displaced)); } finally { journal.close(); }
