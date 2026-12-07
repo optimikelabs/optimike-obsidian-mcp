@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory, filesystemJournalPath, filesystemLockDirectory, superviseFilesystemWrite } from "../dist/services/operations/headlessWriteAuthority.js";
@@ -172,61 +173,69 @@ async function testAuthority(scratch) {
       const source = Buffer.from(loaded.source).toString("utf8");
       const anchor = "await checkpoint();";
       if (!source.includes(anchor)) throw new Error("Missing staged effect boundary");
-      let injected = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); ";
+      // The bounded stall blocks the event loop, so the worker cannot honour cancellation.
+      const stall = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); ";
+      let injected = stall;
       if (process.env.HEADLESS_FIXTURE_EXTERNAL) {
         injected = '(await import("node:fs")).writeFileSync(target, "# External edit" + String.fromCharCode(10)); ';
       } else if (process.env.HEADLESS_FIXTURE_PORT) {
-        injected = \`
-          const disconnected = new Promise(resolve => process.once("disconnect", resolve));
+        const report = \`
           const { createConnection } = await import("node:net");
           const socket = createConnection({ host: "127.0.0.1", port: Number(process.env.HEADLESS_FIXTURE_PORT) });
           await new Promise((resolve, reject) => {
             socket.once("error", reject);
             socket.end(stage, resolve);
           });
-          await disconnected;
         \`;
+        injected = process.env.HEADLESS_FIXTURE_STUCK ? report + stall
+          : 'const disconnected = new Promise(resolve => process.once("disconnect", resolve));' + report + "await disconnected;";
       }
       return { ...loaded, source: source.replace(anchor, injected + anchor) };
     }
   `);
-  await writeFile(preload, 'import { register } from "node:module"; register("./stall-before-publication.mjs", import.meta.url);');
+  // A stuck worker's own clock stands still: it never reaches its cooperative
+  // deadline by itself, whatever the speed of the machine.
+  await writeFile(preload, [
+    'import { register } from "node:module";',
+    'register("./stall-before-publication.mjs", import.meta.url);',
+    "if (process.env.HEADLESS_FIXTURE_STUCK) { const now = performance.now(); performance.now = () => now; }",
+  ].join("\n"));
   const fixtureOptions = [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
 
-  async function testWorkerDisconnects() {
-    // Receive the exact stage path after fsync, then interrupt the worker's IPC.
-    async function interruptStagedWorker(start, stop, inspect = async () => {}) {
-      const server = createServer();
+  // Receive the exact stage path after fsync, then stop the worker.
+  async function interruptStagedWorker(start, stop, inspect = async () => {}) {
+    const server = createServer();
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const connection = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
+      const child = start({ ...process.env, NODE_OPTIONS: fixtureOptions, HEADLESS_FIXTURE_PORT: String(server.address().port) });
+      const exited = once(child, "exit");
       try {
-        server.listen(0, "127.0.0.1");
-        await once(server, "listening");
-        const connection = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
-        const child = start({ ...process.env, NODE_OPTIONS: fixtureOptions, HEADLESS_FIXTURE_PORT: String(server.address().port) });
-        const exited = once(child, "exit");
+        const [socket] = await Promise.race([connection, exited.then(() => {
+          throw new Error("Fixture process exited before staging");
+        })]);
+        let stage = "";
         try {
-          const [socket] = await Promise.race([connection, exited.then(() => {
-            throw new Error("Fixture process exited before staging");
-          })]);
-          let stage = "";
-          try {
-            socket.setEncoding("utf8");
-            socket.setTimeout(10_000, () => socket.destroy(new Error("Fixture did not send its staged path")));
-            for await (const chunk of socket) stage += chunk;
-          } finally {
-            socket.destroy();
-          }
-          assert.ok(stage, "fixture sent its staged path");
-          await inspect();
-          return stage;
+          socket.setEncoding("utf8");
+          socket.setTimeout(10_000, () => socket.destroy(new Error("Fixture did not send its staged path")));
+          for await (const chunk of socket) stage += chunk;
         } finally {
-          stop(child);
-          await exited;
+          socket.destroy();
         }
+        assert.ok(stage, "fixture sent its staged path");
+        await inspect(stage);
+        return stage;
       } finally {
-        server.close();
+        stop(child);
+        await exited;
       }
+    } finally {
+      server.close();
     }
+  }
 
+  async function testWorkerDisconnects() {
     const orphanPlan = { ...plan, id: hash("parent death plan"), key: hash("parent death key") };
     writes.transaction(tx => tx.insert(orphanPlan));
     await writeFile(note, originalBytes);
@@ -705,19 +714,58 @@ async function testAuthority(scratch) {
     expectedCurrent: hash(originalBytes) })).phase, "committed", "verified recovery can finish a prepared replacement");
   assert.deepEqual(await readFile(note), replacement);
 
+  // The supervisor's deadlines run on a controlled clock. It advances only once
+  // the force deadline is armed and the stuck worker has reported its fsynced
+  // stage. The worker reports prepared before staging and only a prepared
+  // worker is forced, so the kill cannot precede the stage on a slow machine.
   const forcePlan = { ...plan, id: "9".repeat(64), key: "0".repeat(64) };
   await writeFile(note, originalBytes);
   writes.transaction(tx => tx.insert(forcePlan));
-  const options = process.env.NODE_OPTIONS;
-  process.env.NODE_OPTIONS = fixtureOptions;
+  const forceAfterMs = 4000;
+  let forced, armed;
+  mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    await assert.rejects(second.lock.run({ ...command, operationId: forcePlan.id }, { holdMs: 2500, forceAfterMs: 4000 }),
-      error => error.details?.reasonCode === "headless_vault_lock_worker_stopped");
+    const controlled = globalThis.setTimeout;
+    const forceArmed = new Promise(resolve => {
+      globalThis.setTimeout = (callback, ms, ...rest) => {
+        if (ms === forceAfterMs) resolve();
+        return controlled(callback, ms, ...rest);
+      };
+    });
+    const forcedStage = await interruptStagedWorker(env => {
+      const fixture = { NODE_OPTIONS: env.NODE_OPTIONS, HEADLESS_FIXTURE_PORT: env.HEADLESS_FIXTURE_PORT, HEADLESS_FIXTURE_STUCK: "1" };
+      const saved = Object.fromEntries(Object.keys(fixture).map(name => [name, process.env[name]]));
+      Object.assign(process.env, fixture);
+      try {
+        forced = second.lock.run({ ...command, operationId: forcePlan.id }, { holdMs: 2500, forceAfterMs });
+      } finally {
+        for (const [name, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+      forced.catch(() => {});
+      armed = Promise.race([forceArmed, forced.then(() => {
+        throw new Error("The supervisor settled without arming its force deadline");
+      })]);
+      armed.catch(() => {});
+      // The worker is the supervisor's child; its exit is the settled run.
+      const worker = new EventEmitter();
+      forced.finally(() => worker.emit("exit")).catch(() => {});
+      return worker;
+    }, () => mock.timers.tick(forceAfterMs), async stage => {
+      await armed;
+      assert.deepEqual(await readFile(stage), replacement, "the stage is durable before the force deadline");
+      assert.deepEqual(await readFile(note), originalBytes);
+    });
+    await assert.rejects(forced, error => error.details?.reasonCode === "headless_vault_lock_worker_stopped");
+    assert.equal(writes.transaction(tx => tx.beforeWrite(forcePlan.id), true).stageName, path.basename(forcedStage),
+      "the reported stage is the one sealed in the recovery image");
   } finally {
-    if (options === undefined) delete process.env.NODE_OPTIONS;
-    else process.env.NODE_OPTIONS = options;
+    mock.timers.reset();
   }
   assert.deepEqual(await readFile(note), originalBytes, "a forced stop during staging leaves the original intact");
+  assert.equal(writes.transaction(tx => tx.pending()), forcePlan.id, "a forced stop keeps the recovery reservation");
   const stopped = writes.transaction(tx => tx.beforeWrite(forcePlan.id), true);
   assert.deepEqual(await readFile(path.join(root, stopped.stageName)), replacement, "force stopped before publishing the stage");
   assert.equal((await second.lock.run({ kind: "recover", operationId: forcePlan.id, disposition: "finish",
@@ -729,6 +777,7 @@ async function testAuthority(scratch) {
   const externalPlan = { ...plan, id: hash("external plan"), key: hash("external key") };
   writes.transaction(tx => tx.insert(externalPlan));
   await writeFile(note, originalBytes);
+  const options = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = fixtureOptions;
   process.env.HEADLESS_FIXTURE_EXTERNAL = "1";
   try {

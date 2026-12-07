@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, unlink, writeFile
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Témoins R2 « voie C » : chaque création perdue après un vrai Sync, et chaque collision
 // antérieure (deux sens, K3 compris), rejouée HORS vrai Sync sur un coffre synthétique.
@@ -45,11 +45,17 @@ import { fileURLToPath } from "node:url";
 // sans effet Sync, aucune alerte ; D-lecture, une lecture des alertes seule ne trouve pas la perte, ne
 // change aucun octet du magasin et dit quand et par quoi le dernier rapprochement a eu lieu, puis le plan
 // suivant l'enregistre ; D-démarrage, perte survenue serveur arrêté, enregistrée par le seul redémarrage.
+//
+// --strict (CI, mode base seulement) : le processus sort en échec si un cas n'est ni VERT ni HORS PORTÉE (un ROUGE,
+// un NON JOUÉ ou un cas sans verdict), si la contre-épreuve du juge n'est pas « ROUGE (attendu) », ou, avec --alerts,
+// si un contrôle de BILAN-A2 n'est pas vert. Sans --strict, le bilan est seulement affiché, comme avant.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const mode = argument("mode");
 if (mode !== "base" && mode !== "absent" && mode !== "prototype") throw new Error("--mode=base|absent|prototype");
 const only = argument("only")?.split(",");
 const alerts = process.argv.includes("--alerts");
+const strict = process.argv.includes("--strict");
+if (strict && mode !== "base") throw new Error("--strict juge le mode base, où chaque cas du sens 1 doit être VERT");
 if (alerts && process.argv.includes("--reconcile")) throw new Error("--alerts juge le rapprochement du serveur : sans --reconcile");
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
@@ -75,6 +81,11 @@ const staging = path.join(scratch, "staging");
 const receipt = path.join(scratch, "receipt.json");
 const r3Root = path.join(scratch, "r3");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+// --alerts : l’horloge du serveur avance de 10 s (préchargement, jamais une attente). Les effets Sync de ce témoin
+// sont ainsi hors de la fenêtre d’écriture de 2 s du rapprochement quand le plan suivant les lit. La fenêtre
+// elle-même est le témoin M9 de test-save-journal-alerts.mjs (une perte moins de 2 s avant un déclencheur est
+// enregistrée au déclencheur suivant).
+const clockAhead = path.join(scratch, "clock-ahead.mjs");
 
 const env = () => ({
   OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_VAULT: vault,
@@ -95,6 +106,7 @@ const env = () => ({
   // Tranche A1 (absente par défaut) : dossier du magasin R3 de cet appareil.
   ...(mode === "absent" ? {} : { OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: r3Root }),
   ...(mode === "prototype" ? { OPTIMIKE_TEST_R3_MODULE: path.join(plugin, "store.cjs"), OPTIMIKE_TEST_R3_ROOT: r3Root } : {}),
+  ...(alerts ? { NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(clockAhead).href].filter(Boolean).join(" ") } : {}),
 });
 
 async function server() {
@@ -295,6 +307,7 @@ const results = [];
 try {
   await mkdir(staging, { recursive: true });
   await mkdir(r3Root, { recursive: true });
+  await writeFile(clockAhead, "const now = Date.now.bind(Date);\nDate.now = () => now() + 10_000;\n");
   await mkdir(path.join(vault, ".obsidian/plugins/frontmatter-date-manager"), { recursive: true });
   for (const dir of ["Agents/srv-a", "Boite/srv-a"]) await mkdir(path.join(vault, dir), { recursive: true });
   await writeFile(path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json"), JSON.stringify({
@@ -430,6 +443,16 @@ try {
   if (alerts) {
     for (const r of controls) console.log(JSON.stringify({ ...r, other: undefined }));
     console.log("BILAN-A2 " + JSON.stringify(Object.fromEntries(controls.map(r => [r.name, r.verdict ?? "NON JOUÉ"]))));
+  }
+  if (strict) {
+    const cases = results.filter(r => r.case !== "CT");
+    const failures = [
+      ...cases.filter(r => r.verdict !== "VERT" && r.verdict !== "HORS PORTÉE").map(r => `${r.case}: ${r.verdict ?? "sans verdict"}`),
+      ...(results.at(-1)?.case === "CT" && results.at(-1).verdict === "ROUGE (attendu)" ? [] : ["CT: " + (results.at(-1)?.case === "CT" ? results.at(-1).verdict : "non jouée")]),
+      ...(alerts ? controls.filter(r => !String(r.verdict ?? "").startsWith("VERT")).map(r => `${r.name}: ${r.verdict ?? "NON JOUÉ"}`) : []),
+    ];
+    if (!cases.length) failures.push("aucun cas joué");
+    if (failures.length) { console.log("ÉCHEC --strict : " + failures.join(" ; ")); process.exitCode = 1; }
   }
   if (!process.env.KEEP_SCRATCH) await rm(scratch, { recursive: true, force: true }).catch(() => {});
 }
