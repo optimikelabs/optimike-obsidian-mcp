@@ -307,6 +307,22 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       }
       assert.fail("Semantic preparation did not reach the expected outcome: " + JSON.stringify(outcome?.hybridSearch));
     };
+    // `beforeReply` fires in the first encoder request, even when that search has already answered "slow"
+    // because the 150 ms grace elapsed before the reply (a slow runner). The retry would then start from the
+    // changed pointer and report another outcome. So undo the hook's effect and arm it again before each
+    // search until one gets an answer: the outcome always comes from a search that saw the change mid-flight.
+    // A retry that finds the worker busy never reaches the encoder, so it leaves the hook armed.
+    const settledAfter = async (hook, undo, extra) => {
+      let outcome;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        await undo();
+        beforeReply = hook;
+        outcome = await run(extra);
+        if (outcome.hybridSearch.semanticStatus !== "slow") return outcome;
+        await delay(50);
+      }
+      assert.fail("Semantic preparation did not reach the expected outcome: " + JSON.stringify(outcome?.hybridSearch));
+    };
     const lexical = async args => {
       process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH = "false";
       try {
@@ -368,8 +384,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     await rm(path.join(vault, unindexed.path));
 
     const lexicalOrder = await lexical({ query: "common phrase", searchInPath: "Notes" });
-    beforeReply = () => activate("second");
-    const replaced = await settled({ query: "common phrase", searchInPath: "Notes" });
+    const replaced = await settledAfter(() => activate("second"), () => activate("first"),
+      { query: "common phrase", searchInPath: "Notes" });
     assert.equal(replaced.hybridSearch.mode, "lexical");
     assert.equal(replaced.hybridSearch.semanticStatus, "stale");
     assert.match(replaced.hybridSearch.reason, /changed/);
@@ -377,8 +393,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const reloaded = await settled({ searchInPath: "Notes" });
     assert.equal(reloaded.hybridSearch.generationId, "second");
     assert.deepEqual(order(reloaded), referenceOrder([], reversed));
-    beforeReply = () => writeFile(pointer, "not a valid pointer");
-    const unreadable = await settled({ query: "common phrase", searchInPath: "Notes" });
+    const unreadable = await settledAfter(() => writeFile(pointer, "not a valid pointer"), () => activate("second"),
+      { query: "common phrase", searchInPath: "Notes" });
     assert.equal(unreadable.hybridSearch.semanticStatus, "stale");
     assert.deepEqual(unreadable.results, lexicalOrder.results);
 
