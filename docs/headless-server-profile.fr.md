@@ -939,6 +939,39 @@ configurable.
 synthétique, avec une interruption à chaque étape et un audit de chaque appel
 système qui nomme un chemin du coffre.
 
+### Remplacer une note sans Obsidian (laboratoire, Linux)
+
+Désactivé par défaut. Avec `note-replace` dans
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` et
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES`, et son dossier dans
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES`, le serveur publie
+`obsidian_note_replace_apply` et `obsidian_note_replace_recover` pour remplacer
+entièrement une note existante, sous Linux seulement (échange `renameat2`). Il
+faut :
+
+- `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`, sinon le serveur refuse de
+  démarrer (`headless_replace_save_journal_unset`). Le journal de sauvegarde
+  garde les deux versions avant l'effet ; la reprise ne supprime un fichier
+  d'étape qu'après que ce journal en a relu les octets exacts, et le garde
+  sinon.
+- Un coffre de test : sa racine contient `.optimike-headless-test-vault`, qui
+  porte l'identité que le serveur calcule pour ce coffre (`vaultIdentity` dans
+  `dist/services/operations/filesystemVaultIdentity.js` : chemin, périphérique,
+  inode, date de naissance). Une copie dans un autre coffre ne correspond pas :
+  les outils ne sont pas publiés et le worker refuse
+  (`headless_replace_vault_unmarked`).
+- L'état du worker (`$LOCALAPPDATA`, sinon `$XDG_STATE_HOME`, sinon
+  `~/.local/state`, puis `optimike-mcp/headless`) sur un volume persistant,
+  jamais dans une couche de conteneur : il porte la réservation que la reprise
+  règle. S'il est perdu, le fichier d'étape d'un remplacement interrompu
+  (`.optimike-<uuid>.tmp` à côté de la note) n'est jamais supprimé, et chaque
+  démarrage le cite sur stderr.
+
+`obsidian_note_replace_status` ne fait que lire. Après une réponse perdue ou un
+worker arrêté, `obsidian_note_replace_recover` règle le remplacement sans
+réécrire la note. Un reçu qui garde un fichier le nomme dans
+`refusal.keptFile`.
+
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour
