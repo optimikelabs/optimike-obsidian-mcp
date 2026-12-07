@@ -192,6 +192,10 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
 
   return {
     profile: readProfile,
+    // Token count of an input, special tokens included, without inference.
+    async tokens(input: string): Promise<number> {
+      return (await load()).tokenizer(input).input_ids.dims.at(-1)!;
+    },
     // An input over the model context is refused before inference.
     async encode(input: string): Promise<{ tokens: number; vector?: number[] }> {
       const run = await load();

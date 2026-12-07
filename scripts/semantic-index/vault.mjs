@@ -192,6 +192,35 @@ export async function verifySources(vault, excludedPaths, initial, hashes, exclu
 
 const breadcrumbs = value => value.split("/").join(" > ").replace(".md", "");
 export const noteInput = (relative, text) => breadcrumbs(relative) + ":\n" + text;
+
+// Consecutive line windows of a note whose whole input exceeds the context.
+// Each window input (breadcrumb + lines) fits maxTokens, so nothing is
+// truncated. A single line over the context is reported, never split.
+export async function lineWindows(relative, raw, maxTokens, tokens) {
+  const lines = raw.split("\n");
+  const prefix = breadcrumbs(relative) + "\n";
+  const windows = [];
+  const overLength = [];
+  const fits = async (start, end) => await tokens(prefix + lines.slice(start, end).join("\n")) <= maxTokens;
+  for (let start = 0; start < lines.length;) {
+    if (!lines[start].trim()) {
+      start++;
+      continue;
+    }
+    if (!await fits(start, start + 1)) {
+      overLength.push(start + 1);
+      start++;
+      continue;
+    }
+    let end = start + 1;
+    while (end < lines.length && (lines[end].trim() ? await fits(start, end + 1) : true)) end++;
+    while (end > start + 1 && !lines[end - 1].trim()) end--;
+    const text = lines.slice(start, end).join("\n");
+    windows.push({ key: "#{w" + (windows.length + 1) + "}", range: [start + 1, end], text, input: prefix + text });
+    start = end;
+  }
+  return { windows, overLength };
+}
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export async function readSourceParts(vault, relative, expected, chunking) {

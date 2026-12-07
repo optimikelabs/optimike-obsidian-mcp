@@ -16,7 +16,7 @@ import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { bitnetClient } from "./semantic-index/bitnet.mjs";
 import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
-import { inventory } from "./semantic-index/vault.mjs";
+import { inventory, lineWindows } from "./semantic-index/vault.mjs";
 import { pruneGenerations } from "./semantic-index/service.mjs";
 
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
@@ -1817,4 +1817,22 @@ test("B is immediately usable while A is still reading its first manifest", { ti
   } finally { paused.port.postMessage("release"); }
   assert.equal((await a.finish()).id, f.id);
   assert.equal((await reader.acquire()).loads, 1);
+});
+
+test("long-note line windows each fit the context and cover every nonblank line", async () => {
+  const raw = "---\ntags: [a]\n---\n# Title\n\n" + Array.from({ length: 40 }, (_, i) => "line " + i).join("\n") +
+    "\n\n" + "x".repeat(90) + "\n";
+  const tokens = async input => input.length;
+  const { windows, overLength } = await lineWindows("Dir/Long.md", raw, 80, tokens);
+  const lines = raw.split("\n");
+  assert.deepEqual(overLength, [lines.findIndex(line => line.startsWith("x")) + 1]);
+  assert.ok(windows.length > 1);
+  const covered = new Set();
+  for (const [i, window] of windows.entries()) {
+    assert.equal(window.key, "#{w" + (i + 1) + "}");
+    assert.ok(window.input.length <= 80 && window.input.startsWith("Dir > Long\n"));
+    assert.equal(window.text, lines.slice(window.range[0] - 1, window.range[1]).join("\n"));
+    for (let line = window.range[0]; line <= window.range[1]; line++) covered.add(line);
+  }
+  lines.forEach((line, i) => assert.ok(!line.trim() || covered.has(i + 1) || overLength.includes(i + 1)));
 });
