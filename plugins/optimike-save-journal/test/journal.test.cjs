@@ -2237,15 +2237,18 @@ function fakeWorkerTimers(window) {
   };
 }
 
-// Completion in these three tests comes only from events (receipts, worker starts, held blocks); none
-// has a wall-clock limit, because real journal I/O on a slow disk must not decide the outcome. This
-// handle only keeps the event loop alive while the unref'ed worker has the last word.
+// Completion in these three tests comes only from events (receipts, worker starts, held blocks), never
+// from a wall-clock limit, because real journal I/O on a slow disk must not decide the outcome. The
+// `timeout` on each is only a hang guard: at least 120 s and three times the longest run measured with
+// every disk and SQLite operation delayed by 150 ms (19.9 s, 53.3 s, 29.7 s), so a broken product that
+// drops the awaited event fails in minutes instead of holding the job until its timeout-minutes.
+// The handle below only keeps the event loop alive while the unref'ed worker has the last word.
 const keepLoopAlive = t => {
   const timer = setInterval(() => {}, 2 ** 30);
   t.after(() => clearInterval(timer));
 };
 
-test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", async t => {
+test("accepted upload blocks keep a slow capture and the following save alive until COMMIT", { timeout: 120_000 }, async t => {
   const config = fixture(t);
   keepLoopAlive(t);
   const progress = new EventEmitter();
@@ -2293,7 +2296,7 @@ test("accepted upload blocks keep a slow capture and the following save alive un
   } finally { await held.return(); plugin.onunload(); await plugin.stopped; }
 });
 
-test("an exhausted durable-receipt retry skips only the stalled capture", async t => {
+test("an exhausted durable-receipt retry skips only the stalled capture", { timeout: 165_000 }, async t => {
   const stalled = new EventEmitter();
   const config = fixture(t);
   keepLoopAlive(t);
@@ -2329,7 +2332,7 @@ test("an exhausted durable-receipt retry skips only the stalled capture", async 
   } finally { await attempts.return(); plugin.onunload(); await plugin.stopped; }
 });
 
-test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", async t => {
+test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", { timeout: 120_000 }, async t => {
   const config = fixture(t);
   const committed = new EventEmitter();
   let generation = 0;
