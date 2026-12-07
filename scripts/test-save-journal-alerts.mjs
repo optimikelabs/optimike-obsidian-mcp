@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 //   M4 kept bytes given back, SHA-256 recomputed, for a notice and a loss
 //   M5 the journal folder keeps every byte through all the calls; a saturated journal still answers
 //   M6 no tool without MCP_SAVE_JOURNAL_DIR; an absent journal is an explicit answer
+//   M7 a read that lands between the truncation and the restoration of a created note opens no loss
+//   M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
 const wanted = name => !only || only.includes(name);
@@ -32,6 +34,7 @@ const entry = path.join(repository, "dist", "index.js");
 const plugin = path.join(repository, "plugins", "optimike-save-journal");
 const localRequire = createRequire(import.meta.url);
 const { openJournal } = localRequire(path.join(plugin, "store.cjs"));
+const { openReader } = localRequire(path.join(plugin, "reader.cjs"));
 const { sha256: hashOf, vaultIdFor } = localRequire(path.join(plugin, "paths.cjs"));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const vault = path.join(scratch, "vault");
@@ -411,6 +414,71 @@ try {
       assert.equal(answer.body.error.code, "save_journal_reader_in_vault");
     } finally { await instance.close(); }
     await assert.rejects(readFile(mark), { code: "ENOENT" }, "the module in the vault never ran");
+  });
+
+  // A creation this server prepared and confirmed, watched by the server's own reconciliation (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR).
+  async function createdNote(label, relative, content) {
+    const file = path.join(vault, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, content);
+    const root = path.join(scratch, "r3-" + label);
+    const bytes = Buffer.from(content);
+    const j = openJournal({ root, vault, syncRoots: [] });
+    try {
+      j.preparePublication({ planId: "plan-" + label, vaultId: vaultIdFor(vault), path: relative, bytes, sha256: hashOf(bytes), baseSha256: null, observedMs: Date.now() });
+      assert.equal(j.confirmPublication({ planId: "plan-" + label, bytes }).state, "published");
+      return { root, file, relative, directory: j.directory };
+    } finally { j.close(); }
+  }
+  const openLossesOf = async (instance, relative) => {
+    const answer = await call(instance, { state: "open" });
+    assert.equal(answer.error, false, JSON.stringify(answer.body));
+    return answer.body.losses.filter(loss => loss.path === relative);
+  };
+
+  await check("M7 a read between the truncation and the restoration of a created note opens no loss", async () => {
+    const original = "Agent creation, rewritten in place with the same bytes.\n";
+    const note = await createdNote("overlap", "Allowed/Overlap.md", original);
+    const instance = await server({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root });
+    try {
+      await writeFile(note.file, "");           // truncated: the in-place write has not restored its bytes yet
+      assert.equal((await call(instance, { state: "open" })).error, false);   // the read lands here
+      await writeFile(note.file, original);     // the completed write gives back the exact original bytes
+      assert.deepEqual((await openLossesOf(instance, note.relative)).map(loss => loss.alertId), [], "no loss alert for a write that restored the original bytes");
+    } finally { await instance.close(); }
+    const reader = openReader(note.directory);
+    try { assert.equal([...reader.entries({ path: note.relative })].filter(entry => entry.size === 0).length, 0, "the empty buffer was never journaled"); }
+    finally { reader.close(); }
+  });
+
+  await check("M8 a created note, or its folder, replaced by a symlink out of the vault never copies the target into the journal", async () => {
+    const secret = "Synthetic private bytes living outside the vault.\n";
+    const outside = path.join(scratch, "outside");
+    await mkdir(path.join(outside, "dir"), { recursive: true });
+    await writeFile(path.join(outside, "target.md"), secret);
+    await writeFile(path.join(outside, "dir", "Inside.md"), secret);
+    const leaks = [];
+    for (const [label, relative, replace] of [
+      ["link-file", "Allowed/LinkFile.md", async note => { await rm(note.file); await symlink(path.join(outside, "target.md"), note.file); }],
+      ["link-folder", "Allowed/Linked/Inside.md", async note => {
+        const folder = path.dirname(note.file);
+        await rename(folder, folder + "-moved");
+        await symlink(path.join(outside, "dir"), folder);
+      }],
+    ]) {
+      const note = await createdNote(label, relative, "Agent creation " + label + ".\n");
+      await replace(note);
+      const instance = await server({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: note.root });
+      try {
+        for (const state of ["open", "all"]) assert.equal((await call(instance, { state })).error, false);
+      } finally { await instance.close(); }
+      const reader = openReader(note.directory);
+      try {
+        const leaked = [...reader.entries({ path: note.relative })].filter(entry => entry.sha256 === sha(secret));
+        if (leaked.length) leaks.push(label + " (" + leaked.map(entry => reader.restore(entry.sha256)?.toString().trim()).join("|") + ")");
+      } finally { reader.close(); }
+    }
+    assert.deepEqual(leaks, [], "the target's bytes were read back from the journal");
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);
