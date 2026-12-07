@@ -1,6 +1,9 @@
-/* Isolated integration experiment. Activation exists only under NODE_ENV=test.
- * No production configuration or capability claim is added by this prototype. */
+/* Copy of a headless creation kept in this device's save journal before publication. Inactive unless
+ * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR is set; the module is then this repository's store, never another.
+ * Under NODE_ENV=test only, OPTIMIKE_TEST_R3_MODULE / _ROOT may name a test module and root, and crash points apply. */
 import { createRequire } from "node:module";
+import { config } from "../../config/index.js";
+import { logger } from "../../utils/internal/logger.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -14,16 +17,20 @@ type Journal = {
   abandonPublication(request: {planId:string}): unknown;
   capacityStatus(): {saturated: boolean};
   preparedStatus(planId: string): Status | null;
+  watchedPaths(): Set<string>;
+  reconcile(name: string, bytes: Buffer | null): void;
+  checkDisappearances(): unknown;
+  directory: string;
   close(): void;
 };
 const require = createRequire(import.meta.url);
 function trial(): Journal | undefined {
-  const modulePath = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
-  if (!modulePath) return undefined;
-  const root = process.env.OPTIMIKE_TEST_R3_ROOT;
-  const vault = process.env.OBSIDIAN_VAULT;
-  if (!root || !vault) throw new Error("The isolated R3 trial needs explicit vault and journal paths");
-  return (require(modulePath) as {openJournal(config:{root:string;vault:string;syncRoots:string[]}): Journal})
+  const testModule = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
+  const root = config.headlessCreateSaveJournalDirectory ?? (testModule ? process.env.OPTIMIKE_TEST_R3_ROOT : undefined);
+  if (!testModule && !root) return undefined;
+  const vault = config.obsidianVaultPath;
+  if (!root || !vault) throw new Error("The save journal needs explicit vault and journal paths");
+  return (require(testModule ?? config.headlessCreateSaveJournalModule) as {openJournal(config:{root:string;vault:string;syncRoots:string[]}): Journal})
     .openJournal({root,vault,syncRoots:[]});
 }
 function crash(point: string) {
@@ -91,7 +98,7 @@ export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Pr
   try {
     crash("after_publication");
     // R2 has attested its effect; current file bytes are only the R3 reconciliation input.
-    const bytes = await readFile(path.join(process.env.OBSIDIAN_VAULT!, ...plan.path.split("/")))
+    const bytes = await readFile(path.join(config.obsidianVaultPath!, ...plan.path.split("/")))
       .catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
     const status = journal.confirmPublication({planId:plan.operationId,bytes});
     return { confirmed: status.state === "published" && status.copy === "intact", kept: status };
@@ -103,4 +110,57 @@ export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
   if (!journal) return;
   try { journal.abandonPublication({planId:plan.operationId}); }
   finally { journal.close(); }
+}
+/** The journal after a reconciliation of this server's creations, or why it could not run. */
+export type ServerReconciliation = { done: true; directory: string; unread: number } | { done: false; cause: string };
+/** What starts a reconciliation: server startup, or a note-create plan or apply (tools that already write). */
+export type ReconciliationTrigger = "startup" | "obsidian_note_create_plan" | "obsidian_note_create_apply";
+/** The last reconciliation run by this server process since it started, as obsidian_save_journal_alerts reports it. */
+export type LastReconciliation = { at: string; trigger: ReconciliationTrigger } & ({ done: true; unread: number } | { done: false; cause: string });
+let last: LastReconciliation | undefined;
+export function lastServerReconciliation(): LastReconciliation | undefined { return last; }
+/** The folder in which the save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this vault, resolved as the
+ * store resolves it, without opening the store or creating anything (for a read-only reader). */
+export function serverJournalDirectory(): string {
+  const root = config.headlessCreateSaveJournalDirectory, vault = config.obsidianVaultPath;
+  if (!root || !vault) throw new Error("The save journal needs explicit vault and journal paths");
+  const { validateLocation, vaultIdFor } = require(path.join(path.dirname(config.headlessCreateSaveJournalModule), "paths.cjs")) as {
+    validateLocation(directory: string, vault: string, syncRoots: string[]): string; vaultIdFor(vault: string): string };
+  return validateLocation(path.join(validateLocation(root, vault, []), vaultIdFor(vault)), vault, []);
+}
+/** Only with OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (undefined otherwise): records in the save journal what each
+ * path of this server's creations holds now (its watched paths: the plans the server prepared), then runs the journal's
+ * own loss check. A creation replaced or removed after `committed`, for example by a Sync pass, then opens a loss
+ * alert that names its plan and path; its kept copy is restorable. Run at startup and at each note-create plan and
+ * apply, never by a read-only tool and never in the background: a loss is recorded at the latest at the next of these
+ * events. It writes the save journal only, never the vault. The store, its schema and the receipt are unchanged.
+ * Never throws: a failure is logged and returned. A path that cannot be read is skipped (unread) until the next run. */
+export async function reconcileServerCreations(trigger: ReconciliationTrigger): Promise<ServerReconciliation | undefined> {
+  if (!config.headlessCreateSaveJournalDirectory) return undefined;
+  const result = await reconcile();
+  last = { at: new Date(Date.now()).toISOString(), trigger, ...(result.done ? { done: true, unread: result.unread } : result) };
+  return result;
+}
+async function reconcile(): Promise<ServerReconciliation> {
+  let journal: Journal | undefined;
+  try {
+    journal = trial()!;
+    let unread = 0;
+    for (const name of journal.watchedPaths()) {
+      let bytes: Buffer | null;
+      try { bytes = await readFile(path.join(config.obsidianVaultPath!, ...name.split("/"))); } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") { unread++; continue; }
+        bytes = null;
+      }
+      journal.reconcile(name, bytes);
+    }
+    journal.checkDisappearances();
+    return { done: true, directory: journal.directory, unread };
+  } catch (error) {
+    logger.warning(`Save journal reconciliation of this server's creations failed (${causeOf(error)}).`);
+    return { done: false, cause: causeOf(error) };
+  } finally {
+    try { journal?.close(); } catch { /* what was recorded stands */ }
+  }
 }

@@ -129,6 +129,38 @@ if (dir) {
 }
 `;
 
+// Loaded last, by the NODE_ENV=production servers of the r3-production checks only (the product's test seams are
+// inert there). The account-wide lock root (os.userInfo().homedir) stays in the scratch directory; and, when armed
+// with a vault path, the write worker is killed just after it linked that note, before it removes its private file,
+// so the server never receives its answer (as at the worker's after_verdict point, under production).
+const PRODUCTION = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const home = process.env.R3_PRODUCTION_HOME;
+if (home) {
+  const userInfo = os.userInfo;
+  os.userInfo = (...args) => ({ ...userInfo(...args), homedir: home });
+  os.homedir = () => home;
+}
+const target = process.env.R3_PRODUCTION_STOP_AFTER_LINK;
+if (target && /headlessWriteAuthorityWorker\.js$/.test(process.argv[1] ?? "")) {
+  let linked = false;
+  const link = fs.promises.link, unlink = fs.promises.unlink;
+  fs.promises.link = async (from, to) => {
+    const done = await link(from, to);
+    if (path.resolve(String(to)) === path.resolve(target)) linked = true;
+    return done;
+  };
+  fs.promises.unlink = async filename => {
+    if (linked && path.resolve(String(filename)).startsWith(path.resolve(process.env.AUDIT_STAGING) + path.sep)) process.kill(process.pid, "SIGKILL");
+    return unlink(filename);
+  };
+}
+syncBuiltinESMExports();
+`;
+
 // Loaded second: records every mutating call that names a vault path.
 const AUDIT = String.raw`
 import fs from "node:fs";
@@ -375,7 +407,7 @@ try {
   await writeFile(path.join(vault, "Allowed/Existing.md"), "Existing.\n");
   await freshReceipt();
 
-  if (wanted("r3-integration") || wanted("r3-refusal")) {
+  if (wanted("r3-integration") || wanted("r3-refusal") || wanted("r3-production")) {
     const r3Plugin = fileURLToPath(new URL("../plugins/optimike-save-journal/", import.meta.url));
     const { createRequire } = await import("node:module");
     const localRequire = createRequire(import.meta.url);
@@ -383,7 +415,11 @@ try {
     const { openReader } = localRequire(path.join(r3Plugin, "reader.cjs"));
     const r3Root = path.join(scratch, "r3");
     await mkdir(r3Root, {recursive:true});
-    const settings = { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs"), OPTIMIKE_TEST_R3_ROOT:r3Root };
+    // The server reaches the save journal by the production variable (this repository's store, root given here).
+    // --r3-via=test-module replays the earlier test-only path (OPTIMIKE_TEST_R3_MODULE and _ROOT) instead.
+    const viaTestModule = argument("r3-via") === "test-module";
+    const rootKey = viaTestModule ? "OPTIMIKE_TEST_R3_ROOT" : "OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR";
+    const settings = { ...(viaTestModule ? { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs") } : {}), [rootKey]:r3Root };
     const operationId = planned => planned.planRef.split(":").at(-1);
     const r3State = planned => {
       const j = openJournal({root:r3Root,vault,syncRoots:[]});
@@ -419,6 +455,10 @@ try {
         const answer=(await apply(resumed,copyPlan,id)).body;
         assert.equal(answer.outcome,"committed",JSON.stringify(answer));
         assert.equal(r3State(copyPlan).state,"published");
+        // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
+        const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
+        assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
+        assert.equal(kept?.saveJournalSha256,copyPlan.expectedContentSha256,JSON.stringify(kept));
         assert.equal(linksFor(relative),1);
       } finally { await resumed.close(); }
     });
@@ -435,7 +475,7 @@ try {
         assert.equal(refused,true,"the real SQLite page ceiling was reached");
         assert.equal(fill.capacityStatus().saturated,true);
       } finally { fill.close(); }
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      await freshReceipt();const instance=await server({...settings,[rootKey]:fullRoot});
       const relative="Allowed/R3-full.md",id=key("r3-full");
       try {
         const planned=(await plan(instance,relative,id,"Normal small note, journal full.\n")).body;
@@ -494,6 +534,123 @@ try {
         assert.equal(linksFor(relative),1,"no new link");
       } finally { await fresh.close(); }
     });
+    // A2 with A1's variable: a creation lost after committed is recorded by a write event of this server (the next
+    // note-create plan, or its next startup), never by an alerts read, which changes no byte of the save journal and
+    // says when and by which event the last reconciliation ran. The test-only module path has no A2.
+    if (wanted("r3-integration") && !viaTestModule) await check("R3 actual MCP: a lost creation is recorded at the next plan and at restart, never by an alerts read",async()=>{
+      // Its own save journal: the other cases' pending checks stay theirs.
+      const a2Root=path.join(scratch,"r3-a2");await mkdir(a2Root);const a2={...settings,[rootKey]:a2Root};
+      const storeBytes=async(dir=a2Root,out={})=>{for(const e of await readdir(dir,{withFileTypes:true})){const full=path.join(dir,e.name);
+        if(e.isDirectory()) await storeBytes(full,out); else out[path.relative(a2Root,full)]=sha(await readFile(full));} return out;};
+      const alerts=async(instance,args={state:"open",limit:200})=>(await call(instance,"obsidian_save_journal_alerts",args)).body;
+      const lossesOf=(body,relative)=>{assert.ok(Array.isArray(body.losses),JSON.stringify(body));return body.losses.filter(l=>l.path===relative);};
+      const committed=async(instance,relative,id,text)=>{await freshReceipt();const planned=(await plan(instance,relative,id,text)).body;
+        assert.equal((await apply(instance,planned,id)).body.outcome,"committed");return planned;};
+      const restorable=async(instance,loss,planned)=>{assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
+        const restored=(await alerts(instance,{alertId:loss.alertId,includeBytes:true})).restored;
+        assert.equal(restored?.verified,true,JSON.stringify(restored));assert.equal(restored.sha256,planned.expectedContentSha256);};
+      let instance=await server(a2);
+      const lost="Allowed/A2-lost.md",stopped="Allowed/A2-stopped.md";let lostPlan,stoppedPlan;
+      try {
+        lostPlan=await committed(instance,lost,key("a2-lost"),"A2 server version.\n");
+        await writeFile(path.join(vault,lost),"Another device's version.\n");
+        const before=await storeBytes();
+        const read=await alerts(instance);
+        assert.deepEqual(lossesOf(read,lost),[],"an alerts read alone records no loss");
+        assert.deepEqual(await storeBytes(),before,"an alerts read changes no byte of the save journal");
+        assert.equal(read.serverReconciliation?.last?.trigger,"obsidian_note_create_apply",JSON.stringify(read.serverReconciliation));
+        assert.equal(read.serverReconciliation.last.done,true);assert.ok(!Number.isNaN(Date.parse(read.serverReconciliation.last.at)));
+        await freshReceipt();assert.ok((await plan(instance,"Allowed/A2-next.md",key("a2-next"),"Next plan, never applied.\n")).body.planRef);
+        const afterPlan=await alerts(instance);
+        assert.equal(afterPlan.serverReconciliation?.last?.trigger,"obsidian_note_create_plan");
+        const [loss]=lossesOf(afterPlan,lost);assert.ok(loss,"the next plan recorded the loss: "+JSON.stringify(afterPlan.losses));
+        await restorable(instance,loss,lostPlan);
+        stoppedPlan=await committed(instance,stopped,key("a2-stopped"),"A2 lost while the server is stopped.\n");
+      } finally { await instance.close(); }
+      await unlink(path.join(vault,stopped));
+      await freshReceipt();instance=await server(a2);
+      try {
+        const read=await alerts(instance);
+        assert.equal(read.serverReconciliation?.last?.trigger,"startup",JSON.stringify(read.serverReconciliation));
+        const [loss]=lossesOf(read,stopped);assert.ok(loss,"the restart recorded the loss: "+JSON.stringify(read.losses));
+        await restorable(instance,loss,stoppedPlan);
+      } finally { await instance.close(); }
+    });
+    // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through
+    // OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (this repository's store), no test seam of the product. The write
+    // worker stops just after its link (PRODUCTION preload), so the journal never confirms during the apply.
+    // The next server starts after the awaited apply answer and close; an execution lease the writer left is
+    // passed by the advanced clock (clockFile), as in the r3-integration M3 case, never by waiting.
+    if (wanted("r3-production")) {
+      const home=path.join(scratch,"production-home");await mkdir(home,{recursive:true});
+      const productionFile=path.join(scratch,"production.mjs");await writeFile(productionFile,PRODUCTION);
+      const production=({journal=false,stopAfterLinkOf,clock=false}={})=>server({
+        ...(journal?{OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR:r3Root}:{}),
+        NODE_ENV:"production",R3_PRODUCTION_HOME:home,
+        ...(stopAfterLinkOf?{R3_PRODUCTION_STOP_AFTER_LINK:path.join(vault,...stopAfterLinkOf.split("/"))}:{}),
+        NODE_OPTIONS:[env().NODE_OPTIONS,"--import="+pathToFileURL(productionFile).href,
+          ...(clock?["--import="+pathToFileURL(clockFile).href]:[])].join(" ")});
+      await check("R3 production: a creation prepared with the save journal variable is never committed by a server without it",async()=>{
+        await freshReceipt();
+        const relative="Allowed/R3-production.md",id=key("r3-production");let planned,first;
+        const writer=await production({journal:true,stopAfterLinkOf:relative});
+        try {
+          planned=(await plan(writer,relative,id,"Prepared in production, then settled by a server without the journal.\n")).body;
+          assert.ok(planned.planRef,JSON.stringify(planned));
+          first=(await apply(writer,planned,id)).body;
+        } finally { await writer.close(); }
+        assert.notEqual(first?.outcome,"committed",JSON.stringify(first));
+        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+        assert.equal(linksFor(relative),1);
+        assert.equal(r3State(planned).state,"prepared","the production variable kept the copy before the effect");
+        const bare=await production({clock:true});
+        try {
+          const answer=(await status(bare,planned)).body;
+          assert.notEqual(answer.outcome,"committed",JSON.stringify(answer));
+          assert.equal(answer.outcome,"outcome_unknown",JSON.stringify(answer));
+          assert.equal(answer.refusal?.reasonCode,"save_journal_publication_pending",JSON.stringify(answer));
+          assert.notEqual((await status(bare,planned)).body.outcome,"committed","a second status does not settle it either");
+        } finally { await bare.close(); }
+        assert.equal(r3State(planned).state,"prepared","the journal still keeps the prepared copy");
+        const journaled=await production({journal:true,clock:true});
+        try {
+          const answer=(await status(journaled,planned)).body;
+          assert.equal(answer.outcome,"committed",JSON.stringify(answer));
+          assert.equal(answer.effectProof?.details?.saveJournalPlanId,operationId(planned),JSON.stringify(answer));
+          assert.equal(answer.effectProof?.details?.saveJournalSha256,planned.expectedContentSha256,JSON.stringify(answer));
+        } finally { await journaled.close(); }
+        assert.equal(r3State(planned).state,"published");
+        assert.equal(linksFor(relative),1,"no new link");
+      });
+      // The other way round: a creation published by a server without the variable is never committed by a server
+      // started with it, since the journal never kept it (fail-closed). The journal invents no copy for it.
+      await check("R3 production: a creation published without the save journal variable stays unconfirmed under it",async()=>{
+        await freshReceipt();
+        const relative="Allowed/R3-production-unprepared.md",id=key("r3-production-unprepared");let planned,first;
+        const writer=await production({stopAfterLinkOf:relative});
+        try {
+          planned=(await plan(writer,relative,id,"Published in production without the journal.\n")).body;
+          assert.ok(planned.planRef,JSON.stringify(planned));
+          first=(await apply(writer,planned,id)).body;
+        } finally { await writer.close(); }
+        assert.notEqual(first?.outcome,"committed",JSON.stringify(first));
+        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+        assert.equal(linksFor(relative),1);
+        const never=()=>{const j=openJournal({root:r3Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
+        assert.equal(never(),null,"never prepared");
+        const journaled=await production({journal:true,clock:true});
+        try {
+          const answer=(await status(journaled,planned)).body;
+          console.log("R3 production, unprepared under the journal: "+JSON.stringify({apply:first?.outcome??first?.refusal?.reasonCode??null,
+            outcome:answer.outcome,reasonCode:answer.refusal?.reasonCode,effectProof:answer.effectProof?.kind??null}));
+          assert.notEqual(answer.outcome,"committed",JSON.stringify(answer));
+          assert.equal(answer.outcome,"outcome_unknown",JSON.stringify(answer));
+          assert.notEqual((await status(journaled,planned)).body.outcome,"committed","a second status does not settle it either");
+        } finally { await journaled.close(); }
+        assert.equal(never(),null,"the journal invents no copy");
+        assert.equal(linksFor(relative),1,"no new link");
+      });
+    }
     if (wanted("r3-integration")) await check("R3 actual MCP: a publication overtaken before confirmation stays a durable publication to verify",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-overtaken.md",id=key("r3-overtaken");let planned;
@@ -614,7 +771,7 @@ try {
         finally { DatabaseSync.prototype.exec=exec; }
         assert.equal(plugin.capacityStatus().causes.refusedCapture,"error");
       } finally { plugin.close(); }
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:satRoot});
+      await freshReceipt();const instance=await server({...settings,[rootKey]:satRoot});
       const relative="Allowed/R3-saturated.md",id=key("r3-saturated");
       try {
         const planned=(await plan(instance,relative,id,"Small note, journal saturated."+"\n")).body;
@@ -659,7 +816,7 @@ module.exports={...store,openJournal(config){
 }};
 `);
       await writeFile(armed,"armed\n");
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:lateRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:lateRoot});
       const relative="Allowed/R3-late-saturation.md",id=key("r3-late-saturation");
       try {
         const planned=(await plan(instance,relative,id,"Small note, saturated after the read."+"\n")).body;
@@ -686,7 +843,7 @@ module.exports={...store,openJournal(config){
       const first=openJournal({root:a3bRoot,vault,syncRoots:[]});const directory=first.directory;first.close();
       await writeFile(path.join(directory,"journal-generation-2.sqlite"),Buffer.alloc(300*1024));
       assert.throws(()=>openJournal({root:a3bRoot,vault,syncRoots:[]}),{code:"GENERATION_NOT_WRITABLE"});
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_ROOT:a3bRoot});
+      await freshReceipt();const instance=await server({...settings,[rootKey]:a3bRoot});
       const relative="Allowed/R3-a3b.md",id=key("r3-a3b");
       try {
         const planned=(await plan(instance,relative,id,"Small note, the journal cannot open.\n")).body;
@@ -712,7 +869,7 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
       const closeRoot=path.join(scratch,"r3-close-busy");await mkdir(closeRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-close-busy",
         `close(){journal.close();if(fire())throw Object.assign(new Error("database is locked"),{code:"ERR_SQLITE_ERROR",errcode:5});}`);
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:closeRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:closeRoot});
       const relative="Allowed/R3-close-busy.md",id=key("r3-close-busy");
       try {
         const planned=(await plan(instance,relative,id,"Small note, close fails after the receipt.\n")).body;
@@ -732,7 +889,7 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
       const unsureRoot=path.join(scratch,"r3-uncertain");await mkdir(unsureRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-uncertain",
         `preparePublication(request){const kept=journal.preparePublication(request);if(fire())throw new Error("lost after the commit");return kept;}`);
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:unsureRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:unsureRoot});
       const relative="Allowed/R3-uncertain.md",id=key("r3-uncertain");
       try {
         const planned=(await plan(instance,relative,id,"Small note, receipt uncertain.\n")).body;
@@ -761,7 +918,7 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
 const {DatabaseSync}=require("node:sqlite");const exec=DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec=function(sql){if(sql==="BEGIN IMMEDIATE")throw Object.assign(new Error("synthetic SQLITE_FULL during the replay"),{errcode:13});return exec.call(this,sql);};
 try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.exec=exec;}}`);
-      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,OPTIMIKE_TEST_R3_ROOT:fullRoot});
+      await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_MODULE:wrapper,[rootKey]:fullRoot});
       const relative="Allowed/R3-replay-full.md",id=key("r3-replay-full");
       try {
         const planned=(await plan(instance,relative,id,"Small note, the replay meets a full disk.\n")).body;
@@ -836,7 +993,18 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
   // A plan journal that fails (not a concurrent change) while it records a verified creation: the apply answers
   // outcome_unknown on the same plan, never a raw error, so status can settle it. Default path: no save journal.
   if (wanted("journal-error")) await check("a plan-journal error after a committed creation answers outcome_unknown, never a raw error", async () => {
-    const { applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js");
+    // The apply module loads the server configuration (through the save journal trial): it reads the environment of
+    // this process once, here, as a headless server on the test vault without a save journal; restored for later spawns.
+    const saved = { mode: process.env.OBSIDIAN_RUNTIME_MODE, vault: process.env.OBSIDIAN_VAULT };
+    process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
+    process.env.OBSIDIAN_VAULT = vault;
+    let applyHeadlessNoteCreate;
+    try { ({ applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js")); }
+    finally {
+      for (const [name, value] of [["OBSIDIAN_RUNTIME_MODE", saved.mode], ["OBSIDIAN_VAULT", saved.vault]]) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
     const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
     const { VERDICT } = await import("../dist/services/operations/headlessNoteCreate.js");
     const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "journal-error", "plans.sqlite"));

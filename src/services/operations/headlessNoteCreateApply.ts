@@ -48,7 +48,9 @@ async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteRep
         digest: kept.sha256, details: { planId: kept.planId, size: kept.size, preparedAt: kept.preparedAt, state: kept.state, copy: kept.copy } });
     }
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
-      { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed } }));
+      { kind: HEADLESS_NOTE_CREATE_PROOF, digest: plan.afterSha256, details: { verdict: VERDICT.committed,
+        // The copy the save journal keeps on this device, when one is configured: plan and exact bytes' SHA-256.
+        ...(confirmation.kept && { saveJournalPlanId: confirmation.kept.planId, saveJournalSha256: confirmation.kept.sha256 }) } }));
   }
   if (result.verdict === VERDICT.notPublished) {
     try { abandonTrialPublication(plan); } catch { return move(journal, plan, "outcome_unknown", "save_journal_publication_pending"); }
