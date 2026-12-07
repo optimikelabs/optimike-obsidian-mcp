@@ -537,6 +537,8 @@ try {
     // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through
     // OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (this repository's store), no test seam of the product. The write
     // worker stops just after its link (PRODUCTION preload), so the journal never confirms during the apply.
+    // The next server starts after the awaited apply answer and close; an execution lease the writer left is
+    // passed by the advanced clock (clockFile), as in the r3-integration M3 case, never by waiting.
     if (wanted("r3-production")) {
       const home=path.join(scratch,"production-home");await mkdir(home,{recursive:true});
       const productionFile=path.join(scratch,"production.mjs");await writeFile(productionFile,PRODUCTION);
@@ -559,7 +561,6 @@ try {
         assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
         assert.equal(linksFor(relative),1);
         assert.equal(r3State(planned).state,"prepared","the production variable kept the copy before the effect");
-        await delay(1_200);
         const bare=await production({clock:true});
         try {
           const answer=(await status(bare,planned)).body;
@@ -595,7 +596,6 @@ try {
         assert.equal(linksFor(relative),1);
         const never=()=>{const j=openJournal({root:r3Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
         assert.equal(never(),null,"never prepared");
-        await delay(1_200);
         const journaled=await production({journal:true,clock:true});
         try {
           const answer=(await status(journaled,planned)).body;
