@@ -5,11 +5,12 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import workerThreads from "node:worker_threads";
 import { sealGeneration, sourceLine, vectorFiles } from "./semantic-index/generation.mjs";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { semanticVaultBinding } from "../dist/services/semanticVaultBinding.js";
@@ -61,7 +62,7 @@ async function sealedGeneration(root, vault, id, docs, profile) {
 
 // F3: a same-dimension query encoder whose sealed profile differs must never
 // be mixed into a sealed generation's hybrid ranking.
-test("headless hybrid search refuses a query encoder that differs from the sealed generation", { timeout: 60_000 }, async () => {
+test("headless hybrid search refuses a query encoder that differs from the sealed generation", { timeout: 60_000 }, async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-guard-")));
   const vault = path.join(root, "vault");
   const model = "synthetic-bitnet";
@@ -80,6 +81,46 @@ test("headless hybrid search refuses a query encoder that differs from the seale
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
+  // Event ordering, never elapsed time, decides each outcome. The 150 ms semantic grace runs in the lexical
+  // worker; this wrapper never lets it expire, so a search that posts a semantic job waits for the job's
+  // reply (or returns at once on the "loading" notice of a cold generation load). The job's report to the
+  // supervisor, which follows its reply, marks the end of the job.
+  const NativeWorker = workerThreads.Worker;
+  let semanticPosts = 0;
+  let outcome;
+  workerThreads.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      if (url.href.endsWith("/headlessHybridSearchWorker.js")) {
+        super(url, options);
+        this.semantic = true;
+        return;
+      }
+      super([
+        "const { workerData: { url } } = require('node:worker_threads');",
+        "const setTimer = globalThis.setTimeout;",
+        "globalThis.setTimeout = (callback, ms, ...args) => setTimer(callback, ms === 150 ? 2 ** 31 - 1 : ms, ...args);",
+        "import(url);",
+      ].join("\n"), { ...options, eval: true, workerData: { url: url.href } });
+    }
+
+    postMessage(...args) {
+      if (this.semantic) {
+        semanticPosts++;
+        const worker = this;
+        outcome = new Promise(resolve => worker.on("message", function report(message) {
+          if (message === "encoding") return;
+          worker.off("message", report);
+          resolve(message);
+        }));
+      }
+      return super.postMessage(...args);
+    }
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    workerThreads.Worker = NativeWorker;
+    syncBuiltinESMExports();
+  });
   try {
     const docs = [{ path: "Notes/A.md", content: "# A\nAlpha.\n", score: 0.9 }, { path: "Notes/B.md", content: "# B\nBeta.\n", score: 0.1 }];
     for (const doc of docs) {
@@ -96,22 +137,25 @@ test("headless hybrid search refuses a query encoder that differs from the seale
       OLLAMA_BASE_URL: "http://127.0.0.1:" + server.address().port,
     });
     const { searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
-    const settled = async () => {
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const { hybridSearch } = await searchHeadless({ query: "zzqxw", mode: "ranked", responseMode: "compact", page: 1,
-          pageSize: 10, maxMatchesPerFile: 1, contextLength: 50, freshRead: true }, { sinceDate: null, untilDate: null });
-        if (hybridSearch.semanticStatus !== "slow") return hybridSearch;
-        await delay(50);
-      }
-      assert.fail("Semantic preparation did not settle");
+    // One search, then the end of the semantic job it posted: the next search finds the worker idle.
+    const search = async () => {
+      const posts = semanticPosts;
+      const { hybridSearch } = await searchHeadless({ query: "zzqxw", mode: "ranked", responseMode: "compact", page: 1,
+        pageSize: 10, maxMatchesPerFile: 1, contextLength: 50, freshRead: true }, { sinceDate: null, untilDate: null });
+      assert.equal(semanticPosts, posts + 1, "each search posts one semantic job");
+      return { hybridSearch, report: await outcome };
     };
-    const verified = await settled();
+    // The cold search loads the generation; its job verifies the encoder and ends. The loaded generation serves the next one.
+    assert.equal((await search()).report.failure, undefined);
+    const { hybridSearch: verified, report } = await search();
+    assert.equal(report.failure, undefined);
     assert.equal(verified.mode, "hybrid", JSON.stringify(verified));
     assert.equal(verified.generationId, "sealed");
     assert.ok(routes.includes("/health") && routes.includes("/bitnet/embed") && !routes.includes("/api/embed"));
 
     mutant = true;
-    const refused = await settled();
+    const { hybridSearch: refused, report: refusal } = await search();
+    assert.match(refusal.failure.reason, /query_encoder_profile_mismatch/u);
     assert.equal(refused.mode, "lexical", JSON.stringify(refused));
     assert.equal(refused.semanticStatus, "unavailable");
     assert.match(refused.reason, /query_encoder_profile_mismatch/u);

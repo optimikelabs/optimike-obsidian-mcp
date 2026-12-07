@@ -103,7 +103,8 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
     return { generation: loaded.generation, notes, sections };
   } catch (error) {
     return { reason: error instanceof SemanticQueryEncoderError
-      ? `The semantic query encoder was refused (${error.reasonCode}).`
+      ? `The semantic query encoder was refused (${error.reasonCode}${
+        error.message === error.reasonCode ? "" : ": " + error.message}).`
       : "The configured semantic query encoder failed.", retry: true };
   }
 }

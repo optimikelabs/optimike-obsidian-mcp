@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -132,6 +133,17 @@ async function fileSha256(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
+// The N-API binding loads the ONNX Runtime library beside it (libonnxruntime, onnxruntime.dll and its
+// providers): the CPU runtime identity covers every file of the binding's directory, by name and content.
+async function runtimeSha256(binding: string): Promise<string> {
+  const directory = path.dirname(binding);
+  const names = (await readdir(directory)).sort();
+  if (!names.includes(path.basename(binding))) throw new Error("The ONNX Runtime binding is missing");
+  const hash = createHash("sha256");
+  for (const name of names) hash.update(name + "\0" + await fileSha256(path.join(directory, name)) + "\n");
+  return hash.digest("hex");
+}
+
 type SealedPipeline = FeatureExtractor & { tokenizer: (text: string) => { input_ids: { dims: number[] } } };
 
 // A producer generation may seal one of these models. The weights come only
@@ -157,7 +169,7 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
         dtype: spec.dtype, documentPrefix: spec.documentPrefix, queryPrefix: spec.queryPrefix,
         pooling: spec.pooling, normalization: "L2", queryContext: spec.maxTokens,
         runtime: "onnxruntime-node", backend: TRANSFORMERS_PACKAGE, queryDevice: "cpu", documentDevice: "cpu",
-        cpuRuntimeSha256: await fileSha256(binding),
+        cpuRuntimeSha256: await runtimeSha256(binding),
       },
     } as const;
   })().catch(error => { profile = undefined; throw error; });
@@ -170,7 +182,8 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
     };
     Object.assign(env, { localModelPath: modelDir, allowRemoteModels: false, useFSCache: false });
     return pipeline("feature-extraction", modelId, { dtype: spec.dtype, local_files_only: true });
-  })().catch(error => { extractor = undefined; throw error; });
+    // A failed load forgets the file hashes too: the next load hashes the files it will read.
+  })().catch(error => { extractor = undefined; profile = undefined; throw error; });
 
   return {
     profile: readProfile,
