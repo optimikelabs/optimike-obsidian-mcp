@@ -24,7 +24,7 @@ const cases = [
   ["unverified-abandon", effect, "if (expected !== undefined && expected !== from)", "if (false)", /Missing expected rejection/u],
   ["review-r1-no-pre-rename-check", effect, "async () => { await verify(from); await cancel(); }", "async () => { await cancel(); }", /pre-rename comparison must preserve the intervening edit/u],
   ["review-r3-ignore-disconnect", worker, 'process.once("disconnect", () => { cancelled = true; });', "", /IPC disconnect must cancel/u, "--disconnect-only"],
-  ["orphan-stage", effect, "await clearStage(stage, image.relativePath);", "await Promise.resolve();", /cooperation cleans the staged file/u],
+  ["orphan-stage", effect, "await clearStage(stage, image.relativePath, written);", "await Promise.resolve();", /cooperation cleans the staged file/u],
   ["omit-blocking-path", effect, 'filePath: name', 'filePath: undefined', /The validation function is expected to return/u],
   ["unreadable-image-strands-reservation", effect, /if \(!journal\.discardCorruptRecovery\(row\.id, error\)\)\s+throw error;/u, "throw error;", /The headless journal is blocked at .*images\.sqlite/u],
   ["missing-backup-strands-reservation", effect, 'return settle(journal, row, "conflict", missingImage);', 'throw changed();', /file does not match the verified state/u],

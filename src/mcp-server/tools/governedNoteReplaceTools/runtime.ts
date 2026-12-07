@@ -796,6 +796,11 @@ export type GovernedNoteReplacePlanView = {
 
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
+  /** Without Obsidian, a complete replacement is published only with the note-replace option (off by default), in a
+   * test vault whose root marker holds its own identity. */
+  get replacePublishable() {
+    return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-replace") && this.backend.headlessPlanner!.testVaultMarked();
+  }
 
   /** Startup refusal of a creation configuration that cannot work. */
   async checkStartup() {
@@ -1190,7 +1195,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference);
-    if (this.planningOnly || plan.headlessMarkdown) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    if ((this.planningOnly || plan.headlessMarkdown) && !(this.replacePublishable && plan.headlessMarkdown?.family === "note-replace")) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    }
     if (plan.status === "outcome_unknown") {
       assertCurrentWritePolicy("recover", plan.path, plan.nextContent);
     }
@@ -1304,7 +1311,7 @@ export function createGovernedNoteReplaceRuntime(
   const families = configuredHeadlessMarkdownPlans();
   const authority = !obsidianService && families.length
     ? createFilesystemWriteAuthority(config.obsidianVaultPath!, undefined,
-      configuredHeadlessMarkdownPublications().length ? {
+      configuredHeadlessMarkdownPublications().includes("note-create") ? {
         prefixes: config.headlessMarkdownApplyAllowedPathPrefixes, protection: config.headlessCreateProtection,
         staging: config.headlessCreateStagingDirectory ?? path.join(defaultFilesystemAuthorityStateDirectory(), "staging"),
       } : undefined) : undefined;

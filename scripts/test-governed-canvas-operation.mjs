@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ObsidianNoteReplaceOperationAdapter } from "../dist/services/operations/obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
 
@@ -18,6 +17,7 @@ const { CANVAS_ATOMIC_PROFILE, GovernedCanvasRuntime } = await import(
   "../dist/services/canvasProjectionRuntime.js"
 );
 const { config } = await import("../dist/config/index.js");
+const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
 const root = mkdtempSync(path.join(os.tmpdir(), "optimike-canvas-p3-"));
 const bindingFingerprint = "c".repeat(64);
 let content = `${JSON.stringify(

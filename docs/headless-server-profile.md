@@ -891,6 +891,33 @@ effect on the vault. The journal module is this repository's
 vault, with an interruption at each step and an audit of every system call that
 names a vault path.
 
+### Replacing a note without Obsidian (laboratory, Linux)
+
+Off by default. With `note-replace` in `OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES`
+and `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES`, and its directory in
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES`, the server publishes
+`obsidian_note_replace_apply` and `obsidian_note_replace_recover` for complete
+replacements of existing notes, on Linux only (`renameat2` exchange). It needs:
+
+- `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`, or the server refuses to start
+  (`headless_replace_save_journal_unset`). The save journal keeps both
+  versions before the effect; recovery removes a staging file only after the
+  save journal reads its exact bytes back, and keeps it otherwise.
+- A test vault: its root holds `.optimike-headless-test-vault`, containing the
+  identity the server computes for that vault (`vaultIdentity` in
+  `dist/services/operations/filesystemVaultIdentity.js`: path, device, inode,
+  birth time). A copy in another vault does not match: the tools are not
+  published, and the worker refuses (`headless_replace_vault_unmarked`).
+- The worker state (`$LOCALAPPDATA`, else `$XDG_STATE_HOME`, else
+  `~/.local/state`, then `optimike-mcp/headless`) on a persistent volume, never
+  in a container layer: it holds the reservation recovery settles. If it is
+  lost, the staging file of an interrupted replacement (`.optimike-<uuid>.tmp`
+  next to the note) is never removed, and each startup lists it on stderr.
+
+`obsidian_note_replace_status` only reads. After a lost response or a stopped
+worker, `obsidian_note_replace_recover` settles the replacement without writing
+the note again. A receipt that keeps a file names it in `refusal.keptFile`.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable

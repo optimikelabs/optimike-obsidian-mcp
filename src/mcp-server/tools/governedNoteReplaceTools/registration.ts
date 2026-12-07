@@ -129,7 +129,7 @@ export async function registerGovernedNoteReplaceTools(
         runtime.planPublicDirect(params),
       ),
   );
-  if (!runtime.planningOnly) {
+  if (!runtime.planningOnly || runtime.replacePublishable) {
     server.registerTool(
       "obsidian_note_replace_apply",
       {
@@ -161,12 +161,13 @@ export async function registerGovernedNoteReplaceTools(
         runtime.statusPublicDirectPlan(params.planRef),
       ),
   );
-  if (!runtime.planningOnly) {
+  if (!runtime.planningOnly || runtime.replacePublishable) {
     server.registerTool(
       "obsidian_note_replace_recover",
       {
-        description:
-          "Recover the exact same sealed note-replacement plan after an uncertain outcome. Recovery reconciles or safely resumes that plan; it is not undo and never accepts replacement mutation inputs.",
+        description: runtime.planningOnly
+          ? "Settle the exact same sealed note replacement after an uncertain outcome (a lost response or a stopped worker): under the vault lock, the worker's recovery reads the note and its staging file and settles from them with the save journal's proof, without writing the note again. It is not undo; obsidian_note_replace_status only reads."
+          : "Recover the exact same sealed note-replacement plan after an uncertain outcome. Recovery reconciles or safely resumes that plan; it is not undo and never accepts replacement mutation inputs.",
         inputSchema: mcpSchema(ApplySchema.shape),
         annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
       },
