@@ -9,7 +9,7 @@ import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
-import { captureDisplaced, prepareReplacement, provenKept, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
+import { captureDisplaced, prepareReplacement, provenKept, stagingNameOf, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -154,6 +154,8 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 /** The exchange displaced bytes other than the version checked: they stay under the staging name and in the
  * save journal, and the operation is never committed. */
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
+/** The same, when the save journal could not keep that version: the staging file is its only copy. */
+export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
 /** A stop while the staging file was written, before any exchange: the note still holds the version replaced, and
  * the staging file holds part of the sealed bytes. Kept, never taken for a version of the note. */
 export const STAGE_INCOMPLETE_KEPT = "staging_incomplete_kept";
@@ -222,8 +224,8 @@ async function finishEffect(
       const displaced = await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); },
         publication?.exchange);
       if (displaced && digest(displaced) !== from) {
-        captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
-        return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
+        const captured = captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
+        return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
       }
       if (displaced) await clearStage(stage, image.relativePath, publication!.copies.before);
     }
@@ -311,8 +313,8 @@ async function resolvePublished(
   control.prepared();
   if (staged && digest(staged) !== before && digest(staged) !== after) {
     if (from === before) return settle(journal, row, "abandoned", STAGE_INCOMPLETE_KEPT);
-    captureDisplaced(saveJournal, context.root, image.relativePath, staged);
-    return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
+    const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
+    return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
   }
   if (staged) {
     const proof = provenKept(saveJournal, context.root, staged);
@@ -403,7 +405,8 @@ export async function executeFilesystemWrite(
   const written = publication?.copies.after ?? plainTemporary(row, plan.relativePath, plan.expectedBefore, afterHash);
   if (!written) throw changed();
   if (control.cancelled()) throw overdue();
-  const image = { id: row.id, relativePath: plan.relativePath, stageName: ".optimike-" + randomUUID() + ".tmp",
+  const image = { id: row.id, relativePath: plan.relativePath,
+    stageName: publication ? stagingNameOf(publication.journal.planId) : ".optimike-" + randomUUID() + ".tmp",
     before: current.state.bytes, after: plan.bytes, mode: current.state.mode };
   const applying = journal.prepareWrite(row, image);
   control.prepared();

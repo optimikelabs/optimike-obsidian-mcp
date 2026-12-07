@@ -82,8 +82,15 @@ export function provenKept(publication: ReplacePublication, vault: string, bytes
   } catch { return undefined; }
 }
 
-/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. Best effort:
- * the displaced file also stays on disk under its staging name. */
+/** The staging name of a published replacement, from its plan alone: a receipt names the file kept there even after
+ * the worker's images are erased. */
+export function stagingNameOf(planId: string) {
+  const id = sha(Buffer.from("note-replace-staging\0" + planId, "utf8"));
+  return `.optimike-${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20, 32)}.tmp`;
+}
+
+/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. True only once the
+ * save journal reads them back; the displaced file stays on disk under its staging name either way. */
 export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array) {
   // Test seam, inert unless NODE_ENV=test: the save journal refuses this capture.
   const faults = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_FAULT_DIR : undefined;
@@ -91,6 +98,6 @@ export function captureDisplaced(publication: ReplacePublication, vault: string,
   try {
     const { journal } = open(publication, vault);
     try { journal.reconcile(relativePath, Buffer.from(displaced)); } finally { journal.close(); }
-    return true;
   } catch { return false; }
+  return provenKept(publication, vault, displaced) !== undefined;
 }
