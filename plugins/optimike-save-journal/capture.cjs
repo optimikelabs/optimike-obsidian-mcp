@@ -300,20 +300,28 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const below = [];
     const entered = new AsyncLocalStorage();
     const replacement = typeof factory === "function" ? factory(function (...args) {
-      return new.target ? Reflect.construct(original, args) : original.apply(this, args);
+      // A call the bound sends under a wrapper runs this replacement over the method under that wrapper.
+      const next = entered.getStore()?.under ?? original;
+      return new.target ? Reflect.construct(next, args) : next.apply(this, args);
     }) : factory;
     const hook = typeof replacement === "function" ? function guardedHook(...args) {
       const outer = below.length ? entered.getStore() : undefined;
+      const fresh = outer?.fresh ?? 0;
       // The same call: same receiver and same first argument (the note), once. A wrapper may add options.
       if (outer && !outer.used && outer.depth < below.length && outer.self === this && outer.first === args[0]) {
         outer.used = true;
         const next = below[below.length - 1 - outer.depth];
-        return entered.run({ self: this, first: args[0], depth: outer.depth + 1, used: false }, () =>
+        return entered.run({ self: this, first: args[0], depth: outer.depth + 1, used: false, fresh }, () =>
           new.target ? Reflect.construct(next, args, new.target) : next.apply(this, args));
       }
-      const implementation = enabled ? replacement : original;
+      // Hard bound. A wrapper that changes the note or the receiver, or calls again, comes back as a new call
+      // each time. One new call nested in a call goes back up through the wrappers; a further one runs this
+      // hook over the method under the wrapper it came from, which ends the chain.
+      const under = fresh > 1 && outer.depth < below.length ? below[below.length - 1 - outer.depth] : undefined;
+      const implementation = enabled ? replacement : under ?? original;
       const call = () => new.target ? Reflect.construct(implementation, args, new.target) : implementation.apply(this, args);
-      return below.length ? entered.run({ self: this, first: args[0], depth: 0, used: false }, call) : call();
+      return below.length ? entered.run({ self: this, first: args[0], depth: under ? outer.depth + 1 : 0, used: false,
+        fresh: under ? fresh : fresh + 1, under }, call) : call();
     } : replacement;
     if (key === "MessageChannel") hook.prototype = original.prototype;
     if (typeof hook === "function") hookFor.set(replacement, hook);

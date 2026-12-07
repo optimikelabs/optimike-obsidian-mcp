@@ -350,3 +350,52 @@ test("limit (a): a nested write to the same note skips the layer that starts it,
   ]);
   assert.deepEqual(h.failures, []);
 });
+
+// MEDIUM-1, hard bound. A wrapper over the hooks that changes the note ("X/" + name, not idempotent) or the
+// receiver (a new Proxy at each call) before calling what it wrapped comes back into the hook as a new call
+// each time. Unbounded, that call goes back up through the wrapper forever: a stack overflow when the wrapper
+// is synchronous, an endless chain of microtasks when it is asynchronous. With the bound the save ends: it
+// reaches the disk once, is captured with its preimage, and agents are still refused. The bound lets one
+// nested new call go back up through the wrappers (the backup write above needs it); the next one runs the
+// hook over the method under the wrapper it came from. Such a wrapper therefore runs twice for one save.
+const CHANGES = [
+  ["changes the note", function (below, name, text) { return below.call(this, "X/" + name, text); }, "X/X/Note.md", null],
+  ["calls with a new receiver", function (below, name, text) { return below.call(new Proxy(this, {}), name, text); },
+    "Note.md", "Original.\n"],
+];
+for (const [change, body, written, original] of CHANGES) {
+  for (const asynchronous of [false, true]) {
+    test(`hard bound: a wrapper that ${change} ends; the save reaches the disk once, captured (${asynchronous ? "asynchronous" : "synchronous"} wrapper)`, async t => {
+      const h = harness(t);
+      const calls = h.wrap("changing-wrapper", body, asynchronous);
+      assert.deepEqual(h.tick(), [true, true]);
+      let previous = original;
+      for (let save = 1; save <= 2; save++) {
+        calls.length = 0;
+        h.disk.length = 0;
+        const text = "Human " + save + ".\n";
+        await h.humanSave(text);
+        assert.equal(calls.length, 2, "the wrapper runs once from the top and once for the nested new call");
+        assert.deepEqual(h.disk, [["vault/" + written, text]], "the save reaches the disk once");
+        assert.deepEqual(await h.journal(), [
+          ["preimage", written, previous === null ? "delete" : "modify", previous],
+          ["capture", written, "external", text, previous === null ? "unlinked" : previous],
+        ], "the write is captured with its preimage");
+        assert.equal(h.degraded(), save, "the editor save never reached a write of its own note: the journal says so");
+        await h.agentRefused();
+        assert.deepEqual(h.tick(), [false, false], "nothing stacks");
+        previous = text;
+      }
+      // Uninstalled, the hooks only pass through, but they stay under the wrapper that captured them: the
+      // wrapper is on top again, and the bound still ends the call.
+      h.hooks.uninstall();
+      h.gate.uninstall();
+      calls.length = 0;
+      h.disk.length = 0;
+      await h.as("app.js", 'return adapter.write("Note.md", text);', undefined, "After.\n", h.adapter);
+      assert.equal(h.disk.length, 1, "one write, no loop");
+      assert.equal(calls.length, 3, "the wrapper on top, then twice under the bound");
+      assert.deepEqual(h.failures, []);
+    });
+  }
+}
