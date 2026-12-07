@@ -698,7 +698,7 @@ try {
       const { planned: p, id } = await planned(instance, relative, before, "After X7.\n");
       await writeFile(marker, vaultIdentity(other) + "\n");
       const answer = await apply(instance, p, id);
-      assert.equal(reasonOf(answer), "headless_replace_vault_unmarked", JSON.stringify(answer.body));
+      assert.equal(reasonOf(answer), "headless_replace_vault_unmarked", JSON.stringify(answer.body) + "\n" + instance.diagnostics());
       await refusedBeforeEffect(answer, relative, before, root, operationId(p));
     } finally {
       await writeFile(marker, vaultIdentity(vault) + "\n");
