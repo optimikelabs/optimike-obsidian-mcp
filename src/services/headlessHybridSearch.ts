@@ -12,7 +12,8 @@ export type HybridSearchProvenance =
       generationBuiltAt: string; generationAgeSeconds: number; coverage: SemanticCoverage; staleNotes: number;
       freshness: "sha256" | "approximate"; reason?: string; lexicalTotal: number; lexicalTruncated: boolean }
   | { mode: "lexical"; semanticStatus: "slow" | "unavailable" | "stale" | "empty"; reason: string;
-      reasonCode?: "semantic_coverage_insufficient"; coverage?: SemanticCoverage };
+      reasonCode?: "semantic_coverage_insufficient"; coverage?: SemanticCoverage;
+      generationId?: string; generationBuiltAt?: string; generationAgeSeconds?: number };
 
 export type Fallback = Extract<HybridSearchProvenance, { mode: "lexical" }>;
 export const fallback = (semanticStatus: Fallback["semanticStatus"], reason: string): Fallback =>
@@ -20,11 +21,14 @@ export const fallback = (semanticStatus: Fallback["semanticStatus"], reason: str
 
 // Only this refusal is typed: its numbers come from the manifest and the policy.
 export function coverageRefusal(error: unknown): Fallback | undefined {
-  if (!(error instanceof SemanticGenerationError) || error.reasonCode !== "semantic_coverage_insufficient" || !error.coverage) return;
+  if (!(error instanceof SemanticGenerationError) || error.reasonCode !== "semantic_coverage_insufficient" ||
+      !error.coverage || !error.generation) return;
   const { indexedNotes, candidateNotes, minCoveragePercent } = error.coverage;
-  return { ...fallback("unavailable", `The external semantic generation indexes ${indexedNotes} of ${candidateNotes} candidate notes, below the ${minCoveragePercent}% minimum.`),
-    reasonCode: error.reasonCode, coverage: error.coverage };
+  const { id, builtAt } = error.generation;
+  return { ...fallback("unavailable", `The external semantic generation ${id} indexes ${indexedNotes} of ${candidateNotes} candidate notes, below the ${minCoveragePercent}% minimum.`),
+    reasonCode: error.reasonCode, coverage: error.coverage, generationId: id, generationBuiltAt: builtAt };
 }
+const ageSeconds = (builtAt: string) => Math.max(0, Math.floor((Date.now() - Date.parse(builtAt)) / 1000));
 
 export type SemanticInput = {
   generation: SemanticGenerationObservation;
@@ -38,7 +42,14 @@ const TOP_K = 100;
 const CANDIDATE_DEPTH = Math.min(100, Math.max(60, 3 * TOP_K));
 const observedHashes = new WeakMap<Document, string>();
 
+// The age is measured when the reply is returned, including a remembered refusal.
+const aged = (reply: SemanticReply): SemanticReply => "mode" in reply && reply.generationBuiltAt
+  ? { ...reply, generationAgeSeconds: ageSeconds(reply.generationBuiltAt) } : reply;
 export function beginHybridSearch(port?: MessagePort, previousFailure?: Fallback) {
+  const search = beginSearch(port, previousFailure);
+  return { ...search, finish: async () => aged(await search.finish()) };
+}
+function beginSearch(port?: MessagePort, previousFailure?: Fallback) {
   const waiting = () => previousFailure ?? fallback("slow", "The semantic index or query embedding is still loading.");
   if (!port) return {
     finish: async () => waiting(),
@@ -159,7 +170,7 @@ export function fuseHybrid<T extends Document>(
     hits,
     provenance: { mode: "hybrid", semanticStatus: reason ? "partial" : "ready",
       generationId: generation.id, generationBuiltAt: generation.manifest.builtAt,
-      generationAgeSeconds: Math.max(0, Math.floor((Date.now() - Date.parse(generation.manifest.builtAt)) / 1000)),
+      generationAgeSeconds: ageSeconds(generation.manifest.builtAt),
       coverage: semanticCoverage(generation.manifest), staleNotes, freshness: approximate ? "approximate" : "sha256",
       lexicalTotal: lexical.length, lexicalTruncated: lexical.some(({ document }) => !returned.has(document.path)),
       ...(reason && { reason }) },

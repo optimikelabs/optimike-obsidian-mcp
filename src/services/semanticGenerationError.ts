@@ -14,11 +14,13 @@ export type SemanticCoverage = {
 
 export class SemanticGenerationError extends Error {
   readonly coverage?: SemanticCoverage;
+  readonly generation?: { id: string; builtAt: string };
   constructor(readonly reasonCode: SemanticGenerationReason, message: string,
-    options?: ErrorOptions & { coverage?: SemanticCoverage }) {
+    options?: ErrorOptions & { coverage?: SemanticCoverage; generation?: { id: string; builtAt: string } }) {
     super(message, options);
     this.name = "SemanticGenerationError";
     if (options?.coverage) this.coverage = options.coverage;
+    if (options?.generation) this.generation = options.generation;
   }
 
   get retryable(): boolean {

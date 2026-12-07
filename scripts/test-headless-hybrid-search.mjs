@@ -185,6 +185,30 @@ test("hybrid provenance reports when the generation was built and its age at the
   }
 });
 
+test("a coverage refusal names its generation and its age is measured when it is served", async t => {
+  const { beginHybridSearch, coverageRefusal } = await import("../dist/services/headlessHybridSearch.js");
+  const { SemanticGenerationError } = await import("../dist/services/semanticGenerationError.js");
+  const builtAt = "2026-03-01T10:00:00.000Z";
+  const coverage = { indexedNotes: 2, indexedSections: 2, candidateNotes: 4, coveragePercent: 50,
+    minCoveragePercent: 90, defaultMinCoveragePercent: 90, unexplainedExcludedNotes: 2 };
+  const refusal = coverageRefusal(new SemanticGenerationError("semantic_coverage_insufficient", "refused",
+    { coverage, generation: { id: "g-old", builtAt } }));
+  assert.equal(refusal.generationId, "g-old");
+  assert.equal(refusal.generationBuiltAt, builtAt);
+  assert.match(refusal.reason, /generation g-old indexes 2 of 4/);
+  assert.equal(refusal.generationAgeSeconds, undefined, "a remembered refusal carries no age of its own");
+  let clock;
+  t.mock.method(Date, "now", () => clock);
+  // The same remembered refusal, served at two times: its age follows the reply, not the refusal.
+  for (const [elapsedMs, ageSeconds] of [[120_900, 120], [7_200_000, 7200]]) {
+    clock = Date.parse(builtAt) + elapsedMs;
+    const served = await beginHybridSearch(undefined, refusal).finish();
+    assert.equal(served.generationId, "g-old");
+    assert.equal(served.generationAgeSeconds, ageSeconds);
+    assert.deepEqual(served.coverage, coverage);
+  }
+});
+
 test("coverage report states real coverage, the effective threshold and every unexplained gap", async t => {
   const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
   const { validateGenerationAdmission } = await import("../dist/services/externalSemanticGeneration.js");
@@ -192,7 +216,7 @@ test("coverage report states real coverage, the effective threshold and every un
   const documents = [{ path: "Note.md", content }];
   const report = manifest => fuseHybrid(documents, [], { generation: { id: "g-cover", manifest },
     notes: [{ path: "Note.md", sha256: sha256(content), score: 1 }], sections: [] }, () => {}).provenance.coverage;
-  const manifest = (indexedNotes, candidateNotes, skipped) => ({ builtAt: new Date().toISOString(),
+  const manifest = (indexedNotes, candidateNotes, skipped) => ({ generation: "g-cover", builtAt: new Date().toISOString(),
     coverage: { indexedNotes, indexedSections: 12, candidateNotes },
     vectors: { notes: { count: indexedNotes }, sections: { count: 12 } }, ...(skipped && { skipped }) });
   const saved = process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT;
@@ -215,8 +239,18 @@ test("coverage report states real coverage, the effective threshold and every un
   assert.equal(reduced.minCoveragePercent, 50);
   assert.equal(reduced.defaultMinCoveragePercent, 90);
   assert.doesNotThrow(() => validateGenerationAdmission(manifest(2, 3)));
-  // The typed refusal carries the same object.
+  // The threshold that decides is the threshold that is shown: at the default, 89 % is refused and 90 % is served.
+  delete process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT;
+  assert.throws(() => validateGenerationAdmission(manifest(89, 100)), error => {
+    assert.equal(error.coverage.minCoveragePercent, error.coverage.defaultMinCoveragePercent);
+    assert.equal(error.coverage.minCoveragePercent, 90);
+    return true;
+  });
+  assert.doesNotThrow(() => validateGenerationAdmission(manifest(90, 100)));
   process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "95";
+  assert.throws(() => validateGenerationAdmission(manifest(94, 100)), error => error.coverage.minCoveragePercent === 95);
+  assert.doesNotThrow(() => validateGenerationAdmission(manifest(95, 100)));
+  // The typed refusal carries the same object.
   assert.throws(() => validateGenerationAdmission(manifest(9, 10, { note_below_min_size: 1 })), error => {
     assert.equal(error.reasonCode, "semantic_coverage_insufficient");
     assert.deepEqual(error.coverage, report(manifest(9, 10, { note_below_min_size: 1 })));
@@ -258,6 +292,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let semanticMode;
   let active;
   let outcome;
+  let jobDone;
   let expireJob;
   let expireIdle;
   let clockOffset = 0;
@@ -315,7 +350,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     postMessage(...args) {
       if (this.semantic) {
         semanticPosts++;
-        if (!semanticMode) outcome = once(this, "message");
+        if (!semanticMode) {
+          outcome = once(this, "message");
+          // Resolves when the worker reports the end of this job. The supervisor's own listener ran first.
+          jobDone = new Promise(resolve => {
+            const done = message => { if (message !== "encoding") { this.off("message", done); resolve(message); } };
+            this.on("message", done);
+          });
+        }
       }
       return super.postMessage(...args);
     }
@@ -525,40 +567,52 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       await exited;
     };
 
+    // Ask, then wait for the worker to report the end of its job: no polling.
+    const asked = async () => { const reply = await run(decisionScope); await jobDone; return reply; };
+    const lowCoverage = JSON.parse(await readFile(path.join(root, "generations", "low-coverage", "generation.json"), "utf8"));
     await activate("low-coverage");
-    const refused = await settled(decisionScope, outcome => outcome.semanticStatus !== "slow" && !/memory budget/.test(outcome.reason ?? ""));
+    await asked();
+    const refused = await asked();
     assert.equal(refused.hybridSearch.semanticStatus, "unavailable");
     assert.equal(refused.hybridSearch.reasonCode, "semantic_coverage_insufficient");
     assert.deepEqual(refused.hybridSearch.coverage, { indexedNotes: 2, indexedSections: 2, candidateNotes: 4,
       coveragePercent: 50, minCoveragePercent: 90, defaultMinCoveragePercent: 90, unexplainedExcludedNotes: 2 });
-    assert.match(refused.hybridSearch.reason, /indexes 2 of 4 candidate notes, below the 90% minimum/);
+    assert.match(refused.hybridSearch.reason, /generation low-coverage indexes 2 of 4 candidate notes, below the 90% minimum/);
+    assert.equal(refused.hybridSearch.generationId, "low-coverage");
+    assert.equal(refused.hybridSearch.generationBuiltAt, lowCoverage.builtAt);
+    assert.ok(refused.hybridSearch.generationAgeSeconds >= 0 &&
+      refused.hybridSearch.generationAgeSeconds <= Math.ceil((Date.now() - Date.parse(lowCoverage.builtAt)) / 1000));
     assert.deepEqual(refused.results, (await lexical(decisionScope)).results, "the refusal still serves the lexical answer");
-    // A worker that is still busy leaves the remembered refusal as the answer.
-    await stopIdle();
-    semanticMode = "stall";
-    const busy = await run(decisionScope);
-    assert.equal(busy.hybridSearch.reasonCode, "semantic_coverage_insufficient");
-    assert.deepEqual(busy.hybridSearch.coverage, refused.hybridSearch.coverage, "the remembered refusal carries the same object");
-    const stalled = workerExit();
-    expireJob.callback();
-    await stalled;
-    advanceRetry();
-    semanticMode = undefined;
+
+    // While a newer generation loads, the remembered refusal is served as that of its own generation.
+    await activate("first");
+    Atomics.store(loads, 1, 1);
+    const during = await run(decisionScope);
+    assert.equal(during.hybridSearch.generationId, "low-coverage", "a remembered refusal names the replaced generation");
+    assert.equal(during.hybridSearch.generationBuiltAt, lowCoverage.builtAt);
+    assert.equal(typeof during.hybridSearch.generationAgeSeconds, "number");
+    assert.match(during.hybridSearch.reason, /generation low-coverage indexes 2 of 4/);
+    Atomics.store(loads, 1, 0);
+    Atomics.notify(loads, 1);
+    await jobDone;
+
     await activate("too-old");
-    const tooOld = await settled(decisionScope, outcome => /validation/.test(outcome.reason ?? ""));
+    await asked();
+    const tooOld = await asked();
     assert.equal(tooOld.hybridSearch.reason, "The external semantic generation failed validation.");
     assert.equal(tooOld.hybridSearch.reasonCode, undefined, "only the coverage refusal is typed");
     assert.equal(tooOld.hybridSearch.coverage, undefined);
-    const hybrid = outcome => outcome.mode === "hybrid";
-    await activate("excluded");
-    const excluded = (await settled(decisionScope, hybrid)).hybridSearch.coverage;
+
+    // The exclusion counts come from the manifest as the server reads it: no worker, no waiting.
+    const { resolveExternalSemanticGeneration, semanticCoverage } = await import("../dist/services/externalSemanticGeneration.js");
+    const coverageOf = async id => { await activate(id); return semanticCoverage((await resolveExternalSemanticGeneration()).manifest); };
+    const excluded = await coverageOf("excluded");
     assert.deepEqual(excluded, { indexedNotes: indexed.length,
       indexedSections: indexed.reduce((sum, doc) => sum + doc.sectionScores.length, 0), candidateNotes: gap[0],
       coveragePercent: 97.1, minCoveragePercent: 90, defaultMinCoveragePercent: 90,
       excludedNotes: { invalid_note_path: 1, note_below_min_size: 1, document_too_long: 1 }, unexplainedExcludedNotes: 1 });
     assert.ok(!JSON.stringify(excluded).includes("Gone/"), "counts only, never paths");
-    await activate("bad-skipped");
-    const malformed = (await settled(decisionScope, hybrid)).hybridSearch.coverage;
+    const malformed = await coverageOf("bad-skipped");
     assert.equal("excludedNotes" in malformed, false);
     assert.equal(malformed.unexplainedExcludedNotes, 4);
     assert.equal(malformed.candidateNotes, gap[0]);

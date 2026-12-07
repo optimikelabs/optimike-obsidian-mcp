@@ -1028,8 +1028,12 @@ list, counts only and never paths; section entries are not notes) and
 exclusions, always present, never clamped). `skipped` is read for display only:
 if it is absent or malformed, `excludedNotes` is absent, the whole gap is
 unexplained and admission is unchanged. A generation that covers fewer notes than the
-threshold is refused with `reasonCode: semantic_coverage_insufficient` and the same
-`coverage` object; other validation failures keep a generic reason. A still-loading generation or encoder
+threshold is refused with `reasonCode: semantic_coverage_insufficient`, the same
+`coverage` object and the `generationId`, `generationBuiltAt` and
+`generationAgeSeconds` of the refused generation (the age is measured when the
+reply is returned). A refusal remembered while a newer generation loads is served
+as the refusal of its own generation, never as the current one. Other validation
+failures keep a generic reason. A still-loading generation or encoder
 ordinarily reports `slow`. Semantic evidence is checked against the observed Markdown,
 which may be cached as described by `headlessRead`. A generation change during
 the request discards its semantic results. A separate worker keeps one validated

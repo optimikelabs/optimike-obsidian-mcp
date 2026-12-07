@@ -1117,8 +1117,12 @@ des notes) et `unexplainedExcludedNotes` (`candidateNotes - indexedNotes` moins 
 exclusions expliquées, toujours présent, jamais ramené à 0). `skipped` n'est lu que
 pour l'affichage : absent ou mal formé, `excludedNotes` est absent, tout l'écart est
 inexpliqué et l'admission ne change pas. Une génération qui couvre moins de notes que
-le seuil est refusée avec `reasonCode: semantic_coverage_insufficient` et le même objet
-`coverage` ; les autres échecs de validation gardent un motif générique. Un index ou un encodeur en chargement indique `slow`.
+le seuil est refusée avec `reasonCode: semantic_coverage_insufficient`, le même objet
+`coverage` et les `generationId`, `generationBuiltAt` et `generationAgeSeconds` de la
+génération refusée (l'âge est mesuré au moment de la réponse). Un refus mémorisé
+pendant le chargement d'une génération plus récente est servi comme le refus de sa
+propre génération, jamais comme l'état courant. Les autres échecs de validation
+gardent un motif générique. Un index ou un encodeur en chargement indique `slow`.
 Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
 du cache selon `headlessRead`. Si la génération change pendant la requête,
 ses résultats sémantiques sont écartés. Un worker séparé conserve une génération

@@ -96,15 +96,14 @@ export function validateGenerationAdmission(
     throw new Error("Semantic generation coverage does not match its vector counts");
   if (indexedNotes / candidateNotes < policy.data.minCoveragePercent / 100)
     throw new SemanticGenerationError("semantic_coverage_insufficient", "Semantic generation coverage is below the configured minimum",
-      { coverage: semanticCoverage(manifest) });
+      { coverage: semanticCoverage(manifest, policy.data.minCoveragePercent), generation: { id: manifest.generation, builtAt: manifest.builtAt } });
   return { checkedAt: new Date(now).toISOString(), ageSeconds };
 }
 
 /** Real coverage, effective threshold and the producer's exclusion reasons. A gap is shown, never absorbed. */
-export function semanticCoverage(manifest: ExternalSemanticGeneration["manifest"]): SemanticCoverage {
+export function semanticCoverage(manifest: ExternalSemanticGeneration["manifest"],
+  minCoveragePercent = admissionPolicy.shape.minCoveragePercent.parse(process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? DEFAULT_MIN_COVERAGE_PERCENT)): SemanticCoverage {
   const { indexedNotes, indexedSections, candidateNotes } = manifest.coverage;
-  const minCoveragePercent = admissionPolicy.shape.minCoveragePercent.parse(
-    process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? DEFAULT_MIN_COVERAGE_PERCENT);
   const excludedNotes = manifest.skipped;
   const explained = Object.values(excludedNotes ?? {}).reduce((sum, notes) => sum + notes, 0);
   return { indexedNotes, indexedSections, candidateNotes, coveragePercent: Math.floor(indexedNotes * 1000 / candidateNotes) / 10,
