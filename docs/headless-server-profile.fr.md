@@ -89,9 +89,11 @@ moins un composant de dossier complet. Un changement détecté pendant la lectur
 est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,
-`freshness: local-disk`, `upstreamSync: unknown`, `warnings` et un
+`freshness: local-disk`, `upstreamSync`, `warnings` et un
 `baseSnapshot` lié au coffre local. La réponse reflète une
-observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
+observation vérifiée du disque local. `upstreamSync` vaut `unknown` sauf si le reçu
+Sync facultatif décrit plus bas est configuré ; la réponse porte alors la même
+preuve Sync que les lectures directes.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
 
 ### Compilateur expérimental de configurations ciblées
@@ -1102,8 +1104,25 @@ résultats. En mode hybride, `totalFilesFound` compte les résultats fusionnés 
 `hybridSearch.lexicalTotal` compte toutes les notes qui correspondent en lexical
 dans la portée. `hybridSearch.lexicalTruncated` indique qu’au moins une de ces
 notes manque dans les résultats fusionnés. Un résultat purement sémantique compte zéro
-occurrence lexicale. `hybridSearch` indique la génération utilisée ou le
-motif du repli lexical. Un index ou un encodeur en chargement indique `slow`.
+occurrence lexicale. `hybridSearch` indique la génération utilisée
+(`generationId`, la date de construction enregistrée par son producteur dans
+`generationBuiltAt`, et son âge en secondes entières à la réponse dans
+`generationAgeSeconds`) ou le motif du repli lexical. Toute réponse hybride porte
+aussi `hybridSearch.coverage` : `indexedNotes`, `indexedSections`, `candidateNotes`,
+`coveragePercent` (arrondi à la baisse au dixième), `minCoveragePercent` (le seuil
+en vigueur, `SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT`), `defaultMinCoveragePercent`,
+`excludedNotes` (notes distinctes par raison d'exclusion, d'après la liste `skipped`
+du producteur ; des comptes, jamais des chemins ; les entrées de section ne sont pas
+des notes) et `unexplainedExcludedNotes` (`candidateNotes - indexedNotes` moins les
+exclusions expliquées, toujours présent, jamais ramené à 0). `skipped` n'est lu que
+pour l'affichage : absent ou mal formé, `excludedNotes` est absent, tout l'écart est
+inexpliqué et l'admission ne change pas. Une génération qui couvre moins de notes que
+le seuil est refusée avec `reasonCode: semantic_coverage_insufficient`, le même objet
+`coverage` et les `generationId`, `generationBuiltAt` et `generationAgeSeconds` de la
+génération refusée (l'âge est mesuré au moment de la réponse). Un refus mémorisé
+pendant le chargement d'une génération plus récente est servi comme le refus de sa
+propre génération, jamais comme l'état courant. Les autres échecs de validation
+gardent un motif générique. Un index ou un encodeur en chargement indique `slow`.
 Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
 du cache selon `headlessRead`. Si la génération change pendant la requête,
 ses résultats sémantiques sont écartés. Un worker séparé conserve une génération

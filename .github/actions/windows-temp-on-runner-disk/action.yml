@@ -1,0 +1,15 @@
+name: Windows temporary files on the runner work disk
+description: >-
+  On Windows runners, point TEMP and TMP at a folder under RUNNER_TEMP (the work
+  disk) for the rest of the job, then print the volume os.tmpdir() really uses.
+  Other runners are only inspected, never changed. Needs Node on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Move TEMP and TMP under RUNNER_TEMP
+      if: runner.os == 'Windows'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/move-temp.sh"
+    - name: Show the volume used by os.tmpdir()
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/show-temp-volume.mjs"

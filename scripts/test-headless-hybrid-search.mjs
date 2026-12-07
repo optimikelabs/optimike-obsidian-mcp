@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -99,6 +99,16 @@ function referenceOrder(lexical, indexed) {
   return [...ranks].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, 100).map(([name]) => name);
 }
 
+// The first matching message of a worker. Listeners added before this one (the supervisor's) have run.
+const notice = (worker, matches) => new Promise(resolve => {
+  const listener = message => {
+    if (!matches(message)) return;
+    worker.off("message", listener);
+    resolve(message);
+  };
+  worker.on("message", listener);
+});
+
 test("semantic grace is bounded even when the worker never replies", async () => {
   const { beginHybridSearch } = await import("../dist/services/headlessHybridSearch.js");
   const { port1, port2 } = new workerThreads.MessageChannel();
@@ -134,16 +144,20 @@ test("lexical fallback skips the grace period when vector loading is announced",
   }
 });
 
-test("a responsive encoder can complete within the semantic grace period", async () => {
+test("a responsive encoder can complete within the semantic grace period", async t => {
   const { beginHybridSearch } = await import("../dist/services/headlessHybridSearch.js");
   const { port1, port2 } = new workerThreads.MessageChannel();
   const read = beginHybridSearch(port1);
+  // The test owns the grace clock: the reply comes 1 ms before it would expire, whatever the runner's speed.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
     port2.postMessage("encoding");
     await once(port1, "message");
     const result = { mode: "lexical", semanticStatus: "unavailable", reason: "Encoder failed." };
-    const [reply] = await Promise.all([read.finish(), delay(20).then(() => port2.postMessage(result))]);
-    assert.deepEqual(reply, result);
+    const reply = read.finish();
+    t.mock.timers.tick(149);
+    port2.postMessage(result);
+    assert.deepEqual(await reply, result);
   } finally {
     read.close();
     port2.close();
@@ -164,6 +178,99 @@ test("a semantic observation cannot load a rewritten manifest", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("hybrid provenance reports when the generation was built and its age at the reply", async t => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  const builtAt = "2026-03-01T10:00:00.000Z";
+  const content = "# Note\nBody.\n";
+  const documents = [{ path: "Note.md", content }];
+  const semantic = { generation: { id: "g-clock", manifest: { builtAt, coverage: { indexedNotes: 1, indexedSections: 0, candidateNotes: 1 } } },
+    notes: [{ path: "Note.md", sha256: sha256(content), score: 1 }], sections: [] };
+  let clock = 0;
+  t.mock.method(Date, "now", () => clock);
+  // The clock is controlled: no real wait. Whole seconds, rounded down, never negative.
+  for (const [elapsedMs, ageSeconds] of [[90_900, 90], [7_200_000, 7200], [-5_000, 0]]) {
+    clock = Date.parse(builtAt) + elapsedMs;
+    const { provenance } = fuseHybrid(documents, [], semantic, () => {});
+    assert.equal(provenance.generationId, "g-clock");
+    assert.equal(provenance.generationBuiltAt, builtAt);
+    assert.equal(provenance.generationAgeSeconds, ageSeconds, "elapsed " + elapsedMs + " ms");
+  }
+});
+
+test("a coverage refusal names its generation and its age is measured when it is served", async t => {
+  const { beginHybridSearch, coverageRefusal } = await import("../dist/services/headlessHybridSearch.js");
+  const { SemanticGenerationError } = await import("../dist/services/semanticGenerationError.js");
+  const builtAt = "2026-03-01T10:00:00.000Z";
+  const coverage = { indexedNotes: 2, indexedSections: 2, candidateNotes: 4, coveragePercent: 50,
+    minCoveragePercent: 90, defaultMinCoveragePercent: 90, unexplainedExcludedNotes: 2 };
+  const refusal = coverageRefusal(new SemanticGenerationError("semantic_coverage_insufficient", "refused",
+    { coverage, generation: { id: "g-old", builtAt } }));
+  assert.equal(refusal.generationId, "g-old");
+  assert.equal(refusal.generationBuiltAt, builtAt);
+  assert.match(refusal.reason, /generation g-old indexes 2 of 4/);
+  assert.equal(refusal.generationAgeSeconds, undefined, "a remembered refusal carries no age of its own");
+  let clock;
+  t.mock.method(Date, "now", () => clock);
+  // The same remembered refusal, served at two times: its age follows the reply, not the refusal.
+  for (const [elapsedMs, ageSeconds] of [[120_900, 120], [7_200_000, 7200]]) {
+    clock = Date.parse(builtAt) + elapsedMs;
+    const served = await beginHybridSearch(undefined, refusal).finish();
+    assert.equal(served.generationId, "g-old");
+    assert.equal(served.generationAgeSeconds, ageSeconds);
+    assert.deepEqual(served.coverage, coverage);
+  }
+});
+
+test("coverage report states real coverage, the effective threshold and every unexplained gap", async t => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  const { validateGenerationAdmission } = await import("../dist/services/externalSemanticGeneration.js");
+  const content = "# Note\nBody.\n";
+  const documents = [{ path: "Note.md", content }];
+  const report = manifest => fuseHybrid(documents, [], { generation: { id: "g-cover", manifest },
+    notes: [{ path: "Note.md", sha256: sha256(content), score: 1 }], sections: [] }, () => {}).provenance.coverage;
+  const manifest = (indexedNotes, candidateNotes, skipped) => ({ generation: "g-cover", builtAt: new Date().toISOString(),
+    coverage: { indexedNotes, indexedSections: 12, candidateNotes },
+    vectors: { notes: { count: indexedNotes }, sections: { count: 12 } }, ...(skipped && { skipped }) });
+  const saved = process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT;
+  t.after(() => {
+    if (saved === undefined) delete process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT;
+    else process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = saved;
+  });
+  delete process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT;
+  // More excluded notes than the gap: the surplus shows as a negative number, it is not clamped.
+  assert.deepEqual(report(manifest(9, 10, { note_below_min_size: 3 })), {
+    indexedNotes: 9, indexedSections: 12, candidateNotes: 10, coveragePercent: 90, minCoveragePercent: 90,
+    defaultMinCoveragePercent: 90, excludedNotes: { note_below_min_size: 3 }, unexplainedExcludedNotes: -2 });
+  // No exclusion data: no excludedNotes key, and the whole gap is unexplained. The percentage rounds down.
+  assert.deepEqual(report(manifest(2, 3)), {
+    indexedNotes: 2, indexedSections: 12, candidateNotes: 3, coveragePercent: 66.6, minCoveragePercent: 90,
+    defaultMinCoveragePercent: 90, unexplainedExcludedNotes: 1 });
+  // A reduced threshold is visible in the answer, and the default is still reported.
+  process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "50";
+  const reduced = report(manifest(2, 3));
+  assert.equal(reduced.minCoveragePercent, 50);
+  assert.equal(reduced.defaultMinCoveragePercent, 90);
+  assert.doesNotThrow(() => validateGenerationAdmission(manifest(2, 3)));
+  // The threshold that decides is the threshold that is shown: at the default, 89 % is refused and 90 % is served.
+  delete process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT;
+  assert.throws(() => validateGenerationAdmission(manifest(89, 100)), error => {
+    assert.equal(error.coverage.minCoveragePercent, error.coverage.defaultMinCoveragePercent);
+    assert.equal(error.coverage.minCoveragePercent, 90);
+    return true;
+  });
+  assert.doesNotThrow(() => validateGenerationAdmission(manifest(90, 100)));
+  process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "95";
+  assert.throws(() => validateGenerationAdmission(manifest(94, 100)), error => error.coverage.minCoveragePercent === 95);
+  assert.doesNotThrow(() => validateGenerationAdmission(manifest(95, 100)));
+  // The typed refusal carries the same object.
+  assert.throws(() => validateGenerationAdmission(manifest(9, 10, { note_below_min_size: 1 })), error => {
+    assert.equal(error.reasonCode, "semantic_coverage_insufficient");
+    assert.deepEqual(error.coverage, report(manifest(9, 10, { note_below_min_size: 1 })));
+    assert.equal(error.coverage.minCoveragePercent, 95);
+    return true;
+  });
 });
 
 test("headless hybrid ranking, generation validation and lexical fallback", { timeout: 90_000 }, async t => {
@@ -198,27 +305,45 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let semanticPosts = 0;
   let semanticMode;
   let active;
+  let lexicalWorker;
   let outcome;
   let expireJob;
   let expireIdle;
+  let expireLexical;
   let clockOffset = 0;
   const now = performance.now.bind(performance);
   t.mock.method(performance, "now", () => now() + clockOffset);
   const nativeTimeout = setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
     if (callback.name === "expireSemanticJob") expireJob = { callback, ms };
+    else if (ms === 10_000) expireLexical = callback;
     if (ms === 60_000) expireIdle = callback;
     return nativeTimeout(callback, ms, ...args);
   });
   const advanceRetry = () => { clockOffset += 30_001; };
   const crash = new Int32Array(new SharedArrayBuffer(4));
+  // loads[0] counts generation loads; while loads[1] is 1 each load waits at that gate after announcing itself.
   const loads = new Int32Array(new SharedArrayBuffer(8));
+  Atomics.store(loads, 1, 1);
   const hold = new Int32Array(new SharedArrayBuffer(4));
+  // The 150 ms semantic grace runs in the lexical worker. The test owns it: it never expires unless grace[0] is 1,
+  // then it expires at once. grace[1] counts the grace timers armed, to show that the interception still matches.
+  const grace = new Int32Array(new SharedArrayBuffer(8));
   workerThreads.Worker = class extends NativeWorker {
     constructor(url, options) {
       if (!url.href.endsWith("/headlessHybridSearchWorker.js")) {
         lexicalStarts++;
-        super(url, options);
+        super([
+          "const { workerData: { grace, url } } = require('node:worker_threads');",
+          "const setTimer = globalThis.setTimeout;",
+          "globalThis.setTimeout = (callback, ms, ...args) => {",
+          "  if (ms !== 150) return setTimer(callback, ms, ...args);",
+          "  Atomics.add(grace, 1, 1);",
+          "  return setTimer(callback, Atomics.load(grace, 0) ? 0 : 2 ** 31 - 1, ...args);",
+          "};",
+          "import(url);",
+        ].join("\n"), { ...options, eval: true, workerData: { grace, url: url.href } });
+        lexicalWorker = this;
         return;
       }
       semanticStarts++;
@@ -235,14 +360,13 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
         "    process.exit(3);",
         "  });",
         "} else {",
-        "  Atomics.wait(hold, 0, 0, 15_000);",
+        "  Atomics.wait(hold, 0, 0);",
         "  const post = MessagePort.prototype.postMessage;",
         "  MessagePort.prototype.postMessage = function(message, ...args) {",
+        // Counted before it is sent: a lexical answer that follows this notice always sees the count.
+        "    if (message === 'loading') Atomics.add(loads, 0, 1);",
         "    const sent = post.call(this, message, ...args);",
-        "    if (message === 'loading') {",
-        "      Atomics.add(loads, 0, 1);",
-        "      Atomics.wait(loads, 1, 1, 25_000);",
-        "    }",
+        "    if (message === 'loading') Atomics.wait(loads, 1, 1);",
         "    return sent;",
         "  };",
         "  import(url);",
@@ -256,7 +380,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     postMessage(...args) {
       if (this.semantic) {
         semanticPosts++;
-        if (!semanticMode) outcome = once(this, "message");
+        // The job's report to the supervisor, not its "encoding" notice, marks the end of the job.
+        if (!semanticMode) outcome = notice(this, message => message !== "encoding");
       }
       return super.postMessage(...args);
     }
@@ -284,6 +409,33 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     manifest.vectors.notes.count = manifest.coverage.indexedNotes = manifest.coverage.candidateNotes = 60_001;
     await truncate(path.join(oversized, files.notes), 60_001 * 8);
     await writeFile(manifestFile, JSON.stringify(manifest));
+    const rewriteManifest = async (id, edit) => {
+      const file = path.join(root, "generations", id, "generation.json");
+      await writeFile(file, JSON.stringify(edit(JSON.parse(await readFile(file, "utf8")))));
+    };
+    // Two of four candidate notes: 50 %, below the default 90 % minimum.
+    await generation(root, binding, "low-coverage", changed);
+    await rewriteManifest("low-coverage", value => ({ ...value, coverage: { ...value.coverage, candidateNotes: 4 } }));
+    // The same manifest under another pointer id: the pointer, not the manifest, names the refused generation.
+    await cp(path.join(root, "generations", "low-coverage"), path.join(root, "generations", "renamed"), { recursive: true });
+    // Candidates = indexed + 4. Three distinct notes are excluded with a reason; the duplicate entry and the
+    // two section entries are not notes. One candidate stays unexplained.
+    const gap = [indexed.length + 4, indexed.length];
+    await generation(root, binding, "excluded", indexed);
+    await rewriteManifest("excluded", value => ({ ...value, coverage: { ...value.coverage, candidateNotes: gap[0] }, skipped: [
+      { path: "Gone/A.md", reason: "invalid_note_path" },
+      { path: "Gone/B.md", reason: "note_below_min_size" },
+      { path: "Gone/B.md", reason: "note_below_min_size" },
+      { path: "Gone/C.md", reason: "document_too_long" },
+      { path: docs[0].path, reason: "document_too_long", blockKey: "#Part1" },
+      { path: docs[1].path, reason: "document_too_long", blockKey: "#Part0" },
+    ] }));
+    // A malformed exclusion list never changes admission: the generation is served, the whole gap is unexplained.
+    await generation(root, binding, "bad-skipped", indexed);
+    await rewriteManifest("bad-skipped", value => ({ ...value, coverage: { ...value.coverage, candidateNotes: gap[0] },
+      skipped: [{ path: 1, reason: "x" }] }));
+    await generation(root, binding, "too-old", changed);
+    await rewriteManifest("too-old", value => ({ ...value, builtAt: new Date(Date.now() - 2 * 86_400_000).toISOString() }));
     await activate("first");
     Object.assign(process.env, {
       OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_HEADLESS_SEARCH: "true",
@@ -298,14 +450,40 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       query: noMatch, mode: "ranked", responseMode: "compact", page: 1, pageSize: 100,
       maxMatchesPerFile: 3, contextLength: 100, freshRead: true, ...extra,
     }, dates);
-    const settled = async (extra = {}, accept = outcome => outcome.semanticStatus !== "slow") => {
-      let outcome;
-      for (let attempt = 0; attempt < 50; attempt++) {
-        outcome = await run(extra);
-        if (accept(outcome.hybridSearch)) return outcome;
-        await delay(50);
+    // Event ordering, never elapsed time, decides each outcome. With the grace held open, a search that
+    // posts a semantic job waits for its reply, or for its "loading" notice when the job must first load a
+    // generation; that load waits at the gate. One search, then: open the gate for its load if it started
+    // one, and await the job's report to the supervisor, so the next search finds the semantic worker idle.
+    const search = async (extra = {}) => {
+      const posts = semanticPosts;
+      const loadsBefore = Atomics.load(loads, 0);
+      const result = await run(extra);
+      const loaded = Atomics.load(loads, 0) > loadsBefore;
+      if (loaded) {
+        Atomics.store(loads, 1, 0);
+        Atomics.notify(loads, 1);
       }
-      assert.fail("Semantic preparation did not reach the expected outcome: " + JSON.stringify(outcome?.hybridSearch));
+      if (semanticPosts > posts) await outcome;
+      Atomics.store(loads, 1, 1);
+      return { result, loaded };
+    };
+    // A search that loads a generation answers from its lexical fallback. The next search, ordered after
+    // the end of that load, uses the loaded generation and cannot load it again.
+    const settled = async (extra = {}) => {
+      const first = await search(extra);
+      if (!first.loaded) return first.result;
+      const { result, loaded } = await search(extra);
+      assert.equal(loaded, false, "the loaded generation is reused");
+      return result;
+    };
+    // Generation invalidation: one search, whose encoder request runs `change` before replying, so the
+    // generation changes after the search observed it and before its fusion. That search waits for the reply.
+    const changedDuringSearch = async (change, extra) => {
+      beforeReply = change;
+      const { result, loaded } = await search(extra);
+      assert.equal(beforeReply, undefined, "the encoder request of this search made the change");
+      assert.equal(loaded, false, "the search used the generation already loaded");
+      return result;
     };
     const lexical = async args => {
       process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH = "false";
@@ -317,15 +495,27 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     };
     const order = result => result.results.map(hit => hit.path);
     const decisionScope = { searchInPath: "Decisions" };
+    // The cold worker is held before it can say anything: only the grace can end this search, and it expires.
+    const gracesBefore = Atomics.load(grace, 1);
+    Atomics.store(grace, 0, 1);
     const cold = await Promise.race([run(decisionScope), delay(5_000, null, { ref: false })]);
+    Atomics.store(grace, 0, 0);
     assert.equal(cold?.hybridSearch.semanticStatus, "slow", "Lexical response must finish during a blocking cold load");
+    assert.equal(Atomics.load(grace, 1), gracesBefore + 1, "the grace period ended the cold search");
     assert.equal(cold.totalFilesFound, 0);
     assert.equal(embeds, 0);
     assert.equal(semanticStarts, 1);
+    const coldJob = outcome;
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
     assert.equal(semanticPosts, 1, "A loading worker must not queue a second query");
+    // The held job now loads the generation and encodes the cold query; its port is already closed.
     Atomics.store(hold, 0, 1);
     Atomics.notify(hold, 0);
+    Atomics.store(loads, 1, 0);
+    Atomics.notify(loads, 1);
+    await coldJob;
+    Atomics.store(loads, 1, 1);
+    assert.equal(Atomics.load(loads, 0), 1);
 
     const lexicalOnly = await lexical({ query: "common phrase" });
     assert.equal(lexicalOnly.totalFilesFound, 130);
@@ -333,6 +523,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const ranked = await settled({ query: "common phrase" });
     assert.equal(ranked.hybridSearch.semanticStatus, "ready");
     assert.equal(ranked.hybridSearch.freshness, "sha256");
+    const builtAt = JSON.parse(await readFile(path.join(first, "generation.json"), "utf8")).builtAt;
+    assert.equal(ranked.hybridSearch.generationBuiltAt, builtAt, "the producer's build time, as recorded");
+    const ceiling = Math.ceil((Date.now() - Date.parse(builtAt)) / 1000);
+    assert.ok(ranked.hybridSearch.generationAgeSeconds >= 0 && ranked.hybridSearch.generationAgeSeconds <= ceiling,
+      "age " + ranked.hybridSearch.generationAgeSeconds + " must be measured at the reply");
+    assert.deepEqual(ranked.hybridSearch.coverage, { indexedNotes: indexed.length,
+      indexedSections: indexed.reduce((sum, doc) => sum + doc.sectionScores.length, 0), candidateNotes: indexed.length,
+      coveragePercent: 100, minCoveragePercent: 90, defaultMinCoveragePercent: 90, unexplainedExcludedNotes: 0 });
     assert.equal(ranked.hybridSearch.lexicalTotal, 130);
     assert.equal(ranked.hybridSearch.lexicalTruncated, true);
     assert.deepEqual(order(ranked), referenceOrder(order(lexicalOnly), [...docs, ...changed]));
@@ -352,11 +550,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal((await settled({ page: 3, pageSize: 50 })).results.length, 0);
 
     // Check that the short-lived lexical slot comes back without restarting semantics.
+    // Its idle expiry is called instead of waited for.
     const lexicalBefore = lexicalStarts;
-    await delay(10_600);
+    const lexicalExit = once(lexicalWorker, "exit", { signal: AbortSignal.timeout(5_000) });
+    expireLexical();
+    await lexicalExit;
     const afterIdle = await settled(decisionScope);
     assert.equal(afterIdle.hybridSearch.semanticStatus, "ready");
-    assert.ok(lexicalStarts > lexicalBefore);
+    assert.equal(lexicalStarts, lexicalBefore + 1);
     assert.equal(semanticStarts, 1);
 
     const unindexed = { path: "Decisions/New.md", content: "Not indexed." };
@@ -368,8 +569,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     await rm(path.join(vault, unindexed.path));
 
     const lexicalOrder = await lexical({ query: "common phrase", searchInPath: "Notes" });
-    beforeReply = () => activate("second");
-    const replaced = await settled({ query: "common phrase", searchInPath: "Notes" });
+    const replaced = await changedDuringSearch(() => activate("second"), { query: "common phrase", searchInPath: "Notes" });
     assert.equal(replaced.hybridSearch.mode, "lexical");
     assert.equal(replaced.hybridSearch.semanticStatus, "stale");
     assert.match(replaced.hybridSearch.reason, /changed/);
@@ -377,8 +577,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const reloaded = await settled({ searchInPath: "Notes" });
     assert.equal(reloaded.hybridSearch.generationId, "second");
     assert.deepEqual(order(reloaded), referenceOrder([], reversed));
-    beforeReply = () => writeFile(pointer, "not a valid pointer");
-    const unreadable = await settled({ query: "common phrase", searchInPath: "Notes" });
+    const unreadable = await changedDuringSearch(() => writeFile(pointer, "not a valid pointer"),
+      { query: "common phrase", searchInPath: "Notes" });
     assert.equal(unreadable.hybridSearch.semanticStatus, "stale");
     assert.deepEqual(unreadable.results, lexicalOrder.results);
 
@@ -417,10 +617,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const budget = await settled(decisionScope);
     assert.equal(budget.hybridSearch.semanticStatus, "unavailable");
     assert.match(budget.hybridSearch.reason, /memory budget/);
-
-    const expectReason = (reason, extra = decisionScope) =>
-      settled(extra, outcome => outcome.semanticStatus === "unavailable" && reason.test(outcome.reason));
-    const expectReady = () => settled(decisionScope, outcome => outcome.semanticStatus === "ready");
+    assert.equal(budget.hybridSearch.reasonCode, undefined);
+    const expectReason = async reason => {
+      const result = await settled(decisionScope);
+      assert.equal(result.hybridSearch.semanticStatus, "unavailable");
+      assert.match(result.hybridSearch.reason, reason);
+      return result;
+    };
+    const expectReady = async () => assert.equal((await settled(decisionScope)).hybridSearch.semanticStatus, "ready");
     const expectFailure = async reason => {
       const { hybridSearch } = await run(decisionScope);
       assert.equal(hybridSearch.semanticStatus, "unavailable");
@@ -433,8 +637,60 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       await exited;
     };
 
+    const lowCoverage = JSON.parse(await readFile(path.join(root, "generations", "low-coverage", "generation.json"), "utf8"));
+    await activate("low-coverage");
+    const refused = await settled(decisionScope);
+    assert.equal(refused.hybridSearch.semanticStatus, "unavailable");
+    assert.equal(refused.hybridSearch.reasonCode, "semantic_coverage_insufficient");
+    assert.deepEqual(refused.hybridSearch.coverage, { indexedNotes: 2, indexedSections: 2, candidateNotes: 4,
+      coveragePercent: 50, minCoveragePercent: 90, defaultMinCoveragePercent: 90, unexplainedExcludedNotes: 2 });
+    assert.match(refused.hybridSearch.reason, /generation low-coverage indexes 2 of 4 candidate notes, below the 90% minimum/);
+    assert.equal(refused.hybridSearch.generationId, "low-coverage");
+    assert.equal(refused.hybridSearch.generationBuiltAt, lowCoverage.builtAt);
+    assert.ok(refused.hybridSearch.generationAgeSeconds >= 0 &&
+      refused.hybridSearch.generationAgeSeconds <= Math.ceil((Date.now() - Date.parse(lowCoverage.builtAt)) / 1000));
+    assert.deepEqual(refused.results, (await lexical(decisionScope)).results, "the refusal still serves the lexical answer");
+
+    // While a newer generation loads, the remembered refusal is served as that of its own generation.
+    // The load of the new generation waits at the gate until this search has its answer.
+    await activate("first");
+    const { result: during, loaded: loadedDuring } = await search(decisionScope);
+    assert.equal(loadedDuring, true, "the answer was given while the new generation was loading");
+    assert.equal(during.hybridSearch.generationId, "low-coverage", "a remembered refusal names the replaced generation");
+    assert.equal(during.hybridSearch.generationBuiltAt, lowCoverage.builtAt);
+    assert.equal(typeof during.hybridSearch.generationAgeSeconds, "number");
+    assert.match(during.hybridSearch.reason, /generation low-coverage indexes 2 of 4/);
+    assert.deepEqual(during.hybridSearch.coverage, refused.hybridSearch.coverage);
+
+    await activate("too-old");
+    const tooOld = await settled(decisionScope);
+    assert.equal(tooOld.hybridSearch.reason, "The external semantic generation failed validation.");
+    assert.equal(tooOld.hybridSearch.reasonCode, undefined, "only the coverage refusal is typed");
+    assert.equal(tooOld.hybridSearch.coverage, undefined);
+
+    await activate("renamed");
+    const renamed = await settled(decisionScope);
+    assert.equal(renamed.hybridSearch.reason, "The external semantic generation failed validation.",
+      "a manifest the pointer did not select is never refused under its own name");
+    assert.equal(renamed.hybridSearch.reasonCode, undefined);
+    assert.equal(renamed.hybridSearch.generationId, undefined);
+
+    // The exclusion counts come from the manifest as the server reads it: no worker, no waiting.
+    const { resolveExternalSemanticGeneration, semanticCoverage } = await import("../dist/services/externalSemanticGeneration.js");
+    const coverageOf = async id => { await activate(id); return semanticCoverage((await resolveExternalSemanticGeneration()).manifest); };
+    const excluded = await coverageOf("excluded");
+    assert.deepEqual(excluded, { indexedNotes: indexed.length,
+      indexedSections: indexed.reduce((sum, doc) => sum + doc.sectionScores.length, 0), candidateNotes: gap[0],
+      coveragePercent: 97.1, minCoveragePercent: 90, defaultMinCoveragePercent: 90,
+      excludedNotes: { invalid_note_path: 1, note_below_min_size: 1, document_too_long: 1 }, unexplainedExcludedNotes: 1 });
+    assert.ok(!JSON.stringify(excluded).includes("Gone/"), "counts only, never paths");
+    const malformed = await coverageOf("bad-skipped");
+    assert.equal("excludedNotes" in malformed, false);
+    assert.equal(malformed.unexplainedExcludedNotes, 4);
+    assert.equal(malformed.candidateNotes, gap[0]);
+
     await activate("missing-proof");
-    await expectReason(/validation/);
+    assert.equal((await expectReason(/validation/)).hybridSearch.reasonCode, undefined);
     await activate("first");
     mode = "incompatible";
     await expectReason(/incompatible/);
@@ -460,11 +716,13 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const vectorsFile = path.join(first, files.notes);
     const goodVectors = await readFile(vectorsFile);
     await writeFile(vectorsFile, Buffer.alloc(indexed.length * 8));
-    Atomics.store(loads, 1, 1);
     const checksBefore = Atomics.load(loads, 0);
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    const rejection = outcome;
     Atomics.store(loads, 1, 0);
     Atomics.notify(loads, 1);
+    await rejection;
+    Atomics.store(loads, 1, 1);
     await expectReason(/validation/);
     assert.equal(Atomics.load(loads, 0), checksBefore + 1);
     await stopIdle();
@@ -482,8 +740,11 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     mode = "hang";
     const called = Promise.withResolvers();
     beforeReply = called.resolve;
+    const encoding = notice(active, message => message === "encoding");
+    Atomics.store(grace, 0, 1);
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
-    await called.promise;
+    Atomics.store(grace, 0, 0);
+    await Promise.all([called.promise, encoding]);
     assert.equal(expireJob?.ms, 10_000);
     const hungCalls = embeds;
     const hungExit = workerExit();
