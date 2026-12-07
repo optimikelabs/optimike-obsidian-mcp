@@ -841,6 +841,9 @@ configurable.
   un événement est donc enregistrée à l’événement suivant, pas à celui-là ;
   rien n’est perdu entre-temps, car le magasin garde la copie de la création
   et consigne la version qui l’a remplacée une fois jugée.
+  Une note réécrite sans cesse à moins de 2 secondes d’intervalle est sautée à
+  chaque événement (`recent-write`, compté) et n’est pas confirmée tant qu’elle
+  change, sans aucune perte d’octets.
 - Avec cette variable, `obsidian_save_journal_alerts` est disponible et lit ce
   magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
   version que le serveur n’a jamais reçue (celle d’un autre appareil,

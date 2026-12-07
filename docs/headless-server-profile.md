@@ -772,6 +772,9 @@ effect on the vault. The journal module is this repository's
   is therefore recorded at the next event, not at that one; nothing is lost
   meanwhile, since the journal keeps the creation's copy and records the
   version that replaced it once judged.
+  A note rewritten continually, less than 2 seconds apart, is skipped at every
+  event (`recent-write`, counted) and is not confirmed while it keeps
+  changing, without any loss of bytes.
 - With this variable, `obsidian_save_journal_alerts` is available, and reads
   this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
   version the server never received (another device's version, replaced
