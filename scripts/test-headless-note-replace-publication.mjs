@@ -56,7 +56,7 @@ const env = r3Root => ({
   OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "note-replace",
   ...(r3Root ? { OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: r3Root } : {}),
   OPTIMIKE_VAULT_TIMEZONE: "UTC", TZ: "UTC", NODE_ENV: "test",
-  MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000",
+  // The default execution lease (30 s): no real-time deadline decides a nominal outcome here. R-lease controls its clock.
   MCP_WRITE_MODE: "guarded", MCP_VAULT_INSTRUCTIONS: "off", MCP_TOOL_PROFILE: "full",
   MCP_TRANSPORT_TYPE: "stdio", MCP_LOG_LEVEL: "error", SEMANTIC_SEARCH_PREWARM: "false",
   LOCALAPPDATA: state, XDG_STATE_HOME: state, OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(scratch, "lock-root"),
