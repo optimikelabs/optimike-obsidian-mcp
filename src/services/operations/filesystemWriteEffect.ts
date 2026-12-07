@@ -234,8 +234,9 @@ async function finishEffect(
     if (!isReplacement) await clearStage(stage, image.relativePath, written);
     const desiredHash = digest(desired);
     if (from !== desiredHash) {
+      const checkpoint = async () => { await verify(from); await cancel(); };
       const displaced = await replace(target, stage, desired, image.mode, async () => {
-        await verify(from); await cancel();
+        await checkpoint();
         // Durable before the exchange: recovery takes the absence of this mark as the proof that it never ran.
         if (publication) journal.transaction(tx => tx.markStaged(row.id));
       }, exchange);
