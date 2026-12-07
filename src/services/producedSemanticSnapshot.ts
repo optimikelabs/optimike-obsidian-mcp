@@ -113,7 +113,7 @@ export async function readProducedSemanticSnapshot(generation: ExternalSemanticG
   const files = [settings, registry, ...sourceFiles, noteFile, blockFile];
   requireValid(Object.keys(artifacts).length === files.length && files.every(file => Object.hasOwn(artifacts, file)),
     "artifact inventory");
-  const activeKey = "ollama#producer";
+  const activeKey = manifest.model.provider_key + "#producer";
   const activeSettings = JSON.stringify({ embedding_models: { default_model_key: activeKey } }) + "\n";
   const activeRegistry = JSON.stringify("embedding_models:" + activeKey) + ": " + JSON.stringify(manifest.model) + ",\n";
   requireValid(artifacts[settings].sha256 === digest(activeSettings) &&

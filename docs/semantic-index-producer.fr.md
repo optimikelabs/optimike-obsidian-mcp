@@ -288,6 +288,56 @@ ou différents, les réponses mal formées, les vecteurs invalides et la
 troncature donnent des refus non réessayables. Les refus utilisent les mêmes
 champs `reasonCode` et `retryable` que l’acquisition des générations.
 
+Quand la recherche hybride headless lit une génération scellée, elle applique
+ce contrôle avant d’encoder chaque requête. Un profil BitNet est vérifié
+auprès de `OLLAMA_BASE_URL` (`GET /health`, `POST /bitnet/embed`). Un profil
+Transformers local est vérifié auprès de `TRANSFORMERS_MODEL_DIR`. Un refus
+garde les résultats lexicaux et indique `semanticStatus: "unavailable"` avec
+le code de refus. Une génération sans `lockHash` garde l’encodeur de requêtes
+configuré.
+
+## Encodeur Transformers local
+
+`--backend transformers` remplace `--endpoint` par `--model-dir DIR`. Le
+producteur encode dans son propre processus avec le paquet facultatif
+`@huggingface/transformers` et ne télécharge aucun fichier. Seuls les modèles
+scellés sont acceptés. Le premier est `Xenova/multilingual-e5-small` en
+révision `761b726dd34fb83930e26aab4e9ac3899aa1fa78`, `dtype` `q8`,
+384 dimensions, 512 jetons, regroupement par moyenne, normalisation L2,
+préfixe de requête `query: ` et aucun préfixe de document. Placer ses fichiers
+sous `DIR/Xenova/multilingual-e5-small/` (`config.json`, `tokenizer.json`,
+`tokenizer_config.json`, `special_tokens_map.json` et
+`onnx/model_quantized.onnx`). Passer
+`--model-sha256 f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`.
+Les poids et `tokenizer.json` sont hachés avant le chargement. Un autre
+fichier est refusé. La génération inscrit `provider_key: "transformers"`, les
+deux condensats, le `dtype`, les préfixes et le condensat du runtime CPU
+`cpuRuntimeSha256`. Ce condensat couvre, par nom et contenu, chaque fichier du
+répertoire du binding `onnxruntime-node` : le binding, la bibliothèque ONNX
+Runtime et les DLL livrées à côté sous Windows. Il exclut les bibliothèques
+partagées des fournisseurs GPU (`libonnxruntime_providers_*`). Le chemin CPU ne
+les charge jamais, et le `postinstall` du paquet les ajoute sous Linux x64, sauf
+si l’installation l’évite. Une génération scellée par une version antérieure de
+ce producteur, dont le condensat couvrait le binding seul ou incluait ces
+bibliothèques, est refusée avec `query_encoder_profile_mismatch`. La
+reconstruire avec `--rebuild`. Une entrée de plus de 512 jetons est écartée comme
+`document_too_long` avant l’inférence. Une note de plus de 512 jetons est
+écartée avec ses sections.
+
+Pour la recherche hybride headless, régler `TRANSFORMERS_MODEL_DIR` sur le
+même dossier. Le worker de recherche charge le modèle à la première requête et
+s’arrête à l’inactivité. Le chemin du modèle intégré de Smart Connections ne
+change pas. `smart_semantic_search` lit toujours seulement `SMART_ENV_DIR`.
+
+`scripts/lab-semantic-transformers.mjs --model-dir DIR --work DOSSIER_VIDE
+[--mutant-dir DIR]` joue un scénario de laboratoire local sur un coffre
+synthétique : un processus séparé modifie une note, la recherche la signale
+périmée jusqu’à un passage `oneshot` du producteur, puis une requête purement
+sémantique la classe première. Il vérifie aussi une génération expirée, un
+modèle mutant de même dimension, l’absence d’écriture pendant les lectures et
+une requête trop longue. Il exige les fichiers du modèle et ne fait pas partie
+de la CI.
+
 ## Lecteur de génération autonome
 
 Le code qui appelle `resolveExternalSemanticGeneration` peut activer le lecteur

@@ -11,15 +11,16 @@ export function createBitNetQueryEncoder(
   model: string,
   { revision, allowInsecureHttp = false }: { revision?: string; allowInsecureHttp?: boolean } = {},
 ): ExternalSemanticQueryEncoder {
+  const refuse = (detail: string) => new SemanticQueryEncoderError("query_encoder_profile_unknown", detail);
   if (!URL.canParse(endpoint) || !revision)
-    throw new SemanticQueryEncoderError("query_encoder_profile_unknown");
+    throw refuse(revision ? "The BitNet endpoint is not a URL." : "The sealed BitNet revision is missing.");
   const origin = new URL(endpoint);
   if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password ||
       origin.pathname !== "/" || origin.search || origin.hash)
-    throw new SemanticQueryEncoderError("query_encoder_profile_unknown");
+    throw refuse("The BitNet endpoint must be a bare http(s) origin, without credentials, path, query or fragment.");
   const loopback = origin.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/u.test(origin.hostname);
   if (origin.protocol === "http:" && !loopback && !allowInsecureHttp)
-    throw new SemanticQueryEncoderError("query_encoder_profile_unknown");
+    throw refuse("Cleartext BitNet needs a literal loopback address (127.0.0.1 or [::1], not a host name such as localhost); use HTTPS otherwise.");
 
   async function request(route: string, body?: object) {
     const fallback = body ? "query_encoder_response_invalid" : "query_encoder_profile_unknown";
