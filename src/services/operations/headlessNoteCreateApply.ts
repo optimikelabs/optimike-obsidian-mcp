@@ -84,7 +84,7 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     return journal.get(plan.operationId) ?? plan;
   }
   try {
-    return record(journal, applying, await planner.createNote(applying, admitted.command));
+    return await record(journal, applying, await planner.createNote(applying, admitted.command));
   } catch (error) {
     // A worker that stopped without answering may have reached any step, and
     // the vault may change before anyone looks: only status settles it.
