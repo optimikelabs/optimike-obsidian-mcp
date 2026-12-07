@@ -272,6 +272,44 @@ profiles, malformed replies, invalid vectors and truncation are non-retryable.
 All these refusals use the same `reasonCode` and `retryable` fields as
 generation acquisition.
 
+When the headless hybrid search reads a sealed generation, it applies this
+check before encoding each query. A BitNet profile is checked against
+`OLLAMA_BASE_URL` (`GET /health`, `POST /bitnet/embed`). A local Transformers
+profile is checked against `TRANSFORMERS_MODEL_DIR`. A refusal keeps the
+lexical results and reports `semanticStatus: "unavailable"` with the reason
+code. A generation without `lockHash` keeps the configured query embedder.
+
+## Local Transformers backend
+
+`--backend transformers` replaces `--endpoint` with `--model-dir DIR`. The
+producer encodes in process with the optional package
+`@huggingface/transformers` and does not download files. Only sealed models
+are accepted. The first one is `Xenova/multilingual-e5-small` at revision
+`761b726dd34fb83930e26aab4e9ac3899aa1fa78`, `dtype` `q8`, 384 dimensions,
+512 tokens, mean pooling, L2 normalization, query prefix `query: ` and no
+document prefix. Place its files under `DIR/Xenova/multilingual-e5-small/`
+(`config.json`, `tokenizer.json`, `tokenizer_config.json`,
+`special_tokens_map.json` and `onnx/model_quantized.onnx`). Pass
+`--model-sha256 f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`.
+The weights and `tokenizer.json` are hashed before loading. A different file
+is refused. The generation records `provider_key: "transformers"`, both
+digests, the `dtype`, the prefixes and the ONNX Runtime binary digest.
+An input over 512 tokens is skipped as `document_too_long` before inference.
+A note over 512 tokens is skipped with its sections.
+
+For the headless hybrid search, set `TRANSFORMERS_MODEL_DIR` to the same
+directory. The search worker loads the model on the first query and stops at
+idle. The Smart Connections built-in model path is unchanged.
+`smart_semantic_search` still reads only `SMART_ENV_DIR`.
+
+`scripts/lab-semantic-transformers.mjs --model-dir DIR --work EMPTY_DIR
+[--mutant-dir DIR]` runs a local laboratory scenario on a synthetic vault: a
+separate process edits a note, the search reports it as stale until a
+`oneshot` producer run, and a purely semantic query then ranks it first. It
+also checks an expired generation, a same-dimension mutant model, no writes
+during reads and an over-length query. It needs the model files and is not part
+of CI.
+
 ## Standalone generation reader
 
 Code calling `resolveExternalSemanticGeneration` can opt in by setting

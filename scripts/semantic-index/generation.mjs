@@ -13,7 +13,7 @@ const manifestFile = "generation.json";
 const sourceFile = "smart_sources/smart_sources.ajson";
 const settingsFile = "smart_env.json";
 const modelFile = "embedding_models/embedding_models.ajson";
-const modelEntry = "ollama#producer";
+const modelEntry = model => model.provider_key + "#producer";
 const generationId = /^g-[a-f0-9-]{36}$/u;
 export const jsonLine = value => JSON.stringify(value) + "\n";
 
@@ -63,8 +63,8 @@ function generationArtifacts(fingerprint) {
 
 export async function sealGeneration(directory, manifest) {
   await writeSynced(path.join(directory, settingsFile),
-    jsonLine({ embedding_models: { default_model_key: modelEntry } }));
-  await writeSynced(path.join(directory, modelFile), ajson("embedding_models:" + modelEntry, manifest.model));
+    jsonLine({ embedding_models: { default_model_key: modelEntry(manifest.model) } }));
+  await writeSynced(path.join(directory, modelFile), ajson("embedding_models:" + modelEntry(manifest.model), manifest.model));
   manifest.artifacts = {};
   for (const file of generationArtifacts(manifest.fingerprint)) {
     manifest.artifacts[file] = await describeArtifact(path.join(directory, file));
@@ -130,8 +130,8 @@ export async function validateGeneration(directory, manifest) {
     }
   }
   if (await readFile(path.join(directory, settingsFile), "utf8") !==
-        jsonLine({ embedding_models: { default_model_key: modelEntry } }) ||
-      await readFile(path.join(directory, modelFile), "utf8") !== ajson("embedding_models:" + modelEntry, model)) {
+        jsonLine({ embedding_models: { default_model_key: modelEntry(model) } }) ||
+      await readFile(path.join(directory, modelFile), "utf8") !== ajson("embedding_models:" + modelEntry(model), model)) {
     throw Error("Generation model records do not match its manifest");
   }
   let noteCount = 0;

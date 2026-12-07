@@ -45,7 +45,7 @@ export type ExternalSemanticGeneration = {
   metadataBytes: bigint;
   manifestDigest: string;
   manifestVersion: string;
-  manifest: z.infer<typeof manifestSchema> & { encoderProfile?: SemanticEncoderProfile };
+  manifest: z.infer<typeof manifestSchema> & { encoderProfile?: SemanticEncoderProfile | null };
 };
 
 export function fitsSemanticGenerationBudget({ manifest, metadataBytes }: ExternalSemanticGeneration): boolean {
@@ -148,7 +148,9 @@ export async function observeSemanticGeneration(
   } else {
     const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
     const raw = JSON.parse(manifestText);
-    manifest = { ...manifestSchema.parse(raw), encoderProfile: readGenerationEncoderProfile(raw) };
+    // null: the generation is sealed, but its encoder profile is invalid or unknown.
+    manifest = { ...manifestSchema.parse(raw),
+      encoderProfile: readGenerationEncoderProfile(raw) ?? (raw?.lockHash === undefined ? undefined : null) };
     manifestDigest = createHash("sha256").update(manifestText).digest("hex");
   }
   validateGenerationAdmission(manifest, agePolicy);
