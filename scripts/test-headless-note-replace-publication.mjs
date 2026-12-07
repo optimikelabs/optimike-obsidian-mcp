@@ -155,7 +155,13 @@ const linuxOnly = () => { if (!linux) { skip("the publication needs the Linux ex
 
 try {
   await mkdir(path.join(vault, "Allowed"), { recursive: true });
-  await mkdir(path.join(vault, ".obsidian"), { recursive: true });
+  // The date manager the planner requires; its filter leaves Allowed/ unmanaged, so the sealed bytes are
+  // exactly the requested content.
+  await mkdir(path.join(vault, ".obsidian/plugins/frontmatter-date-manager"), { recursive: true });
+  await writeFile(path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json"), JSON.stringify({
+    enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at", headerUpdated: "updated_at",
+    dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "Allowed", hashTrackingMode: "both" }));
+  await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
   await mkdir(faults, { recursive: true });
   await freshReceipt();
 
