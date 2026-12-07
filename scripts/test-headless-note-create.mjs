@@ -990,6 +990,30 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
     });
   }
 
+  // A plan journal that fails (not a concurrent change) while it records a verified creation: the apply answers
+  // outcome_unknown on the same plan, never a raw error, so status can settle it. Default path: no save journal.
+  if (wanted("journal-error")) await check("a plan-journal error after a committed creation answers outcome_unknown, never a raw error", async () => {
+    const { applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js");
+    const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+    const { VERDICT } = await import("../dist/services/operations/headlessNoteCreate.js");
+    const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "journal-error", "plans.sqlite"));
+    try {
+      const content = "Recorded after the journal failed.\n";
+      const planned = journal.create({ idempotencyKey: key("journal-error"), requestDigest: sha("journal-error"), path: "Agents/Journal-error.md",
+        beforeSha256: sha(""), afterSha256: sha(content), nextContent: content, bindingFingerprint: sha("binding") });
+      let created = 0;
+      // The worker is the external boundary: it reports a verified creation.
+      const planner = { creationCommand: async () => ({ command: {} }),
+        createNote: async plan => { created += 1; return { operationId: plan.operationId, state: "settled", verdict: VERDICT.committed }; } };
+      journal.commitAfterVerifiedProof = () => { throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR" }); };
+      const answered = await applyHeadlessNoteCreate(journal, planner, planned).then(plan => ({ plan }), error => ({ error }));
+      assert.equal(answered.error, undefined, "raw error escaped the apply: " + answered.error?.stack);
+      assert.equal(created, 1);
+      assert.deepEqual([answered.plan.status, answered.plan.failure], ["outcome_unknown", "publication_unverified"]);
+      assert.equal(journal.get(planned.operationId)?.status, "outcome_unknown", "the durable plan is outcome_unknown, not left applying");
+    } finally { journal.close(); }
+  });
+
 
   if (wanted("audit-control")) await check("the audit sees promise, callback and synchronous calls on vault paths", async () => {
     const canary = path.join(vault, "Outside/Canary.md");

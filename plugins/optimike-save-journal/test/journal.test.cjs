@@ -2165,7 +2165,8 @@ test("a streamed editor base proves which version the editor was displaying", as
 
 test("a recovery download streams bounded chunks and preserves the exact saved version", { timeout: 10_000 }, async t => {
   const config = fixture(t);
-  const bytes = Buffer.from("saved line\n".repeat(140_000));
+  // Just over one 256 KiB chunk, so at least two chunks: the alert check and the copy cost grow with the size.
+  const bytes = Buffer.from("saved line\n".repeat(Math.floor(256 * 1024 / 11) + 1));
   const journal = openJournal(config);
   const saved = append(journal, bytes, { origin: "editor-save" });
   append(journal, "different contents\n");
