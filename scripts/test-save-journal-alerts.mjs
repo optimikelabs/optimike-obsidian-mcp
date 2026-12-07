@@ -594,6 +594,8 @@ if (file) {
       ["after-open-file", "Allowed/SwapOpen.md", "open", "link-file", path.join(outside, "target.md")],
       ["after-fstat-file", "Allowed/SwapStat.md", "fstat", "link-file", path.join(outside, "target.md")],
       ["after-fstat-folder", "Allowed/SwapFolder/Inside.md", "fstat", "link-folder", path.join(outside, "dir")],
+      // After the path was checked once: the note's folder moved away during the read is caught by the check after it.
+      ["after-readlink-folder", "Allowed/SwapChecked/Inside.md", "readlink", "link-folder", path.join(outside, "dir")],
     ]) {
       const note = await createdNote(label, relative, "Agent creation " + label + ".\n");
       const mark = path.join(scratch, "swapped-" + label), arm = path.join(scratch, "arm-" + label);
