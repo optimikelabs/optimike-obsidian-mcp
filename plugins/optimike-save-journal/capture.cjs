@@ -316,7 +316,18 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       }
       // Hard bound. A wrapper that changes the note or the receiver, or calls again, comes back as a new call
       // each time. One new call nested in a call goes back up through the wrappers; a further one runs this
-      // hook over the method under the wrapper it came from, which ends the chain.
+      // hook over the method under the wrapper it came from, which ends the chain. Limits, measured on
+      // 7 Dec 2026 (test/capture-guard.test.cjs pins them for one and two wrappers):
+      // - Such a wrapper runs twice for one save. A change that is not idempotent applies twice: "X/" + name
+      //   writes X/X/Note.md, where over hooks never repaired it writes X/Note.md; a new note's preimage
+      //   (absent) is taken at that path, not at the note the person opened.
+      // - That save is captured as external, not editor-save, and capture.degraded() is called: main.js
+      //   falls back to events only until its next health check installs the hooks again.
+      // - Writes multiply along a stack: n wrappers that each call what they wrapped twice make n * 2^n + 1
+      //   writes, each captured (3, 9, 25, 65 for n = 1 to 4, where they mean 2, 4, 8, 16), and twice as
+      //   many once the hooks are uninstalled under them.
+      // - A call coming back from under the whole list (depth === below.length) is not bounded: it goes up
+      //   through the whole chain each time. A loop there is the one of the plugin installed before the journal.
       const under = fresh > 1 && outer.depth < below.length ? below[below.length - 1 - outer.depth] : undefined;
       const implementation = enabled ? replacement : under ?? original;
       const call = () => new.target ? Reflect.construct(implementation, args, new.target) : implementation.apply(this, args);

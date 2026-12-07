@@ -399,3 +399,72 @@ for (const [change, body, written, original] of CHANGES) {
     });
   }
 }
+
+// MEDIUM-1, hard bound over stacked wrappers. The tests above put one wrapper over the hooks. Here each wrapper is
+// put over the hooks and the hooks are repaired over it (main.js order), so a call crosses several wrappers. Two
+// parts of the bound only show with two of them: a call cut under a wrapper goes one step further down the list
+// (its depth), and the same call sent back under a wrapper keeps the count of new calls of its chain (its fresh
+// count). Without the depth, two wrappers that change the note loop again; without the fresh count, a wrapper that
+// changes the note under one that passes the call on loops again; without one or the other, two "double" wrappers
+// loop again. A "double" wrapper calls what it wrapped twice and also comes back as a new call each time:
+// unbounded, each turn writes the note and adds a capture, with no stack overflow. The counts here are what the
+// bound costs today, not what the wrappers mean: two writes for one "double", four for two of them.
+const STACKED = {
+  pass: function (below, name, text) { return below.call(this, name, text); },
+  change: function (below, name, text) { return below.call(this, "X/" + name, text); },
+  double: function (below, name, text) {
+    return Promise.resolve(below.call(this, name, text)).then(() => below.call(this, name, text));
+  },
+};
+const STACKS = [
+  // Wrappers from the lowest; their calls in one save; the note written; writes per save; then, once the hooks
+  // are uninstalled under the wrappers, the calls and the writes of one write.
+  ["a wrapper that calls what it wrapped twice", ["double"], [2], "Note.md", 3, [5], 6],
+  ["a wrapper that changes the note under one that passes the call on", ["change", "pass"], [2, 2], "X/X/Note.md", 1, [2, 3], 1],
+  ["two wrappers that change the note", ["change", "change"], [1, 2], "X/X/X/Note.md", 1, [1, 3], 1],
+  ["two wrappers that call what they wrapped twice", ["double", "double"], [5, 3], "Note.md", 9, [10, 7], 18],
+];
+for (const [label, kinds, wrapperCalls, written, writes, callsUninstalled, writesUninstalled] of STACKS) {
+  for (const asynchronous of [false, true]) {
+    test(`hard bound, ${label}: the save ends after ${writes === 1 ? "one write" : writes + " writes"}, each captured (${asynchronous ? "asynchronous" : "synchronous"} wrappers)`, async t => {
+      const h = harness(t);
+      const calls = kinds.map((kind, index) => {
+        const wrapper = h.wrap(`${kind}-wrapper-${index + 1}`, STACKED[kind], asynchronous);
+        assert.deepEqual(h.tick(), [true, true], "the gate, then the hooks, go back on top of each wrapper");
+        return wrapper;
+      });
+      const changes = written !== "Note.md";
+      let previous = changes ? null : "Original.\n";
+      for (let save = 1; save <= 2; save++) {
+        calls.forEach(wrapper => { wrapper.length = 0; });
+        h.disk.length = 0;
+        const text = "Human " + save + ".\n";
+        await h.humanSave(text);
+        assert.deepEqual(calls.map(wrapper => wrapper.length), wrapperCalls, "calls of each wrapper, from the lowest");
+        assert.deepEqual(h.disk, Array(writes).fill(["vault/" + written, text]));
+        const expected = [
+          ["preimage", written, previous === null ? "delete" : "modify", previous],
+          ["capture", written, changes ? "external" : "editor-save", text, previous === null ? "unlinked" : previous],
+        ];
+        // A further write of the same text by a wrapper is a plugin write, captured with the save as its preimage.
+        for (let more = 1; more < writes; more++) {
+          expected.push(["preimage", written, "modify", text], ["capture", written, "external", text, text]);
+        }
+        assert.deepEqual(await h.journal(), expected, "every write is captured with its preimage");
+        assert.equal(h.degraded(), changes ? save : 0, "only a save that never reaches its own note says so");
+        await h.agentRefused();
+        assert.deepEqual(h.tick(), [false, false], "nothing stacks");
+        previous = text;
+      }
+      // Uninstalled, the hooks only pass through but stay under every wrapper that captured them: the call ends.
+      h.hooks.uninstall();
+      h.gate.uninstall();
+      calls.forEach(wrapper => { wrapper.length = 0; });
+      h.disk.length = 0;
+      await h.as("app.js", 'return adapter.write("Note.md", text);', undefined, "After.\n", h.adapter);
+      assert.deepEqual(calls.map(wrapper => wrapper.length), callsUninstalled);
+      assert.equal(h.disk.length, writesUninstalled);
+      assert.deepEqual(h.failures, []);
+    });
+  }
+}
