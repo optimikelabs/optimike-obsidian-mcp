@@ -177,11 +177,12 @@ export async function observeSemanticGeneration(
       encoderProfile: readGenerationEncoderProfile(raw) ?? (raw?.lockHash === undefined ? undefined : null) };
     manifestDigest = createHash("sha256").update(manifestText).digest("hex");
   }
+  // The pointer selects the generation: no typed refusal may name a manifest it did not select.
+  if (manifest.generation !== id) throw new Error("Semantic generation id does not match its pointer");
   validateGenerationAdmission(manifest, agePolicy);
   await validateVaultBinding(manifest);
   const { model, fingerprint, vectors } = manifest;
-  if (manifest.generation !== id ||
-      fingerprint !== smartModelFingerprint(model) ||
+  if (fingerprint !== smartModelFingerprint(model) ||
       fingerprint !== process.env.SMART_ENV_QUERY_FINGERPRINT?.trim())
     throw new Error("Semantic generation fingerprint does not match the pinned query profile");
   const configuredProvider = process.env.QUERY_EMBEDDER?.trim().toLowerCase() || "auto";

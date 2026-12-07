@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -392,6 +392,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     // Two of four candidate notes: 50 %, below the default 90 % minimum.
     await generation(root, binding, "low-coverage", changed);
     await rewriteManifest("low-coverage", value => ({ ...value, coverage: { ...value.coverage, candidateNotes: 4 } }));
+    // The same manifest under another pointer id: the pointer, not the manifest, names the refused generation.
+    await cp(path.join(root, "generations", "low-coverage"), path.join(root, "generations", "renamed"), { recursive: true });
     // Candidates = indexed + 4. Three distinct notes are excluded with a reason; the duplicate entry and the
     // two section entries are not notes. One candidate stays unexplained.
     const gap = [indexed.length + 4, indexed.length];
@@ -592,6 +594,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(during.hybridSearch.generationBuiltAt, lowCoverage.builtAt);
     assert.equal(typeof during.hybridSearch.generationAgeSeconds, "number");
     assert.match(during.hybridSearch.reason, /generation low-coverage indexes 2 of 4/);
+    assert.deepEqual(during.hybridSearch.coverage, refused.hybridSearch.coverage);
     Atomics.store(loads, 1, 0);
     Atomics.notify(loads, 1);
     await jobDone;
@@ -602,6 +605,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(tooOld.hybridSearch.reason, "The external semantic generation failed validation.");
     assert.equal(tooOld.hybridSearch.reasonCode, undefined, "only the coverage refusal is typed");
     assert.equal(tooOld.hybridSearch.coverage, undefined);
+
+    await activate("renamed");
+    await asked();
+    const renamed = await asked();
+    assert.equal(renamed.hybridSearch.reason, "The external semantic generation failed validation.",
+      "a manifest the pointer did not select is never refused under its own name");
+    assert.equal(renamed.hybridSearch.reasonCode, undefined);
+    assert.equal(renamed.hybridSearch.generationId, undefined);
 
     // The exclusion counts come from the manifest as the server reads it: no worker, no waiting.
     const { resolveExternalSemanticGeneration, semanticCoverage } = await import("../dist/services/externalSemanticGeneration.js");
