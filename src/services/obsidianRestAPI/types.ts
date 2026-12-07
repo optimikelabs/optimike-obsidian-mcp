@@ -7,6 +7,7 @@
 
 import { AxiosRequestConfig } from "axios";
 import { RequestContext } from "../../utils/index.js";
+import type { UpstreamSyncEvidence } from "../upstreamSyncReceipt.js";
 
 /**
  * Defines the signature for the internal request function passed to method implementations.
@@ -511,7 +512,7 @@ export interface BaseQueryRow {
 /**
  * Response payload emitted by the query endpoint.
  */
-export interface BaseQueryResponse {
+export interface BaseQueryResponse extends Partial<UpstreamSyncEvidence> {
   warnings?: string[];
   baseSnapshot?: { contractVersion: 1; path: string; sha256: string; bindingFingerprint: string };
   filterVersion?: number;
@@ -521,7 +522,6 @@ export interface BaseQueryResponse {
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection";
   freshness?: "local-disk";
-  upstreamSync?: "unknown";
   limitations?: string[];
 }
 
