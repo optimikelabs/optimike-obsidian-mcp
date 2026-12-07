@@ -125,6 +125,23 @@ function journalOf(root) {
   };
 }
 
+/** Diagnostic of a failure: the raw reason each unsettled plan holds in the server's plan journal (the receipt
+ * normalizes it). Read only, after the servers of the case closed. */
+async function rawPlanFailures() {
+  const { DatabaseSync } = await import("node:sqlite");
+  const lines = [];
+  for (const file of (await readdir(state, { recursive: true })).filter(name => name.endsWith(".markdown-plans"))) {
+    const db = new DatabaseSync(path.join(state, file), { readOnly: true });
+    try {
+      for (const row of db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE status IN ('applying', 'outcome_unknown')").all()) {
+        const plan = JSON.parse(row.payload_json);
+        lines.push(`RAW-PLAN ${plan.path} ${plan.status} failure=${JSON.stringify(plan.failure ?? null)}`);
+      }
+    } finally { db.close(); }
+  }
+  return lines.join("\n");
+}
+
 let skippedBecause;
 const skip = reason => { skippedBecause = reason; console.log("SKIP " + reason); };
 async function check(name, run) {
@@ -138,6 +155,7 @@ async function check(name, run) {
   } catch (error) {
     outcomes.push({ name, ok: false });
     console.log("FAIL " + name + "\n" + (error.stack ?? error));
+    console.log(await rawPlanFailures().catch(failure => "RAW-PLAN unreadable: " + failure.message));
     process.exitCode = 1;
   }
 }
@@ -177,6 +195,16 @@ async function pendingReservations() {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(path.join(state, file), { readOnly: true });
   try { return db.prepare("SELECT operation_id FROM headless_file_reservations").all().length; } finally { db.close(); }
+}
+/** Sets the bytes the save journal keeps under `hash` (a damaged copy, then the copy back); no server runs. */
+async function setKeptBytes(root, hash, bytes) {
+  const known = openJournal({ root, vault, syncRoots: [] });
+  let file;
+  try { file = path.join(known.directory, (await readdir(known.directory)).find(name => /^journal-generation-\d+\.sqlite$/u.test(name))); }
+  finally { known.close(); }
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(file);
+  try { return Number(db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from(bytes), hash).changes); } finally { db.close(); }
 }
 /** A write lands in the window, then the worker stops right after the exchange: the displaced file holds `external`. */
 async function stopAfterExchange(root, relative, before, after, external) {
@@ -704,6 +732,138 @@ try {
       await writeFile(marker, vaultIdentity(vault) + "\n");
       await instance.close();
     }
+  });
+
+  await check("Y8 a version displaced by the exchange is kept as a version even when the note is back to the replaced bytes", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("y8");
+    const relative = "Allowed/Y8.md", before = "Before Y8.\n", after = "After Y8.\n", external = "A person saved Y8, a whole version.\n";
+    const { p } = await stopAfterExchange(root, relative, before, after, external);
+    // The note comes back to the replaced bytes (an undo, a restore) before the restart.
+    await writeFile(path.join(vault, relative), before);
+    const restarted = await server(root);
+    let answer;
+    try { answer = await status(restarted, p); } finally { await restarted.close(); }
+    const kept = await stagesHolding(external);
+    assert.equal(answer.body.refusal?.reasonCode, "displaced_version_kept", JSON.stringify(answer.body));
+    assert.equal(answer.body.outcome, "conflict");
+    assert.equal(kept.length, 1, "the displaced version keeps its staging name");
+    assert.equal(answer.body.refusal?.keptFile, kept[0]);
+    const judge = journalOf(root);
+    try { assert.deepEqual(judge.restore(sha(external)), Buffer.from(external), "the displaced version is kept exactly"); } finally { judge.close(); }
+    await rm(path.join(vault, kept[0]));
+  });
+
+  await check("Y7 a stop while the staging file is written, then a person's save: the fragment is never kept as a version of the note", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("y7");
+    const relative = "Allowed/Y7.md", before = "Before Y7, the version on disk.\n", after = "After Y7, the sealed bytes of the plan.\n";
+    const external = "A person saved Y7 after the stop.\n", fragment = Buffer.from(after).subarray(0, Buffer.byteLength(after) >> 1);
+    let p;
+    const stopping = await server(root, { OPTIMIKE_TEST_R3_CRASH: "during_stage_write" });
+    try {
+      let id;
+      ({ planned: p, id } = await planned(stopping, relative, before, after));
+      await apply(stopping, p, id).catch(() => undefined);
+    } finally { await stopping.close(); }
+    assert.equal((await stagesHolding(fragment)).length, 1, "the worker stopped while writing the staging file");
+    await writeFile(path.join(vault, relative), external);
+    const restarted = await server(root);
+    let answer;
+    try { answer = await status(restarted, p); } finally { await restarted.close(); }
+    const kept = await stagesHolding(fragment);
+    assert.equal(answer.body.refusal?.reasonCode, "staging_incomplete_kept", JSON.stringify(answer.body));
+    assert.equal(answer.body.outcome, "rejected");
+    assert.equal(answer.body.refusal?.mutationMayHaveApplied, false);
+    assert.equal(kept.length, 1, "the fragment is kept");
+    assert.equal(answer.body.refusal?.keptFile, kept[0]);
+    assert.deepEqual(await note(relative), Buffer.from(external), "the person's version stays in the note");
+    assert.equal(exchangesAt(relative), 0);
+    const judge = journalOf(root);
+    try { assert.equal(judge.restore(sha(fragment)) ?? null, null, "the fragment is not a version of the note"); } finally { judge.close(); }
+    await rm(path.join(vault, kept[0]));
+  });
+
+  await check("Y4a a stop right after the exchange, then the save journal's copy of the replaced version damaged: the staging file stays until that copy is proven", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("y4a");
+    const relative = "Allowed/Y4a.md", before = "Before Y4a, its only intact copy is the staging file.\n", after = "After Y4a.\n";
+    const { p, id } = await stopAfterExchange(root, relative, before, after);
+    assert.equal(await setKeptBytes(root, sha(before), "damaged\n"), 1);
+    const damaged = await server(root);
+    try {
+      assert.equal((await status(damaged, p)).body.outcome, "outcome_unknown");
+      const tried = await recover(damaged, p, id);
+      assert.equal(tried.body.outcome, "outcome_unknown", JSON.stringify(tried.body));
+    } finally { await damaged.close(); }
+    assert.equal((await stagesHolding(before)).length, 1, "the staging file keeps the replaced version while its copy is not proven");
+    assert.equal(await setKeptBytes(root, sha(before), before), 1);
+    const repaired = await server(root);
+    try {
+      const answer = await status(repaired, p);
+      assert.equal(answer.body.outcome, "committed", JSON.stringify(answer.body));
+    } finally { await repaired.close(); }
+    assert.deepEqual(await stagesHolding(before), [], "removed once the save journal proves its copy");
+    assert.deepEqual(await note(relative), Buffer.from(after));
+    assert.equal(exchangesAt(relative), 1);
+  });
+
+  await check("Y3n a stop right after the exchange, then a restart on another, empty save journal: the staging file stays until a save journal proves its copy", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("y3n"), empty = await newRoot("y3n-empty");
+    const relative = "Allowed/Y3n.md", before = "Before Y3n.\n", after = "After Y3n.\n";
+    const { p, id } = await stopAfterExchange(root, relative, before, after);
+    const elsewhere = await server(empty);
+    try {
+      assert.equal((await status(elsewhere, p)).body.outcome, "outcome_unknown");
+      const tried = await recover(elsewhere, p, id);
+      assert.equal(tried.body.outcome, "outcome_unknown", JSON.stringify(tried.body));
+    } finally { await elsewhere.close(); }
+    assert.equal((await stagesHolding(before)).length, 1, "the staging file keeps the replaced version the empty save journal cannot prove");
+    const back = await server(root);
+    try {
+      const answer = await status(back, p);
+      assert.equal(answer.body.outcome, "committed", JSON.stringify(answer.body));
+    } finally { await back.close(); }
+    assert.deepEqual(await stagesHolding(before), [], "removed once the save journal proves its copy");
+    assert.deepEqual(await note(relative), Buffer.from(after));
+    assert.equal(exchangesAt(relative), 1);
+  });
+
+  await check("R-lease a refusal the worker answers after the execution lease's nominal expiry is recorded as that refusal", async () => {
+    // Lowest layer, with a controlled clock: the real plan journal and apply; the answer stands in for the worker's.
+    // No heartbeat runs between the start and the answer, as when synchronous work holds the event loop.
+    const saved = { ...process.env };
+    Object.assign(process.env, { OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_VAULT: vault,
+      OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: await newRoot("lease") });
+    let applyHeadlessNoteReplace, ObsidianNoteReplaceJournal, BaseErrorCode, McpError;
+    try {
+      ({ applyHeadlessNoteReplace } = await import("../dist/services/operations/headlessNoteReplaceApply.js"));
+      ({ ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js"));
+      ({ BaseErrorCode, McpError } = await import("../dist/types-global/errors.js"));
+    } finally {
+      for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+      Object.assign(process.env, saved);
+    }
+    let now = Date.parse("2026-12-07T00:00:00.000Z");
+    const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "lease-plans.sqlite"),
+      { now: () => now, executionLeaseMs: 1_000, executionSweepIntervalMs: 100 });
+    try {
+      const plan = journal.create({ idempotencyKey: "lease", requestDigest: sha("lease"), path: "Allowed/Lease.md",
+        beforeSha256: sha("Before.\n"), afterSha256: sha("After.\n"), nextContent: "After.\n", bindingFingerprint: sha("vault") });
+      const worker = {
+        replacementCommand: async () => ({ command: { kind: "replace" } }),
+        replaceNote: async () => {
+          now += 2_000;
+          throw new McpError(BaseErrorCode.FORBIDDEN, "Refused before any effect.",
+            { reasonCode: "headless_replace_vault_unmarked", mutationMayHaveApplied: false, retryable: false });
+        },
+        replacementRow: () => undefined,
+      };
+      const answered = await applyHeadlessNoteReplace(journal, worker, plan);
+      assert.equal(answered.status, "rejected", JSON.stringify(answered));
+      assert.equal(answered.failure, "headless_replace_vault_unmarked");
+    } finally { journal.close(); }
   });
 } finally {
   await rm(scratch, { recursive: true, force: true });
