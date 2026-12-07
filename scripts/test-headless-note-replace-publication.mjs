@@ -107,6 +107,7 @@ function journalOf(root) {
   const restore = hash => { try { return reader.restore(hash); } catch { return undefined; } };
   return {
     prepared: planId => journal.preparedStatus(planId),
+    directory: journal.directory,
     restore,
     notices: () => journal.publicationsToVerify(),
     close: () => { reader.close(); journal.close(); },
@@ -176,6 +177,14 @@ try {
       assert.equal(answer.body.outcome, "committed", JSON.stringify(answer.body));
       assert.deepEqual(await note(relative), Buffer.from(after));
       assert.equal(exchangesAt(relative), 1);
+      // The commit is the save journal's confirmation, not the worker's alone (A2 of the counter-review).
+      const judge = journalOf(root);
+      try {
+        const kept = judge.prepared(operationId(p));
+        assert.equal(kept?.state, "published", JSON.stringify(kept));
+        assert.equal(kept.copy, "intact");
+        assert.deepEqual(judge.restore(sha(before)), Buffer.from(before));
+      } finally { judge.close(); }
     } finally { await instance.close(); }
   });
 
@@ -301,6 +310,62 @@ try {
       assert.deepEqual(judge.restore(sha(after)), Buffer.from(after));
     } finally { judge.close(); }
     assert.deepEqual(await note(relative), Buffer.from(later), "nothing was written again");
+  });
+
+  await check("B3b a base the save journal already knows, whose kept bytes are damaged, refuses before any effect", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("b3b");
+    const relative = "Allowed/B3b.md", before = "Before B3b, seen before.\n";
+    await writeFile(path.join(vault, relative), before);
+    const known = openJournal({ root, vault, syncRoots: [] });
+    let file;
+    try {
+      known.reconcile(relative, Buffer.from(before));
+      file = path.join(known.directory, (await readdir(known.directory)).find(name => /^journal-generation-\d+\.sqlite$/u.test(name)));
+    } finally { known.close(); }
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(file);
+    try { assert.equal(db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("damaged\n"), sha(before)).changes, 1); }
+    finally { db.close(); }
+    const instance = await server(root);
+    try {
+      const { planned: p, id } = await planned(instance, relative, before, "After B3b.\n");
+      const answer = await apply(instance, p, id);
+      assert.equal(reasonOf(answer), "save_journal_prepare_refused", JSON.stringify(answer.body));
+      assert.equal(answer.body.outcome, "rejected");
+      assert.deepEqual(await note(relative), Buffer.from(before));
+      assert.equal(exchangesAt(relative), 0);
+    } finally { await instance.close(); }
+  });
+
+  await check("B10 a write in the window, then a stop right after the exchange: recovery keeps the displaced version and never commits", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("b10");
+    const relative = "Allowed/B10.md", before = "Before B10.\n", after = "After B10.\n", external = "A person saved B10.\n";
+    let p;
+    const stopping = await server(root, { OPTIMIKE_TEST_R3_CRASH: "after_exchange" });
+    try {
+      let id;
+      ({ planned: p, id } = await planned(stopping, relative, before, after));
+      await writeFile(path.join(faults, "before-exchange"), external);
+      await apply(stopping, p, id).catch(() => undefined);
+      assert.equal(existsSync(path.join(faults, "before-exchange")), false, "the seam ran");
+    } finally { await rm(path.join(faults, "before-exchange"), { force: true }); await stopping.close(); }
+    const restarted = await server(root);
+    try {
+      const answer = await status(restarted, p);
+      assert.notEqual(answer.body.outcome, "committed", JSON.stringify(answer.body));
+      assert.equal(answer.body.outcome, "conflict", JSON.stringify(answer.body));
+    } finally { await restarted.close(); }
+    const kept = (await readdir(path.join(vault, "Allowed"))).filter(name => name.startsWith(".optimike-"));
+    assert.equal(kept.length, 1, "the displaced file keeps its staging name");
+    assert.deepEqual(await readFile(path.join(vault, "Allowed", kept[0])), Buffer.from(external));
+    const judge = journalOf(root);
+    try {
+      assert.deepEqual(judge.restore(sha(external)), Buffer.from(external), "the external version is kept exactly");
+      assert.ok(judge.notices().some(notice => notice.planId === operationId(p)), JSON.stringify(judge.notices()));
+    } finally { judge.close(); }
+    await rm(path.join(vault, "Allowed", kept[0]));
   });
 
   await check("B7 cold: a closed maintenance and another installed generation refuse before any effect", async () => {
