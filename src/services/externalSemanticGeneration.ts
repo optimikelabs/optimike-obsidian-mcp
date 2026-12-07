@@ -83,7 +83,8 @@ export function validateGenerationAdmission(
       indexedNotes > candidateNotes)
     throw new Error("Semantic generation coverage does not match its vector counts");
   if (indexedNotes / candidateNotes < policy.data.minCoveragePercent / 100)
-    throw new SemanticGenerationError("semantic_coverage_insufficient", "Semantic generation coverage is below the configured minimum");
+    throw new SemanticGenerationError("semantic_coverage_insufficient", "Semantic generation coverage is below the configured minimum",
+      { coverage: { indexedNotes, candidateNotes, minCoveragePercent: policy.data.minCoveragePercent } });
   return { checkedAt: new Date(now).toISOString(), ageSeconds };
 }
 

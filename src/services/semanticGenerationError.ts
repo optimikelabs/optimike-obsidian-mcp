@@ -6,10 +6,15 @@ export type SemanticGenerationReason =
   | "semantic_generation_disappeared"
   | "semantic_generation_busy";
 
+export type SemanticCoverage = { indexedNotes: number; candidateNotes: number; minCoveragePercent: number };
+
 export class SemanticGenerationError extends Error {
-  constructor(readonly reasonCode: SemanticGenerationReason, message: string, options?: ErrorOptions) {
+  readonly coverage?: SemanticCoverage;
+  constructor(readonly reasonCode: SemanticGenerationReason, message: string,
+    options?: ErrorOptions & { coverage?: SemanticCoverage }) {
     super(message, options);
     this.name = "SemanticGenerationError";
+    if (options?.coverage) this.coverage = options.coverage;
   }
 
   get retryable(): boolean {

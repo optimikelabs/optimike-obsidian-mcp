@@ -80,9 +80,11 @@ A change detected during the read is transient. Retry the query after the
 vault settles.
 
 Successful responses report `source: filesystem-selection`,
-`freshness: local-disk`, `upstreamSync: unknown`, `warnings` and a
+`freshness: local-disk`, `upstreamSync`, `warnings` and a
 `baseSnapshot` bound to the local vault. This is a checked local
-disk observation and upstream Sync freshness remains unknown. The setting is
+disk observation. `upstreamSync` is `unknown` unless the optional Sync receipt
+described below is configured; then the response carries the same Sync
+evidence as the direct reads. The setting is
 off by default and has no effect in the other runtime modes.
 
 ### Experimental targeted configuration compiler
@@ -1013,8 +1015,13 @@ using reciprocal rank fusion, then paginates at most 100 results. On hybrid
 responses, `totalFilesFound` counts the fused results and `hybridSearch.lexicalTotal`
 counts all lexical matches in scope. `hybridSearch.lexicalTruncated` indicates that
 at least one lexical match is outside the fused results. A semantic-only
-hit has zero lexical matches. `hybridSearch` reports the generation used, or
-reports lexical fallback and its reason. A still-loading generation or encoder
+hit has zero lexical matches. `hybridSearch` reports the generation used
+(`generationId`, the build time its producer recorded in `generationBuiltAt`, and
+its age in whole seconds at the reply in `generationAgeSeconds`), or
+reports lexical fallback and its reason. A generation that covers fewer notes than
+`SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT` is refused with
+`reasonCode: semantic_coverage_insufficient`, plus `coverage` (`indexedNotes`,
+`candidateNotes`, `minCoveragePercent`); other validation failures keep a generic reason. A still-loading generation or encoder
 ordinarily reports `slow`. Semantic evidence is checked against the observed Markdown,
 which may be cached as described by `headlessRead`. A generation change during
 the request discards its semantic results. A separate worker keeps one validated

@@ -1056,3 +1056,52 @@ test("the five runtime modes and every tool profile preserve the default Bases d
     if (check.status === "rejected") throw check.reason;
   }
 });
+
+test("bases_query says the Sync state exactly as the direct reads do", async t => {
+  const { config } = await import("../dist/config/index.js");
+  const { readConfiguredHeadlessSync } = await import("../dist/services/upstreamSyncEvidence.js");
+  const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
+  const root = await vault(t, { "Rows.base": "views:\n  - type: table\n    name: Rows\n", "A.md": "# A\n" });
+  const receiptDirectory = await realpath(await mkdtemp(path.join(os.tmpdir(), "base-sync-receipt-")));
+  const receiptPath = path.join(receiptDirectory, "receipt.json");
+  const saved = [config.obsidianRuntimeMode, config.obsidianVaultPath, config.upstreamSyncHeartbeatFile];
+  t.after(async () => {
+    [config.obsidianRuntimeMode, config.obsidianVaultPath, config.upstreamSyncHeartbeatFile] = saved;
+    await rm(receiptDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
+  const receipt = async pulledAgoMs => {
+    const pulled = new Date(Date.now() - pulledAgoMs).toISOString();
+    await writeFile(receiptPath, JSON.stringify({ version: 3, vaultBinding: await syncVaultBinding(root),
+      clientBinding: "a".repeat(64), heartbeatAt: new Date().toISOString(), state: "ok",
+      lastSuccessfulPull: { startedAt: pulled, completedAt: pulled } }));
+  };
+  const query = () => new HeadlessBaseSelectionService(root).queryBase("Rows.base", {});
+  const evidence = ["upstreamSync", "lastSuccessfulPullAt", "lagSecondsUpperBound", "evidenceSource"];
+  config.obsidianVaultPath = root;
+
+  // No receipt configured: the answer is the one of main.
+  config.obsidianRuntimeMode = "headless-readonly";
+  config.upstreamSyncHeartbeatFile = undefined;
+  const bare = await query();
+  assert.equal(bare.upstreamSync, "unknown");
+  assert.deepEqual(evidence.filter(key => key in bare), ["upstreamSync"]);
+
+  for (const [pulledAgoMs, state] of [[10_000, "current"], [240_000, "lagging"]]) {
+    await receipt(pulledAgoMs);
+    config.upstreamSyncHeartbeatFile = receiptPath;
+    const reads = await readConfiguredHeadlessSync();
+    const answer = await query();
+    assert.equal(reads.upstreamSync, state);
+    for (const key of ["upstreamSync", "lastSuccessfulPullAt", "evidenceSource"]) assert.equal(answer[key], reads[key], key);
+    assert.ok(Math.abs(answer.lagSecondsUpperBound - reads.lagSecondsUpperBound) <= 1, "lag");
+    assert.equal(answer.freshness, "local-disk");
+    assert.equal(answer.source, "filesystem-selection");
+    assert.deepEqual(answer.rows.map(row => row.file.path), ["A.md"]);
+  }
+
+  // A receipt does not matter outside the headless modes, as for the reads.
+  config.obsidianRuntimeMode = "live";
+  const live = await query();
+  assert.equal(live.upstreamSync, "unknown");
+  assert.deepEqual(evidence.filter(key => key in live), ["upstreamSync"]);
+});

@@ -166,6 +166,25 @@ test("a semantic observation cannot load a rewritten manifest", async () => {
   }
 });
 
+test("hybrid provenance reports when the generation was built and its age at the reply", async t => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  const builtAt = "2026-03-01T10:00:00.000Z";
+  const content = "# Note\nBody.\n";
+  const documents = [{ path: "Note.md", content }];
+  const semantic = { generation: { id: "g-clock", manifest: { builtAt } },
+    notes: [{ path: "Note.md", sha256: sha256(content), score: 1 }], sections: [] };
+  let clock = 0;
+  t.mock.method(Date, "now", () => clock);
+  // The clock is controlled: no real wait. Whole seconds, rounded down, never negative.
+  for (const [elapsedMs, ageSeconds] of [[90_900, 90], [7_200_000, 7200], [-5_000, 0]]) {
+    clock = Date.parse(builtAt) + elapsedMs;
+    const { provenance } = fuseHybrid(documents, [], semantic, () => {});
+    assert.equal(provenance.generationId, "g-clock");
+    assert.equal(provenance.generationBuiltAt, builtAt);
+    assert.equal(provenance.generationAgeSeconds, ageSeconds, "elapsed " + elapsedMs + " ms");
+  }
+});
+
 test("headless hybrid ranking, generation validation and lexical fallback", { timeout: 90_000 }, async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-fusion-")));
   const vault = path.join(root, "vault");
@@ -284,6 +303,15 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     manifest.vectors.notes.count = manifest.coverage.indexedNotes = manifest.coverage.candidateNotes = 60_001;
     await truncate(path.join(oversized, files.notes), 60_001 * 8);
     await writeFile(manifestFile, JSON.stringify(manifest));
+    const rewriteManifest = async (id, edit) => {
+      const file = path.join(root, "generations", id, "generation.json");
+      await writeFile(file, JSON.stringify(edit(JSON.parse(await readFile(file, "utf8")))));
+    };
+    // Two of four candidate notes: 50 %, below the default 90 % minimum.
+    await generation(root, binding, "low-coverage", changed);
+    await rewriteManifest("low-coverage", value => ({ ...value, coverage: { ...value.coverage, candidateNotes: 4 } }));
+    await generation(root, binding, "too-old", changed);
+    await rewriteManifest("too-old", value => ({ ...value, builtAt: new Date(Date.now() - 2 * 86_400_000).toISOString() }));
     await activate("first");
     Object.assign(process.env, {
       OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_HEADLESS_SEARCH: "true",
@@ -333,6 +361,11 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const ranked = await settled({ query: "common phrase" });
     assert.equal(ranked.hybridSearch.semanticStatus, "ready");
     assert.equal(ranked.hybridSearch.freshness, "sha256");
+    const builtAt = JSON.parse(await readFile(path.join(first, "generation.json"), "utf8")).builtAt;
+    assert.equal(ranked.hybridSearch.generationBuiltAt, builtAt, "the producer's build time, as recorded");
+    const ceiling = Math.ceil((Date.now() - Date.parse(builtAt)) / 1000);
+    assert.ok(ranked.hybridSearch.generationAgeSeconds >= 0 && ranked.hybridSearch.generationAgeSeconds <= ceiling,
+      "age " + ranked.hybridSearch.generationAgeSeconds + " must be measured at the reply");
     assert.equal(ranked.hybridSearch.lexicalTotal, 130);
     assert.equal(ranked.hybridSearch.lexicalTruncated, true);
     assert.deepEqual(order(ranked), referenceOrder(order(lexicalOnly), [...docs, ...changed]));
@@ -417,7 +450,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const budget = await settled(decisionScope);
     assert.equal(budget.hybridSearch.semanticStatus, "unavailable");
     assert.match(budget.hybridSearch.reason, /memory budget/);
-
+    assert.equal(budget.hybridSearch.reasonCode, undefined);
     const expectReason = (reason, extra = decisionScope) =>
       settled(extra, outcome => outcome.semanticStatus === "unavailable" && reason.test(outcome.reason));
     const expectReady = () => settled(decisionScope, outcome => outcome.semanticStatus === "ready");
@@ -433,8 +466,32 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       await exited;
     };
 
+    await activate("low-coverage");
+    const refused = await settled(decisionScope, outcome => outcome.semanticStatus !== "slow" && !/memory budget/.test(outcome.reason ?? ""));
+    assert.equal(refused.hybridSearch.semanticStatus, "unavailable");
+    assert.equal(refused.hybridSearch.reasonCode, "semantic_coverage_insufficient");
+    assert.deepEqual(refused.hybridSearch.coverage, { indexedNotes: 2, candidateNotes: 4, minCoveragePercent: 90 });
+    assert.match(refused.hybridSearch.reason, /indexes 2 of 4 candidate notes, below the 90% minimum/);
+    assert.deepEqual(refused.results, (await lexical(decisionScope)).results, "the refusal still serves the lexical answer");
+    // A worker that is still busy leaves the remembered refusal as the answer.
+    await stopIdle();
+    semanticMode = "stall";
+    const busy = await run(decisionScope);
+    assert.equal(busy.hybridSearch.reasonCode, "semantic_coverage_insufficient");
+    assert.deepEqual(busy.hybridSearch.coverage, { indexedNotes: 2, candidateNotes: 4, minCoveragePercent: 90 });
+    const stalled = workerExit();
+    expireJob.callback();
+    await stalled;
+    advanceRetry();
+    semanticMode = undefined;
+    await activate("too-old");
+    const tooOld = await settled(decisionScope, outcome => /validation/.test(outcome.reason ?? ""));
+    assert.equal(tooOld.hybridSearch.reason, "The external semantic generation failed validation.");
+    assert.equal(tooOld.hybridSearch.reasonCode, undefined, "only the coverage refusal is typed");
+    assert.equal(tooOld.hybridSearch.coverage, undefined);
+
     await activate("missing-proof");
-    await expectReason(/validation/);
+    assert.equal((await expectReason(/validation/)).hybridSearch.reasonCode, undefined);
     await activate("first");
     mode = "incompatible";
     await expectReason(/incompatible/);

@@ -95,7 +95,8 @@ function createSemanticSlot(): SemanticSlot {
 
 function startSemanticSearch(query: string, scope: string): { semanticPort?: MessagePort; semanticFallback?: Fallback } {
   const unavailable = () => semanticFailure && {
-    semanticFallback: { mode: "lexical", semanticStatus: "unavailable", reason: semanticFailure.reason } as const,
+    semanticFallback: semanticFailure.fallback ??
+      { mode: "lexical", semanticStatus: "unavailable", reason: semanticFailure.reason } as const,
   };
   if (performance.now() < semanticRetryAt || semanticSlot?.stopping) return unavailable() ?? {};
   try {
