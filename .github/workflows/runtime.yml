@@ -445,6 +445,18 @@ jobs:
       - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: node scripts/test-headless-note-create.mjs
+      # The save journal alerts suite (M1 to M13) reads the journal through the real
+      # server and relies on /proc and symbolic links: Linux only, and the owner
+      # of this script for the MCP 2026 runner (delegatedGates). The server clock
+      # is controlled from a preload, never by waiting.
+      - name: Test the save journal alerts
+        if: runner.os == 'Linux'
+        run: node scripts/test-save-journal-alerts.mjs
+      # The collision regressions of the save journal on the real server (base mode
+      # with the alerts), about 30 seconds on Linux; Linux only like the suite above.
+      - name: Test the save journal collision regressions (alerts)
+        if: runner.os == 'Linux'
+        run: node scripts/r2-collision-regressions.mjs --mode=base --alerts
 
   packaging:
     needs: changes

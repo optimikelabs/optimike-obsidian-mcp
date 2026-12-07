@@ -31,6 +31,7 @@ const delegatedGates = [
   { script: "test-agentgateway-compatibility.mjs", owner: "MCP 2026 dual-stack / gateway (Linux)" },
   { script: "test-tool-routing-scorer.mjs", owner: "P6 Tool Routing Evaluation / Linux" },
   { script: "test-headless-note-create.mjs", owner: "Runtime / headless-note-create (Linux and Windows)" },
+  { script: "test-save-journal-alerts.mjs", owner: "Runtime / headless-note-create (Linux only)" },
 ];
 if (mode === "all") {
   for (const file of (await readdir("scripts"))
@@ -42,6 +43,10 @@ if (mode === "all") {
     // intentionally not duplicated on Windows (see the existing P6 workflow).
     // The headless note creation suite also exceeds that budget on Windows; its
     // own Runtime job runs it on Linux and Windows.
+    // The save journal alerts suite exercises the guarded read of a created note,
+    // which exists on Linux only (/proc/self/fd, symbolic links). Its own Runtime
+    // step runs it on Linux; the closure elsewhere (identity-unavailable) is
+    // checked on Windows by test-headless-note-create.mjs.
     if (delegatedGates.some(gate => gate.script === file)) continue;
     jobs.push({ label: file, file, env: { MCP_PROTOCOL_MODE: "legacy" } });
   }
