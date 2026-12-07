@@ -1,15 +1,31 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, readdir, writeFile, open } from "node:fs/promises";
+import { appendFile, mkdir, readdir, writeFile, open } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
-const mode = process.argv[2] ?? "modern";
+const command = process.argv[2] ?? "modern";
+// `verify-shards` rebuilds the expected list of one mode and checks that the
+// lists played by the fragments partition it exactly.
+const verifyShards = command === "verify-shards";
+const mode = verifyShards ? (process.env.MCP_SHARD_MODE ?? "all") : command;
 assert.ok(
   ["modern", "all", "benchmark-modern"].includes(mode),
   "Unsupported qualification mode",
 );
+// Optional split of the same ordered list into disjoint fragments: script i
+// (0-based) belongs to fragment (i % total) + 1. Unset, the runner plays the
+// whole list as before.
+const shardTotal = Number(process.env.MCP_SHARD_TOTAL ?? "1");
+const shardIndex = Number(process.env.MCP_SHARD_INDEX ?? "1");
+assert.ok(Number.isInteger(shardTotal) && shardTotal >= 1, "MCP_SHARD_TOTAL must be a positive integer");
+assert.ok(
+  Number.isInteger(shardIndex) && shardIndex >= 1 && shardIndex <= shardTotal,
+  "MCP_SHARD_INDEX must be between 1 and MCP_SHARD_TOTAL",
+);
+// Dry run: print every fragment and the partition proof, run nothing.
+const dryRun = process.env.MCP_SHARD_DRY_RUN === "1";
 const output = path.resolve(
   process.env.MCP_EVIDENCE_DIR ??
     path.join(os.tmpdir(), "optimike-mcp-evidence"),
@@ -69,8 +85,108 @@ for (const protocolEra of mode === "benchmark-modern"
     env: { MCP_BENCHMARK_PROTOCOL_ERA: protocolEra },
   });
 }
+const expected = jobs.map((job) => job.label);
+assert.equal(new Set(expected).size, expected.length, "Duplicate labels in the expected list");
+const shardLabels = (index) =>
+  expected.filter((_, i) => (i % shardTotal) + 1 === index);
+// Checks that fragment lists are disjoint, cover the expected list, and keep
+// its internal order.
+function partitionProof(fragments) {
+  const seen = new Map();
+  const duplicates = [];
+  const outOfOrder = [];
+  for (const [key, labels] of Object.entries(fragments)) {
+    let last = -1;
+    for (const label of labels ?? []) {
+      if (seen.has(label)) duplicates.push({ label, fragments: [seen.get(label), key] });
+      else seen.set(label, key);
+      const position = expected.indexOf(label);
+      if (position !== -1 && position < last) outOfOrder.push({ label, fragment: key });
+      if (position !== -1) last = position;
+    }
+  }
+  const missing = expected.filter((label) => !seen.has(label));
+  const unexpected = [...seen.keys()].filter((label) => !expected.includes(label));
+  return {
+    expectedCount: expected.length,
+    playedCount: Object.values(fragments).reduce((sum, labels) => sum + (labels?.length ?? 0), 0),
+    duplicates,
+    missing,
+    unexpected,
+    outOfOrder,
+    ok:
+      duplicates.length === 0 &&
+      missing.length === 0 &&
+      unexpected.length === 0 &&
+      outOfOrder.length === 0,
+  };
+}
+if (dryRun) {
+  const fragments = {};
+  for (let index = 1; index <= shardTotal; index++) fragments[String(index)] = shardLabels(index);
+  const proof = partitionProof(fragments);
+  console.log(JSON.stringify({ mode, shardTotal, fragments, proof }, null, 2));
+  if (!proof.ok) process.exitCode = 1;
+  process.exit();
+}
+if (verifyShards) {
+  // MCP_SHARD_RESULTS holds the matrix job outputs, one `played-<os>-<n>` key
+  // per fragment, each written by the fragment that ran (see below).
+  const outputs = JSON.parse(process.env.MCP_SHARD_RESULTS ?? "{}");
+  const oses = JSON.parse(process.env.MCP_SHARD_OSES ?? "[]");
+  assert.ok(oses.length > 0, "MCP_SHARD_OSES lists no operating system");
+  const report = { mode, shardTotal, expected, systems: {} };
+  for (const system of oses) {
+    const fragments = {};
+    const failed = [];
+    const absent = [];
+    for (let index = 1; index <= shardTotal; index++) {
+      const raw = outputs["played-" + system + "-" + index];
+      if (!raw) {
+        absent.push(index);
+        continue;
+      }
+      const played = JSON.parse(raw);
+      fragments[String(index)] = played.played;
+      failed.push(...played.failed);
+      const assigned = shardLabels(index);
+      if (JSON.stringify(played.played) !== JSON.stringify(assigned)) {
+        failed.push("fragment " + index + " did not play exactly its assigned list");
+      }
+    }
+    const proof = partitionProof(fragments);
+    report.systems[system] = {
+      fragments,
+      absentFragments: absent,
+      failed,
+      proof,
+      ok: proof.ok && absent.length === 0 && failed.length === 0,
+    };
+    console.log(
+      `${report.systems[system].ok ? "PASS" : "FAIL"} ${system}: ` +
+        `${proof.playedCount}/${proof.expectedCount} played, ` +
+        `${proof.duplicates.length} duplicates, ${proof.missing.length} missing, ` +
+        `${absent.length} absent fragments, ${failed.length} failures`,
+    );
+  }
+  report.ok = Object.values(report.systems).every((system) => system.ok);
+  await writeFile(path.join(output, "shard-verification.json"), JSON.stringify(report, null, 2));
+  if (!report.ok) process.exitCode = 1;
+  process.exit();
+}
+const assigned = new Set(shardLabels(shardIndex));
+if (shardTotal > 1) {
+  await writeFile(
+    path.join(output, "partition-" + mode + ".json"),
+    JSON.stringify(
+      { mode, shardIndex, shardTotal, expectedCount: expected.length, assigned: [...assigned] },
+      null,
+      2,
+    ),
+  );
+}
 const results = [];
-for (const job of jobs) {
+for (const job of jobs.filter((job) => assigned.has(job.label))) {
   const logfile = await open(path.join(output, job.label + ".log"), "w");
   const args = [
     ...(job.file === "test-vnext-retrieval.mjs" ? ["--test"] : []),
@@ -106,7 +222,14 @@ for (const job of jobs) {
   await writeFile(
     path.join(output, "results-" + mode + ".json"),
     JSON.stringify(
-      { mode, platform: process.platform, node: process.version, delegatedGates, results },
+      {
+        mode,
+        platform: process.platform,
+        node: process.version,
+        ...(shardTotal > 1 ? { shardIndex, shardTotal } : {}),
+        delegatedGates,
+        results,
+      },
       null,
       2,
     ),
@@ -116,6 +239,18 @@ for (const job of jobs) {
   );
 }
 if (results.some((result) => result.code !== 0)) process.exitCode = 1;
+// A fragment reports what it played under its own output key, so the
+// aggregation job can check the union without downloading artifacts.
+if (shardTotal > 1 && process.env.MCP_SHARD_OUTPUT_KEY && process.env.GITHUB_OUTPUT) {
+  const played = {
+    played: results.map((result) => result.label),
+    failed: results.filter((result) => result.code !== 0).map((result) => result.label),
+  };
+  await appendFile(
+    process.env.GITHUB_OUTPUT,
+    "played-" + process.env.MCP_SHARD_OUTPUT_KEY + "=" + JSON.stringify(played) + "\n",
+  );
+}
 console.log(
   JSON.stringify({
     passed: results.filter((r) => r.code === 0).length,
