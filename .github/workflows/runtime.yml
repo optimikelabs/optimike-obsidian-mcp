@@ -315,7 +315,7 @@ jobs:
           $runnerRoot = [IO.Path]::GetPathRoot($runnerTemp)
           if ($defaultRoot -ne $runnerRoot) {
             $target = Join-Path $env:RUNNER_TEMP 'tmp-ab'
-            "RUNNER_TEMP is on $runnerRoot, os.tmpdir() on $defaultRoot: variant uses $target"
+            "RUNNER_TEMP is on ${runnerRoot}, os.tmpdir() on ${defaultRoot}: variant uses ${target}"
           } else {
             $target = Join-Path $env:GITHUB_WORKSPACE '.tmp-ab'
             $workspaceRoot = [IO.Path]::GetPathRoot((Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName)
