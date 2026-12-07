@@ -77,9 +77,12 @@ There is intentionally no generic public \`operation_*\` surface.
 const HEADLESS_PUBLICATION_GUIDANCE = `
 ## Headless Markdown publication
 
-A receipt with \`applyAllowed: true\` can continue with steps 3 and 4. There
-is no recover step: status settles an interrupted publication from the
-journal and the note, without writing again. A \`refusal\` names the reason.
+A receipt with \`applyAllowed: true\` can continue with steps 3 and 4. After
+an interrupted publication, status reads the journal and the note without
+writing. It settles a note creation. A note replacement is settled by
+\`obsidian_note_replace_recover\` with the same \`planRef\` and
+\`idempotencyKey\`, without writing the note again; that tool is listed only
+while note replacements are enabled. A \`refusal\` names the reason.
 With \`mutationMayHaveApplied: true\`, read the note before planning again.
 `;
 
