@@ -102,8 +102,18 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
   }
 }
 
+/** Recover, a governed write (status only reads): the worker's recovery settles an interrupted replacement now, under
+ * the vault lock and with the save journal, as at activation. It never writes the note again. */
+export async function recoverHeadlessNoteReplace(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
+  plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
+  plan = await reconcileHeadlessNoteReplace(journal, planner, plan);
+  if (plan.status !== "applying" && plan.status !== "outcome_unknown") return plan;
+  try { await planner.recoverReplacements(); } catch { return plan; }
+  return reconcileHeadlessNoteReplace(journal, planner, plan);
+}
+
 /** Status: settle an applying or interrupted replacement from the worker's journal, never by writing again.
- * The effect itself is settled by the startup recovery of the server that activates. */
+ * The effect itself is settled by the worker's recovery: at activation, or by recover. */
 export async function reconcileHeadlessNoteReplace(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "applying" && plan.status !== "outcome_unknown") return plan;
@@ -126,7 +136,7 @@ const MESSAGES: Record<string, string> = {
   [DISPLACED_VERSION_KEPT]: "Another version of the note was saved while it was being replaced, so the operation is not committed. That version is kept, exactly, in the save journal and in keptFile next to the note, and the save journal lists the plan as a publication to verify. Check the note and that file before any other change.",
   [DISPLACED_VERSION_ON_DISK]: "Another version of the note was saved while it was being replaced, so the operation is not committed. The save journal could not keep that version: its only copy is keptFile next to the note. Check the note and that file before any other change, and do not remove it.",
   [STAGE_INCOMPLETE_KEPT]: "The replacement stopped while its staging file was being written, before any exchange: the note keeps the version it had. keptFile, next to the note, holds only part of the sealed bytes, not a version of the note; it is kept for inspection and can then be removed.",
-  publication_unverified: "The replacement was interrupted. Request status: it settles the replacement from the journal without writing again.",
+  publication_unverified: "The replacement was interrupted and may have changed the note. Call obsidian_note_replace_recover with the same planRef and idempotencyKey: it settles the replacement from the worker's journal and the save journal without writing the note again. Status only reads it.",
   save_journal_publication_pending: "The save journal could not confirm this replacement: another version may have replaced the note before confirmation. Nothing was written again. The exact bytes stay in the save journal, which lists the plan as a publication to verify.",
 };
 

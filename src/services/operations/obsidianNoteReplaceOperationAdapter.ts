@@ -1,7 +1,7 @@
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
+import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
 import { headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
 import type {
@@ -886,12 +886,7 @@ export class ObsidianNoteReplaceOperationAdapter
   ): Promise<OperationReceipt> {
     const plan = this.required(reference, idempotencyKey);
     if (plan.headlessMarkdown || this.options.headlessPlanner) {
-      const planner = this.options.headlessPlanner;
-      // Only a complete replacement published by the note-replace option; every other headless plan stays refused.
-      if (!planner || plan.headlessMarkdown?.family !== "note-replace" || !headlessMarkdownPublishable(plan.headlessMarkdown)) {
-        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
-      }
-      return receipt(this.profile, await applyHeadlessNoteReplace(this.journal, planner, plan));
+      return receipt(this.profile, await applyHeadlessNoteReplace(this.journal, this.headlessReplacement(plan), plan));
     }
     if (plan.status === "committed") return receipt(this.profile, plan);
     if (plan.status !== "planned") {
@@ -944,12 +939,24 @@ export class ObsidianNoteReplaceOperationAdapter
     return receipt(this.profile, plan);
   }
 
+  /** Only a complete replacement published by the note-replace option; every other headless plan stays refused. */
+  private headlessReplacement(plan: ObsidianNoteReplacePlan) {
+    const planner = this.options.headlessPlanner;
+    if (!planner || plan.headlessMarkdown?.family !== "note-replace" || !headlessMarkdownPublishable(plan.headlessMarkdown)) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    }
+    return planner;
+  }
+
   async recover(
     reference: string,
     idempotencyKey: string,
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     let plan = this.required(reference, idempotencyKey);
+    if (plan.headlessMarkdown || this.options.headlessPlanner) {
+      return receipt(this.profile, await recoverHeadlessNoteReplace(this.journal, this.headlessReplacement(plan), plan));
+    }
     if (plan.status === "committed") return receipt(this.profile, plan);
     if (plan.status !== "applying" && plan.status !== "outcome_unknown") {
       return receipt(this.profile, plan);

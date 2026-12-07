@@ -342,6 +342,13 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return this.authority.lock.run(command);
   }
 
+  /** Settle a replacement whose worker stopped after its effect (activation, or recover), never writing the note again.
+   * Only with the save journal: without it a published staging file has no proof and stays. */
+  recoverReplacements() {
+    const root = config.headlessCreateSaveJournalDirectory;
+    return this.authority.lock.recoverOnStartup(root ? { planId: "startup-recover", journalRoot: root, journalModule: config.headlessCreateSaveJournalModule } : undefined);
+  }
+
   /** The worker's row of a replacement, read only. */
   replacementRow(plan: ObsidianNoteReplacePlan) {
     return new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(this.replacementId(plan)));
@@ -353,7 +360,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       const root = config.headlessCreateSaveJournalDirectory;
       // Fail closed: without the save journal, recovery can prove nothing about a staging file, so it keeps them all.
       if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
-      try { await this.authority.lock.recoverOnStartup(root ? { planId: "startup-recover", journalRoot: root, journalModule: config.headlessCreateSaveJournalModule } : undefined); }
+      try { await this.recoverReplacements(); }
       catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
     }
     if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);

@@ -497,7 +497,7 @@ try {
     } finally { await instance.close(); }
   });
 
-  await check("R-surface only note-replace is published: no recover, patch, delete or move tool; without the option no apply", async () => {
+  await check("R-surface only note-replace apply and recover are published: no patch, delete or move tool; without the option neither", async () => {
     const instance = await server(await newRoot("surface"));
     try {
       const names = new Set((await instance.client.listTools()).tools.map(item => item.name));
