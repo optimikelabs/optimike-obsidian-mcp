@@ -186,16 +186,28 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
       env: object; pipeline: (task: string, model: string, options: object) => Promise<SealedPipeline>;
     };
     Object.assign(env, { localModelPath: modelDir, allowRemoteModels: false, useFSCache: false });
-    return pipeline("feature-extraction", modelId, { dtype: spec.dtype, local_files_only: true });
+    // The sealed identity covers only the CPU runtime library: an unhashed local config.json must not pick another device.
+    return pipeline("feature-extraction", modelId, { dtype: spec.dtype, device: "cpu", local_files_only: true });
     // A failed load forgets the file hashes too: the next load hashes the files it will read.
   })().catch(error => { extractor = undefined; profile = undefined; throw error; });
 
+  // Transformers.js 4.3.1 spreads every token of an input into one array push: a very long note raises RangeError
+  // instead of being refused. An input of over MAX_CHARS characters is refused without calling the tokenizer.
+  // Refusing is the safe direction: nothing is truncated silently and every refusal is reported. An input that long
+  // which fits in maxTokens would be made mostly of characters the normalizer removes, not of text.
+  const MAX_CHARS = 4 * 16 * spec.maxTokens;
+  async function count(input: string): Promise<number> {
+    const { tokenizer } = await load();
+    return input.length > MAX_CHARS ? spec.maxTokens + 1 : tokenizer(input).input_ids.dims.at(-1)!;
+  }
+
   return {
     profile: readProfile,
+    tokens: count,
     // An input over the model context is refused before inference.
     async encode(input: string): Promise<{ tokens: number; vector?: number[] }> {
       const run = await load();
-      const tokens = run.tokenizer(input).input_ids.dims.at(-1)!;
+      const tokens = await count(input);
       if (tokens > spec.maxTokens) return { tokens };
       const output = await run(input, { pooling: spec.pooling, normalize: true });
       return { tokens, vector: Array.from(output.data) };

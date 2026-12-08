@@ -10,13 +10,15 @@ import path from "node:path";
 import { test } from "node:test";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
 import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { bitnetClient } from "./semantic-index/bitnet.mjs";
 import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
-import { inventory } from "./semantic-index/vault.mjs";
+import { inventory, lineWindows } from "./semantic-index/vault.mjs";
+import { parse_markdown_blocks } from "./semantic-index/vendor/jsbrains-markdown.mjs";
 import { pruneGenerations } from "./semantic-index/service.mjs";
 
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
@@ -1817,4 +1819,116 @@ test("B is immediately usable while A is still reading its first manifest", { ti
   } finally { paused.port.postMessage("release"); }
   assert.equal((await a.finish()).id, f.id);
   assert.equal((await reader.acquire()).loads, 1);
+});
+
+test("long-note line windows each fit the context and cover every nonblank line", async () => {
+  const raw = "---\ntags: [a]\n---\n# Title\n\n" + Array.from({ length: 40 }, (_, i) => "line " + i).join("\n") +
+    "\n\n" + "x".repeat(90) + "\n";
+  const tokens = async input => input.length;
+  const { windows, overLength } = await lineWindows("Dir/Long.md", raw, 80, tokens);
+  const lines = raw.split("\n");
+  assert.deepEqual(overLength, [lines.findIndex(line => line.startsWith("x")) + 1]);
+  assert.ok(windows.length > 1);
+  const covered = new Set();
+  for (const [i, window] of windows.entries()) {
+    assert.equal(window.key, "#{w" + (i + 1) + "}");
+    assert.ok(window.input.length <= 80 && window.input.startsWith("Dir > Long\n"));
+    assert.equal(window.text, lines.slice(window.range[0] - 1, window.range[1]).join("\n"));
+    for (let line = window.range[0]; line <= window.range[1]; line++) covered.add(line);
+  }
+  // Like sections, windows start after the frontmatter, and their ranges stay file line numbers.
+  assert.equal(windows[0].range[0], 4);
+  assert.ok(![1, 2, 3].some(line => covered.has(line)));
+  lines.forEach((line, i) => assert.ok(!line.trim() || i < 3 || covered.has(i + 1) || overLength.includes(i + 1)));
+  // A frontmatter wider than a window never yields a frontmatter-only window; a note of frontmatter alone has none.
+  const wide = "---\n" + Array.from({ length: 30 }, (_, i) => "key" + i + ": value").join("\n") + "\n---\nBody line\n";
+  const body = await lineWindows("Dir/Wide.md", wide, 80, tokens);
+  assert.deepEqual(body.windows.map(window => [window.range, window.text]), [[[33, 33], "Body line"]]);
+  assert.deepEqual((await lineWindows("Dir/Only.md", wide.replace("Body line\n", ""), 80, tokens)).windows, []);
+});
+
+test("long-note windows leave out the frontmatter the section parser leaves out, and nothing else", async () => {
+  const body = Array.from({ length: 40 }, (_, i) => "line " + i).join("\n");
+  const rule = body + "\n\n---\n\nEnd.\n";
+  const cases = {
+    "closing fence indented": "---\ntags: [a]\n ---\n" + rule,
+    "BOM": "\ufeff---\ntags: [a]\n---\n" + rule,
+    "opening fence with trailing spaces": "--- \ntags: [a]\n---\n" + rule,
+    "unclosed": "---\ntags: [a]\n" + body + "\n",
+    "empty": "---\n---\n" + rule,
+    "CRLF": ("---\ntags: [a]\n---\n" + rule).replace(/\n/gu, "\r\n"),
+    "none": rule,
+  };
+  const tokens = async input => input.length;
+  for (const [name, raw] of Object.entries(cases)) {
+    const lines = raw.split("\n");
+    // The section parser's own frontmatter range: the lines it leaves to no section.
+    const found = Object.entries(parse_markdown_blocks(raw, { smart_env_v3: false }).blocks).find(([key]) => /^#+---frontmatter---/u.test(key));
+    const end = found ? found[1][1] ?? lines.length : 0;
+    const { windows, overLength } = await lineWindows("Dir/Fm.md", raw, 80, tokens);
+    const covered = new Set(windows.flatMap(window => Array.from({ length: window.range[1] - window.range[0] + 1 }, (_, i) => window.range[0] + i)));
+    lines.forEach((line, i) => {
+      if (i < end) assert.ok(!covered.has(i + 1), `${name}: frontmatter line ${i + 1} is in a window`);
+      else assert.ok(!line.trim() || covered.has(i + 1) || overLength.includes(i + 1), `${name}: line ${i + 1} is neither in a window nor reported`);
+    });
+    assert.ok(name === "none" || end > 0 || name === "unclosed", name);
+  }
+});
+
+// The producer runs for real; only the in-process Transformers.js client is swapped for a fake with a 40-token context.
+// `--import` takes a URL: Node on Windows reads a path such as C:\... as a URL of scheme "c:" and refuses it.
+const fakeTransformers = new URL("./test-support/fake-transformers-register.mjs", import.meta.url).href;
+
+test("--long-note-windows publishes windows as sections and their normalized mean as the note row", { timeout: 60_000 }, async t => {
+  assert.match(fakeTransformers, /^file:\/\/\//u);
+  const f = await fixture(t);
+  const local = (...args) => promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", fakeTransformers,
+    cli, "--enable", "--backend", "transformers", "--model-dir", f.root, "--vault", f.vault, "--index", f.index, "--model", "fake-e5",
+    "--revision", "fixture-revision", "--model-sha256", weights, "--min-note-chars", "1", "--min-block-chars", "0", ...args],
+  { timeout: producerTimeout, env: { ...process.env, OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "" } })
+    .then(({ stdout }) => JSON.parse(stdout), error => assert.fail(error.stderr));
+  const refuses = (pattern, ...args) => local(...args).then(() => assert.fail("The producer must refuse"), error => {
+    assert.match(error.message, pattern);
+  });
+  const sentence = i => `Paragraph ${i} holds exactly seven synthetic words.`;
+  const paragraphs = Array.from({ length: 12 }, (_, i) => sentence(i)).join("\n\n");
+  await f.put("Long.md", `---\ntags: [x]\n---\n# Long\n\n${paragraphs}\n`);
+  await f.put("Short.md", "# Short\n\nA few synthetic words.\n");
+  await f.put("Wide.md", `# Wide\n\n${sentence(1)}\n\n${"overlong ".repeat(60)}\n\n${sentence(2)}\n`);
+
+  const plain = await local();
+  assert.deepEqual(plain.skipped.map(entry => [entry.path, entry.reason]).sort(),
+    [["Long.md", "document_too_long"], ["Wide.md", "document_too_long"]]);
+  // A generation built without the option is never resumed under it.
+  await refuses(/Encoding profile changed/u, "--long-note-windows");
+  const windowed = await local("--long-note-windows", "--rebuild");
+  const [before, after] = await Promise.all([f.manifest(plain.generation), f.manifest(windowed.generation)]);
+  assert.notEqual(before.lockHash, after.lockHash);
+
+  // A single line over the context refuses its note, with no orphan section row.
+  assert.deepEqual(windowed.skipped.map(entry => [entry.path, entry.reason, entry.lines]),
+    [["Wide.md", "document_too_long", [5, 5]], ["Wide.md", "document_too_long", undefined]]);
+  const loaded = await f.load(windowed.generation);
+  assert.deepEqual(loaded.notes.map(row => row.notePath).sort(), ["Long.md", "Short.md"]);
+  assert.ok(loaded.blocks.refs.every(ref => ref.notePath !== "Wide.md"));
+  assert.equal(loaded.blocks.refs.length, windowed.sections);
+  assert.ok(loaded.blocks.refs.filter(ref => ref.notePath === "Short.md").every(ref => !ref.blockKey.startsWith("#{w")));
+
+  // Windows become the sections of the long note, after its frontmatter, with file line numbers.
+  const rows = loaded.blocks.refs.map((ref, i) => ({ ...ref, vector: loaded.blocks.vectors.subarray(i * 4, i * 4 + 4) }))
+    .filter(row => row.notePath === "Long.md");
+  assert.ok(rows.length >= 3);
+  assert.deepEqual(rows.map(row => row.blockKey), rows.map((_, i) => `#{w${i + 1}}`));
+  assert.equal(rows[0].lineStart, 4);
+  rows.slice(1).forEach((row, i) => assert.ok(row.lineStart > rows[i].lineEnd));
+  // The note row is the L2-normalized mean of the window rows.
+  const sum = [0, 1, 2, 3].map(i => rows.reduce((total, row) => total + row.vector[i], 0));
+  const norm = Math.hypot(...sum);
+  const note = loaded.notes.find(row => row.notePath === "Long.md").vec;
+  assert.ok(Math.abs(Math.hypot(...note) - 1) < 1e-6);
+  sum.forEach((value, i) => assert.ok(Math.abs(note[i] - value / norm) < 1e-6, `dimension ${i}`));
+
+  // Windows need the transformers backend and no excluded heading.
+  await refuses(/requires --backend transformers/u, "--long-note-windows", "--exclude-heading", "Long");
+  await assert.rejects(f.run("--long-note-windows", "--rebuild"), /requires --backend transformers/u);
 });
