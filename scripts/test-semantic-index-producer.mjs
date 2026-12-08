@@ -18,7 +18,6 @@ import { bitnetClient } from "./semantic-index/bitnet.mjs";
 import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
 import { inventory, lineWindows } from "./semantic-index/vault.mjs";
-import { parse_markdown_blocks } from "./semantic-index/vendor/jsbrains-markdown.mjs";
 import { pruneGenerations } from "./semantic-index/service.mjs";
 
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
@@ -1821,57 +1820,42 @@ test("B is immediately usable while A is still reading its first manifest", { ti
   assert.equal((await reader.acquire()).loads, 1);
 });
 
-test("long-note line windows each fit the context and cover every nonblank line", async () => {
-  const raw = "---\ntags: [a]\n---\n# Title\n\n" + Array.from({ length: 40 }, (_, i) => "line " + i).join("\n") +
-    "\n\n" + "x".repeat(90) + "\n";
-  const tokens = async input => input.length;
-  const { windows, overLength } = await lineWindows("Dir/Long.md", raw, 80, tokens);
-  const lines = raw.split("\n");
-  assert.deepEqual(overLength, [lines.findIndex(line => line.startsWith("x")) + 1]);
-  assert.ok(windows.length > 1);
-  const covered = new Set();
-  for (const [i, window] of windows.entries()) {
-    assert.equal(window.key, "#{w" + (i + 1) + "}");
-    assert.ok(window.input.length <= 80 && window.input.startsWith("Dir > Long\n"));
-    assert.equal(window.text, lines.slice(window.range[0] - 1, window.range[1]).join("\n"));
-    for (let line = window.range[0]; line <= window.range[1]; line++) covered.add(line);
-  }
-  // Like sections, windows start after the frontmatter, and their ranges stay file line numbers.
-  assert.equal(windows[0].range[0], 4);
-  assert.ok(![1, 2, 3].some(line => covered.has(line)));
-  lines.forEach((line, i) => assert.ok(!line.trim() || i < 3 || covered.has(i + 1) || overLength.includes(i + 1)));
-  // A frontmatter wider than a window never yields a frontmatter-only window; a note of frontmatter alone has none.
-  const wide = "---\n" + Array.from({ length: 30 }, (_, i) => "key" + i + ": value").join("\n") + "\n---\nBody line\n";
-  const body = await lineWindows("Dir/Wide.md", wide, 80, tokens);
-  assert.deepEqual(body.windows.map(window => [window.range, window.text]), [[[33, 33], "Body line"]]);
-  assert.deepEqual((await lineWindows("Dir/Only.md", wide.replace("Body line\n", ""), 80, tokens)).windows, []);
-});
-
-test("long-note windows leave out the frontmatter the section parser leaves out, and nothing else", async () => {
+// Whatever looks like a frontmatter, every nonblank line of a windowed note is in a window, or the refusal of the
+// note names it: no line is ever left out in silence.
+test("long-note windows start at line 1 and cover every nonblank line, or name the line that refuses the note", async () => {
   const body = Array.from({ length: 40 }, (_, i) => "line " + i).join("\n");
   const rule = body + "\n\n---\n\nEnd.\n";
   const cases = {
+    "frontmatter": "---\ntags: [a]\n---\n# Title\n\n" + rule,
     "closing fence indented": "---\ntags: [a]\n ---\n" + rule,
-    "BOM": "\ufeff---\ntags: [a]\n---\n" + rule,
+    "BOM": "﻿---\ntags: [a]\n---\n" + rule,
     "opening fence with trailing spaces": "--- \ntags: [a]\n---\n" + rule,
-    "unclosed": "---\ntags: [a]\n" + body + "\n",
-    "empty": "---\n---\n" + rule,
+    "empty frontmatter": "---\n---\n" + rule,
     "CRLF": ("---\ntags: [a]\n---\n" + rule).replace(/\n/gu, "\r\n"),
-    "none": rule,
+    "frontmatter wider than a window": "---\n" + Array.from({ length: 30 }, (_, i) => "key" + i + ": value").join("\n") + "\n---\nBody line\n",
+    "unclosed frontmatter": "---\ntags: [a]\n" + body + "\n",
+    "the parser's frontmatter key as a heading on line 1": "# ---frontmatter---\n" + rule,
+    "frontmatter, then that heading": "---\ntags: [a]\n---\n# ---frontmatter---\n" + rule,
+    "a rule on line 1 and another below": "---\n\nOpening paragraph.\n\n" + body + "\n---\n\nEnd.\n",
+    "no frontmatter": rule,
+    "a frontmatter line over the context": "---\ntitle: " + "x".repeat(90) + "\n---\n" + rule,
   };
   const tokens = async input => input.length;
   for (const [name, raw] of Object.entries(cases)) {
     const lines = raw.split("\n");
-    // The section parser's own frontmatter range: the lines it leaves to no section.
-    const found = Object.entries(parse_markdown_blocks(raw, { smart_env_v3: false }).blocks).find(([key]) => /^#+---frontmatter---/u.test(key));
-    const end = found ? found[1][1] ?? lines.length : 0;
     const { windows, overLength } = await lineWindows("Dir/Fm.md", raw, 80, tokens);
-    const covered = new Set(windows.flatMap(window => Array.from({ length: window.range[1] - window.range[0] + 1 }, (_, i) => window.range[0] + i)));
-    lines.forEach((line, i) => {
-      if (i < end) assert.ok(!covered.has(i + 1), `${name}: frontmatter line ${i + 1} is in a window`);
-      else assert.ok(!line.trim() || covered.has(i + 1) || overLength.includes(i + 1), `${name}: line ${i + 1} is neither in a window nor reported`);
-    });
-    assert.ok(name === "none" || end > 0 || name === "unclosed", name);
+    assert.ok(windows.length > 1, name);
+    const covered = new Set();
+    for (const [i, window] of windows.entries()) {
+      assert.equal(window.key, "#{w" + (i + 1) + "}", name);
+      assert.ok(window.input.length <= 80 && window.input.startsWith("Dir > Fm\n"), name);
+      assert.equal(window.text, lines.slice(window.range[0] - 1, window.range[1]).join("\n"), name);
+      for (let line = window.range[0]; line <= window.range[1]; line++) covered.add(line);
+    }
+    lines.forEach((line, i) => assert.ok(!line.trim() || covered.has(i + 1) || overLength.includes(i + 1),
+      `${name}: line ${i + 1} is neither in a window nor named in the refusal`));
+    // Only a line over the context refuses the note; the producer then lists it in skipped.
+    assert.deepEqual(overLength, name === "a frontmatter line over the context" ? [2] : [], name);
   }
 });
 
@@ -1914,12 +1898,12 @@ test("--long-note-windows publishes windows as sections and their normalized mea
   assert.equal(loaded.blocks.refs.length, windowed.sections);
   assert.ok(loaded.blocks.refs.filter(ref => ref.notePath === "Short.md").every(ref => !ref.blockKey.startsWith("#{w")));
 
-  // Windows become the sections of the long note, after its frontmatter, with file line numbers.
+  // Windows become the sections of the long note, from line 1 with its frontmatter, with file line numbers.
   const rows = loaded.blocks.refs.map((ref, i) => ({ ...ref, vector: loaded.blocks.vectors.subarray(i * 4, i * 4 + 4) }))
     .filter(row => row.notePath === "Long.md");
   assert.ok(rows.length >= 3);
   assert.deepEqual(rows.map(row => row.blockKey), rows.map((_, i) => `#{w${i + 1}}`));
-  assert.equal(rows[0].lineStart, 4);
+  assert.equal(rows[0].lineStart, 1);
   rows.slice(1).forEach((row, i) => assert.ok(row.lineStart > rows[i].lineEnd));
   // The note row is the L2-normalized mean of the window rows.
   const sum = [0, 1, 2, 3].map(i => rows.reduce((total, row) => total + row.vector[i], 0));

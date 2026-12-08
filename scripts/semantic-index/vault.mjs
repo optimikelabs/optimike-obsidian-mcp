@@ -193,21 +193,17 @@ export async function verifySources(vault, excludedPaths, initial, hashes, exclu
 const breadcrumbs = value => value.split("/").join(" > ").replace(".md", "");
 export const noteInput = (relative, text) => breadcrumbs(relative) + ":\n" + text;
 
-const isFrontmatterKey = key => /^#+---frontmatter---/u.test(key);
-
 // Consecutive line windows of a note whose whole input exceeds the context.
 // Each window input (breadcrumb + lines) fits maxTokens, so nothing is
 // truncated. A single line over the context is reported, never split.
-// Windows start after the frontmatter the section parser finds, an unclosed one included; ranges are file lines.
+// Windows start at line 1, frontmatter included, like a short note's input; ranges are file lines.
 export async function lineWindows(relative, raw, maxTokens, tokens) {
   const lines = raw.split("\n");
-  const frontmatter = Object.entries(parse_markdown_blocks(raw, { smart_env_v3: false }).blocks).find(([key]) => isFrontmatterKey(key));
-  const first = frontmatter ? frontmatter[1][1] ?? lines.length : 0;
   const prefix = breadcrumbs(relative) + "\n";
   const windows = [];
   const overLength = [];
   const fits = async (start, end) => await tokens(prefix + lines.slice(start, end).join("\n")) <= maxTokens;
-  for (let start = first; start < lines.length;) {
+  for (let start = 0; start < lines.length;) {
     if (!lines[start].trim()) {
       start++;
       continue;
@@ -307,7 +303,7 @@ export function sourceParts(relative, raw, excludedHeadings, minBlockChars, comp
   }
   const blocks = [];
   for (const [key, range] of ranges) {
-    if (isFrontmatterKey(key) || mask.slice(range[0] - 1, range[1]).some(Boolean)) continue;
+    if (/^#+---frontmatter---/u.test(key) || mask.slice(range[0] - 1, range[1]).some(Boolean)) continue;
     const text = textByKey.get(key);
     if (!text.trim() || !(compatible ? compatible.has(key) : shouldEmbed(key))) continue;
     const prefix = blockPrefix(key);

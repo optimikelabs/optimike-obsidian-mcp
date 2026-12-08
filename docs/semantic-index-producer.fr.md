@@ -330,29 +330,37 @@ du runtime CPU ne couvre que la bibliothèque CPU d’ONNX Runtime, et le
 `config.json` du modèle n’est pas haché : un périphérique qui y serait nommé
 n’est jamais honoré.
 
-Transformers.js 4.3.1 lève `RangeError` en découpant une note de plusieurs
-centaines de milliers de caractères, ce qui ferait échouer toute la génération.
-Une entrée de plus de 32 768 caractères (le contexte de 512 jetons fois 64) est
-donc refusée comme `document_too_long` sans appeler le tokenizer : rien n’est
-tronqué en silence, et chaque refus figure dans `skipped`. Une entrée de 32 768
-caractères ou moins est comptée par un appel direct, comme avant. Le refus peut
-tomber sur un texte qui tiendrait dans 512 jetons, mais une entrée aussi longue
-est faite surtout de caractères que le normaliseur retire.
+Transformers.js 4.3.1 lève `RangeError` en découpant une entrée longue, ce qui
+ferait échouer toute la génération. Une entrée de plus de 32 768 unités UTF-16
+(sa longueur de chaîne JavaScript : le contexte de 512 jetons fois 64) est donc
+refusée comme `document_too_long` sans appeler le tokenizer. Une entrée plus
+courte est comptée par un appel direct, comme avant. Si cet appel lève
+`RangeError`, ce que des caractères étendus par le normaliseur peuvent provoquer
+bien sous la limite (environ 24 000 `㌚`, par exemple), l’entrée est refusée de
+la même façon ; toute autre erreur du tokenizer arrête le calcul. Rien n’est
+tronqué en silence, et chaque refus figure dans `skipped`. La limite compte des
+unités, pas des jetons : une entrée qui la dépasse est refusée même si elle
+tiendrait dans 512 jetons.
 
 ### Notes longues : `--long-note-windows`
 
 Désactivée par défaut, et acceptée seulement avec `--backend transformers` et
 sans `--exclude-heading`. Une note de plus de 512 jetons est alors découpée en
 fenêtres de lignes consécutives qui tiennent chacune dans le contexte, fil
-d’Ariane compris. Les fenêtres commencent après le frontmatter, que le parseur
-des sections situe lui-même (un frontmatter non fermé est écarté en entier), et
-gardent les numéros de lignes du fichier. Elles deviennent les
+d’Ariane compris. Les fenêtres commencent à la ligne 1, frontmatter compris :
+elles couvrent ce que couvre l’entrée d’une note plus courte, et gardent les
+numéros de lignes du fichier. Elles deviennent les
 sections de la note (`#{w1}`, `#{w2}`, etc.) et la ligne de la note est leur
 moyenne, normalisée L2. Une ligne seule qui dépasse le contexte ne peut pas être
 coupée : elle est signalée dans `skipped` avec sa plage, et toute la note est
-refusée comme `document_too_long`, sans ligne de section. L’option entre dans le
-`lockHash` : une génération construite sans elle n’est pas reprise avec elle, et
-`--rebuild` est exigé. Le lecteur admet une telle génération sans changement. Les
+refusée comme `document_too_long`, sans ligne de section. Une ligne de
+frontmatter de plus de 512 jetons fait refuser sa note de la même façon,
+visiblement. L’option entre dans le `lockHash` dans les deux sens : une
+génération construite sans elle n’est pas reprise avec elle, ni l’inverse, et
+`--rebuild` est exigé. Reconstruite sans l’option, une génération refuse de
+nouveau les notes fenêtrées, qui comptent alors dans les limites de suppression.
+Hors de ce cas, un calcul sans l’option se comporte comme avant. Le lecteur
+admet une telle génération sans changement. Les
 fenêtres augmentent la couverture d’un corpus de notes longues, mais le minimum
 d’admission (90 % par défaut) s’applique encore aux notes qui restent refusées.
 

@@ -311,28 +311,34 @@ The sealed encoder always asks `pipeline()` for `device: "cpu"`. The CPU
 runtime digest covers only the ONNX Runtime CPU library, and the model's
 `config.json` is not hashed: a device named there is never honoured.
 
-Transformers.js 4.3.1 raises `RangeError` while tokenizing a note of several
-hundred thousand characters, which would abort the whole generation. An input of
-more than 32 768 characters (the 512-token context times 64) is therefore refused
-as `document_too_long` without calling the tokenizer: nothing is truncated
-silently, and every refusal is listed in `skipped`. An input of 32 768
-characters or fewer is counted by one direct call, as before. The refusal can
-fall on a text that would fit in 512 tokens, but one that long is made mostly of
-characters the normalizer removes.
+Transformers.js 4.3.1 raises `RangeError` while tokenizing a long input, which
+would abort the whole generation. An input of more than 32 768 UTF-16 code units
+(its JavaScript string length: the 512-token context times 64) is therefore
+refused as `document_too_long` without calling the tokenizer. A shorter input is
+counted by one direct call, as before. If that call raises `RangeError`, which
+characters the normalizer expands can cause well under the limit (about 24 000
+`㌚`, for example), the input is refused the same way; any other tokenizer error
+stops the build. Nothing is truncated silently, and every refusal is listed in
+`skipped`. The limit counts code units, not tokens: an input over it is refused
+even if it would fit in 512 tokens.
 
 ### Long notes: `--long-note-windows`
 
 Off by default, and accepted only with `--backend transformers` and no
 `--exclude-heading`. A note over 512 tokens is then cut into consecutive line
 windows that each fit the context, with the breadcrumb counted. Windows start
-after the frontmatter, which the section parser itself locates (an unclosed
-frontmatter is left out whole), and keep the line numbers of the file.
+at line 1, frontmatter included, so they cover what the input of a shorter note
+covers, and keep the line numbers of the file.
 They become the sections of the note (`#{w1}`, `#{w2}`, and so on) and the note
 row is their mean, L2-normalized. A single line over the context cannot be
 split: the line is reported in `skipped` with its range, and the whole note is
-refused as `document_too_long`, with no section row. The option enters the
-`lockHash`: a generation built without it is not resumed under it, and
-`--rebuild` is required. The reader admits such a generation without change.
+refused as `document_too_long`, with no section row. A frontmatter line over 512
+tokens refuses its note in the same visible way. The option enters the
+`lockHash` either way: a generation built without it is not resumed with it, nor
+one built with it resumed without it, and `--rebuild` is required. Rebuilt
+without the option, a generation refuses the windowed notes again, and they
+count against the deletion limits. Otherwise a build without the option behaves
+as before. The reader admits such a generation without change.
 Windows raise the coverage of a corpus of long notes, but the admission minimum
 (90 % by default) still applies to the notes that remain refused.
 

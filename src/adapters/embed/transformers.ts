@@ -191,14 +191,20 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
     // A failed load forgets the file hashes too: the next load hashes the files it will read.
   })().catch(error => { extractor = undefined; profile = undefined; throw error; });
 
-  // Transformers.js 4.3.1 spreads every token of an input into one array push: a very long note raises RangeError
-  // instead of being refused. An input of over MAX_CHARS characters is refused without calling the tokenizer.
-  // Refusing is the safe direction: nothing is truncated silently and every refusal is reported. An input that long
-  // which fits in maxTokens would be made mostly of characters the normalizer removes, not of text.
+  // Transformers.js 4.3.1 spreads every token of an input into one array push: a long input raises RangeError
+  // instead of being refused. Over MAX_CHARS UTF-16 units the tokenizer is not called (a heap overflow cannot be
+  // caught); under it, a RangeError refuses the input too. Either way the input counts as over the context: nothing
+  // is truncated silently and every refusal is reported. Any other error propagates.
   const MAX_CHARS = 4 * 16 * spec.maxTokens;
   async function count(input: string): Promise<number> {
     const { tokenizer } = await load();
-    return input.length > MAX_CHARS ? spec.maxTokens + 1 : tokenizer(input).input_ids.dims.at(-1)!;
+    if (input.length > MAX_CHARS) return spec.maxTokens + 1;
+    try {
+      return tokenizer(input).input_ids.dims.at(-1)!;
+    } catch (error) {
+      if (error instanceof RangeError) return spec.maxTokens + 1;
+      throw error;
+    }
   }
 
   return {

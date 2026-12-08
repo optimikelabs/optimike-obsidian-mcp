@@ -223,10 +223,12 @@ async function loaderOverFixtureInstall(root, runtimeFiles, tokenizerStub = fals
   for (const directory of [hf, path.join(ort, "dist"), bin, path.dirname(loader), path.join(root, "dist", "services")])
     await mkdir(directory, { recursive: true });
   await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
-  // The stub tokenizer counts one token per word and, like Transformers.js 4.3.1, raises RangeError on a huge input.
+  // The stub tokenizer counts one token per word plus five per ㌚ (NFKC makes it five characters) and, like
+  // Transformers.js 4.3.1, raises RangeError on a huge count; one fixed input raises another error.
   await writeFile(path.join(hf, "index.js"), tokenizerStub
     ? "export const env = {};\nexport const calls = [];\nexport const tokenized = [];\nexport async function pipeline(task, model, options) {\n  calls.push(options);\n  const run = async () => ({ data: [1] });\n" +
-      "  run.tokenizer = text => {\n    tokenized.push(text.length);\n    const n = 2 + (text.match(/\\S+/g) ?? []).length;\n" +
+      "  run.tokenizer = text => {\n    tokenized.push(text.length);\n    if (text === \"fixture: TypeError\") throw new TypeError(\"fixture\");\n" +
+      "    const n = 2 + (text.match(/\\S+/g) ?? []).length + 5 * (text.match(/\\u331a/g) ?? []).length;\n" +
       "    if (n > 20000) throw new RangeError(\"Maximum call stack size exceeded\");\n    return { input_ids: { dims: [1, n] } };\n  };\n  return run;\n}\n"
     : "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
   await writeFile(path.join(ort, "package.json"), JSON.stringify({ name: "onnxruntime-node", main: "dist/index.js" }));
@@ -282,6 +284,26 @@ test("an input over the character limit is refused without a tokenizer call, one
     assert.equal(await encoder.tokens("lab > longue:\n" + vt), 2 + 3 + 400);
     assert.equal(await encoder.tokens("lab > longue:\n" + vt + "\u0001".repeat(33_000)), spec.maxTokens + 1);
     assert.deepEqual(tokenized, [limit, 7, 14 + vt.length]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a tokenizer RangeError under the character limit refuses the input as over the context, another error propagates", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding" }, true);
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    // 24 080 units, under the 32 768-unit limit, so the tokenizer is called and raises RangeError.
+    const expanding = "㌚".repeat(24_080);
+    assert.ok(expanding.length <= 4 * 16 * spec.maxTokens);
+    assert.equal(await encoder.tokens(expanding), spec.maxTokens + 1);
+    assert.deepEqual(await encoder.encode(expanding), { tokens: spec.maxTokens + 1 });
+    // The encoder stays usable, and any other error reaches the caller.
+    assert.equal((await encoder.encode("one note")).tokens, 4);
+    await assert.rejects(encoder.tokens("fixture: TypeError"), TypeError);
+    await assert.rejects(encoder.encode("fixture: TypeError"), TypeError);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
