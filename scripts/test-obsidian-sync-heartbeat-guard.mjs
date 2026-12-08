@@ -108,7 +108,7 @@ try {
   await allowed("vault restored in place");
 
   // Entries ob 0.0.14 does not expect on disk are not counted: deleted, dot and non-note.
-  inventory(["Note.md", ["Gone.md", { deleted: true }], ".obsidian/app.json", "Image.png"]);
+  inventory(["Note.md", ["Gone.md", { deleted: true }], ".obsidian/app.json", ".trash/Old.md", "Image.png"]);
   await allowed("only listed notes that ob keeps on disk count");
   inventory(["Note.md", "Private/A.md", "Private/B.md"]);
   await allowed("notes in folders excluded from Sync are not counted", [], { OB_FIXTURE_EXCLUDED: '["Private"]' });
