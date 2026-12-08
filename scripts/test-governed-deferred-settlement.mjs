@@ -6,11 +6,11 @@ import path from "node:path";
 import { nativeFormatFixture } from "./fixtures/native-frontmatter-format.mjs";
 import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
+import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 // The adapter loads the configuration when imported (live mode needs a key): a hermetic key for that import only.
-const savedApiKey = process.env.OBSIDIAN_API_KEY;
-process.env.OBSIDIAN_API_KEY ||= "fixture-key";
+const restoreApiKey = hermeticApiKey("fixture-key");
 const { ObsidianNoteReplaceOperationAdapter, markAtomicWritePreDispatchError } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
-if (savedApiKey === undefined) delete process.env.OBSIDIAN_API_KEY;
+restoreApiKey();
 function sha256(content) {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
@@ -384,7 +384,7 @@ try {
   }
   {
     // both public projections use the real runtime, MCP schemas and cache hook
-    process.env.OBSIDIAN_API_KEY = "fixture-key";
+    const restoreApiKeyAgain = hermeticApiKey("fixture-key");
     process.env.MCP_WRITE_MODE = "full";
     const { GovernedNoteReplaceRuntime } = await import(
       "../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js"
@@ -399,6 +399,7 @@ try {
     const { McpServer, InMemoryTransport } = await import(
       "@modelcontextprotocol/server"
     );
+    restoreApiKeyAgain();
     {
       const f = fixture();
       let refreshes = 0;

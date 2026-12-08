@@ -18,11 +18,11 @@ import {
 } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { requestLogMetadata } from "../dist/services/obsidianRestAPI/requestLogMetadata.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
+import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 // The adapter loads the configuration when imported (live mode needs a key): a hermetic key for that import only.
-const savedApiKey = process.env.OBSIDIAN_API_KEY;
-process.env.OBSIDIAN_API_KEY ||= "fixture-api-key";
+const restoreApiKey = hermeticApiKey("fixture-api-key");
 const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
-if (savedApiKey === undefined) delete process.env.OBSIDIAN_API_KEY;
+restoreApiKey();
 
 function sha256(content) {
   return createHash("sha256").update(content, "utf8").digest("hex");
@@ -372,10 +372,11 @@ try {
   assertSqliteContentionPolicyPrecedesWal();
 
   {
-    process.env.OBSIDIAN_API_KEY ||= "fixture-api-key";
+    const restoreApiKeyAgain = hermeticApiKey("fixture-api-key");
     const { GovernedNoteReplaceRuntime } = await import(
       "../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js"
     );
+    restoreApiKeyAgain();
     let renewalCalls = 0;
     let journalClosed = false;
     const runtime = new GovernedNoteReplaceRuntime(

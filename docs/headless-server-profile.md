@@ -918,6 +918,16 @@ replacements of existing notes, on Linux only (`renameat2` exchange). It needs:
 worker, `obsidian_note_replace_recover` settles the replacement without writing
 the note again. A receipt that keeps a file names it in `refusal.keptFile`.
 
+Known limits, not closed. Before removing a staging file, the server re-reads its
+bytes to check them, and the file can change between the opening of that re-read
+and the `unlink`. The window exists on recovery and also on apply, right after
+the exchange. A writer that held the note open by descriptor before the exchange
+then writes into the staging file, which now holds the displaced note: what it
+writes after the re-read, or after the removal, is lost unseen. Only a race can
+show it. On apply, after the exchange, the result of that removal is also not
+read: a staging file kept because it changed stays on disk but appears in no
+receipt; only the listing at startup (stderr) names it.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable

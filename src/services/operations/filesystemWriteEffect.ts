@@ -84,6 +84,11 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   if (!entry) return true;
   if (!entry.isFile() || entry.nlink !== 1) throw blockedFile(relative,
     "Move the unexpected staging entry aside without touching the note.");
+  // Known windows, not closed here. The first runs from the opening of the re-read below to the `rm`, on recovery and on
+  // the apply path right after the exchange: a writer that held the note open by descriptor before the exchange writes
+  // into this file (the displaced note), and what it writes after the re-read, or after the removal, is lost unseen.
+  // Nothing but a race can show it. The second: after the exchange, finishEffect ignores the returned false, so a staging
+  // file kept because it changed stays on disk and appears in no receipt; only the startup listing names it.
   if ("sealed" in removal) {
     const bytes = await readFile(stage);
     if (digest(removal.sealed) !== removal.kept.sha256 || bytes.byteLength > removal.sealed.byteLength
@@ -99,11 +104,12 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   return true;
 }
 
-/** A published replacement whose staging file the save journal cannot prove kept: nothing is removed or settled. */
-function recoveryUnproven(image: BeforeWrite) {
+/** A published replacement whose staging file the save journal cannot prove kept: nothing is removed or settled. The
+ * worker's durable mark says whether the exchange may have run: `mayHaveApplied` is true once the mark exists. */
+function recoveryUnproven(image: BeforeWrite, mayHaveApplied: boolean) {
   const name = path.posix.join(path.posix.dirname(image.relativePath), image.stageName);
   return new McpError(BaseErrorCode.CONFLICT, `The interrupted replacement of "${image.relativePath}" is settled only with the save journal (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR), which must prove that "${name}" is kept before it is removed. Nothing was removed or settled.`,
-    { reasonCode: "headless_replace_recovery_unproven", filePath: name, mutationMayHaveApplied: false, retryable: false });
+    { reasonCode: "headless_replace_recovery_unproven", filePath: name, mutationMayHaveApplied: mayHaveApplied, retryable: false });
 }
 
 /** Test seams, inert unless NODE_ENV=test: stop the worker at a point, log an exchange, or write another
@@ -320,7 +326,8 @@ async function resolvePublished(
   control: Control, expected: string | null | undefined, disposition: "abandon" | "finish" | undefined, saveJournal?: ReplacePublication,
 ): Promise<FilesystemWriteResult> {
   if (expected !== undefined || disposition !== undefined) throw changed();
-  if (!saveJournal) throw recoveryUnproven(image);
+  const marked = journal.transaction(tx => tx.staged(row.id));
+  if (!saveJournal) throw recoveryUnproven(image, marked);
   const stage = await stageFor(context, image);
   const entry = await lstat(stage).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
   if (entry && (!entry.isFile() || entry.nlink !== 1)) throw blockedFile(path.posix.join(path.posix.dirname(image.relativePath),
@@ -329,12 +336,11 @@ async function resolvePublished(
   const current = await currentFile(context.root, image.relativePath);
   assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null, before = digest(image.before), after = digest(image.after);
-  const marked = journal.transaction(tx => tx.staged(row.id));
   control.prepared();
   if (!marked) {
     // No exchange ran (the mark is durable before it), whatever the files hold: this plan never changed the note.
     const kept = provenKept(saveJournal, context.root, image.after);
-    if (!kept) throw recoveryUnproven(image);
+    if (!kept) throw recoveryUnproven(image, false);
     if (!await clearStage(stage, image.relativePath, { sealed: image.after, kept })) {
       captureDisplaced(saveJournal, context.root, image.relativePath, await readFile(stage));
       return settle(journal, row, "conflict", STAGE_UNIDENTIFIED_KEPT);
@@ -350,7 +356,7 @@ async function resolvePublished(
   }
   if (staged) {
     const proof = provenKept(saveJournal, context.root, staged);
-    if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image);
+    if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image, true);
   }
   if (from === after) return settle(journal, row, "committed");
   // The staging name held the replaced version: the exchange ran. Otherwise nothing says whether it did.

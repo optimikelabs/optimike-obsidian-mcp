@@ -7,15 +7,17 @@ import os from "node:os";
 import path from "node:path";
 import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
+import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 
 const digest = (value) =>
   createHash("sha256").update(value, "utf8").digest("hex");
-process.env.OBSIDIAN_API_KEY ||= "governed-base-test-only";
+const restoreApiKey = hermeticApiKey("governed-base-test-only");
 process.env.MCP_WRITE_MODE ||= "full";
 const { BASE_FORMULA_ATOMIC_PROFILE, GovernedBaseFormulaRuntime } =
   await import("../dist/services/baseFormulaProjectionRuntime.js");
 const { config } = await import("../dist/config/index.js");
 const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
+restoreApiKey();
 const root = mkdtempSync(path.join(os.tmpdir(), "optimike-base-p2-"));
 const bindingFingerprint = "b".repeat(64);
 let yaml =
