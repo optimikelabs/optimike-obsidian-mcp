@@ -565,6 +565,7 @@ function receipt(
     planDigest: digest,
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+    ...(plan.headlessMarkdown?.dateRewrite ? { dateRewrite: plan.headlessMarkdown.dateRewrite } : {}),
     phase: current.phase,
     outcome: current.outcome,
     ...(headlessNoteReplaceRefusal(plan) ? { refusal: headlessNoteReplaceRefusal(plan) } : {}),

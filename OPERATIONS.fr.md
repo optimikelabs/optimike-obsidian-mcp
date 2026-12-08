@@ -689,7 +689,9 @@ d’une alerte reviennent avec leur SHA-256 recalculé.
 Lecture seule : l’outil ne marque jamais une alerte comme vue ou traitée, ne
 règle ni ne confirme aucun plan, et n’écrit ni dans le journal ni dans le
 coffre ; il répond pendant une suspension du journal. La restauration dans le
-coffre reste une écriture gouvernée.
+coffre reste une écriture gouvernée : voir
+[Revenir à une version du journal de sauvegarde](docs/headless-server-profile.fr.md#revenir-à-une-version-du-journal-de-sauvegarde)
+pour la voie et ce qu'elle remet.
 
 Réglages :
 

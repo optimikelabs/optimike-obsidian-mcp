@@ -1031,6 +1031,67 @@ après le retrait, est perdu sans avoir été vu. Seule une course peut le montr
 plus : un fichier d'étape gardé parce qu'il a changé reste sur le disque mais
 n'apparaît dans aucun reçu ; seul le listage du démarrage (stderr) le nomme.
 
+#### Revenir à une version du journal de sauvegarde
+
+Il n'existe pas d'outil dédié au retour arrière. Un retour arrière est un
+remplacement gouverné ordinaire dont le contenu est une version gardée par le
+journal de sauvegarde :
+
+1. Lire les octets exacts de la version choisie dans le journal de sauvegarde
+   (`reader.cjs get <sha256>` ; pour la copie gardée par une alerte,
+   `obsidian_save_journal_alerts` avec `alertId` et `includeBytes`) et garder
+   son SHA-256 : il nomme la cible.
+2. Dans ces octets, remplacer les lignes des champs de la politique de dates
+   (`headerCreated` et `headerUpdated` de Frontmatter Date Manager, et le champ
+   de dernière consultation s'il est activé) par les mêmes lignes de la note
+   actuelle. Le planificateur refuse toute autre valeur pour ces champs
+   (`headless_markdown_plan_protected_key`) : les octets du journal envoyés
+   tels quels sont refusés dès que leurs dates diffèrent de celles de la note
+   actuelle. Les clés de `MCP_PROTECTED_FRONTMATTER_KEYS` suivent la même
+   règle : une version dont une propriété protégée diffère de la note actuelle
+   ne peut pas être remise par cette voie.
+3. Planifier avec `obsidian_note_replace_plan` (`expectedBeforeSha256` de la
+   note actuelle), puis appliquer.
+
+Le contrat du résultat :
+
+- le corps et toutes les autres propriétés du frontmatter sont ceux de la
+  version choisie, à l'octet près ;
+- le champ de création garde sa valeur actuelle ;
+- le champ de modification prend l'heure du serveur au scellement du plan, si
+  la politique de dates date ce changement (corps changé, ou frontmatter changé
+  en mode d'empreinte `frontmatter` ou `both`, et `minSecondsBetweenSaves`
+  écoulé depuis la valeur actuelle) ; sinon il garde sa valeur actuelle.
+  L'application publie les octets scellés tels quels et ne les date pas une
+  seconde fois ;
+- les fins de ligne et le BOM suivent la note actuelle. Une version avec
+  d'autres fins de ligne ne revient pas à l'octet près, et le reçu le dit
+  (`unchangedOtherwise: false`).
+
+Un retour arrière ne rend donc jamais les octets exacts d'une version dont les
+champs de dates diffèrent de la note actuelle : « à l'octet près » vaut hors
+des lignes des champs de dates seulement. Le journal de sauvegarde garde les
+octets exacts de chaque version.
+
+Chaque reçu d'un remplacement de note scellé sans Obsidian
+(`obsidian_note_replace_plan`, `_status`, `_apply`, `_recover` ; compact et
+détaillé) porte `dateRewrite` :
+
+| Champ | Sens |
+| --- | --- |
+| `requestedSha256` | SHA-256 de `nextContent` tel qu'envoyé : la version choisie avec les lignes de dates actuelles |
+| `resultSha256` | SHA-256 du contenu scellé, les octets que l'application publie ; égal à `afterProof.details.sha256` une fois `committed` |
+| `rewrittenFields` | Liste exacte des champs de dates dont la politique de dates a changé la valeur, écrits comme dans le résultat ; vide si elle n'en a changé aucun |
+| `unchangedOtherwise` | `true` seulement si le contenu envoyé et le contenu scellé sont identiques à l'octet près hors des lignes des champs de dates |
+
+Le reçu ne nomme pas la version choisie : le serveur ne lit pas le journal de
+sauvegarde quand il planifie. L'appelant garde ce SHA-256 et vérifie que les
+octets du journal et `nextContent` ne diffèrent que par les lignes des champs
+de dates ; `dateRewrite` couvre le passage de `nextContent` au résultat. Les
+plans scellés avant ce champ n'ont pas de `dateRewrite`.
+`node scripts/test-headless-revert-contract.mjs` vérifie ce contrat sur un
+coffre synthétique.
+
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour

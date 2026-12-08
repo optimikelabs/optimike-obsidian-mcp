@@ -17,7 +17,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
+import { describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, type DateRewrite } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
@@ -48,6 +48,9 @@ export type HeadlessMarkdownSeal = {
    * admits the plan. Absent in seals made before this field existed. */
   syncReceipt?: { vaultBinding: string; clientBinding: string; pullStartedAt: string | null };
   projectedSha256: string;
+  /** What the date policy changed between the submitted and the sealed
+   * content (see `describeDateRewrite`). Absent in seals made before this field existed. */
+  dateRewrite?: DateRewrite;
   digest: string;
 };
 
@@ -249,6 +252,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       syncReceiptFingerprint: receipt!.fingerprint,
       syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
       projectedSha256: hash(proposed),
+      dateRewrite: describeDateRewrite(datePolicy, proposed, content),
     };
     return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
   }

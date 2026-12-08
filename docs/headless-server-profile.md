@@ -945,6 +945,65 @@ show it. On apply, after the exchange, the result of that removal is also not
 read: a staging file kept because it changed stays on disk but appears in no
 receipt; only the listing at startup (stderr) names it.
 
+#### Reverting a note to a save journal version
+
+There is no dedicated revert tool. A revert is an ordinary governed
+replacement whose content is a version the save journal kept:
+
+1. Read the exact bytes of the chosen version from the save journal
+   (`reader.cjs get <sha256>`; for the copy kept by an alert,
+   `obsidian_save_journal_alerts` with `alertId` and `includeBytes`) and keep
+   its SHA-256: it names the target.
+2. In those bytes, replace the lines of the date policy's fields (the
+   Frontmatter Date Manager `headerCreated` and `headerUpdated`, and the
+   last-viewed field when it is enabled) with the same lines of the current
+   note. The planner refuses any other value for these fields
+   (`headless_markdown_plan_protected_key`): the journal bytes sent as they are
+   are refused whenever their dates differ from the current note's. The keys
+   of `MCP_PROTECTED_FRONTMATTER_KEYS` follow the same rule, so a version whose
+   protected property differs from the current note cannot be restored this
+   way.
+3. Plan with `obsidian_note_replace_plan` (`expectedBeforeSha256` of the
+   current note), then apply.
+
+The contract of the result:
+
+- the body and every other frontmatter property are those of the chosen
+  version, byte for byte;
+- the creation field keeps its current value;
+- the modification field takes the server's time when it seals the plan, if
+  the date policy dates this change (a changed body, or a changed frontmatter
+  in `frontmatter` or `both` hash mode, and `minSecondsBetweenSaves` elapsed
+  since the current value); otherwise it keeps its current value. The apply
+  publishes the sealed bytes as they are and does not stamp them again;
+- line endings and BOM follow the current note. A version with other line
+  endings does not come back byte for byte, and the receipt says so
+  (`unchangedOtherwise: false`).
+
+A revert therefore never gives back the exact bytes of a version whose date
+fields differ from the current note: "byte for byte" holds outside the lines
+of the date fields only. The save journal keeps the exact bytes of every
+version.
+
+Every receipt of a note replacement sealed without Obsidian
+(`obsidian_note_replace_plan`, `_status`, `_apply`, `_recover`; compact and
+detailed) carries `dateRewrite`:
+
+| Field | Meaning |
+| --- | --- |
+| `requestedSha256` | SHA-256 of `nextContent` as sent: the chosen version with the current date lines |
+| `resultSha256` | SHA-256 of the sealed content, the bytes the apply publishes; equal to `afterProof.details.sha256` once `committed` |
+| `rewrittenFields` | Exact list of the date fields whose value the date policy changed, as spelled in the result; empty when it changed none |
+| `unchangedOtherwise` | `true` only when the sent and sealed contents are byte-identical outside the lines of the date fields |
+
+The receipt does not name the chosen version: the server does not read the
+save journal when it plans. The caller keeps that SHA-256 and checks that the
+journal bytes and `nextContent` differ only in the lines of the date fields;
+`dateRewrite` covers the step from `nextContent` to the result. Plans sealed
+before this field existed have no `dateRewrite`.
+`node scripts/test-headless-revert-contract.mjs` checks this contract on a
+synthetic vault.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable

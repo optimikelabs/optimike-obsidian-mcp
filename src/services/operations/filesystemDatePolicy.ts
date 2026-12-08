@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -189,6 +191,54 @@ export function sealFilesystemDates(policy: FilesystemDatePolicy, path: string, 
     values.push({ op: "set", key: fdm.headerCreated, value: timestamp(source?.birthtimeMs ?? now, seconds) });
   }
   return bom + renderFilesystemDates(next, values);
+}
+
+/** What the date policy changed in a sealed whole-note write, for the receipt.
+ * `rewrittenFields` lists, as spelled in the result, every managed date field
+ * whose value differs between the submitted content and the sealed content.
+ * `unchangedOtherwise` is true only when both contents are byte-identical once
+ * the lines of the managed date fields are left out of the frontmatter; any
+ * other difference (another property, the body, a line ending, a BOM) makes it
+ * false. */
+export type DateRewrite = {
+  requestedSha256: string;
+  resultSha256: string;
+  rewrittenFields: string[];
+  unchangedOtherwise: boolean;
+};
+
+export function describeDateRewrite(policy: Pick<FilesystemDatePolicy, "keys">, requested: string, result: string): DateRewrite {
+  const managed = new Set(policy.keys.map(normalizeDateKey));
+  const fields = (content: string) => new Map(Object.entries(properties(content))
+    .filter(([key]) => managed.has(normalizeDateKey(key)))
+    .map(([key, value]) => [normalizeDateKey(key), { key, value }]));
+  const before = fields(requested);
+  const after = fields(result);
+  const rewrittenFields = [...new Set([...after.keys(), ...before.keys()])]
+    .filter(key => !isDeepStrictEqual(before.get(key), after.get(key)))
+    .map(key => (after.get(key) ?? before.get(key))!.key);
+  const sha = (content: string) => createHash("sha256").update(content, "utf8").digest("hex");
+  return {
+    requestedSha256: sha(requested),
+    resultSha256: sha(result),
+    rewrittenFields,
+    unchangedOtherwise: withoutManagedFields(requested, managed) === withoutManagedFields(result, managed),
+  };
+}
+
+/** The content with the frontmatter lines of the managed fields removed
+ * (a field's own line and its indented or list continuation lines). */
+function withoutManagedFields(content: string, managed: Set<string>): string {
+  const envelope = frontmatterEnvelope(content);
+  if (!envelope) return content;
+  let omit = false;
+  const yaml = envelope.yaml.split(/(?<=\n)/u).filter(line => {
+    const key = /^([^\s:#-][^:]*?)\s*:/u.exec(line)?.[1];
+    if (key !== undefined) omit = managed.has(normalizeDateKey(key));
+    else if (/^[^\s-]/u.test(line)) omit = false;
+    return !omit;
+  }).join("");
+  return content.slice(0, envelope.start) + yaml + content.slice(envelope.end);
 }
 
 /** The plan seals the field policy and allowed change; the filesystem effect
