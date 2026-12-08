@@ -9,6 +9,7 @@ import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPa
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
+import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 const property = z.string().max(128)
   .regex(/^[\p{L}_](?:[\p{L}\p{M}\p{N}_. -]*[\p{L}\p{M}\p{N}_.-])?$/u)
@@ -171,16 +172,21 @@ export function sealFilesystemDates(policy: FilesystemDatePolicy, path: string, 
   const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
   const crlf = original.includes("\r\n") && !/(?<!\r)\n/u.test(original);
   const lf = /(?<!\r)\n/u.test(original) && !original.includes("\r\n");
-  const eol = crlf ? "\r\n" : "\n";
   let next = content.replace(/^\uFEFF/u, "");
-  if (crlf || lf) next = next.replace(/\r?\n/gu, eol);
-  if (!managedNote(policy, path, bom + next)) return bom + next;
+  if (crlf || lf) next = next.replace(/\r?\n/gu, crlf ? "\r\n" : "\n");
+  return stampDates(policy, path, bom, next, crlf ? "\r\n" : "\n", now, properties(original), source).content;
+}
+
+/** Set the managed date values on `next` (BOM removed) at `now`: the creation field when `fields` (the note's own
+ * properties) has none, the modification field when the change counts for the policy and the save interval elapsed. */
+function stampDates(policy: FilesystemDatePolicy, path: string, bom: string, next: string, eol: string, now: number,
+  fields: Record<string, unknown>, source?: { content: string; birthtimeMs: number }): { content: string; set: string[] } {
+  if (!managedNote(policy, path, bom + next)) return { content: bom + next, set: [] };
   const { fdm } = policy;
-  const fields = properties(original);
   const created = Object.entries(fields).find(([key]) => normalizeDateKey(key) === normalizeDateKey(fdm.headerCreated))?.[1];
   const setCreated = fdm.enableCreateTime && (created == null || created === "");
   const setUpdated = changesModification(policy, source?.content, bom + next) && saveIntervalElapsed(policy, source?.content, now);
-  if (!setCreated && !setUpdated) return bom + next;
+  if (!setCreated && !setUpdated) return { content: bom + next, set: [] };
   const fm = frontmatterEnvelope(bom + next);
   if (!fm) next = `---${eol}---${eol}${next}`;
   else if (fm.yaml.trim() === "{}") next = (bom + next).slice(bom.length, fm.start) + (bom + next).slice(fm.end);
@@ -190,7 +196,18 @@ export function sealFilesystemDates(policy: FilesystemDatePolicy, path: string, 
   if (setCreated) {
     values.push({ op: "set", key: fdm.headerCreated, value: timestamp(source?.birthtimeMs ?? now, seconds) });
   }
-  return bom + renderFilesystemDates(next, values);
+  return { content: bom + renderFilesystemDates(next, values), set: values.map(value => normalizeDateKey(value.key)) };
+}
+
+/** At application: the sealed content with the date values the policy sets taken now, by the same rules as the
+ * seal. `source` is the note a replacement replaces, read at application; a creation has none, so its creation and
+ * modification fields both take `now`. `set` lists the normalized keys given a value. Every other byte of `sealed`
+ * is kept; the caller refuses any other difference (`describeDateRewrite(...).unchangedOtherwise`). */
+export function applyFilesystemDates(policy: FilesystemDatePolicy, path: string, sealed: string, now: number,
+  source?: { content: string; birthtimeMs: number }): { content: string; set: string[] } {
+  const bom = sealed.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const eol = sealed.includes("\r\n") && !/(?<!\r)\n/u.test(sealed) ? "\r\n" : "\n";
+  return stampDates(policy, path, bom, sealed.slice(bom.length), eol, now, source ? properties(source.content) : {}, source);
 }
 
 /** What the date policy changed in a sealed whole-note write, for the receipt.
@@ -209,20 +226,46 @@ export type DateRewrite = {
 
 export function describeDateRewrite(policy: Pick<FilesystemDatePolicy, "keys">, requested: string, result: string): DateRewrite {
   const managed = new Set(policy.keys.map(normalizeDateKey));
+  return {
+    requestedSha256: sha256(requested),
+    resultSha256: sha256(result),
+    rewrittenFields: rewrittenDateFields(managed, requested, result),
+    unchangedOtherwise: withoutManagedFields(requested, managed) === withoutManagedFields(result, managed),
+  };
+}
+
+/** The managed date fields whose value differs between two contents, as spelled in `result`. */
+function rewrittenDateFields(managed: Set<string>, requested: string, result: string): string[] {
   const fields = (content: string) => new Map(Object.entries(properties(content))
     .filter(([key]) => managed.has(normalizeDateKey(key)))
     .map(([key, value]) => [normalizeDateKey(key), { key, value }]));
   const before = fields(requested);
   const after = fields(result);
-  const rewrittenFields = [...new Set([...after.keys(), ...before.keys()])]
+  return [...new Set([...after.keys(), ...before.keys()])]
     .filter(key => !isDeepStrictEqual(before.get(key), after.get(key)))
     .map(key => (after.get(key) ?? before.get(key))!.key);
-  const sha = (content: string) => createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+const sha256 = (content: string) => createHash("sha256").update(content, "utf8").digest("hex");
+
+/** SHA-256 of the content without the lines of the managed date fields: what a seal binds when the date values are
+ * set at application. */
+export function undatedSha256(policy: Pick<FilesystemDatePolicy, "keys">, content: string): string {
+  return sha256(withoutManagedFields(content, new Set(policy.keys.map(normalizeDateKey))));
+}
+
+/** The receipt of an applied plan: from the requested content to the published bytes. `requestedDates` is a content
+ * whose managed date fields are the requested ones (the replaced note, whose date lines the seal requires the caller
+ * to keep; nothing for a creation, whose date fields the seal refuses). */
+export function describeAppliedDates(policy: Pick<FilesystemDatePolicy, "keys">, sealedRewrite: DateRewrite,
+  sealed: string, published: string, requestedDates: string): DateRewrite {
+  const managed = new Set(policy.keys.map(normalizeDateKey));
   return {
-    requestedSha256: sha(requested),
-    resultSha256: sha(result),
-    rewrittenFields,
-    unchangedOtherwise: withoutManagedFields(requested, managed) === withoutManagedFields(result, managed),
+    requestedSha256: sealedRewrite.requestedSha256,
+    resultSha256: sha256(published),
+    rewrittenFields: rewrittenDateFields(managed, requestedDates, published),
+    unchangedOtherwise: sealedRewrite.unchangedOtherwise
+      && withoutManagedFields(sealed, managed) === withoutManagedFields(published, managed),
   };
 }
 
@@ -241,12 +284,14 @@ function withoutManagedFields(content: string, managed: Set<string>): string {
   return content.slice(0, envelope.start) + yaml + content.slice(envelope.end);
 }
 
-/** The plan seals the field policy and allowed change; the filesystem effect
- * records the exact timestamped bytes just before publication. */
-export function materializeFilesystemDates(policy: FilesystemDatePolicy, path: string, content: string, now: number, before?: string) {
-  if (!managedNote(policy, path, content) || !changesModification(policy, before, content) || !saveIntervalElapsed(policy, before, now)) return content;
-  const value = timestamp(now, policy.fdm.dateFormat.endsWith(":ss"));
-  const updates: FrontmatterPatchOperation[] = [{ op: "set", key: policy.fdm.headerUpdated, value }];
-  if (before === undefined && policy.fdm.enableCreateTime) updates.push({ op: "set", key: policy.fdm.headerCreated, value });
-  return renderFilesystemDates(content, updates);
+/** The receipt's `dateRewrite`: from the requested content to the bytes recorded for publication once the application
+ * set the date values (`appliedAt`), the sealed preview before it. `datesSetAt: "apply"` says the seal leaves the date
+ * values to the application. Undefined for plans without a date rewrite in their seal. */
+export function receiptDateRewrite(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "headlessDates">):
+  (DateRewrite & { datesSetAt?: "apply"; appliedAt?: string }) | undefined {
+  const seal = plan.headlessMarkdown;
+  if (!seal?.dateRewrite) return undefined;
+  if (seal.undatedSha256 === undefined) return seal.dateRewrite;
+  return { ...(plan.headlessDates?.dateRewrite ?? seal.dateRewrite), datesSetAt: "apply",
+    ...(plan.headlessDates ? { appliedAt: plan.headlessDates.stampedAt } : {}) };
 }

@@ -483,7 +483,10 @@ The selected families expose plan and status. A plan writes its seal to a privat
 journal outside the vault. Each receipt has `applyAllowed: false`, except a
 new-note plan when creation without Obsidian is enabled (next section). The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
-in the sealed content. The planner leaves every vault file unchanged. A missing,
+in the sealed content. For a new note or a whole-note replacement, those date
+values are a preview: the application sets them again at its own time (see
+[Dates of a write without Obsidian](#dates-of-a-write-without-obsidian)). The
+planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
 previous receipt can still be consulted by reference. A newer receipt from the
 same vault and the same Sync client keeps a plan valid when its last pull
@@ -972,11 +975,12 @@ The contract of the result:
   version, byte for byte;
 - the creation field keeps its current value, or is added when the current
   note has none;
-- the modification field takes the server's time when it seals the plan, if
-  the date policy dates this change (a changed body, or a changed frontmatter
-  in `frontmatter` or `both` hash mode, and `minSecondsBetweenSaves` elapsed
-  since the current value); otherwise it keeps its current value. The apply
-  publishes the sealed bytes as they are and does not stamp them again;
+- the modification field takes the server's time at the application, if the
+  date policy dates this change (a changed body, or a changed frontmatter in
+  `frontmatter` or `both` hash mode, and `minSecondsBetweenSaves` elapsed since
+  the current value, both judged at the application); otherwise it keeps its
+  current value. A plan applied long after it was sealed is dated when it is
+  applied, not when it was planned;
 - line endings and BOM follow the current note. A version with other line
   endings does not come back byte for byte, and the receipt says so
   (`unchangedOtherwise: false`).
@@ -993,15 +997,51 @@ detailed) carries `dateRewrite`:
 | Field | Meaning |
 | --- | --- |
 | `requestedSha256` | SHA-256 of `nextContent` as sent: the chosen version with the current date lines |
-| `resultSha256` | SHA-256 of the sealed content, the bytes the apply publishes; equal to `afterProof.details.sha256` once `committed` |
-| `rewrittenFields` | Exact list of the date fields whose value the date policy changed, as spelled in the result; empty when it changed none |
-| `unchangedOtherwise` | `true` only when the sent and sealed contents are byte-identical outside the lines of the date fields |
+| `resultSha256` | Before the application, SHA-256 of the sealed preview. From `appliedAt` on, SHA-256 of the bytes the application publishes, the file on disk once `committed` (equal to `afterProof.details.sha256`) |
+| `rewrittenFields` | Exact list of the date fields whose value differs between `nextContent` and that result, as spelled in the result; empty when none does |
+| `unchangedOtherwise` | `true` only when `nextContent` and that result are byte-identical outside the lines of the date fields |
+| `datesSetAt` | `"apply"`: the seal leaves the date values to the application. Absent on plans sealed before this rule, which publish their sealed bytes as they are |
+| `appliedAt` | When the application set the date values (ISO 8601, server time); absent while the receipt shows the preview |
 
 The receipt does not name the chosen version: the server does not read the
 save journal when it plans. The caller keeps that SHA-256 and checks that the
 journal bytes and `nextContent` differ only in the lines of the date fields;
 `dateRewrite` covers the step from `nextContent` to the result. Plans sealed
 before this field existed have no `dateRewrite`.
+
+#### Dates of a write without Obsidian
+
+Creation and modification take the time of the application, as Obsidian
+with Frontmatter Date Manager does when it saves; the plan seals everything
+else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`:
+
+- the plan seals the content without the values of the date policy's fields:
+  its seal binds the SHA-256 of the sealed content once the lines of those
+  fields are left out. The date values in the plan are a preview, and its
+  receipt says so (`dateRewrite.datesSetAt: "apply"`, no `appliedAt`);
+- the application sets those values at the server's time, by the rules of the
+  date policy: for a creation, both fields; for a replacement, the creation
+  field keeps its value or is added when the note has none, and the
+  modification field follows the hash mode and `minSecondsBetweenSaves`,
+  judged then;
+- the application refuses any difference between the bytes it would publish
+  and the sealed plan other than the lines of those fields
+  (`headless_markdown_seal_seal` or `headless_markdown_seal_dates`, before any
+  effect: the note is unchanged);
+- before any effect, the application records the bytes it publishes on the
+  plan. Status, recover, `verified`, the save journal and the receipt reason
+  on those bytes, including after a stop between that record and the
+  publication. A later apply of the same plan (after `Sync was running`, or a
+  stop before the effect) publishes the recorded bytes and does not date them
+  again;
+- `planDigest` does not change when the application sets the dates. The
+  creation receipt's `expectedContentSha256` and the replacement's
+  `afterProof` name the published bytes.
+
+Plans sealed before this rule have no `datesSetAt` and keep the former
+behaviour: their dates were set at the seal and are published as they are.
+`node scripts/test-headless-dates-at-apply.mjs` checks this rule (Linux for the
+publication).
 `node scripts/test-headless-revert-contract.mjs` checks this contract on a
 synthetic vault.
 
