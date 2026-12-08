@@ -910,27 +910,41 @@ try {
 
   // The worker stops right after the exchange, then a person saves the note before the restart, in place (also Q10 of
   // the recheck: settled by the activation alone, then by recover) or by rename (another file under the note's name).
-  for (const [name, how] of [["Z2", "in place"], ["Z2b", "by rename"]]) {
-    await check(`${name} a stop right after the exchange, then a person saves the note ${how}: the receipt never says the note was untouched`, async () => {
+  // While the staging name holds the replaced version, it proves the exchange ran: changed_after_exchange. Once that
+  // file is gone (removed by hand or by a sync client), nothing proves whether the exchange ran: replacement_effect_unproven.
+  // Either way the receipt is a conflict whose mutation may have applied, and recovery never writes the note again.
+  for (const [name, how, reason] of [["Z2", "in place", "changed_after_exchange"], ["Z2b", "by rename", "changed_after_exchange"],
+    ["Z2c", "in place after its staging file was removed", "replacement_effect_unproven"]]) {
+    await check(`${name} a stop right after the exchange, then a person saves the note ${how}: a ${reason} conflict, the note never written again`, async () => {
       if (linuxOnly()) return;
       const root = await newRoot(name.toLowerCase()), relative = `Allowed/${name}.md`;
       const before = `Before ${name}.\n`, after = `After ${name}, sealed.\n`, person = `Person ${name}, later.\n`;
       const { p, id } = await stopAfterExchange(root, relative, before, after);
       assert.deepEqual(await note(relative), Buffer.from(after), "the sealed bytes were published");
-      if (how === "in place") await writeFile(path.join(vault, relative), person);
-      else { await writeFile(path.join(vault, "Allowed/editor.swap"), person); await rename(path.join(vault, "Allowed/editor.swap"), path.join(vault, relative)); }
+      assert.deepEqual(await stagesHolding(before), [keptName(p)], "the staging name holds the replaced version");
+      if (reason === "replacement_effect_unproven") await rm(path.join(vault, keptName(p)));
+      if (how === "by rename") { await writeFile(path.join(vault, "Allowed/editor.swap"), person); await rename(path.join(vault, "Allowed/editor.swap"), path.join(vault, relative)); }
+      else await writeFile(path.join(vault, relative), person);
       const restarted = await server(root);
       try {
         const read = await status(restarted, p);
         neverSaysUntouched(read, name + " status");
         const settled = await recover(restarted, p, id);
         neverSaysUntouched(settled, name + " recover");
-        assert.notEqual(settled.body.outcome, "committed");
+        for (const [label, answer] of [["status", read], ["recover", settled]]) {
+          assert.equal(answer.body.outcome, "conflict", `${name} ${label}: ${JSON.stringify(answer.body)}`);
+          assert.equal(answer.body.refusal?.reasonCode, reason, `${name} ${label}: ${JSON.stringify(answer.body)}`);
+          assert.equal(answer.body.refusal?.mutationMayHaveApplied, true, `${name} ${label}`);
+        }
       } finally { await restarted.close(); }
-      assert.deepEqual(await note(relative), Buffer.from(person), "the person's version is intact");
-      assert.equal(exchangesAt(relative), 1);
+      assert.deepEqual(await note(relative), Buffer.from(person), "the person's version is intact, byte for byte");
+      assert.equal(exchangesAt(relative), 1, "never written again");
+      // The staging file left the vault only on the save journal's proof that its bytes (the replaced version) are kept.
+      assert.deepEqual(await readdir(path.join(vault, "Allowed")).then(names => names.filter(item => item === path.basename(keptName(p)))), []);
       const judge = journalOf(root);
-      try { assert.deepEqual(judge.restore(sha(before)), Buffer.from(before), "the replaced version is restorable"); } finally { judge.close(); }
+      try {
+        assert.deepEqual(judge.restore(sha(before)), Buffer.from(before), "the replaced version is restorable");
+        assert.deepEqual(judge.restore(sha(after)), Buffer.from(after), "the sealed version is restorable");      } finally { judge.close(); }
     });
   }
 
