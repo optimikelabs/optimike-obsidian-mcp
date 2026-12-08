@@ -460,6 +460,15 @@ jobs:
       - name: Test the save journal collision regressions (alerts)
         if: runner.os == 'Linux'
         run: node scripts/r2-collision-regressions.mjs --mode=base --alerts --strict
+      # The note replacement without Obsidian (note-replace, off by default) on the real
+      # server and the real save journal: publication over MCP stdio, then over
+      # Streamable HTTP with JWT on an ephemeral loopback port. Synthetic vaults only;
+      # the JWT secret is generated in memory, no repository secret is read. Linux
+      # only: the publication needs the renameat2 exchange, elsewhere both suites
+      # report their publishing cases as skipped. Uses the build of the step above.
+      - name: Test the headless note replacement suites
+        if: runner.os == 'Linux'
+        run: npm run test:headless-note-replace
 
   packaging:
     needs: changes
