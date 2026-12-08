@@ -47,16 +47,25 @@ const InputSchema = z
 // that setting existed, so the catalogue is unchanged and says nothing about a reconciliation that does not run.
 const DESCRIPTION = "Lists the alerts of the save journal (Obsidian Desktop extension optimike-save-journal) in two separate lists: losses (a saved version that disappeared) and publicationsToVerify (an agent publication no server confirmed; an uncertainty, never counted as a loss). Each publication to verify gives its plan, state (prepared, observed, diverged, abandoned with its date), reason, the SHA-256 and size of the kept copy, and obsidian_note_create_status on its plan; with alertId and includeBytes, one alert's kept bytes come back with their SHA-256 recomputed. Read-only: nothing is repaired, acknowledged, handled or confirmed, and restoring into the vault stays a governed write. The server reads the journal only when it runs on the same machine as the Obsidian Desktop that keeps it (MCP_SAVE_JOURNAL_DIR).";
 const RECONCILED_AT_EVENTS = " With OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR, the server records what the paths of its creations hold now in that journal (read when MCP_SAVE_JOURNAL_DIR is absent) at its startup and at each obsidian_note_create_plan and obsidian_note_create_apply, never during this read: a creation replaced or removed after committed, for example by Sync, appears as a loss naming its plan at the latest after the next of these events. serverReconciliation gives when and by which event this server last did it (null: not since it started); an empty list means nothing was found then, not that the vault was checked now.";
+// While replacements are published without Obsidian, the same reconciliation also runs at each note-replace plan and
+// apply, so the sentence names them; otherwise it stays byte for byte the sentence above.
+const RECONCILED_AT_EVENTS_WITH_REPLACE = " With OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR, the server records what the paths of its creations and replacements hold now in that journal (read when MCP_SAVE_JOURNAL_DIR is absent) at its startup and at each obsidian_note_create_plan, obsidian_note_create_apply, obsidian_note_replace_plan and obsidian_note_replace_apply, never during this read: a creation or replacement overwritten or removed after committed, for example by Sync, appears as a loss naming its plan at the latest after the next of these events. serverReconciliation gives when and by which event this server last did it (null: not since it started); an empty list means nothing was found then, not that the vault was checked now.";
+const BOUND = "A loss after committed is recorded at the latest at this server's next startup, obsidian_note_create_plan or obsidian_note_create_apply; this read records nothing.";
+const BOUND_WITH_REPLACE = "A loss after committed is recorded at the latest at this server's next startup, obsidian_note_create_plan, obsidian_note_create_apply, obsidian_note_replace_plan or obsidian_note_replace_apply; this read records nothing.";
 
 /** Registered only when MCP_SAVE_JOURNAL_DIR names the journal folder, or when
- * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this server's creations in one (read when the first is absent). */
-export function registerSaveJournalAlertsTool(server: McpServer): void {
+ * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this server's creations in one (read when the first is absent).
+ * replaceReconciles: whether replacements are published without Obsidian right now, so that note-replace plan and apply
+ * reconcile too: the very predicate that guards those reconciliations. The description is fixed when the tool is
+ * registered (tools/list cannot change without tools/list_changed); `bound` is evaluated at each read. */
+export function registerSaveJournalAlertsTool(server: McpServer, replaceReconciles: () => boolean = () => false): void {
   const directory = config.saveJournalDirectory;
   if (!directory && !config.headlessCreateSaveJournalDirectory) return;
   server.registerTool(
     "obsidian_save_journal_alerts",
     {
-      description: DESCRIPTION + (config.headlessCreateSaveJournalDirectory ? RECONCILED_AT_EVENTS : ""),
+      description: DESCRIPTION + (config.headlessCreateSaveJournalDirectory
+        ? replaceReconciles() ? RECONCILED_AT_EVENTS_WITH_REPLACE : RECONCILED_AT_EVENTS : ""),
       inputSchema: mcpSchema(InputSchema.shape),
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },
@@ -75,7 +84,7 @@ export function registerSaveJournalAlertsTool(server: McpServer): void {
           vaultPath: config.obsidianVaultPath || undefined,
         }, params);
         if (config.headlessCreateSaveJournalDirectory) body.serverReconciliation = { last: lastServerReconciliation() ?? null,
-          bound: "A loss after committed is recorded at the latest at this server's next startup, obsidian_note_create_plan or obsidian_note_create_apply; this read records nothing." };
+          bound: replaceReconciles() ? BOUND_WITH_REPLACE : BOUND };
         return { content: [{ type: "text", text: JSON.stringify(body, null, 2) }], isError: false };
       } catch (error) {
         if (!(error instanceof SaveJournalAlertsError)) throw error;

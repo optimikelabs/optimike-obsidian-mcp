@@ -809,18 +809,27 @@ configurable.
   `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
   `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
   magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à
-  chaque `obsidian_note_create_plan` et `obsidian_note_create_apply`, jamais en
+  chaque `obsidian_note_create_plan` et `obsidian_note_create_apply` (et, tant
+  que les remplacements de note sont publiés, à chaque
+  `obsidian_note_replace_plan` et `obsidian_note_replace_apply`), jamais en
   tâche de fond ni pendant une lecture : `obsidian_note_create_status` et
   `obsidian_save_journal_alerts` n’enregistrent rien. Le serveur ne voit pas
   les passes Sync : une perte après `committed` apparaît au plus tard après le
   prochain de ces événements (démarrage, plan ou apply), pas au moment où elle
   survient. Chaque lecture des alertes donne `serverReconciliation.last` :
   quand et par quel événement (`startup`, `obsidian_note_create_plan`,
-  `obsidian_note_create_apply`) ce serveur a rapproché pour la dernière fois,
+  `obsidian_note_create_apply` et, tant que les remplacements de note sont
+  publiés, `obsidian_note_replace_plan` et `obsidian_note_replace_apply`) ce
+  serveur a rapproché pour la dernière fois,
   ou `null` s’il ne l’a pas fait depuis son démarrage ; une liste vide veut
   dire que rien n’a été trouvé à ce moment, pas que le coffre vient d’être
   vérifié. Un rapprochement qui échoue est journalisé et signalé là
-  (`done: false`), et la réponse de l’appel ne change pas.
+  (`done: false`), et la réponse de l’appel ne change pas. La phrase `bound`
+  qui l’accompagne est calculée à chaque lecture : elle ne nomme les
+  événements de remplacement que tant que les remplacements sont publiés à ce
+  moment (le coffre de test encore marqué). La description de l’outil dans
+  `tools/list` est figée à l’enregistrement du serveur et ne peut pas suivre un
+  marqueur ajouté ou retiré ensuite sans `tools/list_changed`.
 - Ce qui entre dans le magasin depuis le coffre (à un rapprochement, ou à la
   confirmation d’une publication) vient seulement du fichier que le noyau,
   une fois la note ouverte, résout exactement comme le chemin réel de la note
@@ -999,6 +1008,17 @@ faut :
 worker arrêté, `obsidian_note_replace_recover` règle le remplacement sans
 réécrire la note. Un reçu qui garde un fichier le nomme dans
 `refusal.keptFile`.
+
+Un remplacement écrasé ou supprimé après `committed`, par exemple par Sync,
+ouvre une alerte de perte qui nomme son plan, par le rapprochement des
+créations ci-dessus. Il tourne au démarrage, à chaque
+`obsidian_note_replace_plan` (après le plan, qu'il réussisse ou non) et à
+chaque `obsidian_note_replace_apply` (avant l'apply, jamais après), jamais à
+`obsidian_note_replace_status` ni à `obsidian_note_replace_recover`. Il n'écrit
+que le journal de sauvegarde, jamais le coffre, et ne change jamais la réponse
+de l'appel. Sans remplacements publiés (par défaut, plans seuls, ou coffre sans
+son marqueur), aucun de ces deux outils ne rapproche et la description de
+`obsidian_save_journal_alerts` ne change pas.
 
 Limites connues, non fermées. Avant de supprimer un fichier d'étape, le serveur
 relit ses octets pour les vérifier, et le fichier peut changer entre

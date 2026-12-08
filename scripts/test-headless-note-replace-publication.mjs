@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Replacement of an existing note without Obsidian (note-replace), on synthetic vaults only.
 //   node scripts/test-headless-note-replace-publication.mjs [--only=B1,B4] [--scratch=<parent directory>]
@@ -910,27 +910,48 @@ try {
 
   // The worker stops right after the exchange, then a person saves the note before the restart, in place (also Q10 of
   // the recheck: settled by the activation alone, then by recover) or by rename (another file under the note's name).
-  for (const [name, how] of [["Z2", "in place"], ["Z2b", "by rename"]]) {
-    await check(`${name} a stop right after the exchange, then a person saves the note ${how}: the receipt never says the note was untouched`, async () => {
+  // While the staging name holds the replaced version, it proves the exchange ran: changed_after_exchange. Once that
+  // file is gone (removed by hand or by a sync client), nothing proves whether the exchange ran: replacement_effect_unproven.
+  // Either way the receipt is a conflict whose mutation may have applied, and recovery never writes the note again.
+  // Not asserted, on purpose (rule 6): whether the save journal captured the person's version. That capture depends on
+  // the startup reconciliation, which reads a path only once it was written more than 2 s ago (RECENT_WRITE_MS,
+  // publicationJournalTrial.ts), and no sleep or real-time delta orders it here.
+  for (const [name, how, reason] of [["Z2", "in place", "changed_after_exchange"], ["Z2b", "by rename", "changed_after_exchange"],
+    ["Z2c", "in place after its staging file was removed", "replacement_effect_unproven"]]) {
+    await check(`${name} a stop right after the exchange, then a person saves the note ${how}: a ${reason} conflict, the note never written again`, async () => {
       if (linuxOnly()) return;
       const root = await newRoot(name.toLowerCase()), relative = `Allowed/${name}.md`;
       const before = `Before ${name}.\n`, after = `After ${name}, sealed.\n`, person = `Person ${name}, later.\n`;
       const { p, id } = await stopAfterExchange(root, relative, before, after);
       assert.deepEqual(await note(relative), Buffer.from(after), "the sealed bytes were published");
-      if (how === "in place") await writeFile(path.join(vault, relative), person);
-      else { await writeFile(path.join(vault, "Allowed/editor.swap"), person); await rename(path.join(vault, "Allowed/editor.swap"), path.join(vault, relative)); }
+      assert.deepEqual(await stagesHolding(before), [keptName(p)], "the staging name holds the replaced version");
+      if (reason === "replacement_effect_unproven") await rm(path.join(vault, keptName(p)));
+      if (how === "by rename") { await writeFile(path.join(vault, "Allowed/editor.swap"), person); await rename(path.join(vault, "Allowed/editor.swap"), path.join(vault, relative)); }
+      else await writeFile(path.join(vault, relative), person);
       const restarted = await server(root);
       try {
         const read = await status(restarted, p);
         neverSaysUntouched(read, name + " status");
         const settled = await recover(restarted, p, id);
         neverSaysUntouched(settled, name + " recover");
-        assert.notEqual(settled.body.outcome, "committed");
+        for (const [label, answer] of [["status", read], ["recover", settled]]) {
+          assert.equal(answer.body.outcome, "conflict", `${name} ${label}: ${JSON.stringify(answer.body)}`);
+          assert.equal(answer.body.refusal?.reasonCode, reason, `${name} ${label}: ${JSON.stringify(answer.body)}`);
+          assert.equal(answer.body.refusal?.mutationMayHaveApplied, true, `${name} ${label}`);
+        }
       } finally { await restarted.close(); }
-      assert.deepEqual(await note(relative), Buffer.from(person), "the person's version is intact");
-      assert.equal(exchangesAt(relative), 1);
+      assert.deepEqual(await note(relative), Buffer.from(person), "the person's version is intact, byte for byte");
+      assert.equal(exchangesAt(relative), 1, "never written again");
+      // Z2 and Z2b: the staging file left the vault only on the save journal's proof that its bytes (the replaced
+      // version) are kept. Z2c removed it itself before the restart, so its absence proves nothing there.
+      if (reason === "changed_after_exchange") {
+        assert.deepEqual(await readdir(path.join(vault, "Allowed")).then(names => names.filter(item => item === path.basename(keptName(p)))), []);
+      }
       const judge = journalOf(root);
-      try { assert.deepEqual(judge.restore(sha(before)), Buffer.from(before), "the replaced version is restorable"); } finally { judge.close(); }
+      try {
+        assert.deepEqual(judge.restore(sha(before)), Buffer.from(before), "the replaced version is restorable");
+        assert.deepEqual(judge.restore(sha(after)), Buffer.from(after), "the sealed version is restorable");
+      } finally { judge.close(); }
     });
   }
 
@@ -960,6 +981,140 @@ try {
     const judge = journalOf(root);
     try { assert.deepEqual(judge.restore(sha(other)), Buffer.from(other), "offered to the save journal as a possible version"); } finally { judge.close(); }
     await rm(path.join(vault, keptName(p)));
+  });
+
+  // A loss after committed is recorded by the reconciliation of this server's publications at the next note-replace
+  // plan (after it) and apply (before its effect), never by an alerts read. The server's clock runs 60 s ahead
+  // (clockFile), never by waiting: the vault writes of this case are past the reconciliation's 2 s write window when
+  // the next event reads them, as in test-headless-note-create.mjs.
+  await check("R-reconcile a replacement overwritten after committed opens its loss at the next note-replace plan, and at the next apply before its effect", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("reconcile");
+    const clockFile = path.join(scratch, "advance-clock.mjs");
+    await writeFile(clockFile, "const before=Date.now.bind(Date);Date.now=()=>before()+60000;\n");
+    const ahead = { NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(clockFile).href].filter(Boolean).join(" ") };
+    const alerts = async (instance, args = { state: "open", limit: 200 }) => (await call(instance, "obsidian_save_journal_alerts", args)).body;
+    const lossesAt = (body, relative) => { assert.ok(Array.isArray(body.losses), JSON.stringify(body)); return body.losses.filter(loss => loss.path === relative); };
+    const committed = async (instance, relative, before, after) => {
+      const { planned: p, id } = await planned(instance, relative, before, after);
+      assert.equal((await apply(instance, p, id)).body.outcome, "committed");
+      return p;
+    };
+    const restorable = async (instance, loss, p, bytes) => {
+      assert.equal(loss.report?.planId, operationId(p), JSON.stringify(loss));
+      const restored = (await alerts(instance, { alertId: loss.alertId, includeBytes: true })).restored;
+      assert.equal(restored?.verified, true, JSON.stringify(restored));
+      assert.equal(restored.sha256, sha(bytes));
+    };
+    const lostAtPlan = "Allowed/R-reconcile-plan.md", lostAtApply = "Allowed/R-reconcile-apply.md", carrier = "Allowed/R-reconcile-carrier.md";
+    const published = "Published, then overwritten.\n", publishedAtApply = "Published, then overwritten before an apply.\n";
+    let applyLost;
+    const first = await server(root, ahead);
+    try {
+      const planLost = await committed(first, lostAtPlan, "Before, plan.\n", published);
+      await writeFile(path.join(vault, lostAtPlan), "Another device's version.\n");
+      const read = await alerts(first);
+      assert.deepEqual(lossesAt(read, lostAtPlan), [], "an alerts read alone records no loss");
+      assert.equal(read.serverReconciliation?.last?.trigger, "obsidian_note_replace_apply", JSON.stringify(read.serverReconciliation));
+      await planned(first, "Allowed/R-reconcile-next.md", "Before next.\n", "Next, planned only.\n");
+      const afterPlan = await alerts(first);
+      assert.equal(afterPlan.serverReconciliation?.last?.trigger, "obsidian_note_replace_plan", JSON.stringify(afterPlan.serverReconciliation));
+      const [loss] = lossesAt(afterPlan, lostAtPlan);
+      assert.ok(loss, "the next plan recorded the loss: " + JSON.stringify(afterPlan.losses));
+      await restorable(first, loss, planLost, published);
+      applyLost = await committed(first, lostAtApply, "Before, apply.\n", publishedAtApply);
+    } finally { await first.close(); }
+    // The carrier's worker stops right after its exchange and the server answers: that apply leaves its own
+    // publication unconfirmed. Reconciled before the apply, never after it, that publication stays prepared.
+    const stopping = await server(root, { ...ahead, OPTIMIKE_TEST_R3_CRASH: "after_exchange" });
+    let c;
+    try {
+      let id;
+      ({ planned: c, id } = await planned(stopping, carrier, "Before carrier.\n", "After carrier.\n"));
+      await writeFile(path.join(vault, lostAtApply), "Another device's version, before an apply.\n");
+      assert.deepEqual(lossesAt(await alerts(stopping), lostAtApply), [], "an alerts read alone records no loss");
+      await freshReceipt();
+      assert.equal((await apply(stopping, c, id)).body.outcome, "outcome_unknown");
+      const afterApply = await alerts(stopping);
+      assert.equal(afterApply.serverReconciliation?.last?.trigger, "obsidian_note_replace_apply", JSON.stringify(afterApply.serverReconciliation));
+      const [loss] = lossesAt(afterApply, lostAtApply);
+      assert.ok(loss, "the next apply recorded the loss: " + JSON.stringify(afterApply.losses));
+      await restorable(stopping, loss, applyLost, publishedAtApply);
+    } finally { await stopping.close(); }
+    const judge = journalOf(root);
+    try { assert.equal(judge.prepared(operationId(c))?.state, "prepared", "that apply did not reconcile its own effect"); }
+    finally { judge.close(); }
+    // Settled by the next server's activation, as in B5, never by a second write.
+    const settled = await server(root, ahead);
+    try { assert.equal((await status(settled, c)).body.outcome, "committed"); } finally { await settled.close(); }
+    assert.deepEqual(await note(carrier), Buffer.from("After carrier.\n"));
+    assert.equal(exchangesAt(carrier), 1);
+  });
+
+  // What obsidian_save_journal_alerts says about the reconciliation must be what this server does now: replacements
+  // reconcile only while they are published (option on, test vault marked, checked at each call). The marker of the
+  // shared test vault is taken away for a moment and always put back; the cases run one after another.
+  await check("R-reconcile-bound the alerts read names the replacement events only while replacements are published, and nothing reconciles otherwise", async () => {
+    if (linuxOnly()) return;
+    const marker = path.join(vault, ".optimike-headless-test-vault"), markerBytes = await readFile(marker);
+    const replaceEvents = /obsidian_note_replace_plan.*obsidian_note_replace_apply/u;
+    const describes = async instance =>
+      (await instance.client.listTools()).tools.find(item => item.name === "obsidian_save_journal_alerts")?.description ?? "";
+    const reconciliation = async instance => {
+      const body = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 1 })).body;
+      assert.ok(body.serverReconciliation, JSON.stringify(body));
+      return body.serverReconciliation;
+    };
+    // A sealed plan of a note with known bytes; neither it nor the apply that follows may reconcile once unmarked.
+    const planOne = async (instance, label) => {
+      const relative = `Allowed/R-bound-${label}.md`, before = `Before ${label}.\n`;
+      const { planned: p, id } = await planned(instance, relative, before, `After ${label}.\n`);
+      return { relative, before, p, id };
+    };
+    try {
+      // T3, not published: plans only (no apply family), then the option on in a vault with no marker. After a plan
+      // the last reconciliation is the one it was before (the startup one, or none): no plan reconciles.
+      for (const [label, overrides, unmark] of [
+        ["plans only", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: undefined, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: undefined }, false],
+        ["unmarked vault", {}, true],
+      ]) {
+        if (unmark) await rm(marker);
+        const root = await newRoot("bound-" + label.replace(" ", "-"));
+        journalOf(root).close(); // a server that runs no reconciliation creates no save journal: the read needs one
+        const instance = await server(root, overrides);
+        try {
+          assert.doesNotMatch(await describes(instance), /obsidian_note_replace/u, `${label}: the description is main's`);
+          const first = await reconciliation(instance);
+          assert.doesNotMatch(first.bound, /obsidian_note_replace/u, `${label}: bound is main's`);
+          await planOne(instance, "T3-" + label.replace(" ", "-"));
+          const after = await reconciliation(instance);
+          assert.notEqual(after.last?.trigger, "obsidian_note_replace_plan", `${label}: ${JSON.stringify(after)}`);
+          assert.deepEqual(after.last, first.last, `${label}: a plan reconciled`);
+        } finally { await writeFile(marker, markerBytes); await instance.close(); }
+      }
+
+      // T2, published: the description (fixed at registration) and `bound` both name the replacement events.
+      const marked = await server(await newRoot("bound-marked"));
+      try {
+        assert.match(await describes(marked), replaceEvents, "published: the description names them");
+        const published = await reconciliation(marked);
+        assert.match(published.bound, replaceEvents, "published: bound names them");
+        assert.equal(published.last?.trigger, "startup", JSON.stringify(published));
+        // T1: the marker leaves while the server runs. `bound` follows the guard of the reconciliation, at each call.
+        await rm(marker);
+        const removed = await reconciliation(marked);
+        assert.doesNotMatch(removed.bound, /obsidian_note_replace/u, "marker removed: bound no longer names them");
+        assert.match(removed.bound, /obsidian_note_create_apply/u, "the creation events stay");
+        const { relative, before, p, id } = await planOne(marked, "T1");
+        const answer = await apply(marked, p, id);
+        assert.equal(reasonOf(answer), "headless_replace_vault_unmarked", JSON.stringify(answer.body));
+        await refusedBeforeEffect(answer, relative, before);
+        assert.deepEqual(await reconciliation(marked), { ...removed }, "no plan or apply reconciled once unmarked");
+        assert.equal((await reconciliation(marked)).last?.trigger, "startup");
+        await writeFile(marker, markerBytes);
+        assert.match((await reconciliation(marked)).bound, replaceEvents, "marker back: bound names them again");
+      } finally { await writeFile(marker, markerBytes); await marked.close(); }
+    } finally { await writeFile(marker, markerBytes); }
   });
 
   // Last: it erases the worker's journal of this vault.

@@ -176,8 +176,10 @@ export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
 /** `unread`: watched paths skipped this time; `skipped`: the same, counted by reason. */
 export type ServerReconciliation = { done: true; directory: string; unread: number; skipped: Partial<Record<SkipReason, number>> } |
   { done: false; cause: string };
-/** What starts a reconciliation: server startup, or a note-create plan or apply (tools that already write). */
-export type ReconciliationTrigger = "startup" | "obsidian_note_create_plan" | "obsidian_note_create_apply";
+/** What starts a reconciliation: server startup, a note-create plan or apply, or, while replacements are published
+ * without Obsidian, a note-replace plan or apply (tools that already write). */
+export type ReconciliationTrigger = "startup" | "obsidian_note_create_plan" | "obsidian_note_create_apply" |
+  "obsidian_note_replace_plan" | "obsidian_note_replace_apply";
 /** The last reconciliation run by this server process since it started, as obsidian_save_journal_alerts reports it. */
 export type LastReconciliation = { at: string; trigger: ReconciliationTrigger } &
   ({ done: true; unread: number; skipped: Partial<Record<SkipReason, number>> } | { done: false; cause: string });
@@ -196,8 +198,9 @@ export function serverJournalDirectory(): string {
  * path of this server's creations holds now (its watched paths: the plans the server prepared), then runs the journal's
  * own loss check. A creation replaced or removed after `committed`, for example by a Sync pass, then opens a loss
  * alert that names its plan and path; its kept copy is restorable. Run at startup and at each note-create plan and
- * apply, never by a read-only tool and never in the background: a loss is recorded at the latest at the next of these
- * events. It writes the save journal only, never the vault. The store, its schema and the receipt are unchanged.
+ * apply, and while replacements are published at each note-replace plan and apply, never by a read-only tool and
+ * never in the background: a loss is recorded at the latest at the next of these events. It writes the save journal
+ * only, never the vault. The store, its schema and the receipt are unchanged.
  * Never throws: a failure is logged and returned. A path that the guarded read does not read now (see SkipReason: not
  * provably the note, written within the last RECENT_WRITE_MS, changed while read, unreadable) is skipped, counted by
  * reason (unread, skipped), until the next run. */
