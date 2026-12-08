@@ -13,20 +13,24 @@ import {
   currentFile, jsonLine, readActiveGeneration, readManifest, readVector, sealGeneration, sourceFile,
   sourceLine, syncDirectory, validateGeneration, vectorFiles, writeSynced,
 } from "./semantic-index/generation.mjs";
-import { inventory, parserRevision, readSource, readSourceParts, resolveRoots, sha256, verifyIncludedSources, verifySources } from "./semantic-index/vault.mjs";
+import { inventory, lineWindows, parserRevision, readSource, readSourceParts, resolveRoots, sha256, verifyIncludedSources, verifySources } from "./semantic-index/vault.mjs";
 import { createVectorCache, runIndexService } from "./semantic-index/service.mjs";
 import { withProducerLease } from "./semantic-index/producer-lease.mjs";
 
 const help = `Usage: optimike-semantic-index --enable --vault DIR --index DIR --endpoint ORIGIN
        --model ID --revision REV --model-sha256 SHA256 [--rebuild]
        [--exclude-path RELATIVE/PATH]... [--exclude-heading TITLE]...
-       [--min-note-chars N] [--min-block-chars N]
+       [--min-note-chars N] [--min-block-chars N] [--long-note-windows]
        [--max-deletion-percent 10] [--max-deletions 50]
        [--allow-deletions] [--allow-insecure-http]
 
        --backend transformers replaces --endpoint with --model-dir DIR: a local
        directory holding MODEL/ files of a sealed Transformers.js model, encoded
        in process without download.
+
+       --long-note-windows (transformers only, off by default) encodes a note
+       over the model context as consecutive line windows that each fit it:
+       the windows become its sections and their normalized mean its note row.
 
        optimike-semantic-index service --enable <same options, except --rebuild and --allow-deletions>
        [--poll-ms 15000] [--debounce-ms 5000]
@@ -88,6 +92,26 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
     };
     const batchSize = manifest.identity.documentDevice === "cuda" ? 4 : 1;
     const prepare = (entry, part) => ({ ...part, relative: entry.relative, source: entry.source, inputSha256: sha256(part.input) });
+    // --long-note-windows: rows encoded once for a long note's windows, reused
+    // for its note row (normalized mean) and its section rows.
+    const windowRows = new Map();
+    const prefixed = input => manifest.identity.documentPrefix + input;
+    async function meanOfWindows(part) {
+      const windows = part.windows.map(window => prepare(part, window));
+      const misses = windows.filter(window => !windowRows.has(window.inputSha256));
+      const rows = misses.length ? await client.encode(misses, manifest) : [];
+      misses.forEach((window, i) => windowRows.set(window.inputSha256, rows[i]));
+      const sum = new Float64Array(model.dimensions);
+      for (const window of windows) {
+        const row = windowRows.get(window.inputSha256);
+        if (row === null) return null;
+        for (let i = 0; i < sum.length; i++) sum[i] += row.readFloatLE(i * 4);
+      }
+      const norm = Math.hypot(...sum);
+      const mean = Buffer.allocUnsafe(sum.length * 4);
+      sum.forEach((value, i) => mean.writeFloatLE(value / norm, i * 4));
+      return mean;
+    }
     const cacheKey = part => manifest.lockHash + ":" + part.inputSha256;
     async function appendVector(row, kind) {
       await output[kind].writeFile(row);
@@ -100,7 +124,12 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
         signal.throwIfAborted();
         const batch = parts.slice(start, start + batchSize);
         const reused = new Map(batch.map(part => [part.inputSha256, vectorCache?.get(cacheKey(part))]));
+        for (const part of batch) {
+          if (part.windows && !importedRowFor(part) && !cached.has(part.inputSha256) &&
+              reused.get(part.inputSha256) === undefined) windowRows.set(part.inputSha256, await meanOfWindows(part));
+        }
         const misses = [...new Map(batch.filter(part => !importedRowFor(part) && !cached.has(part.inputSha256) &&
+          !windowRows.has(part.inputSha256) &&
           reused.get(part.inputSha256) === undefined).map(part => [part.inputSha256, part])).values()];
         const encoded = misses.length ? await client.encode(misses, manifest) : [];
         const fresh = new Map(misses.map((part, index) => {
@@ -116,7 +145,7 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
           const reusedRow = reused.get(part.inputSha256);
           const row = importedRow?.vector ?? (existing
             ? await readVector(input[existing.kind], existing.row, model.dimensions)
-            : reusedRow === undefined ? fresh.get(part.inputSha256) : reusedRow);
+            : reusedRow === undefined ? (windowRows.has(part.inputSha256) ? windowRows : fresh).get(part.inputSha256) : reusedRow);
           if (row === null) {
             skipped.push({ path: part.relative, reason: "document_too_long", ...(part.key && { blockKey: part.key }) });
             continue;
@@ -135,9 +164,19 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
     // Encode notes across files first, so a refused note never leaves orphan
     // block rows. Keep only a bounded window of parsed notes in memory.
     async function writeWindow(entries) {
+      for (const entry of chunking.longNotes ? entries : []) {
+        if (await client.tokens(prefixed(entry.note.input)) <= model.max_tokens) continue;
+        const { windows, overLength } = await lineWindows(entry.relative, entry.note.text, model.max_tokens,
+          input => client.tokens(prefixed(input)));
+        for (const line of overLength) skipped.push({ path: entry.relative, reason: "document_too_long", lines: [line, line] });
+        if (overLength.length || !windows.length) continue;
+        entry.note = { ...entry.note, windows };
+        entry.blocks = windows;
+      }
       await writeParts(entries.map(entry => prepare(entry, entry.note)), "notes");
       const accepted = entries.filter(entry => entry.source.note);
       await writeParts(accepted.flatMap(entry => entry.blocks.map(part => prepare(entry, part))), "sections");
+      windowRows.clear();
       for (const { relative, source } of accepted) {
         sources[relative] = source;
         await metadata.writeFile(sourceLine(relative, source, fingerprint));
@@ -299,7 +338,13 @@ async function build(options, vault, index, client, smartEnv, { service, signal,
     excludedPaths: [...new Set(options["exclude-path"])].sort(),
     excludedHeadings: [...new Set([...(smartEnvSelection?.headings ?? []), ...options["exclude-heading"]])].sort(),
     ...(smartEnvSelection && { smartEnvSelection, blockMaxTokens: profile.model.max_tokens }),
+    ...(options["long-note-windows"] && {
+      longNotes: "over-context note: consecutive line windows from line 1 within max_tokens as sections, note row = L2-normalized mean of window rows",
+    }),
   };
+  if (chunking.longNotes && (!client.tokens || chunking.excludedHeadings.length)) {
+    throw Error("--long-note-windows requires --backend transformers and no excluded headings");
+  }
   const lockHash = sha256(JSON.stringify({ ...profile, chunking }));
   const fingerprint = modelFingerprint(profile.model);
   if (previous && !options.rebuild && (previous.manifest.lockHash !== lockHash ||
@@ -459,6 +504,7 @@ async function main() {
     "max-deletion-percent": { type: "string", default: "10" },
     "min-note-chars": { type: "string" },
     "min-block-chars": { type: "string" },
+    "long-note-windows": { type: "boolean" },
     "from-smart-env": { type: "string" },
     "verify-only": { type: "boolean" },
     "max-samples": { type: "string" },

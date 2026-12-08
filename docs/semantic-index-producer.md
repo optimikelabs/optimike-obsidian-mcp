@@ -35,7 +35,8 @@ entries require an explicit path exclusion. Directory traversal across devices
 is refused.
 
 The jsbrains `SmartSource.should_embed` rule selects notes whose file size in
-bytes exceeds `--min-note-chars` (300 by default, including when set to 0).
+bytes exceeds `--min-note-chars` (300 by default, including when set to 0:
+to encode short notes, pass `--min-note-chars 1`).
 Note inputs use the vault-relative breadcrumb followed by `:\n` and the
 Markdown. Block inputs use the parent breadcrumb followed by a newline and the
 original inclusive line range. The producer uses the pinned jsbrains parser and
@@ -303,7 +304,50 @@ install skips it. A generation sealed by an earlier build of this producer,
 whose digest covered the binding alone or included those provider libraries,
 is refused with `query_encoder_profile_mismatch`. Rebuild it with `--rebuild`.
 An input over 512 tokens is skipped as `document_too_long` before inference.
-A note over 512 tokens is skipped with its sections.
+A note over 512 tokens is skipped with its sections, unless
+`--long-note-windows` is set (see below).
+
+The sealed encoder always asks `pipeline()` for `device: "cpu"`. The CPU
+runtime digest covers only the ONNX Runtime CPU library, and the model's
+`config.json` is not hashed: a device named there is never honoured.
+
+Transformers.js 4.3.1 raises `RangeError` while tokenizing a long input, which
+would abort the whole generation. An input of more than 32 768 UTF-16 code units
+(its JavaScript string length: the 512-token context times 64) is therefore
+refused as `document_too_long` without calling the tokenizer. A shorter input is
+counted by one direct call, as before. If that call raises `RangeError`, which
+characters the normalizer expands can cause well under the limit (about 24 000
+`㌚`, for example), the input is refused the same way; any other tokenizer error
+stops the build. Nothing is truncated silently, and every refusal is listed in
+`skipped`. The limit counts code units, not tokens: an input over it is refused
+even if it would fit in 512 tokens. Without `--long-note-windows`, earlier
+builds of this producer encoded such an input and sealed the same `lockHash`.
+A generation they built, resumed without `--rebuild`, therefore keeps those
+notes, and only `--rebuild` applies the limit to them. Earlier builds also
+stopped with `RangeError` on a giant note (two million characters, for
+example); the producer now refuses that note and publishes the others.
+
+### Long notes: `--long-note-windows`
+
+Off by default, and accepted only with `--backend transformers` and no
+`--exclude-heading`. A note over 512 tokens is then cut into consecutive line
+windows that each fit the context, with the breadcrumb counted. Windows start
+at line 1, frontmatter included, so they cover what the input of a shorter note
+covers, and keep the line numbers of the file.
+They become the sections of the note (`#{w1}`, `#{w2}`, and so on) and the note
+row is their mean, L2-normalized. A single line over the context cannot be
+split: the line is reported in `skipped` with its range, and the whole note is
+refused as `document_too_long`, with no section row. A frontmatter line over 512
+tokens refuses its note in the same visible way. The option enters the
+`lockHash` either way: a generation built without it is not resumed with it, nor
+one built with it resumed without it, and `--rebuild` is required. Rebuilt
+without the option, a generation refuses the windowed notes again, and they
+count against the deletion limits. Without the option, a build differs from
+earlier ones only by the refusals above: inputs over 32 768 code units, and
+inputs whose tokenizing raises `RangeError`. The reader admits a windowed
+generation without change.
+Windows raise the coverage of a corpus of long notes, but the admission minimum
+(90 % by default) still applies to the notes that remain refused.
 
 For the headless hybrid search, set `TRANSFORMERS_MODEL_DIR` to the same
 directory. The search worker loads the model on the first query and stops at

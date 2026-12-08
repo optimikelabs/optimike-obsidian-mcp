@@ -18,6 +18,7 @@ export function transformersClient(modelDir, modelId, revision, modelSha256) {
       }
       return profile;
     },
+    tokens: input => encoder.tokens(input),
     async encode(parts, profile) {
       const rows = [];
       for (const part of parts) {

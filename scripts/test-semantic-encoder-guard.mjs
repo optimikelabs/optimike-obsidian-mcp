@@ -215,7 +215,7 @@ test("a sealed Transformers profile pins dtype, prefixes, weights and tokenizer"
 
 // A copy of the built loader over a synthetic install: fixture packages stand in for @huggingface/transformers
 // and onnxruntime-node at the module boundary, so the loader hashes real files and no model is downloaded.
-async function loaderOverFixtureInstall(root, runtimeFiles) {
+async function loaderOverFixtureInstall(root, runtimeFiles, tokenizerStub = false) {
   const hf = path.join(root, "node_modules", "@huggingface", "transformers");
   const ort = path.join(root, "node_modules", "onnxruntime-node");
   const bin = path.join(ort, "bin", "napi-v6", process.platform, process.arch);
@@ -223,18 +223,27 @@ async function loaderOverFixtureInstall(root, runtimeFiles) {
   for (const directory of [hf, path.join(ort, "dist"), bin, path.dirname(loader), path.join(root, "dist", "services")])
     await mkdir(directory, { recursive: true });
   await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
-  await writeFile(path.join(hf, "index.js"), "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
+  // The stub tokenizer counts one token per word plus five per ㌚ (NFKC makes it five characters) and, like
+  // Transformers.js 4.3.1, raises RangeError on a huge count; one fixed input raises another error.
+  await writeFile(path.join(hf, "index.js"), tokenizerStub
+    ? "export const env = {};\nexport const calls = [];\nexport const tokenized = [];\nexport async function pipeline(task, model, options) {\n  calls.push(options);\n  const run = async () => ({ data: [1] });\n" +
+      "  run.tokenizer = text => {\n    tokenized.push(text.length);\n    if (text === \"fixture: TypeError\") throw new TypeError(\"fixture\");\n" +
+      "    const n = 2 + (text.match(/\\S+/g) ?? []).length + 5 * (text.match(/\\u331a/g) ?? []).length;\n" +
+      "    if (n > 20000) throw new RangeError(\"Maximum call stack size exceeded\");\n    return { input_ids: { dims: [1, n] } };\n  };\n  return run;\n}\n"
+    : "export const env = {};\nexport async function pipeline() { throw new Error(\"fixture\"); }\n");
   await writeFile(path.join(ort, "package.json"), JSON.stringify({ name: "onnxruntime-node", main: "dist/index.js" }));
   await writeFile(path.join(ort, "dist", "index.js"), "module.exports = {};\n");
   for (const [name, content] of Object.entries(runtimeFiles)) await writeFile(path.join(bin, name), content);
   await copyFile(new URL("../dist/adapters/embed/transformers.js", import.meta.url), loader);
-  await writeFile(path.join(root, "dist", "services", "semanticEncoderProfile.js"),
-    `export * from ${JSON.stringify(new URL("../dist/services/semanticEncoderProfile.js", import.meta.url).href)};\n`);
+  const real = JSON.stringify(new URL("../dist/services/semanticEncoderProfile.js", import.meta.url).href);
+  await writeFile(path.join(root, "dist", "services", "semanticEncoderProfile.js"), `export * from ${real};\n` + (tokenizerStub
+    ? `import { sealedTransformersModels as sealed } from ${real};\nexport const sealedTransformersModels = { [${JSON.stringify(e5)}]: ` +
+      `{ ...sealed[${JSON.stringify(e5)}], weightsSha256: ${JSON.stringify(sha256("weights A"))}, tokenizerSha256: ${JSON.stringify(sha256("{}"))} } };\n` : ""));
   const modelDir = path.join(root, "models");
   await mkdir(path.dirname(path.join(modelDir, e5, spec.weightsFile)), { recursive: true });
   await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights A");
   await writeFile(path.join(modelDir, e5, "tokenizer.json"), "{}");
-  return { bin, modelDir, ...(await import(pathToFileURL(loader).href)) };
+  return { bin, modelDir, stub: pathToFileURL(path.join(hf, "index.js")).href, ...(await import(pathToFileURL(loader).href)) };
 }
 
 test("a failed sealed Transformers load forgets its file hashes", async () => {
@@ -246,6 +255,71 @@ test("a failed sealed Transformers load forgets its file hashes", async () => {
     await assert.rejects(encoder.encode("text"), /do not match the sealed model/u);
     await writeFile(path.join(modelDir, e5, spec.weightsFile), "weights B");
     assert.equal((await encoder.profile()).identity.modelSha256, sha256("weights B"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an input over the character limit is refused without a tokenizer call, one up to it gets a single direct call", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, stub, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding" }, true);
+    const { tokenized } = await import(stub);
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    const limit = 4 * 16 * spec.maxTokens;
+    // 2 000 000 characters: the stub raises RangeError when asked for 1 000 000 tokens at once.
+    const refused = await encoder.encode("w ".repeat(1_000_000));
+    assert.ok(refused.tokens > spec.maxTokens && !refused.vector);
+    // One character over the limit: refused too, and the tokenizer is never asked.
+    assert.equal(await encoder.tokens("w ".repeat(limit / 2) + "w"), spec.maxTokens + 1);
+    assert.deepEqual(tokenized, []);
+    // Exactly the limit, and under it: the count of one direct call, as on main.
+    assert.equal(await encoder.tokens("w ".repeat(limit / 2)), 2 + limit / 2);
+    assert.equal(await encoder.tokens("a b\n\n c"), 5);
+    assert.deepEqual(tokenized, [limit, 7]);
+    // A \v is no whitespace to the normalizer, and a split before it undercounts: no split, one call under the
+    // limit, a refusal over it.
+    const vt = "développement\v".repeat(400);
+    assert.equal(await encoder.tokens("lab > longue:\n" + vt), 2 + 3 + 400);
+    assert.equal(await encoder.tokens("lab > longue:\n" + vt + "\u0001".repeat(33_000)), spec.maxTokens + 1);
+    assert.deepEqual(tokenized, [limit, 7, 14 + vt.length]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a tokenizer RangeError under the character limit refuses the input as over the context, another error propagates", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding" }, true);
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    // 24 080 units, under the 32 768-unit limit, so the tokenizer is called and raises RangeError.
+    const expanding = "㌚".repeat(24_080);
+    assert.ok(expanding.length <= 4 * 16 * spec.maxTokens);
+    assert.equal(await encoder.tokens(expanding), spec.maxTokens + 1);
+    assert.deepEqual(await encoder.encode(expanding), { tokens: spec.maxTokens + 1 });
+    // The encoder stays usable, and any other error reaches the caller.
+    assert.equal((await encoder.encode("one note")).tokens, 4);
+    await assert.rejects(encoder.tokens("fixture: TypeError"), TypeError);
+    await assert.rejects(encoder.encode("fixture: TypeError"), TypeError);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the sealed Transformers encoder asks for the CPU device, whatever an unhashed config.json says", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "encoder-install-")));
+  try {
+    const { modelDir, stub, createSealedTransformersEncoder } = await loaderOverFixtureInstall(root,
+      { "onnxruntime_binding.node": "binding" }, true);
+    await writeFile(path.join(modelDir, e5, "config.json"), JSON.stringify({ device: "cuda", "transformers.js_config": { device: "webgpu" } }));
+    const { calls } = await import(stub);
+    const encoder = createSealedTransformersEncoder(modelDir, e5);
+    assert.equal((await encoder.encode("one note")).tokens, 4);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], { dtype: spec.dtype, device: "cpu", local_files_only: true });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
