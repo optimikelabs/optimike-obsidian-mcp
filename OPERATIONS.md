@@ -153,6 +153,18 @@ node scripts/obsidian-sync-heartbeat.mjs --vault <absolute-vault> --heartbeat <a
 
 Run one producer at a time per vault and keep the receipt on private local storage. The producer publishes `running` before invoking Sync and confirms the same vault and client binding before recording success. `--timeout-seconds` defaults to 300. Set `OBSIDIAN_SYNC_HEARTBEAT_FILE` to the receipt path for the optional read diagnostic in headless modes.
 
+Before each pass, the producer refuses to start Sync when the vault could make `ob` delete files on the remote vault. With obsidian-headless 0.0.14, a pass deletes on the server every file its local state lists that is missing from the vault folder. A refusal starts no `ob sync`, publishes an `error` receipt with a `refusal` field, and exits with a non-zero code. Writes then stay refused upstream (`upstream_sync_write_blocked`), as no fresh pull is recorded. The refusals are:
+
+- `vault_root_changed`: the vault folder is not the one of the last successful pass at this path (another directory, a recreated folder, another mount or a missing mount). The receipt keeps that folder identity (device and inode) across later receipts.
+- `vault_empty_with_sync_state`: the vault folder has no entry outside dot entries such as `.obsidian`, and the `ob` state for this vault lists server files. This applies even if the receipt was lost.
+- `sync_state_unknown`: the vault is empty and the `ob` state is not where 0.0.14 keeps it (`~/.obsidian-headless/sync/<vaultId>/`, or `$XDG_CONFIG_HOME/obsidian-headless/sync/<vaultId>/` on Linux, under the environment the producer passes to `ob`), or it cannot be read. `vault_unreadable`: the vault folder cannot be read.
+
+The guard applies in `pull-only` mode too: there `ob` deletes nothing remotely, but an `ok` receipt would vouch for the wrong folder. A first start remains possible: with no `ob` state, or a state that lists no server files, a pass runs even on an empty vault.
+
+To resume deliberately after checking the vault content (a restore or a disk migration), run the producer once by hand with `--accept-vault-root`. It accepts the current folder as the new reference and never applies to an empty vault with an `ob` state. Never put this option in a service or timer. To rebuild an empty vault from the remote, reset the `ob` state instead (`ob sync-unlink`, then `ob sync-setup`), which makes the next pass a first start that downloads.
+
+Not covered: a lost receipt together with a replaced, non-empty folder; a partially mounted or partially emptied vault whose root still has entries; a change between the check and the start of `ob`; file systems without stable inode numbers. After an upgrade, the folder identity is recorded at the first successful pass. A remote vault that is really empty is refused after its first pass until a note exists. The state location and the `server_files` table are those of obsidian-headless 0.0.14; check them before using another version.
+
 The internal admission check requires `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, a write policy other than `readonly`, and an explicit whole number of seconds from 1 to 600 in `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (for example 60). The receipt must be a regular file: a symbolic link, a junction or a hard-linked file is refused. It bounds age from the **start** of the last successful pull and requires a v3 receipt with both bindings. This prepares later governed filesystem writes. MCP and HTTP operations retain their existing permissions.
 
 ## Required Dependencies
