@@ -38,6 +38,14 @@ const policy = { keys: ["created_at", "updated_at"] };
   assert.deepEqual(describeDateRewrite(policy, base, created).rewrittenFields, ["created_at", "updated_at"]);
   const added = base.replace("created_at: 2026-01-01T09:00:00\n", "");
   assert.deepEqual(describeDateRewrite(policy, added, base).rewrittenFields, ["created_at"], "an added date field is listed");
+  // Properties placed after the date fields are compared too.
+  const trailing = base.replace("---\n\nBody.", "after: x\nlist:\n  - one\n---\n\nBody.");
+  const trailingTouched = trailing.replace("updated_at: 2026-01-01T09:00:00", "updated_at: 2026-02-02T10:00:00");
+  assert.equal(describeDateRewrite(policy, trailing, trailingTouched).unchangedOtherwise, true);
+  assert.equal(describeDateRewrite(policy, trailing, trailingTouched.replace("after: x", "after: y")).unchangedOtherwise, false,
+    "a property after the date fields changed");
+  assert.equal(describeDateRewrite(policy, trailing, trailingTouched.replace("  - one", "  - two")).unchangedOtherwise, false,
+    "a list item after the date fields changed");
 }
 
 // 2. The documented route, end to end, through the MCP server.

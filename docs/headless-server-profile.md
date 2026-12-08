@@ -951,7 +951,7 @@ There is no dedicated revert tool. A revert is an ordinary governed
 replacement whose content is a version the save journal kept:
 
 1. Read the exact bytes of the chosen version from the save journal
-   (`reader.cjs get <sha256>`; for the copy kept by an alert,
+   (`reader.cjs get <journal-dir> <sha256>`; for the copy kept by an alert,
    `obsidian_save_journal_alerts` with `alertId` and `includeBytes`) and keep
    its SHA-256: it names the target.
 2. In those bytes, replace the lines of the date policy's fields (the
@@ -970,7 +970,8 @@ The contract of the result:
 
 - the body and every other frontmatter property are those of the chosen
   version, byte for byte;
-- the creation field keeps its current value;
+- the creation field keeps its current value, or is added when the current
+  note has none;
 - the modification field takes the server's time when it seals the plan, if
   the date policy dates this change (a changed body, or a changed frontmatter
   in `frontmatter` or `both` hash mode, and `minSecondsBetweenSaves` elapsed

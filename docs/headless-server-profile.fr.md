@@ -1038,7 +1038,7 @@ remplacement gouverné ordinaire dont le contenu est une version gardée par le
 journal de sauvegarde :
 
 1. Lire les octets exacts de la version choisie dans le journal de sauvegarde
-   (`reader.cjs get <sha256>` ; pour la copie gardée par une alerte,
+   (`reader.cjs get <dossier-journal> <sha256>` ; pour la copie gardée par une alerte,
    `obsidian_save_journal_alerts` avec `alertId` et `includeBytes`) et garder
    son SHA-256 : il nomme la cible.
 2. Dans ces octets, remplacer les lignes des champs de la politique de dates
@@ -1057,7 +1057,8 @@ Le contrat du résultat :
 
 - le corps et toutes les autres propriétés du frontmatter sont ceux de la
   version choisie, à l'octet près ;
-- le champ de création garde sa valeur actuelle ;
+- le champ de création garde sa valeur actuelle, ou il est ajouté si la note
+  actuelle n’en a pas ;
 - le champ de modification prend l'heure du serveur au scellement du plan, si
   la politique de dates date ce changement (corps changé, ou frontmatter changé
   en mode d'empreinte `frontmatter` ou `both`, et `minSecondsBetweenSaves`
