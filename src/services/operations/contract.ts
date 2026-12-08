@@ -60,6 +60,9 @@ export type OperationReceipt = {
   datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
     frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string } };
   frontmatterFormat?: FrontmatterAssessment;
+  /** Headless sealed writes only: what the date policy changed between the
+   * submitted content and the sealed (published) content. */
+  dateRewrite?: { requestedSha256: string; resultSha256: string; rewrittenFields: string[]; unchangedOtherwise: boolean };
   admittedAt: string;
   updatedAt: string;
   terminalAt?: string;

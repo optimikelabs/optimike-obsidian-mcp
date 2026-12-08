@@ -645,7 +645,9 @@ after a restart too, for the same state and journal only. With `alertId` and
 
 Read-only: the tool never marks an alert shown or handled, never settles or
 confirms a plan, and never writes to the journal or the vault; it answers while
-the journal is suspended. Restoring into the vault stays a governed write.
+the journal is suspended. Restoring into the vault stays a governed write: see
+[Reverting a note to a save journal version](docs/headless-server-profile.md#reverting-a-note-to-a-save-journal-version)
+for the route and what it restores.
 
 Settings:
 
