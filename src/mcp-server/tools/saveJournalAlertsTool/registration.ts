@@ -55,15 +55,17 @@ const BOUND_WITH_REPLACE = "A loss after committed is recorded at the latest at 
 
 /** Registered only when MCP_SAVE_JOURNAL_DIR names the journal folder, or when
  * OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this server's creations in one (read when the first is absent).
- * replaceReconciles: replacements are published without Obsidian, so note-replace plan and apply reconcile too. */
-export function registerSaveJournalAlertsTool(server: McpServer, replaceReconciles = false): void {
+ * replaceReconciles: whether replacements are published without Obsidian right now, so that note-replace plan and apply
+ * reconcile too: the very predicate that guards those reconciliations. The description is fixed when the tool is
+ * registered (tools/list cannot change without tools/list_changed); `bound` is evaluated at each read. */
+export function registerSaveJournalAlertsTool(server: McpServer, replaceReconciles: () => boolean = () => false): void {
   const directory = config.saveJournalDirectory;
   if (!directory && !config.headlessCreateSaveJournalDirectory) return;
   server.registerTool(
     "obsidian_save_journal_alerts",
     {
       description: DESCRIPTION + (config.headlessCreateSaveJournalDirectory
-        ? replaceReconciles ? RECONCILED_AT_EVENTS_WITH_REPLACE : RECONCILED_AT_EVENTS : ""),
+        ? replaceReconciles() ? RECONCILED_AT_EVENTS_WITH_REPLACE : RECONCILED_AT_EVENTS : ""),
       inputSchema: mcpSchema(InputSchema.shape),
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },
@@ -82,7 +84,7 @@ export function registerSaveJournalAlertsTool(server: McpServer, replaceReconcil
           vaultPath: config.obsidianVaultPath || undefined,
         }, params);
         if (config.headlessCreateSaveJournalDirectory) body.serverReconciliation = { last: lastServerReconciliation() ?? null,
-          bound: replaceReconciles ? BOUND_WITH_REPLACE : BOUND };
+          bound: replaceReconciles() ? BOUND_WITH_REPLACE : BOUND };
         return { content: [{ type: "text", text: JSON.stringify(body, null, 2) }], isError: false };
       } catch (error) {
         if (!(error instanceof SaveJournalAlertsError)) throw error;

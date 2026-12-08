@@ -824,7 +824,12 @@ configurable.
   ou `null` s’il ne l’a pas fait depuis son démarrage ; une liste vide veut
   dire que rien n’a été trouvé à ce moment, pas que le coffre vient d’être
   vérifié. Un rapprochement qui échoue est journalisé et signalé là
-  (`done: false`), et la réponse de l’appel ne change pas.
+  (`done: false`), et la réponse de l’appel ne change pas. La phrase `bound`
+  qui l’accompagne est calculée à chaque lecture : elle ne nomme les
+  événements de remplacement que tant que les remplacements sont publiés à ce
+  moment (le coffre de test encore marqué). La description de l’outil dans
+  `tools/list` est figée à l’enregistrement du serveur et ne peut pas suivre un
+  marqueur ajouté ou retiré ensuite sans `tools/list_changed`.
 - Ce qui entre dans le magasin depuis le coffre (à un rapprochement, ou à la
   confirmation d’une publication) vient seulement du fichier que le noyau,
   une fois la note ouverte, résout exactement comme le chemin réel de la note

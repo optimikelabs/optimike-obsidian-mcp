@@ -754,7 +754,11 @@ effect on the vault. The journal module is this repository's
   `obsidian_note_replace_apply`) this server last reconciled, or `null` if not since it started; an empty list means nothing
   was found then, not that the vault was checked now. A reconciliation that
   fails is logged and reported there (`done: false`), and the answer of the
-  call is unchanged.
+  call is unchanged. The `bound` sentence beside it is worked out at each read:
+  it names the replacement events only while replacements are published at
+  that moment (the test vault still marked). The description of the tool in
+  `tools/list` is fixed when the server registers it and cannot follow a marker
+  added or removed later without `tools/list_changed`.
 - What enters the journal from the vault (at a reconciliation, or when a
   publication is confirmed) comes only from the file that the kernel, once
   the note is open, resolves as exactly the note's real path in the vault
