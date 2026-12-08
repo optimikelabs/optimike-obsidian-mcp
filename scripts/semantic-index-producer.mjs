@@ -339,7 +339,7 @@ async function build(options, vault, index, client, smartEnv, { service, signal,
     excludedHeadings: [...new Set([...(smartEnvSelection?.headings ?? []), ...options["exclude-heading"]])].sort(),
     ...(smartEnvSelection && { smartEnvSelection, blockMaxTokens: profile.model.max_tokens }),
     ...(options["long-note-windows"] && {
-      longNotes: "over-context note: consecutive line windows within max_tokens as sections, note row = L2-normalized mean of window rows",
+      longNotes: "over-context note: consecutive line windows from line 1 within max_tokens as sections, note row = L2-normalized mean of window rows",
     }),
   };
   if (chunking.longNotes && (!client.tokens || chunking.excludedHeadings.length)) {

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
@@ -1828,7 +1828,7 @@ test("long-note windows start at line 1 and cover every nonblank line, or name t
   const cases = {
     "frontmatter": "---\ntags: [a]\n---\n# Title\n\n" + rule,
     "closing fence indented": "---\ntags: [a]\n ---\n" + rule,
-    "BOM": "﻿---\ntags: [a]\n---\n" + rule,
+    "BOM": "\uFEFF---\ntags: [a]\n---\n" + rule,
     "opening fence with trailing spaces": "--- \ntags: [a]\n---\n" + rule,
     "empty frontmatter": "---\n---\n" + rule,
     "CRLF": ("---\ntags: [a]\n---\n" + rule).replace(/\n/gu, "\r\n"),
@@ -1859,56 +1859,128 @@ test("long-note windows start at line 1 and cover every nonblank line, or name t
   }
 });
 
-// The producer runs for real; only the in-process Transformers.js client is swapped for a fake with a 40-token context.
-// `--import` takes a URL: Node on Windows reads a path such as C:\... as a URL of scheme "c:" and refuses it.
-const fakeTransformers = new URL("./test-support/fake-transformers-register.mjs", import.meta.url).href;
+// The producer, its Transformers.js client and the sealed encoder run for real; only the external package
+// @huggingface/transformers is a fixture (and onnxruntime-node's binding file, which the encoder hashes), as in
+// test-semantic-encoder-guard.mjs. The stub tokenizer counts one token per word plus two specials and five per ㌚
+// (NFKC makes it five characters), and like Transformers.js 4.3.1 raises RangeError on a huge count. The sealed
+// file hashes are swapped for the fixture's, for the encoder alone. No model, no network.
+const e5 = "Xenova/multilingual-e5-small";
+const e5Revision = "761b726dd34fb83930e26aab4e9ac3899aa1fa78";
+const e5Dimensions = 384;
+async function transformersPackageFixture(root) {
+  const hf = path.join(root, "node_modules", "@huggingface", "transformers");
+  const ort = path.join(root, "node_modules", "onnxruntime-node");
+  const bin = path.join(ort, "bin", "napi-v6", process.platform, process.arch);
+  const modelDir = path.join(root, "models");
+  for (const directory of [hf, path.join(ort, "dist"), bin, path.join(modelDir, e5, "onnx")]) await mkdir(directory, { recursive: true });
+  await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
+  await writeFile(path.join(hf, "index.js"), `import { createHash } from "node:crypto";
+export const env = {};
+export async function pipeline() {
+  const run = async input => {
+    const bytes = [...createHash("sha512").update(input).digest()];
+    const raw = Array.from({ length: ${e5Dimensions} }, (_, i) => bytes[i % bytes.length] - 127.5 + (i % 7));
+    const norm = Math.hypot(...raw);
+    return { data: Float32Array.from(raw, value => value / norm) };
+  };
+  run.tokenizer = text => {
+    const n = 2 + (text.match(/\\S+/gu) ?? []).length + 5 * (text.match(/\\u331a/gu) ?? []).length;
+    if (n > 20000) throw new RangeError("Maximum call stack size exceeded");
+    return { input_ids: { dims: [1, n] } };
+  };
+  return run;
+}
+`);
+  await writeFile(path.join(ort, "package.json"), JSON.stringify({ name: "onnxruntime-node", main: "dist/index.js" }));
+  await writeFile(path.join(ort, "dist", "index.js"), "module.exports = {};\n");
+  await writeFile(path.join(bin, "onnxruntime_binding.node"), "binding");
+  await writeFile(path.join(modelDir, e5, "onnx", "model_quantized.onnx"), "weights A");
+  await writeFile(path.join(modelDir, e5, "tokenizer.json"), "{}");
+  const real = JSON.stringify(new URL("../dist/services/semanticEncoderProfile.js", import.meta.url).href);
+  await writeFile(path.join(root, "profile.mjs"), `export * from ${real};
+import { sealedTransformersModels as sealed } from ${real};
+export const sealedTransformersModels = { ...sealed, ${JSON.stringify(e5)}: { ...sealed[${JSON.stringify(e5)}],
+  weightsSha256: ${JSON.stringify(hash("weights A"))}, tokenizerSha256: ${JSON.stringify(hash("{}"))} } };
+`);
+  // URLs, not paths: Node on Windows reads C:\... as a URL of scheme "c:".
+  await writeFile(path.join(root, "hooks.mjs"), `export async function resolve(specifier, context, next) {
+  if (specifier === "@huggingface/transformers") return { url: ${JSON.stringify(pathToFileURL(path.join(hf, "index.js")).href)}, shortCircuit: true };
+  if (specifier === "../../services/semanticEncoderProfile.js" && context.parentURL?.endsWith("/dist/adapters/embed/transformers.js"))
+    return { url: ${JSON.stringify(pathToFileURL(path.join(root, "profile.mjs")).href)}, shortCircuit: true };
+  return next(specifier, context);
+}
+`);
+  await writeFile(path.join(root, "register.mjs"), "import { register } from \"node:module\";\nregister(\"./hooks.mjs\", import.meta.url);\n");
+  return { modelDir, register: pathToFileURL(path.join(root, "register.mjs")).href, weightsSha256: hash("weights A") };
+}
 
-test("--long-note-windows publishes windows as sections and their normalized mean as the note row", { timeout: 60_000 }, async t => {
-  assert.match(fakeTransformers, /^file:\/\/\//u);
+test("--long-note-windows publishes windows as sections and their normalized mean as the note row, and names a refused line", { timeout: 60_000 }, async t => {
   const f = await fixture(t);
-  const local = (...args) => promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", fakeTransformers,
-    cli, "--enable", "--backend", "transformers", "--model-dir", f.root, "--vault", f.vault, "--index", f.index, "--model", "fake-e5",
-    "--revision", "fixture-revision", "--model-sha256", weights, "--min-note-chars", "1", "--min-block-chars", "0", ...args],
+  const install = await transformersPackageFixture(path.join(f.root, "install"));
+  assert.match(install.register, /^file:\/\/\//u);
+  const local = (...args) => promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", install.register,
+    cli, "--enable", "--backend", "transformers", "--model-dir", install.modelDir, "--vault", f.vault, "--index", f.index, "--model", e5,
+    "--revision", e5Revision, "--model-sha256", install.weightsSha256, "--min-note-chars", "1", "--min-block-chars", "0", ...args],
   { timeout: producerTimeout, env: { ...process.env, OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "" } })
     .then(({ stdout }) => JSON.parse(stdout), error => assert.fail(error.stderr));
   const refuses = (pattern, ...args) => local(...args).then(() => assert.fail("The producer must refuse"), error => {
     assert.match(error.message, pattern);
   });
-  const sentence = i => `Paragraph ${i} holds exactly seven synthetic words.`;
-  const paragraphs = Array.from({ length: 12 }, (_, i) => sentence(i)).join("\n\n");
+  const sentence = i => `Paragraph ${i} ` + "word ".repeat(38).trim();
+  const paragraphs = Array.from({ length: 30 }, (_, i) => sentence(i)).join("\n\n");
   await f.put("Long.md", `---\ntags: [x]\n---\n# Long\n\n${paragraphs}\n`);
   await f.put("Short.md", "# Short\n\nA few synthetic words.\n");
-  await f.put("Wide.md", `# Wide\n\n${sentence(1)}\n\n${"overlong ".repeat(60)}\n\n${sentence(2)}\n`);
+  await f.put("Wide.md", `# Wide\n\n${sentence(1)}\n\n${"overlong ".repeat(600)}\n\n${sentence(2)}\n`);
+  // 24 080 ㌚ stay under the 32 768-unit limit, so the tokenizer is called on line 5 and raises RangeError.
+  await f.put("Crash.md", `# Crash\n\n${sentence(3)}\n\n${"\u331a".repeat(24_080)}\n\n${sentence(4)}\n`);
+  // The window of line 3 alone (breadcrumb, then the line) is exactly 512 tokens in Edge.md, 513 in Over.md.
+  await f.put("Edge.md", `# Edge\n\n${"edge ".repeat(509).trim()}\n`);
+  await f.put("Over.md", `# Over\n\n${"over ".repeat(510).trim()}\n`);
+  const refusals = (result, file) => result.skipped.filter(entry => entry.path === file).map(entry => [entry.reason, entry.lines]);
 
   const plain = await local();
-  assert.deepEqual(plain.skipped.map(entry => [entry.path, entry.reason]).sort(),
-    [["Long.md", "document_too_long"], ["Wide.md", "document_too_long"]]);
+  assert.deepEqual(plain.skipped.map(entry => [entry.path, entry.reason, entry.lines]).sort(), ["Crash.md", "Edge.md", "Long.md", "Over.md",
+    "Wide.md"].map(file => [file, "document_too_long", undefined]));
   // A generation built without the option is never resumed under it.
   await refuses(/Encoding profile changed/u, "--long-note-windows");
   const windowed = await local("--long-note-windows", "--rebuild");
   const [before, after] = await Promise.all([f.manifest(plain.generation), f.manifest(windowed.generation)]);
   assert.notEqual(before.lockHash, after.lockHash);
+  assert.equal(before.chunking.longNotes, undefined);
+  // The lockHash covers the windowing rule: a generation built by #397, whose note rows averaged windows taken after the
+  // frontmatter, is never resumed as one built from line 1.
+  const lockHash = chunking => hash(JSON.stringify({ model: after.model, identity: after.identity, chunking }));
+  assert.equal(lockHash(after.chunking), after.lockHash);
+  assert.notEqual(lockHash({ ...after.chunking, longNotes: "over-context note: consecutive line windows within max_tokens as sections, " +
+    "note row = L2-normalized mean of window rows" }), after.lockHash);
 
-  // A single line over the context refuses its note, with no orphan section row.
-  assert.deepEqual(windowed.skipped.map(entry => [entry.path, entry.reason, entry.lines]),
-    [["Wide.md", "document_too_long", [5, 5]], ["Wide.md", "document_too_long", undefined]]);
+  // A line over the context refuses its note, the line named first, with no orphan section row: a RangeError of the
+  // tokenizer counts as over the context, and the run still ends at 0 with the other notes published.
+  assert.deepEqual(refusals(windowed, "Wide.md"), [["document_too_long", [5, 5]], ["document_too_long", undefined]]);
+  assert.deepEqual(refusals(windowed, "Crash.md"), [["document_too_long", [5, 5]], ["document_too_long", undefined]]);
+  assert.deepEqual(refusals(windowed, "Over.md"), [["document_too_long", [3, 3]], ["document_too_long", undefined]]);
+  assert.equal(windowed.skipped.length, 6);
   const loaded = await f.load(windowed.generation);
-  assert.deepEqual(loaded.notes.map(row => row.notePath).sort(), ["Long.md", "Short.md"]);
-  assert.ok(loaded.blocks.refs.every(ref => ref.notePath !== "Wide.md"));
+  assert.deepEqual(loaded.notes.map(row => row.notePath).sort(), ["Edge.md", "Long.md", "Short.md"]);
+  assert.ok(loaded.blocks.refs.every(ref => !["Wide.md", "Crash.md", "Over.md"].includes(ref.notePath)));
   assert.equal(loaded.blocks.refs.length, windowed.sections);
   assert.ok(loaded.blocks.refs.filter(ref => ref.notePath === "Short.md").every(ref => !ref.blockKey.startsWith("#{w")));
+  // A line of exactly the context fits its window.
+  assert.deepEqual(loaded.blocks.refs.filter(ref => ref.notePath === "Edge.md").map(ref => [ref.blockKey, ref.lineStart, ref.lineEnd]),
+    [["#{w1}", 1, 1], ["#{w2}", 3, 3]]);
 
   // Windows become the sections of the long note, from line 1 with its frontmatter, with file line numbers.
-  const rows = loaded.blocks.refs.map((ref, i) => ({ ...ref, vector: loaded.blocks.vectors.subarray(i * 4, i * 4 + 4) }))
+  const rows = loaded.blocks.refs.map((ref, i) => ({ ...ref, vector: loaded.blocks.vectors.subarray(i * e5Dimensions, (i + 1) * e5Dimensions) }))
     .filter(row => row.notePath === "Long.md");
   assert.ok(rows.length >= 3);
   assert.deepEqual(rows.map(row => row.blockKey), rows.map((_, i) => `#{w${i + 1}}`));
   assert.equal(rows[0].lineStart, 1);
   rows.slice(1).forEach((row, i) => assert.ok(row.lineStart > rows[i].lineEnd));
   // The note row is the L2-normalized mean of the window rows.
-  const sum = [0, 1, 2, 3].map(i => rows.reduce((total, row) => total + row.vector[i], 0));
+  const sum = Array.from({ length: e5Dimensions }, (_, i) => rows.reduce((total, row) => total + row.vector[i], 0));
   const norm = Math.hypot(...sum);
   const note = loaded.notes.find(row => row.notePath === "Long.md").vec;
+  assert.equal(note.length, e5Dimensions);
   assert.ok(Math.abs(Math.hypot(...note) - 1) < 1e-6);
   sum.forEach((value, i) => assert.ok(Math.abs(note[i] - value / norm) < 1e-6, `dimension ${i}`));
 

@@ -340,7 +340,13 @@ bien sous la limite (environ 24 000 `㌚`, par exemple), l’entrée est refusé
 la même façon ; toute autre erreur du tokenizer arrête le calcul. Rien n’est
 tronqué en silence, et chaque refus figure dans `skipped`. La limite compte des
 unités, pas des jetons : une entrée qui la dépasse est refusée même si elle
-tiendrait dans 512 jetons.
+tiendrait dans 512 jetons. Sans `--long-note-windows`, les versions antérieures
+de ce producteur encodaient une telle entrée et scellaient le même `lockHash`.
+Une génération qu’elles ont construite, reprise sans `--rebuild`, garde donc
+ces notes, et seul `--rebuild` leur applique la limite. Les versions
+antérieures s’arrêtaient aussi sur `RangeError` devant une note géante (deux
+millions de caractères, par exemple) ; le producteur refuse désormais cette
+note et publie les autres.
 
 ### Notes longues : `--long-note-windows`
 
@@ -359,8 +365,9 @@ visiblement. L’option entre dans le `lockHash` dans les deux sens : une
 génération construite sans elle n’est pas reprise avec elle, ni l’inverse, et
 `--rebuild` est exigé. Reconstruite sans l’option, une génération refuse de
 nouveau les notes fenêtrées, qui comptent alors dans les limites de suppression.
-Hors de ce cas, un calcul sans l’option se comporte comme avant. Le lecteur
-admet une telle génération sans changement. Les
+Sans l’option, un calcul ne diffère des précédents que par les refus décrits
+plus haut : entrées de plus de 32 768 unités, et entrées dont le découpage lève
+`RangeError`. Le lecteur admet une génération fenêtrée sans changement. Les
 fenêtres augmentent la couverture d’un corpus de notes longues, mais le minimum
 d’admission (90 % par défaut) s’applique encore aux notes qui restent refusées.
 

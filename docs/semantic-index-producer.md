@@ -320,7 +320,12 @@ characters the normalizer expands can cause well under the limit (about 24 000
 `㌚`, for example), the input is refused the same way; any other tokenizer error
 stops the build. Nothing is truncated silently, and every refusal is listed in
 `skipped`. The limit counts code units, not tokens: an input over it is refused
-even if it would fit in 512 tokens.
+even if it would fit in 512 tokens. Without `--long-note-windows`, earlier
+builds of this producer encoded such an input and sealed the same `lockHash`.
+A generation they built, resumed without `--rebuild`, therefore keeps those
+notes, and only `--rebuild` applies the limit to them. Earlier builds also
+stopped with `RangeError` on a giant note (two million characters, for
+example); the producer now refuses that note and publishes the others.
 
 ### Long notes: `--long-note-windows`
 
@@ -337,8 +342,10 @@ tokens refuses its note in the same visible way. The option enters the
 `lockHash` either way: a generation built without it is not resumed with it, nor
 one built with it resumed without it, and `--rebuild` is required. Rebuilt
 without the option, a generation refuses the windowed notes again, and they
-count against the deletion limits. Otherwise a build without the option behaves
-as before. The reader admits such a generation without change.
+count against the deletion limits. Without the option, a build differs from
+earlier ones only by the refusals above: inputs over 32 768 code units, and
+inputs whose tokenizing raises `RangeError`. The reader admits a windowed
+generation without change.
 Windows raise the coverage of a corpus of long notes, but the admission minimum
 (90 % by default) still applies to the notes that remain refused.
 
