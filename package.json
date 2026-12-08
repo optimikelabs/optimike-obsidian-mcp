@@ -206,6 +206,7 @@
     "smoke:headless-status": "node scripts/smoke-headless-status.mjs",
     "smoke:headless-server-profile": "node scripts/smoke-headless-server-profile.mjs",
     "test:headless-long-run": "node scripts/long-run-headless-server.mjs",
+    "test:headless-note-replace": "node scripts/test-headless-note-replace-publication.mjs && node scripts/test-headless-note-replace-http.mjs",
     "snapshot:vault": "node scripts/snapshot-vault.mjs",
     "check:vault-exclusions": "node scripts/check-vault-exclusion-policy.mjs",
     "test:shadow-parity": "node --test scripts/test-shadow-parity.mjs",

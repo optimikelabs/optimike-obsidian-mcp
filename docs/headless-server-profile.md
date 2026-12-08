@@ -742,14 +742,16 @@ effect on the vault. The journal module is this repository's
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
   SHA-256. It writes the save journal only, never the vault, and runs only at
   server startup and at each `obsidian_note_create_plan` and
-  `obsidian_note_create_apply`, never in the background and never during a
-  read: `obsidian_note_create_status` and `obsidian_save_journal_alerts` record
+  `obsidian_note_create_apply` (and, while note replacements are published, at
+  each `obsidian_note_replace_plan` and `obsidian_note_replace_apply`), never
+  in the background and never during a read: `obsidian_note_create_status` and `obsidian_save_journal_alerts` record
   nothing. The server does not see Sync passes, so a loss after `committed`
   appears at the latest after the next of these events (startup, plan or
   apply), not when it happens. Each alerts read gives
   `serverReconciliation.last`: when and by which event (`startup`,
-  `obsidian_note_create_plan`, `obsidian_note_create_apply`) this server last
-  reconciled, or `null` if not since it started; an empty list means nothing
+  `obsidian_note_create_plan`, `obsidian_note_create_apply` and, while note
+  replacements are published, `obsidian_note_replace_plan` and
+  `obsidian_note_replace_apply`) this server last reconciled, or `null` if not since it started; an empty list means nothing
   was found then, not that the vault was checked now. A reconciliation that
   fails is logged and reported there (`done: false`), and the answer of the
   call is unchanged.
@@ -917,6 +919,17 @@ replacements of existing notes, on Linux only (`renameat2` exchange). It needs:
 `obsidian_note_replace_status` only reads. After a lost response or a stopped
 worker, `obsidian_note_replace_recover` settles the replacement without writing
 the note again. A receipt that keeps a file names it in `refusal.keptFile`.
+
+A replacement overwritten or removed after `committed`, for example by Sync,
+opens a loss alert naming its plan through the reconciliation of creations
+above. It runs at startup, at each `obsidian_note_replace_plan` (after the
+plan, whether it succeeds or not) and at each `obsidian_note_replace_apply`
+(before the apply, never after it), never at `obsidian_note_replace_status`
+or `obsidian_note_replace_recover`. It writes the save journal only, never the
+vault, and never changes the answer of the call. Without published
+replacements (the default, plans only, or a vault without its marker), neither
+tool reconciles and the description of `obsidian_save_journal_alerts` is
+unchanged.
 
 Known limits, not closed. Before removing a staging file, the server re-reads its
 bytes to check them, and the file can change between the opening of that re-read

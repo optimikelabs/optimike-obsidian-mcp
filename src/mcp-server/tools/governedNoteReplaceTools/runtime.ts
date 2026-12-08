@@ -4,6 +4,7 @@ import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirector
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
+import { reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
 import type { AssetInspection } from "../../../services/assets/assetImportContract.js";
@@ -1104,6 +1105,16 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async planPublicDirect(
     input: ObsidianNoteReplacePlanInput,
   ): Promise<OperationReceipt> {
+    // While replacements are published without Obsidian, a loss of an earlier publication (for example replaced by
+    // Sync after committed) opens its alert at the next plan or apply, which already write (save journal setting only;
+    // journal only, never the vault; never throws).
+    try { return await this.planReplacement(input); }
+    finally { if (this.replacePublishable) await reconcileServerCreations("obsidian_note_replace_plan"); }
+  }
+
+  private async planReplacement(
+    input: ObsidianNoteReplacePlanInput,
+  ): Promise<OperationReceipt> {
     await this.authorizeHeadlessPlan("note-replace", input.path);
     if (input.idempotencyKey.startsWith(PROJECTED_IDEMPOTENCY_KEY_PREFIX)) {
       throw new McpError(
@@ -1175,6 +1186,8 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     idempotencyKey: string,
     completionMode: SettlementCompletionMode = "deferred",
   ): Promise<OperationReceipt> {
+    // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
+    if (this.replacePublishable) await reconcileServerCreations("obsidian_note_replace_apply");
     this.requiredPublicDirectPlan(reference);
     return this.apply(reference, idempotencyKey, completionMode);
   }

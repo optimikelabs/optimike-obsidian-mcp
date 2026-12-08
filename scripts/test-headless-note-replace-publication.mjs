@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Replacement of an existing note without Obsidian (note-replace), on synthetic vaults only.
 //   node scripts/test-headless-note-replace-publication.mjs [--only=B1,B4] [--scratch=<parent directory>]
@@ -960,6 +960,74 @@ try {
     const judge = journalOf(root);
     try { assert.deepEqual(judge.restore(sha(other)), Buffer.from(other), "offered to the save journal as a possible version"); } finally { judge.close(); }
     await rm(path.join(vault, keptName(p)));
+  });
+
+  // A loss after committed is recorded by the reconciliation of this server's publications at the next note-replace
+  // plan (after it) and apply (before its effect), never by an alerts read. The server's clock runs 60 s ahead
+  // (clockFile), never by waiting: the vault writes of this case are past the reconciliation's 2 s write window when
+  // the next event reads them, as in test-headless-note-create.mjs.
+  await check("R-reconcile a replacement overwritten after committed opens its loss at the next note-replace plan, and at the next apply before its effect", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("reconcile");
+    const clockFile = path.join(scratch, "advance-clock.mjs");
+    await writeFile(clockFile, "const before=Date.now.bind(Date);Date.now=()=>before()+60000;\n");
+    const ahead = { NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(clockFile).href].filter(Boolean).join(" ") };
+    const alerts = async (instance, args = { state: "open", limit: 200 }) => (await call(instance, "obsidian_save_journal_alerts", args)).body;
+    const lossesAt = (body, relative) => { assert.ok(Array.isArray(body.losses), JSON.stringify(body)); return body.losses.filter(loss => loss.path === relative); };
+    const committed = async (instance, relative, before, after) => {
+      const { planned: p, id } = await planned(instance, relative, before, after);
+      assert.equal((await apply(instance, p, id)).body.outcome, "committed");
+      return p;
+    };
+    const restorable = async (instance, loss, p, bytes) => {
+      assert.equal(loss.report?.planId, operationId(p), JSON.stringify(loss));
+      const restored = (await alerts(instance, { alertId: loss.alertId, includeBytes: true })).restored;
+      assert.equal(restored?.verified, true, JSON.stringify(restored));
+      assert.equal(restored.sha256, sha(bytes));
+    };
+    const lostAtPlan = "Allowed/R-reconcile-plan.md", lostAtApply = "Allowed/R-reconcile-apply.md", carrier = "Allowed/R-reconcile-carrier.md";
+    const published = "Published, then overwritten.\n", publishedAtApply = "Published, then overwritten before an apply.\n";
+    let applyLost;
+    const first = await server(root, ahead);
+    try {
+      const planLost = await committed(first, lostAtPlan, "Before, plan.\n", published);
+      await writeFile(path.join(vault, lostAtPlan), "Another device's version.\n");
+      const read = await alerts(first);
+      assert.deepEqual(lossesAt(read, lostAtPlan), [], "an alerts read alone records no loss");
+      assert.equal(read.serverReconciliation?.last?.trigger, "obsidian_note_replace_apply", JSON.stringify(read.serverReconciliation));
+      await planned(first, "Allowed/R-reconcile-next.md", "Before next.\n", "Next, planned only.\n");
+      const afterPlan = await alerts(first);
+      assert.equal(afterPlan.serverReconciliation?.last?.trigger, "obsidian_note_replace_plan", JSON.stringify(afterPlan.serverReconciliation));
+      const [loss] = lossesAt(afterPlan, lostAtPlan);
+      assert.ok(loss, "the next plan recorded the loss: " + JSON.stringify(afterPlan.losses));
+      await restorable(first, loss, planLost, published);
+      applyLost = await committed(first, lostAtApply, "Before, apply.\n", publishedAtApply);
+    } finally { await first.close(); }
+    // The carrier's worker stops right after its exchange and the server answers: that apply leaves its own
+    // publication unconfirmed. Reconciled before the apply, never after it, that publication stays prepared.
+    const stopping = await server(root, { ...ahead, OPTIMIKE_TEST_R3_CRASH: "after_exchange" });
+    let c;
+    try {
+      let id;
+      ({ planned: c, id } = await planned(stopping, carrier, "Before carrier.\n", "After carrier.\n"));
+      await writeFile(path.join(vault, lostAtApply), "Another device's version, before an apply.\n");
+      assert.deepEqual(lossesAt(await alerts(stopping), lostAtApply), [], "an alerts read alone records no loss");
+      await freshReceipt();
+      assert.equal((await apply(stopping, c, id)).body.outcome, "outcome_unknown");
+      const afterApply = await alerts(stopping);
+      assert.equal(afterApply.serverReconciliation?.last?.trigger, "obsidian_note_replace_apply", JSON.stringify(afterApply.serverReconciliation));
+      const [loss] = lossesAt(afterApply, lostAtApply);
+      assert.ok(loss, "the next apply recorded the loss: " + JSON.stringify(afterApply.losses));
+      await restorable(stopping, loss, applyLost, publishedAtApply);
+    } finally { await stopping.close(); }
+    const judge = journalOf(root);
+    try { assert.equal(judge.prepared(operationId(c))?.state, "prepared", "that apply did not reconcile its own effect"); }
+    finally { judge.close(); }
+    // Settled by the next server's activation, as in B5, never by a second write.
+    const settled = await server(root, ahead);
+    try { assert.equal((await status(settled, c)).body.outcome, "committed"); } finally { await settled.close(); }
+    assert.deepEqual(await note(carrier), Buffer.from("After carrier.\n"));
+    assert.equal(exchangesAt(carrier), 1);
   });
 
   // Last: it erases the worker's journal of this vault.
