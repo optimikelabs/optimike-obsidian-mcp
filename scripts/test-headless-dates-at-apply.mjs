@@ -30,6 +30,7 @@ const { vaultIdentity } = await import("../dist/services/operations/filesystemVa
 const dates = await import("../dist/services/operations/filesystemDatePolicy.js");
 const { operationDigest } = await import("../dist/services/operations/contract.js");
 const { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+const { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const entry = path.join(repository, "dist", "index.js");
@@ -117,11 +118,12 @@ async function call(instance, name, args) {
   try { body = JSON.parse(text); } catch { body = text; }
   return { error: Boolean(result.isError), body };
 }
-async function freshReceipt() {
+async function freshReceipt(overrides = {}) {
   const now = clock();
   const iso = epoch => new Date(epoch).toISOString();
   await writeFile(receipt, JSON.stringify({ version: 3, vaultBinding: await syncVaultBinding(vault), clientBinding: "a".repeat(64),
-    heartbeatAt: iso(now - 1_000), state: "ok", lastSuccessfulPull: { startedAt: iso(now - 3_000), completedAt: iso(now - 2_000) } }));
+    heartbeatAt: iso(now - 1_000), state: "ok", lastSuccessfulPull: { startedAt: iso(now - 3_000), completedAt: iso(now - 2_000) },
+    ...overrides }));
 }
 const note = relative => readFile(path.join(vault, relative), "utf8");
 
@@ -142,6 +144,30 @@ async function planRow(operationId, change) {
   } finally { db.close(); }
 }
 const idOf = planned => planned.planRef.split(":").at(-1);
+/** The write worker's row of one application attempt of a plan (read only): a replacement's phase, a creation's state
+ * and verdict. Attempt 0 is the first one; each later one has its own row. */
+async function workerRow(kind, operationId, attempt = 0) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const authority = createFilesystemWriteAuthority(vault, defaultFilesystemAuthorityStateDirectory());
+  const id = operationDigest({ [kind === "create" ? "headlessNoteCreate" : "headlessNoteReplace"]: operationId,
+    binding: authority.binding, ...(attempt ? { attempt } : {}) });
+  const db = new DatabaseSync(authority.journal, { readOnly: true });
+  try {
+    return kind === "create"
+      ? db.prepare("SELECT state, verdict FROM headless_note_creations WHERE id = ?").get(id)
+      : db.prepare("SELECT phase FROM headless_file_operations WHERE id = ?").get(id);
+  } finally { db.close(); }
+}
+/** The save journal's prepared copy of a plan identifier (its state, its bytes' SHA-256), or null. */
+const prepared = planId => {
+  const journal = openJournal({ root: saveJournal, vault, syncRoots: [] });
+  try { return journal.preparedStatus(planId); } finally { journal.close(); }
+};
+/** The publications the save journal asks a person to verify, for the identifiers of one plan's attempts. */
+const toVerify = operationId => {
+  const journal = openJournal({ root: saveJournal, vault, syncRoots: [] });
+  try { return journal.publicationsToVerify().filter(item => item.planId.split("~")[0] === operationId); } finally { journal.close(); }
+};
 const restore = hash => {
   const journal = openJournal({ root: saveJournal, vault, syncRoots: [] });
   const reader = openReader(journal.directory);
@@ -162,8 +188,8 @@ async function replacementPlan(instance, relative, current, next) {
   assert.ok(planned.body.planRef, JSON.stringify(planned.body));
   return { planned: planned.body, id, start, end };
 }
-async function applyReplacement(instance, planned, id) {
-  await freshReceipt();
+async function applyReplacement(instance, planned, id, receiptOverrides) {
+  await freshReceipt(receiptOverrides);
   const start = clock();
   const answer = await call(instance, "obsidian_note_replace_apply", { planRef: planned.planRef, idempotencyKey: id });
   return { answer: answer.body, start, end: clock() };
@@ -239,7 +265,7 @@ try {
     assert.equal(dates.datesMatchApplication(policy, "---\ncreated_at: 1999-09-09T09:09:09\n---\nNew.\n", "", {}), false,
       "a creation has no date the application did not set");
   });
-  await check("U7 the bytes to publish are recorded once, on a plan still planned", () => {
+  await check("U7 the bytes to publish are recorded once per attempt, on a plan still planned", () => {
     const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "u7-plans.sqlite"));
     try {
       const plan = journal.create({ idempotencyKey: "u7", requestDigest: sha("u7"), path: "Allowed/U7.md", beforeSha256: sha("Before.\n"),
@@ -249,8 +275,15 @@ try {
       const recorded = journal.recordAppliedDates(plan.operationId, "After!\n", sha("After!\n"), dated);
       assert.equal(recorded.afterSha256, sha("After!\n"));
       assert.throws(() => journal.recordAppliedDates(plan.operationId, "Again.\n", sha("Again.\n"), dated), ObsidianNoteReplaceConcurrencyError,
-        "a second record is refused");
+        "a second record of the same attempt is refused");
+      assert.throws(() => journal.recordAppliedDates(plan.operationId, "Again.\n", sha("Again.\n"), { ...dated, attempt: 2 }),
+        ObsidianNoteReplaceConcurrencyError, "an attempt is never skipped");
       assert.equal(journal.get(plan.operationId).nextContent, "After!\n", "the first record stands");
+      // The next attempt (the earlier one retired, see L9 to L11) records its own bytes, on a plan still planned.
+      const again = journal.recordAppliedDates(plan.operationId, "Again.\n", sha("Again.\n"), { ...dated, attempt: 1 });
+      assert.equal(again.nextContent, "Again.\n");
+      assert.equal(again.headlessDates.attempt, 1);
+      assert.equal(again.headlessDates.sealedSha256, dated.sealedSha256, "the sealed bytes stay those of the plan");
       const other = journal.create({ idempotencyKey: "u7b", requestDigest: sha("u7b"), path: "Allowed/U7b.md", beforeSha256: sha("Before.\n"),
         afterSha256: sha("After.\n"), nextContent: "After.\n", bindingFingerprint: sha("vault") });
       journal.transition(other.operationId, ["planned"], "rejected", "test");
@@ -390,10 +423,11 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
     } finally { await instance.close(); }
   });
 
-  await check("L5 a stop between the recording and the publication: status and recovery reason on the recorded bytes", async () => {
+  await check("L5 a stop between the recording and the publication: status reasons on the recorded bytes; after recover, the apply sent again dates at its own time", async () => {
     if (linuxOnly()) return "skipped";
-    // a) the worker stops after the save journal kept both versions, before the exchange: the note is unchanged,
-    // the plan holds the recorded bytes, and a later apply publishes those bytes, not new ones.
+    // a) the worker stops after the save journal kept both versions, before the exchange (admitted, no effect): the
+    // note is unchanged and the plan holds the recorded bytes. Status and recover give the plan back to apply; the
+    // apply sent again is the attempt that publishes, so the note carries its time, not the stopped attempt's.
     const relative = "Allowed/L5.md";
     let planned, id, recorded;
     const stopping = await server({ OPTIMIKE_TEST_R3_CRASH: "after_replace_prepare" });
@@ -414,10 +448,39 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
       const seen = (await call(resumed, "obsidian_note_replace_status", { planRef: planned.planRef })).body;
       assert.equal(seen.dateRewrite?.resultSha256, recorded.afterSha256, JSON.stringify(seen));
       assert.equal(seen.dateRewrite.appliedAt, recorded.headlessDates.stampedAt);
-      const { answer } = await applyReplacement(resumed, planned, id);
+      const recovered = (await call(resumed, "obsidian_note_replace_recover", { planRef: planned.planRef, idempotencyKey: id })).body;
+      assert.equal(recovered.phase, "planned", JSON.stringify(recovered));
+      assert.equal(recovered.applyAllowed, true);
+      assert.equal(await note(relative), before, "recover wrote nothing");
+      const { answer, start, end } = await applyReplacement(resumed, planned, id);
       assert.equal(answer.outcome, "committed", JSON.stringify(answer));
-      assert.equal(await note(relative), recorded.nextContent, "the recorded bytes are published, not stamped again");
-      assert.equal(answer.dateRewrite.resultSha256, sha(await note(relative)));
+      const published = await note(relative);
+      assert.notEqual(published, recorded.nextContent, "not the bytes of the stopped attempt");
+      within(field(published, "updated_at"), start, end, "the modification is the time of the attempt that publishes");
+      within(answer.dateRewrite.appliedAt.slice(0, 19), start, end, "appliedAt");
+      assert.deepEqual({ ...answer.dateRewrite, appliedAt: undefined }, { requestedSha256: sha(requested("After L5.")),
+        resultSha256: sha(published), rewrittenFields: ["updated_at"], unchangedOtherwise: true, datesSetAt: "apply", appliedAt: undefined });
+      assert.equal(answer.planDigest, planned.planDigest, "the plan digest does not move with the dates");
+      const detailed = (await call(resumed, "obsidian_note_replace_status", { planRef: planned.planRef, responseMode: "detailed" })).body;
+      assert.equal(detailed.postflight?.status, "verified", JSON.stringify(detailed.postflight));
+      assert.deepEqual(detailed.dateRewrite, answer.dateRewrite);
+      assert.equal(detailed.afterProof?.details?.sha256, sha(published), JSON.stringify(detailed.afterProof));
+      const row = await planRow(idOf(planned));
+      assert.equal(row.headlessDates.attempt, 1);
+      assert.equal(row.headlessDates.sealedSha256, recorded.headlessDates.sealedSha256);
+      assert.equal(restore(sha(published)), published, "the save journal kept the published bytes");
+      assert.equal(restore(recorded.afterSha256), recorded.nextContent, "and still keeps the stopped attempt's copy");
+      assert.ok(prepared(idOf(planned))?.abandonedAt, "abandoned: that copy was never published");
+      assert.equal(prepared(`${idOf(planned)}~1`)?.state, "published");
+      // The stopped attempt is closed for good in the worker's journal: no late worker can publish its bytes.
+      assert.equal((await workerRow("replace", idOf(planned)))?.phase, "abandoned");
+      assert.equal((await workerRow("replace", idOf(planned), 1))?.phase, "committed");
+      assert.deepEqual(toVerify(idOf(planned)), [], "the abandoned copy opens no publication to verify");
+      // Sent again after the commit (an answer lost): nothing is written again.
+      const replay = await applyReplacement(resumed, planned, id);
+      assert.equal(replay.answer.outcome, "committed");
+      assert.deepEqual(replay.answer.dateRewrite, answer.dateRewrite);
+      assert.equal(await note(relative), published, "the same bytes");
     } finally { await resumed.close(); }
 
     // b) the worker stops right after the exchange: recover settles on the recorded bytes, without a second write.
@@ -531,6 +594,91 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
       const refused = await applyReplacement(instance, forged.planned, forged.id);
       assert.equal(refused.answer.refusal?.reasonCode, "headless_markdown_seal_seal", JSON.stringify(refused.answer));
       assert.equal(await note("Allowed/L8b.md"), before);
+    } finally { await instance.close(); }
+  });
+
+  await check("L9 creation refused while Sync runs, applied later: its dates are those of the attempt that publishes", async () => {
+    if (linuxOnly()) return "skipped";
+    const instance = await server();
+    try {
+      const relative = "Allowed/L9.md", id = key("L9"), content = "---\ntitle: New\n---\nCreated L9.\n";
+      await freshReceipt();
+      const planned = (await call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey: id, content })).body;
+      assert.ok(planned.planRef, JSON.stringify(planned));
+      await advance(10_000);
+      await freshReceipt({ state: "running" });
+      const refused = (await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: id })).body;
+      assert.equal(refused.outcome, null, JSON.stringify(refused));
+      assert.equal(refused.refusal?.reasonCode, "headless_markdown_sync_running_retry", JSON.stringify(refused));
+      assert.equal(refused.refusal.mutationMayHaveApplied, false);
+      await assert.rejects(note(relative), { code: "ENOENT" }, "nothing created");
+      const first = await planRow(idOf(planned));
+      assert.ok(first.headlessDates, "the refused attempt had dated the plan");
+      await advance(240_000);
+      await freshReceipt();
+      const start = clock();
+      const answer = (await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: id })).body;
+      const end = clock();
+      assert.equal(answer.outcome, "committed", JSON.stringify(answer));
+      const published = await note(relative);
+      within(field(published, "created_at"), start, end, "creation");
+      within(field(published, "updated_at"), start, end, "modification");
+      within(answer.dateRewrite.appliedAt.slice(0, 19), start, end, "appliedAt");
+      assert.ok(Date.parse(answer.dateRewrite.appliedAt) > Date.parse(first.headlessDates.stampedAt) + 200_000, "not the refused attempt's time");
+      assert.equal(answer.expectedContentSha256, sha(published));
+      assert.equal(answer.dateRewrite.resultSha256, sha(published));
+      assert.deepEqual(answer.dateRewrite.rewrittenFields.sort(), ["created_at", "updated_at"]);
+      assert.equal(answer.dateRewrite.unchangedOtherwise, true);
+      assert.equal(answer.planDigest, planned.planDigest);
+      assert.equal(published.replace(/^(created|updated)_at: .*\n/gmu, ""), content, "nothing else than the date lines");
+      const seen = (await call(instance, "obsidian_note_create_status", { planRef: planned.planRef })).body;
+      assert.equal(seen.outcome, "committed");
+      assert.equal(seen.postflight, "verified");
+      assert.deepEqual(seen.dateRewrite, answer.dateRewrite);
+      assert.equal(seen.effectProof?.details?.saveJournalSha256, sha(published), JSON.stringify(seen.effectProof));
+      assert.equal(restore(sha(published)), published, "the save journal kept the published bytes");
+      assert.ok(prepared(idOf(planned))?.abandonedAt, "the refused attempt's copy is abandoned, never published");
+      // The refused attempt is fenced as never started in the worker's journal: no late worker can publish its bytes.
+      assert.deepEqual({ ...await workerRow("create", idOf(planned)) }, { state: "settled", verdict: "not_published" });
+      assert.equal((await workerRow("create", idOf(planned), 1))?.verdict, "committed");
+      assert.deepEqual(toVerify(idOf(planned)), [], "the abandoned copy opens no publication to verify");
+      // Sent again after the commit: nothing is written again.
+      const replay = (await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: id })).body;
+      assert.equal(replay.outcome, "committed");
+      assert.equal(await note(relative), published);
+    } finally { await instance.close(); }
+  });
+
+  await check("L10 replacement refused while Sync runs, applied later: the modification is judged and dated by the attempt that publishes", async () => {
+    if (linuxOnly()) return "skipped";
+    const instance = await server();
+    try {
+      // The note was saved a moment ago: within minSecondsBetweenSaves, the first attempt does not date it.
+      const relative = "Allowed/L10.md";
+      const current = before.replace("2026-01-02T00:00:00", stamp(clock()));
+      const next = current.replace("title: Before", "title: After").replace("Before.", "After L10.");
+      const { planned, id } = await replacementPlan(instance, relative, current, next);
+      const refused = await applyReplacement(instance, planned, id, { state: "running" });
+      assert.equal(refused.answer.outcome, null, JSON.stringify(refused.answer));
+      assert.equal(refused.answer.refusal?.reasonCode, "headless_markdown_sync_running_retry", JSON.stringify(refused.answer));
+      assert.deepEqual(refused.answer.dateRewrite.rewrittenFields, [], "the refused attempt did not date the note");
+      assert.equal(await note(relative), current, "no effect");
+      await advance(60_000);
+      const { answer, start, end } = await applyReplacement(instance, planned, id);
+      assert.equal(answer.outcome, "committed", JSON.stringify(answer));
+      const published = await note(relative);
+      within(field(published, "updated_at"), start, end, "the modification is the time of the attempt that publishes");
+      assert.equal(field(published, "created_at"), "2026-01-01T00:00:00", "creation kept");
+      assert.deepEqual(answer.dateRewrite.rewrittenFields, ["updated_at"]);
+      assert.equal(answer.dateRewrite.resultSha256, sha(published));
+      assert.equal(answer.dateRewrite.unchangedOtherwise, true);
+      within(answer.dateRewrite.appliedAt.slice(0, 19), start, end, "appliedAt");
+      const seen = (await call(instance, "obsidian_note_replace_status", { planRef: planned.planRef, responseMode: "detailed" })).body;
+      assert.equal(seen.postflight?.status, "verified", JSON.stringify(seen.postflight));
+      assert.deepEqual(seen.dateRewrite, answer.dateRewrite);
+      assert.equal(restore(sha(published)), published);
+      assert.equal(restore(sha(current)), current, "the replaced version is kept");
+      assert.equal((await workerRow("replace", idOf(planned)))?.phase, "abandoned", "the refused attempt is closed");
     } finally { await instance.close(); }
   });
 } finally {

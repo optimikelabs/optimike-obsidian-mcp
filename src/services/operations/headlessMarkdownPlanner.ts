@@ -25,8 +25,8 @@ import { PUBLISHED_REPLACEMENT } from "./filesystemWriteEffect.js";
 import { markedTestVault } from "./headlessReplacePublication.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
-import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
-import { reconcileServerCreations } from "./publicationJournalTrial.js";
+import { checkNoteCreationConfiguration, VERDICT } from "./headlessNoteCreate.js";
+import { reconcileServerCreations, retireTrialPublication, saveJournalPlanId } from "./publicationJournalTrial.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -60,8 +60,23 @@ export type HeadlessMarkdownSeal = {
 };
 
 /** The bytes an application publishes, recorded on the plan before the effect: their date values were set at
- * `stampedAt`; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). */
-export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite };
+ * `stampedAt`; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). `attempt`
+ * counts the application attempts that set the date values again after earlier ones were proven to have published
+ * nothing (absent: the first); each one has its own worker and save journal identifiers (`saveJournalPlanId`). */
+export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite; attempt?: number };
+
+/** The dating of one application attempt: the bytes to record, a refusal of the stamp, nothing to record (a seal
+ * that predates dates at application, or an earlier attempt kept, see `retireAttempt`), or `refused` when the save
+ * journal could not abandon the copy of a retired attempt. */
+export async function stampAttempt(planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan) {
+  if (!plan.headlessMarkdown?.undatedSha256) return undefined;
+  if (plan.headlessDates) {
+    const retired = await planner.retireAttempt(plan);
+    if (retired === "refused") return "refused" as const;
+    if (retired === "kept") return undefined;
+  }
+  return planner.stampAtApplication(plan);
+}
 
 /** Families whose seal leaves the date values to the application. */
 const DATES_AT_APPLICATION = new Set<HeadlessMarkdownFamily>(["note-create", "note-replace"]);
@@ -320,14 +335,14 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   /** At application, before any effect: the bytes to publish, with the date values the policy sets taken now (the
    * modification by the same rules as the seal, the creation kept or added). Refused unless they differ from the
-   * sealed bytes on the date lines only, and every field the seal set is set again. Undefined when there is nothing
-   * to stamp: a seal that predates this, or bytes already stamped and recorded by an earlier attempt (published as
-   * recorded, so a resumed application and its recovery see the same bytes). The caller records them on the plan
-   * before the effect. */
+   * sealed bytes on the date lines only, and every field the seal set is set again. Undefined for a seal that
+   * predates this. A plan already dated by an earlier attempt is dated again only once that attempt is retired
+   * (`retireAttempt`): the values are those of the attempt that publishes. The caller records them on the plan
+   * before the effect, so status and recovery reason on the bytes of the current attempt. */
   async stampAtApplication(plan: ObsidianNoteReplacePlan):
     Promise<{ refusal: string } | { content: string; sha256: string; dates: HeadlessAppliedDates } | undefined> {
     const seal = plan.headlessMarkdown;
-    if (!seal?.undatedSha256 || plan.headlessDates) return undefined;
+    if (!seal?.undatedSha256) return undefined;
     let datePolicy;
     try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
     let source;
@@ -349,8 +364,43 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const dateRewrite = seal.dateRewrite
       ? describeAppliedDates(datePolicy, seal.dateRewrite, plan.nextContent, content, source?.content ?? "")
       : describeDateRewrite(datePolicy, plan.nextContent, content);
+    const earlier = plan.headlessDates;
     return { content, sha256: hash(content),
-      dates: { sealedSha256: plan.afterSha256, stampedAt: new Date(now).toISOString(), dateRewrite } };
+      dates: { sealedSha256: earlier?.sealedSha256 ?? plan.afterSha256, stampedAt: new Date(now).toISOString(), dateRewrite,
+        ...(earlier ? { attempt: (earlier.attempt ?? 0) + 1 } : {}) } };
+  }
+
+  /** Before an application dates again a plan that an earlier attempt dated and returned to `planned` (Sync running,
+   * a save journal answer it could not read, a stop before the effect): that attempt is closed for good under the vault
+   * lock, as one that never started, so that no late worker can publish its bytes, then the copy the save journal may
+   * keep for it is abandoned (kept, never released). `retired`: proven, the application sets the date values now, as
+   * a new attempt. `kept`: the earlier attempt is not proven to have published nothing, or the check could not run; it
+   * keeps its bytes and identifiers, and the application continues it exactly as before (status settles what it did).
+   * `refused`: the earlier attempt is closed, but the save journal could not abandon its copy; nothing starts. */
+  async retireAttempt(plan: ObsidianNoteReplacePlan): Promise<"retired" | "kept" | "refused"> {
+    const seal = plan.headlessMarkdown;
+    if (!seal?.undatedSha256 || !plan.headlessDates || plan.status !== "planned") return "kept";
+    if (seal.family === "note-create") {
+      // A missing record is fenced as never started; a recorded one is settled without any new effect.
+      let found;
+      try { found = await this.reconcileNote(plan, true); } catch { return "kept"; }
+      if (found.state !== "settled" || found.verdict !== VERDICT.notPublished) return "kept";
+    } else if (seal.family === "note-replace") {
+      // The worker's row exists before any worker runs: without one, no worker ever had these bytes.
+      let row;
+      try { row = this.replacementRow(plan); } catch { return "kept"; }
+      if (row && row.phase !== "abandoned") {
+        if (row.phase !== "planned" || seal.basis.sha256 === null) return "kept";
+        let settled;
+        try {
+          settled = await this.authority.lock.run({ kind: "recover", operationId: this.replacementId(plan),
+            expectedCurrent: seal.basis.sha256, disposition: "abandon",
+            plan: { relativePath: plan.path, expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8") } });
+        } catch { return "kept"; }
+        if (settled.phase !== "abandoned") return "kept";
+      }
+    } else return "kept";
+    return retireTrialPublication(plan) ? "retired" : "refused";
   }
 
   /** Pre-lock admission of a sealed creation. Sync, the date policy, absence,
@@ -379,14 +429,16 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return { command: { kind: "replace", operationId: this.replacementId(plan), relativePath: plan.path,
       expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8"),
       publication: {
-        journal: { planId: plan.operationId, journalRoot: config.headlessCreateSaveJournalDirectory,
+        journal: { planId: saveJournalPlanId(plan), journalRoot: config.headlessCreateSaveJournalDirectory,
           journalModule: config.headlessCreateSaveJournalModule },
         sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
       } } };
   }
 
+  /** The worker's identifier of the plan's current publication attempt (see HeadlessAppliedDates.attempt). */
   private replacementId(plan: ObsidianNoteReplacePlan) {
-    return operationDigest({ headlessNoteReplace: plan.operationId, binding: this.authority.binding });
+    const attempt = plan.headlessDates?.attempt;
+    return operationDigest({ headlessNoteReplace: plan.operationId, binding: this.authority.binding, ...(attempt ? { attempt } : {}) });
   }
 
   /** Reserve the worker's plan row (idempotent). */
@@ -448,8 +500,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (this.authority.creation || configuredHeadlessMarkdownPublications().includes("note-replace")) await reconcileServerCreations("startup");
   }
 
+  /** The worker's identifier of the plan's current publication attempt (see HeadlessAppliedDates.attempt). */
   creationId(plan: ObsidianNoteReplacePlan) {
-    return operationDigest({ headlessNoteCreate: plan.operationId, binding: this.authority.binding });
+    const attempt = plan.headlessDates?.attempt;
+    return operationDigest({ headlessNoteCreate: plan.operationId, binding: this.authority.binding, ...(attempt ? { attempt } : {}) });
   }
 
   createNote(plan: ObsidianNoteReplacePlan, command: NoteCreationCommand) {

@@ -571,9 +571,24 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
 - avant tout effet, l'application enregistre sur le plan les octets qu'elle
   publie. Status, recover, `verified`, le journal de sauvegarde et le reçu
   raisonnent sur ces octets, y compris après une panne entre cet
-  enregistrement et la publication. Une nouvelle application du même plan
-  (après « Sync was running », ou une panne avant l'effet) publie les octets
-  enregistrés sans les dater de nouveau ;
+  enregistrement et la publication ;
+- les dates sont celles de la tentative qui publie. Une tentative qui n'a rien
+  écrit et a rendu le plan à `planned` (« Sync was running », une réponse du
+  journal de sauvegarde qu'elle n'a pas pu lire, une panne avant l'effet
+  réglée par status ou recover) ne fige aucune date pour la suivante. Avant de
+  dater le plan de nouveau, l'apply suivant clôt cette tentative pour de bon
+  sous le verrou du coffre, comme jamais commencée, pour qu'aucun worker
+  tardif ne puisse encore publier ses octets, et le journal de sauvegarde
+  abandonne sa copie (conservée, jamais publiée). Chaque tentative qui date le
+  plan de nouveau est une publication à part : son identifiant dans le journal
+  de sauvegarde est `<operationId>~<n>` (`saveJournalPlanId`,
+  `refusal.keptFile`), la première garde `operationId`. Quand rien ne prouve
+  que la tentative précédente n'a rien écrit, elle n'est pas close : l'apply
+  la poursuit avec ses propres octets et status règle ce qu'elle a fait. Si le
+  journal de sauvegarde ne peut pas abandonner sa copie, le plan est
+  `rejected` (`save_journal_prepare_refused`) et la note est inchangée. Un
+  apply renvoyé après une publication (réponse perdue) n'écrit rien et garde
+  ses dates ;
 - `planDigest` ne change pas quand l'application fixe les dates.
 
 **Rupture pour les clients qui lisent les octets attendus dans le plan.** Dès
@@ -1135,7 +1150,7 @@ détaillé) porte `dateRewrite` :
 | `rewrittenFields` | Liste exacte des champs de dates dont la valeur diffère entre `nextContent` et ce résultat, écrits comme dans le résultat ; vide si aucun ne diffère |
 | `unchangedOtherwise` | `true` seulement si `nextContent` et ce résultat sont identiques à l'octet près hors des lignes des champs de dates |
 | `datesSetAt` | `"apply"` : le scellement laisse les valeurs des dates à l'application. Absent des plans scellés avant cette règle, qui publient leurs octets scellés tels quels |
-| `appliedAt` | Moment où l'application a fixé les dates (ISO 8601, heure du serveur) ; absent tant que le reçu montre l'aperçu |
+| `appliedAt` | Moment où l'application a fixé les dates (ISO 8601, heure du serveur) : une fois `committed`, celui de la tentative qui a publié ; absent tant que le reçu montre l'aperçu |
 
 Le reçu ne nomme pas la version choisie : le serveur ne lit pas le journal de
 sauvegarde quand il planifie. L'appelant garde ce SHA-256 et vérifie que les

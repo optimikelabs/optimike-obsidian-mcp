@@ -409,7 +409,11 @@ export async function executeFilesystemWrite(
     || plan.relativePath.length > 1024) throw changed();
   const afterHash = digest(plan.bytes);
   const published = command.kind === "replace" && command.publication !== undefined;
-  if (row.payload.planDigest !== operationDigest([published ? PUBLISHED_REPLACEMENT : "replace", plan.relativePath, plan.expectedBefore, afterHash])) throw changed();
+  // An abandon of a reservation that never started also closes a published replacement's row (an attempt retired
+  // before its application dates the plan again); it never writes, so it needs no save journal.
+  const tags = command.kind === "recover" && command.disposition === "abandon" ? [PUBLISHED_REPLACEMENT, "replace"]
+    : [published ? PUBLISHED_REPLACEMENT : "replace"];
+  if (!tags.some(tag => row.payload.planDigest === operationDigest([tag, plan.relativePath, plan.expectedBefore, afterHash]))) throw changed();
   const current = await currentFile(context.root, plan.relativePath);
   assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null;

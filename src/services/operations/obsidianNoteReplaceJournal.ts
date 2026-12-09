@@ -669,8 +669,8 @@ export class ObsidianNoteReplaceJournal {
   }
 
   /** Record, on a plan still `planned`, the bytes its application will publish (date values set now) before any
-   * effect: from then on status, recover and the commit reason on these bytes. Recorded once; a later attempt
-   * publishes the same bytes. */
+   * effect: from then on status, recover and the commit reason on these bytes. A plan already dated is dated again
+   * only by the next attempt (`dates.attempt`), once the earlier one is retired (HeadlessMarkdownPlanner.retireAttempt). */
   recordAppliedDates(
     operationId: string,
     nextContent: string,
@@ -678,7 +678,8 @@ export class ObsidianNoteReplaceJournal {
     dates: NonNullable<ObsidianNoteReplacePlan["headlessDates"]>,
   ): ObsidianNoteReplacePlan {
     const current = this.get(operationId);
-    if (!current || current.status !== "planned" || current.headlessDates) {
+    const next = current?.headlessDates ? (current.headlessDates.attempt ?? 0) + 1 : undefined;
+    if (!current || current.status !== "planned" || dates.attempt !== next) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
     const updated: ObsidianNoteReplacePlan = {

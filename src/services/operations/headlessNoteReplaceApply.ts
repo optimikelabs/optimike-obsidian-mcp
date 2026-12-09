@@ -1,8 +1,8 @@
 import path from "node:path";
 import { McpError } from "../../types-global/errors.js";
 import { config } from "../../config/index.js";
-import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
+import { stampAttempt, type HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { abandonTrialPublication, confirmTrialPublication, saveJournalPlanId } from "./publicationJournalTrial.js";
 import { SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
 import { stagingNameOf } from "./headlessReplacePublication.js";
@@ -75,9 +75,11 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
-  // The date values take the time of this application. The bytes to publish are recorded on the plan before the
-  // worker's row exists, so status, recover and the commit reason on them, even after a stop before the effect.
-  const stamped = plan.headlessMarkdown?.undatedSha256 && !plan.headlessDates ? await planner.stampAtApplication(plan) : undefined;
+  // The date values take the time of the attempt that publishes. The bytes to publish are recorded on the plan before
+  // the worker's row exists, so status, recover and the commit reason on them, even after a stop before the effect.
+  // An earlier attempt that returned the plan to planned published nothing: it is retired first, then dated again.
+  const stamped = await stampAttempt(planner, plan);
+  if (stamped === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
   if (stamped && "refusal" in stamped) {
     const reason = "headless_markdown_seal_" + stamped.refusal;
     return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
@@ -176,7 +178,7 @@ const KEPT = new Set([DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, STAGE_U
  * mutation uncertain. A rejection is only ever recorded with such a proof. */
 const NO_EFFECT_CONFLICTS = new Set([...SEAL_CONFLICTS, "aborted_external_change", STAGE_UNIDENTIFIED_KEPT]);
 
-export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
+export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId" | "headlessDates">) {
   if (plan.headlessMarkdown?.family !== "note-replace" || !plan.failure) return undefined;
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
@@ -188,7 +190,7 @@ export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "
   if (plan.status !== "conflict" && plan.status !== "rejected") return undefined;
   const mutationMayHaveApplied = plan.status === "conflict" && !NO_EFFECT_CONFLICTS.has(failure);
   // The file kept next to the note, named from the plan: the worker's images that named it are erased at settlement.
-  const keptFile = KEPT.has(failure) ? path.posix.join(path.posix.dirname(plan.path), stagingNameOf(plan.operationId)) : undefined;
+  const keptFile = KEPT.has(failure) ? path.posix.join(path.posix.dirname(plan.path), stagingNameOf(saveJournalPlanId(plan))) : undefined;
   return { reasonCode: failure, mutationMayHaveApplied,
     message: MESSAGES[failure] ?? (mutationMayHaveApplied
       ? "The replacement is not committed and may have changed the note. Nothing was written again. Compare the note with the versions the save journal keeps."

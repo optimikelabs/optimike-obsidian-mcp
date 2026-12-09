@@ -152,7 +152,7 @@ function projectNotice(notice: Notice, open: boolean, directory: string): Record
       readerCommand: readerCommand(directory, notice.sha256),
       bytes: { tool: "obsidian_save_journal_alerts", arguments: { alertId: "publication:" + notice.planId, includeBytes: true } },
     },
-    statusAction: { tool: "obsidian_note_create_status", arguments: { planRef: NOTE_CREATE_PREFIX + notice.planId } },
+    statusAction: { tool: "obsidian_note_create_status", arguments: { planRef: NOTE_CREATE_PREFIX + notice.planId.split("~")[0] } },
     notifiedAt: notice.notifiedAt,
     ...(open ? {} : { resolution: notice.resolution, resolvedAt: notice.resolvedAt }),
   };

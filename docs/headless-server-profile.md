@@ -521,9 +521,22 @@ else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
 - before any effect, the application records the bytes it publishes on the
   plan. Status, recover, `verified`, the save journal and the receipt reason
   on those bytes, including after a stop between that record and the
-  publication. A later apply of the same plan (after `Sync was running`, or a
-  stop before the effect) publishes the recorded bytes and does not date them
-  again;
+  publication;
+- the dates are those of the attempt that publishes. An attempt that wrote
+  nothing and gave the plan back to `planned` (`Sync was running`, a save
+  journal answer it could not read, a stop before the effect settled by
+  status or recover) fixes no date for the next one. Before dating the plan
+  again, the next apply closes that attempt for good under the vault lock, as
+  one that never started, so that no late worker can still publish its bytes,
+  and the save journal abandons its copy (kept, never published). Each attempt
+  that dates the plan again is a publication of its own: its save journal
+  identifier is `<operationId>~<n>` (`saveJournalPlanId`, `refusal.keptFile`),
+  the first one keeps `operationId`. When the earlier attempt is not proven to
+  have written nothing, it is not closed: the apply continues it with its own
+  bytes and status settles what it did. If the save journal cannot abandon its
+  copy, the plan is `rejected` (`save_journal_prepare_refused`) and the note is
+  unchanged. An apply sent again after a publication (an answer lost) writes
+  nothing and keeps its dates;
 - `planDigest` does not change when the application sets the dates.
 
 **Breaking for clients that read the expected bytes in the plan.** Whenever
@@ -1046,7 +1059,7 @@ detailed) carries `dateRewrite`:
 | `rewrittenFields` | Exact list of the date fields whose value differs between `nextContent` and that result, as spelled in the result; empty when none does |
 | `unchangedOtherwise` | `true` only when `nextContent` and that result are byte-identical outside the lines of the date fields |
 | `datesSetAt` | `"apply"`: the seal leaves the date values to the application. Absent on plans sealed before this rule, which publish their sealed bytes as they are |
-| `appliedAt` | When the application set the date values (ISO 8601, server time); absent while the receipt shows the preview |
+| `appliedAt` | When the application set the date values (ISO 8601, server time): once committed, those of the attempt that published; absent while the receipt shows the preview |
 
 The receipt does not name the chosen version: the server does not read the
 save journal when it plans. The caller keeps that SHA-256 and checks that the

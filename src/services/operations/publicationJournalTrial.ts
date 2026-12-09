@@ -25,6 +25,15 @@ type Journal = {
   close(): void;
 };
 const require = createRequire(import.meta.url);
+/** The save journal's identifier of a plan's publication attempt. A plan whose date values were set by one application
+ * attempt only (and every plan without dates set at application) keeps its own identifier; the n-th attempt dated
+ * again, after the earlier ones were proven to have published nothing, is `<operationId>~<n>`. The journal binds one
+ * identifier to one set of bytes, so an attempt that sets other date values is another publication of the plan. */
+export function saveJournalPlanId(plan: Pick<ObsidianNoteReplacePlan, "operationId" | "headlessDates">): string {
+  const attempt = plan.headlessDates?.attempt ?? 0;
+  return attempt ? `${plan.operationId}~${attempt}` : plan.operationId;
+}
+
 /** Same window as reconcileChanged in plugins/optimike-save-journal/worker.cjs (not exported: that file is a worker). */
 const RECENT_WRITE_MS = 2_000;
 /** Same limit as MAX_CAPTURE_BYTES in plugins/optimike-save-journal/capture.cjs. */
@@ -125,10 +134,10 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): TrialPre
     // new plan, so no agent write starts. This read is only a quick answer: it may be stale, and the
     // journal itself refuses a new plan in its write transaction (preparePublication, JOURNAL_SATURATED).
     // A replay of a plan already kept stays accepted: the journal refuses one that names another request.
-    if (journal.capacityStatus().saturated && !journal.preparedStatus(plan.operationId)) {
+    if (journal.capacityStatus().saturated && !journal.preparedStatus(saveJournalPlanId(plan))) {
       result = { outcome: "refused", cause: "JOURNAL_SATURATED" };
     } else {
-      journal.preparePublication({planId:plan.operationId,path:plan.path,bytes:Buffer.from(plan.nextContent,"utf8"),sha256:plan.afterSha256,baseSha256:null});
+      journal.preparePublication({planId:saveJournalPlanId(plan),path:plan.path,bytes:Buffer.from(plan.nextContent,"utf8"),sha256:plan.afterSha256,baseSha256:null});
       result = { outcome: "admitted", kept: true };
     }
   } catch (error) {
@@ -139,7 +148,7 @@ export function prepareTrialPublication(plan: ObsidianNoteReplacePlan): TrialPre
     else {
       // Not one of the journal's refusals: the receipt may be durable. Read it back before refusing.
       let kept: unknown;
-      try { kept = journal.preparedStatus(plan.operationId); } catch { kept = undefined; }
+      try { kept = journal.preparedStatus(saveJournalPlanId(plan)); } catch { kept = undefined; }
       result = kept === null ? { outcome: "refused", cause } : { outcome: "uncertain", cause };
     }
   }
@@ -161,7 +170,7 @@ export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Pr
     // of another file than the note, or one that caught the file changing.
     const read = await guardedRead(plan.path, false);
     if ("skipped" in read) return { confirmed: false };
-    const status = journal.confirmPublication({planId:plan.operationId,bytes:read.bytes});
+    const status = journal.confirmPublication({planId:saveJournalPlanId(plan),bytes:read.bytes});
     return { confirmed: status.state === "published" && status.copy === "intact", kept: status };
   } catch { return { confirmed: false }; }
   finally { journal.close(); }
@@ -169,8 +178,19 @@ export async function confirmTrialPublication(plan: ObsidianNoteReplacePlan): Pr
 export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
   const journal = trial();
   if (!journal) return;
-  try { journal.abandonPublication({planId:plan.operationId}); }
+  try { journal.abandonPublication({planId:saveJournalPlanId(plan)}); }
   finally { journal.close(); }
+}
+/** Before a plan's application dates it again: the copy the save journal may keep for the earlier attempt, proven to
+ * have published nothing, is abandoned (kept, never released). True when the journal holds no live copy for it any
+ * more (abandoned now or before, or never kept); false when that cannot be established. */
+export function retireTrialPublication(plan: ObsidianNoteReplacePlan): boolean {
+  try {
+    abandonTrialPublication(plan);
+    return true;
+  } catch (error) {
+    return causeOf(error) === "PREPARED_UNKNOWN";
+  }
 }
 /** The journal after a reconciliation of this server's creations, or why it could not run. */
 /** `unread`: watched paths skipped this time; `skipped`: the same, counted by reason. */

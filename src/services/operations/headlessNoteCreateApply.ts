@@ -1,5 +1,5 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { stampAttempt, type HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { prepareTrialPublication, confirmTrialPublication, abandonTrialPublication } from "./publicationJournalTrial.js";
 import { SYNC_RUNNING_RETRY, VERDICT } from "./headlessNoteCreate.js";
 import type { OperationProof } from "./contract.js";
@@ -72,9 +72,11 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
-  // The date values take the time of this application. The bytes to publish are recorded on the plan before the
-  // save journal keeps them and before the worker's intent, so status reasons on them, even after a stop.
-  const stamped = plan.headlessMarkdown?.undatedSha256 && !plan.headlessDates ? await planner.stampAtApplication(plan) : undefined;
+  // The date values take the time of the attempt that publishes. The bytes to publish are recorded on the plan before
+  // the save journal keeps them and before the worker's intent, so status reasons on them, even after a stop. An
+  // earlier attempt that returned the plan to planned published nothing: it is retired first, then dated again.
+  const stamped = await stampAttempt(planner, plan);
+  if (stamped === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
   if (stamped && "refusal" in stamped) {
     const reason = "headless_markdown_seal_" + stamped.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);

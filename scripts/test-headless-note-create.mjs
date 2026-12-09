@@ -330,7 +330,10 @@ function recorded(planned) {
   } finally { db.close(); }
   assert.ok(row.headlessDates, "the application recorded the bytes it publishes before any effect");
   assert.equal(row.headlessDates.dateRewrite.resultSha256, row.afterSha256);
-  return { sha256: row.afterSha256, undatedSha256: row.headlessMarkdown.undatedSha256 };
+  const attempt = row.headlessDates.attempt ?? 0;
+  // The save journal's identifier of the attempt that dated these bytes (publicationJournalTrial.ts, saveJournalPlanId).
+  const planId = attempt ? `${row.operationId}~${attempt}` : row.operationId;
+  return { sha256: row.afterSha256, undatedSha256: row.headlessMarkdown.undatedSha256, attempt, planId };
 }
 /** Published bytes: exactly those recorded before the effect, and the sealed plan outside the date lines. */
 function published(planned, content) {
@@ -476,10 +479,11 @@ try {
     const rootKey = viaTestModule ? "OPTIMIKE_TEST_R3_ROOT" : "OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR";
     const settings = { ...(viaTestModule ? { OPTIMIKE_TEST_R3_MODULE:path.join(r3Plugin,"store.cjs") } : {}), [rootKey]:r3Root };
     const operationId = planned => planned.planRef.split(":").at(-1);
-    const r3State = planned => {
+    /** The save journal's copy of the plan's current attempt, or of the given identifier. */
+    const r3State = (planned, planId = recorded(planned).planId) => {
       const j = openJournal({root:r3Root,vault,syncRoots:[]});
       try {
-        const state = j.preparedStatus(operationId(planned));
+        const state = j.preparedStatus(planId);
         const reader = openReader(j.directory);
         try { return { ...state, restoredSha256: sha(reader.restore(state.sha256)) }; }
         finally { reader.close(); }
@@ -518,17 +522,25 @@ try {
       } finally { await instance.close(); }
       assert.equal(await bytes(relative),undefined);
       const saved=r3State(copyPlan);
+      const stopped=recorded(copyPlan);
+      assert.equal(stopped.planId,operationId(copyPlan),"the first attempt keeps the plan's identifier");
       assert.equal(saved.state,"prepared");assert.equal(saved.copy,"intact");
-      assert.equal(saved.restoredSha256,recorded(copyPlan).sha256);
+      assert.equal(saved.restoredSha256,stopped.sha256);
       assert.equal(linksFor(relative),0);
       const resumed=await server(settings);
       try {
         const answer=(await apply(resumed,copyPlan,id)).body;
+        // The stopped attempt wrote nothing: the apply sent again dates the note itself, as the next attempt, and
+        // the save journal keeps the stopped attempt's copy, abandoned (never published).
+        assert.equal(recorded(copyPlan).planId,`${operationId(copyPlan)}~1`);
+        const abandoned=r3State(copyPlan,stopped.planId);
+        assert.ok(abandoned.abandonedAt,JSON.stringify(abandoned));
+        assert.equal(abandoned.restoredSha256,stopped.sha256,"the stopped attempt's copy stays restorable");
         assert.equal(r3State(copyPlan).state,settledHere(answer));
         if (confirmsHere) {
           // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
           const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
-          assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
+          assert.equal(kept?.saveJournalPlanId,recorded(copyPlan).planId,JSON.stringify(kept));
           assert.equal(kept?.saveJournalSha256,recorded(copyPlan).sha256,JSON.stringify(kept));
         } else pending((await status(resumed,copyPlan)).body);
         published(copyPlan,await bytes(relative));
@@ -1013,7 +1025,8 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
     });
     // Item 5: a preparation that fails without one of the journal's refusals, after its receipt became durable,
     // is neither a refusal nor a receipt for the server: nothing is written, the plan stays applicable, and the
-    // same apply settles it (the journal accepts the exact replay of the plan it kept).
+    // same apply settles it. That apply is the attempt that publishes: it dates the note again, under its own save
+    // journal identifier, and the copy the uncertain attempt may have left is abandoned (kept, never published).
     if (wanted("r3-refusal")) await check("R3 actual MCP: an uncertain preparation writes nothing and the same apply resumes it",async()=>{
       const unsureRoot=path.join(scratch,"r3-uncertain");await mkdir(unsureRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-uncertain",
@@ -1035,7 +1048,10 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
         const settled=settledHere(again);
         assert.equal(linksFor(relative),1);
         const k=openJournal({root:unsureRoot,vault,syncRoots:[]});
-        try { assert.equal(k.preparedStatus(operationId(planned)).state,settled); } finally { k.close(); }
+        try {
+          assert.equal(k.preparedStatus(recorded(planned).planId).state,settled);
+          assert.ok(k.preparedStatus(operationId(planned)).abandonedAt,"the uncertain attempt's copy is abandoned");
+        } finally { k.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
     // H2: a replay of a plan whose receipt is kept meets a transient SQLITE_FULL. The journal says the receipt is kept
@@ -1064,7 +1080,10 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
         const settled=settledHere(again);
         assert.equal(linksFor(relative),1);
         const k=openJournal({root:fullRoot,vault,syncRoots:[]});
-        try { assert.equal(k.preparedStatus(operationId(planned)).state,settled); } finally { k.close(); }
+        try {
+          assert.equal(k.preparedStatus(recorded(planned).planId).state,settled);
+          assert.ok(k.preparedStatus(operationId(planned)).abandonedAt,"the uncertain attempt's copy is abandoned");
+        } finally { k.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
   }
