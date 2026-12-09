@@ -17,7 +17,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { applyFilesystemDates, datesMatchApplication, describeAppliedDates, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite } from "./filesystemDatePolicy.js";
+import { describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite, type SealedDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
@@ -26,7 +26,7 @@ import { markedTestVault } from "./headlessReplacePublication.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
-import { reconcileServerCreations } from "./publicationJournalTrial.js";
+import { reconcileServerCreations, saveJournalOf } from "./publicationJournalTrial.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -53,14 +53,14 @@ export type HeadlessMarkdownSeal = {
   dateRewrite?: DateRewrite;
   /** SHA-256 of the sealed content without the lines of the managed date fields. Present (creations and
    * replacements sealed since this field exists): the seal binds every byte but the date values, which the
-   * application sets at its own time (`HeadlessMarkdownPlanner.stampAtApplication`). Absent: the sealed bytes are
+   * worker of the application sets under the vault lock (`stampSealedDates`). Absent: the sealed bytes are
    * published as they are, dates included. */
   undatedSha256?: string;
   digest: string;
 };
 
-/** The bytes an application publishes, recorded on the plan before the effect: their date values were set at
- * `stampedAt`; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). */
+/** The dates of the bytes a committed plan published, copied from its worker's journal at commit: set at `stampedAt`
+ * under the vault lock; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). */
 export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite };
 
 /** Families whose seal leaves the date values to the application. */
@@ -318,41 +318,6 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return { datePolicy: datePolicy.digest };
   }
 
-  /** At application, before any effect: the bytes to publish, with the date values the policy sets taken now (the
-   * modification by the same rules as the seal, the creation kept or added). Refused unless they differ from the
-   * sealed bytes on the date lines only, and every field the seal set is set again. Undefined when there is nothing
-   * to stamp: a seal that predates this, or bytes already stamped and recorded by an earlier attempt (published as
-   * recorded, so a resumed application and its recovery see the same bytes). The caller records them on the plan
-   * before the effect. */
-  async stampAtApplication(plan: ObsidianNoteReplacePlan):
-    Promise<{ refusal: string } | { content: string; sha256: string; dates: HeadlessAppliedDates } | undefined> {
-    const seal = plan.headlessMarkdown;
-    if (!seal?.undatedSha256 || plan.headlessDates) return undefined;
-    let datePolicy;
-    try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
-    let source;
-    try { source = seal.basis.sha256 === null ? undefined : await this.snapshot(plan.path); }
-    catch { return { refusal: "basis" }; }
-    if (source && source.sha256 !== seal.basis.sha256) return { refusal: "basis" };
-    const now = Date.now();
-    const { content, set, values } = applyFilesystemDates(datePolicy, plan.path, plan.nextContent, now,
-      source && { content: source.content, birthtimeMs: Number(source.stat.birthtimeMs) });
-    // Every byte but the date lines is the sealed plan (also checked by the seal), and no date value comes from the
-    // plan's preview: a field the policy does not set now keeps the replaced note's entry (none for a creation), as the
-    // seal's base binds it. A difference there is a plan that is not the sealed one.
-    if (!describeDateRewrite(datePolicy, plan.nextContent, content).unchangedOtherwise
-        || !datesMatchApplication(datePolicy, content, source?.content ?? "", values)) return { refusal: "seal" };
-    // A field the seal dated and the policy no longer dates now (a clock set back): the plan is stale.
-    const sealedSet = (seal.dateRewrite?.rewrittenFields ?? []).map(normalizeDateKey);
-    if (sealedSet.some(key => !set.includes(key))) return { refusal: "dates" };
-    if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) return { refusal: "size" };
-    const dateRewrite = seal.dateRewrite
-      ? describeAppliedDates(datePolicy, seal.dateRewrite, plan.nextContent, content, source?.content ?? "")
-      : describeDateRewrite(datePolicy, plan.nextContent, content);
-    return { content, sha256: hash(content),
-      dates: { sealedSha256: plan.afterSha256, stampedAt: new Date(now).toISOString(), dateRewrite } };
-  }
-
   /** Pre-lock admission of a sealed creation. Sync, the date policy, absence,
    * scope and protection are checked again by the worker under the vault lock. */
   async creationCommand(plan: ObsidianNoteReplacePlan): Promise<{ refusal: string } | { command: NoteCreationCommand }> {
@@ -362,8 +327,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
     if (maximumAge === undefined) return { refusal: "sync_receipt" };
+    const saveJournal = saveJournalOf(plan.operationId);
     return { command: { relativePath: plan.path, bytes: Buffer.from(plan.nextContent, "utf8"), expectedParent: seal.basis.identity,
-      datePolicyDigest: checked.datePolicy, sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) } } };
+      datePolicyDigest: checked.datePolicy, sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
+      ...this.sealedDates(plan, checked.datePolicy), ...(saveJournal ? { saveJournal } : {}) } };
   }
 
   /** Pre-lock admission of a sealed replacement (note-replace option). The worker checks again, under the
@@ -373,10 +340,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const seal = plan.headlessMarkdown;
     if (!seal || seal.family !== "note-replace" || seal.composedFrontmatter || seal.basis.sha256 === null) return { refusal: "seal" };
     const checked = await this.checkSeal(plan, false);
-    if (checked.refusal) return { refusal: checked.refusal };
+    if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
     if (maximumAge === undefined || !config.headlessCreateSaveJournalDirectory) return { refusal: "sync_receipt" };
-    return { command: { kind: "replace", operationId: this.replacementId(plan), relativePath: plan.path,
+    return { command: { kind: "replace", operationId: this.replacementId(plan), relativePath: plan.path, ...this.sealedDates(plan, checked.datePolicy),
       expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8"),
       publication: {
         journal: { planId: plan.operationId, journalRoot: config.headlessCreateSaveJournalDirectory,
@@ -385,24 +352,45 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       } } };
   }
 
+  /** What the worker needs to date the plan under the vault lock (seals that leave the dates to the application). */
+  private sealedDates(plan: ObsidianNoteReplacePlan, policyDigest: string): { dates?: SealedDates } {
+    const seal = plan.headlessMarkdown!;
+    return seal.undatedSha256 === undefined ? {} : { dates: { policyDigest, undatedSha256: seal.undatedSha256,
+      ...(seal.dateRewrite ? { rewrite: seal.dateRewrite } : {}), maxBytes: MAX_NOTE_BYTES } };
+  }
+
   private replacementId(plan: ObsidianNoteReplacePlan) {
     return operationDigest({ headlessNoteReplace: plan.operationId, binding: this.authority.binding });
   }
 
-  /** Reserve the worker's plan row (idempotent). */
+  /** Reserve the worker's plan row (idempotent). The command carries the row's epoch: a fence by recover since then
+   * refuses it under the lock. */
   reserveReplacement(command: Extract<FilesystemWriteCommand, { kind: "replace" }>) {
     const now = new Date().toISOString();
-    new HeadlessOperationJournal(this.authority).transaction(tx => {
+    const epoch = new HeadlessOperationJournal(this.authority).transaction(tx => {
       if (!tx.read(command.operationId)) tx.insert({ id: command.operationId, key: command.operationId, phase: "planned",
         payload: { planDigest: operationDigest([command.publication ? PUBLISHED_REPLACEMENT : "replace", command.relativePath, command.expectedBefore, hash(command.bytes)]) },
         createdAt: now, updatedAt: now });
+      return tx.epoch(command.operationId);
     });
+    return { ...command, epoch };
   }
 
-  /** Reserve the worker's plan row (idempotent), then run the replacement under the vault lock. */
-  replaceNote(command: Extract<FilesystemWriteCommand, { kind: "replace" }>) {
-    this.reserveReplacement(command);
+  /** Run a reserved replacement under the vault lock, with the epoch read at its reservation, before its admission. */
+  replaceNote(command: Extract<FilesystemWriteCommand, { kind: "replace" }> & { epoch: number }) {
     return this.authority.lock.run(command);
+  }
+
+  /** Recover of a plan left unknown: its worker row decided under the vault lock (`fence-replace`). */
+  fenceReplacement(plan: ObsidianNoteReplacePlan) {
+    return this.authority.lock.run({ kind: "fence-replace", operationId: this.replacementId(plan),
+      saveJournal: { planId: plan.operationId, journalRoot: config.headlessCreateSaveJournalDirectory!, journalModule: config.headlessCreateSaveJournalModule } });
+  }
+
+  /** The dates a worker recorded for the plan's attempt (read once its row is terminal, to copy them at commit). */
+  appliedDates(plan: ObsidianNoteReplacePlan) {
+    const id = plan.headlessMarkdown?.family === "note-create" ? this.creationId(plan) : this.replacementId(plan);
+    return new HeadlessOperationJournal(this.authority).transaction(tx => tx.appliedDates(id));
   }
 
   /** Settle a replacement whose worker stopped after its effect (activation, or recover), never writing the note again.

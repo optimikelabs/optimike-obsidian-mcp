@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { SealedSyncReceipt, SyncWriteVerdict } from "../upstreamSyncReceipt.js";
+import type { SealedDates } from "./filesystemDatePolicy.js";
 import type { CreateProtection } from "./headlessCreateProtection.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { ReplacePublication } from "./headlessReplacePublication.js";
@@ -67,6 +68,8 @@ export function filesystemLockDirectory(root: string, binding: string) {
 export type NoteCreationContext = { prefixes: string[]; protection?: CreateProtection; staging: string };
 export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string; creation?: NoteCreationContext };
 type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
+/** The sealed bytes are dated by the worker under the lock, after every refusal (`stampSealedDates`). */
+type Dated = { dates?: SealedDates };
 /** A published replacement (note-replace option): the save journal that keeps both versions before the
  * effect, and the sealed Sync receipt rechecked under the lock. */
 export type ReplacementPublication = { journal: ReplacePublication; sync: NoteCreationCommand["sync"] };
@@ -78,7 +81,9 @@ export type NoteCreationCommand = {
   expectedParent: string;
   datePolicyDigest: string;
   sync: { file?: string; maximumAge: number; sealed: SealedSyncReceipt };
-};
+  /** Where the worker keeps the dated bytes before any effect, when the save journal is configured. */
+  saveJournal?: ReplacePublication;
+} & Dated;
 /** `settled` carries the final verdict; `pending` asks for status again. */
 export type NoteCreationResult = {
   operationId: string; state: "settled" | "pending" | "absent"; verdict?: string; reason?: string;
@@ -87,7 +92,10 @@ export type NoteCreationResult = {
 };
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string; saveJournal?: ReplacePublication }
-  | { kind: "replace"; operationId: string; publication?: ReplacementPublication } & Replacement
+  | { kind: "replace"; operationId: string; publication?: ReplacementPublication; epoch?: number } & Replacement & Dated
+  /** Recover of a replacement whose row is still planned: under the lock, either the row is fenced (no worker admitted
+   * before runs any more) and the plan can be applied again, or a dated attempt stopped before its effect is closed. */
+  | { kind: "fence-replace"; operationId: string; saveJournal: ReplacePublication }
   | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
   | { kind: "create-note"; operationId: string } & NoteCreationCommand
   | { kind: "reconcile-note-create"; operationId: string; fence: boolean };

@@ -255,7 +255,7 @@ try {
     } finally { await instance.close(); }
   });
 
-  await check("B2 a stop after the save journal preparation leaves the note intact, both copies restorable, and the same apply resumes with one effect", async () => {
+  await check("B2 a stop after the save journal preparation leaves the note intact and both copies restorable; recover refuses the plan under the lock, with no effect", async () => {
     if (linuxOnly()) return;
     const root = await newRoot("b2");
     const relative = "Allowed/B2.md", before = "Before B2.\n", after = "After B2.\n";
@@ -277,11 +277,24 @@ try {
     const resumed = await server(root);
     try {
       await freshReceipt();
-      const answer = await apply(resumed, p, id);
-      assert.equal(answer.body.outcome, "committed", JSON.stringify(answer.body));
-      assert.deepEqual(await note(relative), Buffer.from(after));
-      assert.equal(exchangesAt(relative), 1);
+      // The stopped worker had taken its dates and kept its copy: the outcome stays unknown until recover decides under
+      // the lock that nothing was written. A plan is dated once, so it is refused (plan again), never resumed.
+      assert.equal((await status(resumed, p)).body.outcome, "outcome_unknown");
+      const answer = await recover(resumed, p, id);
+      assert.equal(answer.body.outcome, "rejected", JSON.stringify(answer.body));
+      assert.equal(reasonOf(answer), "dated_attempt_stopped");
+      assert.equal(answer.body.refusal?.mutationMayHaveApplied, false);
+      assert.deepEqual(await note(relative), Buffer.from(before));
+      assert.equal(exchangesAt(relative), 0);
+      const again = await apply(resumed, p, id);
+      assert.equal(again.body.outcome, "rejected", JSON.stringify(again.body));
+      assert.equal(exchangesAt(relative), 0);
     } finally { await resumed.close(); }
+    const kept = journalOf(root);
+    try {
+      assert.ok(kept.prepared(operationId(p))?.abandonedAt, "the stopped attempt's copy is abandoned, never published");
+      assert.deepEqual(kept.restore(sha(after)), Buffer.from(after));
+    } finally { kept.close(); }
   });
 
   await check("B3 after committed, the save journal restores exactly the replaced version", async () => {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import path, { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { z } from "zod/v3";
@@ -7,7 +8,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { canonicalTimeZone, vaultTimeZone } from "../vaultTimeZone.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../frontmatterPatchCompiler.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
-import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
@@ -329,3 +330,46 @@ export function receiptDateRewrite(plan: Pick<ObsidianNoteReplacePlan, "headless
   return { ...(plan.headlessDates?.dateRewrite ?? seal.dateRewrite), datesSetAt: "apply",
     ...(plan.headlessDates ? { appliedAt: plan.headlessDates.stampedAt } : {}) };
 }
+
+/** What the worker needs to date a sealed plan under the vault lock: the date policy the seal bound, the SHA-256 of the
+ * sealed bytes without their date lines, and the seal's own rewrite (absent in seals made before it existed). */
+export type SealedDates = { policyDigest: string; undatedSha256: string; rewrite?: DateRewrite; maxBytes: number };
+/** The dates of the attempt that publishes, taken by its worker under the vault lock, after every refusal. */
+export type StampedDates = { content: string; sha256: string; stampedAt: string; dateRewrite: DateRewrite };
+
+/** Date the sealed bytes now: the modification by the same rules as the seal, the creation kept (from the replaced
+ * note) or added. Refused unless the result differs from the sealed bytes on the date lines only, every field the
+ * seal dated is dated again, and no date value comes from the sealed preview. `source`: the note replaced, as read under
+ * the lock (absent for a creation). */
+export function stampSealedDates(policy: FilesystemDatePolicy, sealed: SealedDates, path: string, content: string,
+  source: { content: string; birthtimeMs: number } | undefined, now: number):
+  { refusal: "policy" | "seal" | "dates" | "size" } | StampedDates {
+  if (policy.digest !== sealed.policyDigest) return { refusal: "policy" };
+  if (undatedSha256(policy, content) !== sealed.undatedSha256) return { refusal: "seal" };
+  const { content: dated, set, values } = applyFilesystemDates(policy, path, content, now, source);
+  if (!describeDateRewrite(policy, content, dated).unchangedOtherwise
+      || !datesMatchApplication(policy, dated, source?.content ?? "", values)) return { refusal: "seal" };
+  // A field the seal dated and the policy no longer dates now (a clock set back): the plan is stale.
+  if ((sealed.rewrite?.rewrittenFields ?? []).map(normalizeDateKey).some(key => !set.includes(key))) return { refusal: "dates" };
+  if (Buffer.byteLength(dated, "utf8") > sealed.maxBytes) return { refusal: "size" };
+  return { content: dated, sha256: createHash("sha256").update(dated).digest("hex"), stampedAt: new Date(now).toISOString(),
+    dateRewrite: sealed.rewrite ? describeAppliedDates(policy, sealed.rewrite, content, dated, source?.content ?? "")
+      : describeDateRewrite(policy, content, dated) };
+}
+
+/** The date policy of the vault, read by a worker under the vault lock. */
+export async function readVaultDatePolicy(root: string) {
+  return readFilesystemDatePolicy(async (relative, optional) => {
+    try {
+      const filename = await resolveUniqueVaultDiskPath(root, relative);
+      if (path.relative(root, filename).split(path.sep).join("/") !== relative) throw new Error("Date configuration spelling.");
+      const entry = await lstat(filename);
+      if (!entry.isFile() || entry.size > 1024 * 1024) throw new Error("Date configuration entry.");
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(filename));
+    } catch (error) {
+      if (optional && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;
+      throw error;
+    }
+  });
+}
+

@@ -9,8 +9,9 @@ import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
-import { captureDisplaced, markedTestVault, prepareReplacement, provenKept, stagingNameOf, TEST_VAULT_MARKER, VAULT_UNMARKED, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
+import { captureDisplaced, closeStoppedCopy, markedTestVault, prepareReplacement, provenKept, stagingNameOf, TEST_VAULT_MARKER, VAULT_UNMARKED, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
+import { readVaultDatePolicy, stampSealedDates } from "./filesystemDatePolicy.js";
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const validDigest = /^[a-f0-9]{64}$/u;
@@ -50,7 +51,8 @@ async function observe(target: string, relative: string) {
     }
     const after = await file.stat();
     if (bytesRead !== entry.size || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs) throw changed();
-    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777 };
+    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777,
+      birthtimeMs: entry.birthtimeMs };
   } finally {
     await file.close();
   }
@@ -363,12 +365,34 @@ async function resolvePublished(
   return settle(journal, row, "conflict", staged && digest(staged) === before ? CHANGED_AFTER_EXCHANGE : EFFECT_UNPROVEN);
 }
 
+const utf8 = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+
+/** Recover of a plan left unknown while its row is still planned, decided under the lock. Dates recorded on the row are
+ * those of an attempt that stopped before its effect: the copy the save journal may keep for it is abandoned, and the
+ * row too (the plan is then rejected, to plan again). Without them, nothing was dated: the row is fenced (`idle`), so a
+ * worker admitted before never runs, and the plan can be applied again. Any other row is settled as at activation. */
+async function fence(context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, control: Control,
+  saveJournal: ReplacePublication): Promise<FilesystemWriteResult> {
+  if (row.phase === "applying") return resolvePending(context, journal, row, control, undefined, undefined, saveJournal);
+  if (row.phase !== "planned") return { operationId: row.id, phase: row.phase as FilesystemWriteResult["phase"], ...(row.reason ? { reason: row.reason } : {}) };
+  if (journal.transaction(tx => tx.appliedDates(row.id))) {
+    closeStoppedCopy(saveJournal, context.root);
+    return settle(journal, row, "abandoned", DATED_ATTEMPT_STOPPED);
+  }
+  journal.transaction(tx => tx.bumpEpoch(row.id));
+  return { operationId: row.id, phase: "idle" };
+}
+
+/** A dated attempt stopped before its effect: nothing was written, and its dates are never published. */
+export const DATED_ATTEMPT_STOPPED = "dated_attempt_stopped";
+
 /** Fixed commands only. Effects cannot call a subprocess, a plugin or an external handler. */
 export async function executeFilesystemWrite(
   context: FilesystemWriteWorkerContext,
   command: Exclude<FilesystemWriteCommand, { kind: "create-note" | "reconcile-note-create" }>, control: Control,
 ): Promise<FilesystemWriteResult> {
-  if ((command.kind !== "replace" && command.kind !== "recover" && command.kind !== "startup-recover") || !validDigest.test(command.operationId)) {
+  if ((command.kind !== "replace" && command.kind !== "recover" && command.kind !== "startup-recover" && command.kind !== "fence-replace")
+    || !validDigest.test(command.operationId)) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");
   }
   assertVaultBinding(context.root, context.binding);
@@ -383,6 +407,7 @@ export async function executeFilesystemWrite(
       : { operationId: command.operationId, phase: "idle" };
   }
   if (!row) throw new McpError(BaseErrorCode.NOT_FOUND, "The headless write plan is unavailable.");
+  if (command.kind === "fence-replace") return fence(context, journal, row, control, command.saveJournal);
 
   // An inherited reservation can only be inspected after the old owner has
   // released the kernel lock. A new plan first reconciles that reservation.
@@ -404,19 +429,33 @@ export async function executeFilesystemWrite(
     return resolvePending(context, journal, row, control, command.expectedCurrent, command.disposition);
   }
   const plan = command.kind === "replace" ? command : command.plan;
-  if (row.phase !== "planned" || !plan || !(plan.bytes instanceof Uint8Array)
+  // A worker admitted before the last fence of this row (recover gave its plan back to apply) never runs, nor one
+  // after a dated attempt that stopped: a plan is dated once. Its row is planned, so nothing was written.
+  if (command.kind === "replace" && row.phase === "planned") {
+    const [epoch, dated] = journal.transaction(tx => [tx.epoch(row.id), tx.appliedDates(row.id)] as const);
+    if (dated || (command.epoch ?? 0) !== epoch) {
+      throw new McpError(BaseErrorCode.CONFLICT, "This replacement was superseded, so the note was not changed.",
+        { reasonCode: dated ? DATED_ATTEMPT_STOPPED : "headless_replacement_superseded", mutationMayHaveApplied: false, retryable: false });
+    }
+  }
+  if (row.phase !== "planned") throw changed();
+  // From here the row is planned and the lock held: a refusal proves that nothing was written.
+  const unchanged = (reasonCode = "headless_operation_file_changed") => new McpError(BaseErrorCode.CONFLICT,
+    "The file does not match the verified state for this operation, so it was not changed.",
+    { reasonCode, retryable: false, ...(command.kind === "replace" ? { mutationMayHaveApplied: false } : {}) });
+  if (!plan || !(plan.bytes instanceof Uint8Array)
     || plan.bytes.byteLength > MAX_RECOVERY_NOTE_BYTES || !plan.relativePath.toLowerCase().endsWith(".md")
-    || plan.relativePath.length > 1024) throw changed();
+    || plan.relativePath.length > 1024) throw unchanged();
   const afterHash = digest(plan.bytes);
   const published = command.kind === "replace" && command.publication !== undefined;
-  if (row.payload.planDigest !== operationDigest([published ? PUBLISHED_REPLACEMENT : "replace", plan.relativePath, plan.expectedBefore, afterHash])) throw changed();
+  if (row.payload.planDigest !== operationDigest([published ? PUBLISHED_REPLACEMENT : "replace", plan.relativePath, plan.expectedBefore, afterHash])) throw unchanged();
   const current = await currentFile(context.root, plan.relativePath);
   assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null;
   if (command.kind === "recover" && command.expectedCurrent !== from) throw changed();
   if (from !== plan.expectedBefore || !current) {
     if (command.kind === "recover") return settle(journal, row, "conflict", externalReason);
-    throw changed();
+    throw unchanged("headless_markdown_seal_basis");
   }
   if (command.kind === "recover" && command.disposition === "abandon") return settle(journal, row, "abandoned");
   if (!current.state.bytes) {
@@ -424,6 +463,7 @@ export async function executeFilesystemWrite(
       { reasonCode: "headless_before_image_capacity", retryable: false, mutationMayHaveApplied: false });
   }
   let publication: Publication | undefined;
+  let dated: Uint8Array = plan.bytes;
   if (command.kind === "replace" && command.publication) {
     // Published replacement: test vault, Linux exchange, fresh Sync, then the save journal keeps both versions; all
     // before any effect.
@@ -439,7 +479,22 @@ export async function executeFilesystemWrite(
           syncWriteRefusal: verdict.refusal ?? "receipt_changed", retryable: verdict.refusal === "running", mutationMayHaveApplied: false });
     }
     if (control.cancelled()) throw overdue();
-    const copies = prepareReplacement(command.publication.journal, context.root, plan.relativePath, current.state.bytes, plan.bytes);
+    crash("before_replace_dates");
+    // The dates of the attempt that publishes: taken now, under the lock, once nothing can refuse it but the save
+    // journal. The row is bound to the dated bytes before they are kept, so recovery reads its images against them.
+    if (command.dates) {
+      const stamped = stampSealedDates(await readVaultDatePolicy(context.root), command.dates, plan.relativePath, utf8(plan.bytes),
+        { content: utf8(current.state.bytes), birthtimeMs: current.state.birthtimeMs }, Date.now());
+      assertVaultBinding(context.root, context.binding);
+      if ("refusal" in stamped) {
+        throw new McpError(BaseErrorCode.CONFLICT, "The sealed plan cannot be dated now, so the note was not changed.",
+          { reasonCode: "headless_markdown_seal_" + stamped.refusal, mutationMayHaveApplied: false, retryable: false });
+      }
+      dated = Buffer.from(stamped.content, "utf8");
+      journal.transaction(tx => tx.recordDates(row.id, stamped,
+        operationDigest([PUBLISHED_REPLACEMENT, plan.relativePath, plan.expectedBefore, stamped.sha256])));
+    }
+    const copies = prepareReplacement(command.publication.journal, context.root, plan.relativePath, current.state.bytes, dated);
     crash("after_replace_prepare");
     publication = { exchange, journal: command.publication.journal, copies };
   }
@@ -448,7 +503,7 @@ export async function executeFilesystemWrite(
   if (control.cancelled()) throw overdue();
   const image = { id: row.id, relativePath: plan.relativePath,
     stageName: publication ? stagingNameOf(publication.journal.planId) : ".optimike-" + randomUUID() + ".tmp",
-    before: current.state.bytes, after: plan.bytes, mode: current.state.mode };
+    before: current.state.bytes, after: dated, mode: current.state.mode };
   const applying = journal.prepareWrite(row, image);
   control.prepared();
   return finishEffect(context, journal, applying, image, current.target, from, image.after, "committed", control, true, written, publication);
