@@ -5,6 +5,10 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 // Dates of a governed write without Obsidian (decision of 2 December 2026): creation and modification take the
 // time of the application, the plan seals everything else, and the application refuses any other difference.
@@ -29,7 +33,7 @@ const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js"
 const { vaultIdentity } = await import("../dist/services/operations/filesystemVaultIdentity.js");
 const dates = await import("../dist/services/operations/filesystemDatePolicy.js");
 const { operationDigest } = await import("../dist/services/operations/contract.js");
-const { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+const { attemptKey, ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
 const { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
@@ -272,22 +276,36 @@ try {
         afterSha256: sha("After.\n"), nextContent: "After.\n", bindingFingerprint: sha("vault") });
       const dated = { sealedSha256: sha("After.\n"), stampedAt: new Date().toISOString(),
         dateRewrite: { requestedSha256: sha("After.\n"), resultSha256: sha("After!\n"), rewrittenFields: [], unchangedOtherwise: false } };
-      const recorded = journal.recordAppliedDates(plan.operationId, "After!\n", sha("After!\n"), dated);
+      const recorded = journal.recordAppliedDates(plan.operationId, "none", "After!\n", sha("After!\n"), dated);
       assert.equal(recorded.afterSha256, sha("After!\n"));
-      assert.throws(() => journal.recordAppliedDates(plan.operationId, "Again.\n", sha("Again.\n"), dated), ObsidianNoteReplaceConcurrencyError,
+      assert.equal(attemptKey(recorded), "0:live");
+      assert.throws(() => journal.recordAppliedDates(plan.operationId, "none", "Again.\n", sha("Again.\n"), dated), ObsidianNoteReplaceConcurrencyError,
         "a second record of the same attempt is refused");
-      assert.throws(() => journal.recordAppliedDates(plan.operationId, "Again.\n", sha("Again.\n"), { ...dated, attempt: 2 }),
-        ObsidianNoteReplaceConcurrencyError, "an attempt is never skipped");
+      assert.throws(() => journal.recordAppliedDates(plan.operationId, "0:live", "Again.\n", sha("Again.\n"), { ...dated, attempt: 1 }),
+        ObsidianNoteReplaceConcurrencyError, "a live attempt is never dated over");
       assert.equal(journal.get(plan.operationId).nextContent, "After!\n", "the first record stands");
-      // The next attempt (the earlier one retired, see L9 to L11) records its own bytes, on a plan still planned.
-      const again = journal.recordAppliedDates(plan.operationId, "Again.\n", sha("Again.\n"), { ...dated, attempt: 1 });
+      // The next attempt records its own bytes once the earlier one is retired, on a plan still planned.
+      assert.throws(() => journal.retireAttempt(plan.operationId, "none"), ObsidianNoteReplaceConcurrencyError, "retire checks the attempt");
+      const retired = journal.retireAttempt(plan.operationId, "0:live");
+      assert.equal(attemptKey(retired), "0:retired");
+      assert.throws(() => journal.admitAttempt(plan.operationId, "0:live"), ObsidianNoteReplaceConcurrencyError, "a retired attempt is never admitted");
+      assert.throws(() => journal.admitAttempt(plan.operationId, "0:retired"), ObsidianNoteReplaceConcurrencyError, "a retired attempt is never admitted");
+      assert.throws(() => journal.recordAppliedDates(plan.operationId, "0:retired", "Again.\n", sha("Again.\n"), { ...dated, attempt: 2 }),
+        ObsidianNoteReplaceConcurrencyError, "an attempt is never skipped");
+      const again = journal.recordAppliedDates(plan.operationId, "0:retired", "Again.\n", sha("Again.\n"), { ...dated, attempt: 1 });
       assert.equal(again.nextContent, "Again.\n");
       assert.equal(again.headlessDates.attempt, 1);
       assert.equal(again.headlessDates.sealedSha256, dated.sealedSha256, "the sealed bytes stay those of the plan");
+      // Admission checks the attempt too: an apply that read attempt 0 can no longer admit the plan.
+      assert.throws(() => journal.admitAttempt(plan.operationId, "0:live"), ObsidianNoteReplaceConcurrencyError, "a stale attempt is never admitted");
+      const admitted = journal.admitAttempt(plan.operationId, "1:live");
+      assert.equal(admitted.status, "applying");
+      assert.equal(admitted.headlessDates.admitted, true);
+      assert.throws(() => journal.retireAttempt(plan.operationId, "1:live"), ObsidianNoteReplaceConcurrencyError, "an admitted attempt is never retired");
       const other = journal.create({ idempotencyKey: "u7b", requestDigest: sha("u7b"), path: "Allowed/U7b.md", beforeSha256: sha("Before.\n"),
         afterSha256: sha("After.\n"), nextContent: "After.\n", bindingFingerprint: sha("vault") });
       journal.transition(other.operationId, ["planned"], "rejected", "test");
-      assert.throws(() => journal.recordAppliedDates(other.operationId, "After!\n", sha("After!\n"), dated), ObsidianNoteReplaceConcurrencyError,
+      assert.throws(() => journal.recordAppliedDates(other.operationId, "none", "After!\n", sha("After!\n"), dated), ObsidianNoteReplaceConcurrencyError,
         "only a planned plan records");
     } finally { journal.close(); }
   });
@@ -450,6 +468,11 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
       assert.equal(seen.dateRewrite.appliedAt, recorded.headlessDates.stampedAt);
       const recovered = (await call(resumed, "obsidian_note_replace_recover", { planRef: planned.planRef, idempotencyKey: id })).body;
       assert.equal(recovered.phase, "planned", JSON.stringify(recovered));
+      // The call that gave the plan back to apply says so: nothing started, the plan is applicable again.
+      const back = [seen, recovered].find(body => body.refusal?.reasonCode === "publication_not_started_retry");
+      assert.ok(back, JSON.stringify({ seen: seen.refusal, recovered: recovered.refusal }));
+      assert.equal(back.refusal.mutationMayHaveApplied, false);
+      assert.equal(back.refusal.retryable, true);
       assert.equal(recovered.applyAllowed, true);
       assert.equal(await note(relative), before, "recover wrote nothing");
       const { answer, start, end } = await applyReplacement(resumed, planned, id);
@@ -680,6 +703,60 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
       assert.equal(restore(sha(current)), current, "the replaced version is kept");
       assert.equal((await workerRow("replace", idOf(planned)))?.phase, "abandoned", "the refused attempt is closed");
     } finally { await instance.close(); }
+  });
+
+  // ---- A: concurrent applies of one plan (Linux), in a child process: scripts/headless-apply-race.mjs ----
+  // A resend while the first apply is in flight, in the same server or in a second one on the same state. Whatever
+  // the interleaving, the plan settles committed with the bytes on disk, every answer is honest (committed with the
+  // disk's SHA-256, or nothing started), and the save journal keeps no publication to verify.
+  const race = async scenario => {
+    const directory = await mkdtemp(path.join(scratch, `race-${scenario}-`));
+    const { stdout } = await execFileAsync(process.execPath, [path.join(here, "headless-apply-race.mjs"), scenario, directory],
+      { cwd: path.dirname(here), timeout: 180_000, maxBuffer: 16 * 1024 * 1024 });
+    const line = stdout.split("\n").find(entry => entry.startsWith("RESULT "));
+    assert.ok(line, stdout.slice(-2000));
+    const result = JSON.parse(line.slice("RESULT ".length));
+    assert.ok(!result.timedOut, `${scenario} did not settle`);
+    return result;
+  };
+  const settledOnce = (result, label) => {
+    const seen = JSON.stringify(result);
+    assert.equal(result.status, "committed", `${label}: ${seen}`);
+    assert.equal(result.diskSha256, result.planSha256, `${label}: the note holds the plan's bytes ${seen}`);
+    assert.deepEqual(result.toVerify, [], `${label}: no publication left to verify ${seen}`);
+    for (const [who, answer] of Object.entries(result.answers)) {
+      if (answer.outcome === "committed") assert.equal(answer.resultSha256, result.diskSha256, `${label}: ${who} receipt ${seen}`);
+      else assert.deepEqual([answer.reasonCode, answer.mutationMayHaveApplied], ["headless_apply_in_progress_retry", false], `${label}: ${who} ${seen}`);
+    }
+  };
+  const scenarios = [
+    ["A1", "replace-same", "replacement resent in the same server while the first apply is dated, not admitted: it waits, then answers the commit"],
+    ["A2", "replace-live", "replacement resent to a second server while the first is dated, not admitted: nothing started, the first publishes"],
+    ["A3", "replace-lapsed", "replacement resent to a second server once the first one's lease lapsed: the first can no longer be admitted, the resend publishes its own attempt"],
+    ["A4", "replace-stale", "replacement resent from a read older than the admission of the first: it never retires a live attempt"],
+    ["A5", "create-same", "creation resent in the same server while the first apply is dated, not admitted: it waits, then answers the commit"],
+    ["A6", "create-live", "creation resent to a second server while the first is dated, not admitted: nothing started, the first publishes"],
+    ["A7", "create-lapsed", "creation resent to a second server once the first one's lease lapsed: the first can no longer be admitted, the resend publishes its own attempt"],
+    ["A8", "create-stale", "creation resent from a read older than the admission of the first: it never retires a live attempt"],
+  ];
+  for (const [name, scenario, title] of scenarios) {
+    await check(`${name} ${title}`, async () => {
+      if (linuxOnly()) return "skipped";
+      const result = await race(scenario);
+      settledOnce(result, scenario);
+      if (scenario.endsWith("-lapsed")) {
+        assert.equal(result.attempt, 1, "the attempt that publishes is the resend's");
+        assert.equal(result.answers.first.reasonCode, "headless_apply_in_progress_retry", "the stalled first apply started nothing");
+      }
+      if (scenario.endsWith("-live")) assert.equal(result.attempt, 0, "the live attempt is never retired");
+    });
+  }
+  await check("A9 thirty resends 0 to 60 ms after the first, same server and second server, without breakpoints", async () => {
+    if (linuxOnly()) return "skipped";
+    for (const scenario of ["natural-same", "natural-live"]) {
+      const { counts } = await race(scenario);
+      assert.deepEqual(counts, { "committed|disk=plan": 30 }, scenario);
+    }
   });
 } finally {
   const failed = outcomes.filter(outcome => !outcome.ok).length;

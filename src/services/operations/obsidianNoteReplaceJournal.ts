@@ -105,6 +105,13 @@ export type ObsidianNoteReplacePlan = {
   headlessDates?: import("./headlessMarkdownPlanner.js").HeadlessAppliedDates;
 };
 
+/** The application attempt a plan holds: none before its first dated application, then the attempt number and its
+ * identifier, and whether it was retired. Two applies compare it to act only on the attempt they read. */
+export function attemptKey(plan: Pick<ObsidianNoteReplacePlan, "headlessDates">): string {
+  const dates = plan.headlessDates;
+  return dates ? `${dates.attempt ?? 0}:${dates.retired ? "retired" : "live"}` : "none";
+}
+
 export class ObsidianNoteReplaceConcurrencyError extends Error {
   constructor() {
     super("The note replacement state changed concurrently.");
@@ -668,38 +675,84 @@ export class ObsidianNoteReplaceJournal {
     );
   }
 
-  /** Record, on a plan still `planned`, the bytes its application will publish (date values set now) before any
-   * effect: from then on status, recover and the commit reason on these bytes. A plan already dated is dated again
-   * only by the next attempt (`dates.attempt`), once the earlier one is retired (HeadlessMarkdownPlanner.retireAttempt). */
+  /** A transition of a plan still holding the application attempt `expectedAttempt` (see `attemptKey`): the same
+   * comparison-exchange as `transition`, on the attempt too, so that an apply working from an older read never moves
+   * a plan another apply has since retired, dated again or admitted. */
+  transitionAttempt(
+    operationId: string,
+    expectedAttempt: string,
+    expected: ObsidianNoteReplaceStatus[],
+    next: ObsidianNoteReplaceStatus,
+    failure?: string,
+  ): ObsidianNoteReplacePlan {
+    return this.transitionInternal(operationId, expected, next, failure, undefined, false, undefined, undefined, undefined,
+      current => attemptKey(current) === expectedAttempt);
+  }
+
+  /** Date an application attempt: record, on a plan still `planned` that holds `expectedAttempt` (none, or a retired
+   * one), the bytes this apply will publish with the date values it set now, as the next attempt, owned by this
+   * runtime. One comparison-exchange: from one state, only one apply dates the plan; any other apply then sees this
+   * attempt and either completes it as recorded or, once it is retired, dates its own. */
   recordAppliedDates(
     operationId: string,
+    expectedAttempt: string,
     nextContent: string,
     afterSha256: string,
     dates: NonNullable<ObsidianNoteReplacePlan["headlessDates"]>,
   ): ObsidianNoteReplacePlan {
     const current = this.get(operationId);
-    const next = current?.headlessDates ? (current.headlessDates.attempt ?? 0) + 1 : undefined;
-    if (!current || current.status !== "planned" || dates.attempt !== next) {
+    const attempt = current?.headlessDates ? (current.headlessDates.attempt ?? 0) + 1 : undefined;
+    if (!current || current.status !== "planned" || attemptKey(current) !== expectedAttempt
+        || (current.headlessDates && !current.headlessDates.retired) || dates.attempt !== attempt) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
     const updated: ObsidianNoteReplacePlan = {
       ...current,
       nextContent,
       afterSha256,
-      headlessDates: dates,
+      headlessDates: { ...dates, owner: this.executionOwner.instanceId, admitted: undefined, retired: undefined },
       updatedAt: new Date(this.now()).toISOString(),
     };
+    return this.replacePlanned(current, updated);
+  }
+
+  /** Admission of an application attempt: `planned` → `applying` in one comparison-exchange, only while the plan
+   * still holds `expectedAttempt` and that attempt is not retired. The attempt is marked admitted: once it gives the
+   * plan back to `planned`, the next apply retires it and dates its own. */
+  admitAttempt(operationId: string, expectedAttempt: string, marks?: { saveJournalPrepared?: true }): ObsidianNoteReplacePlan {
+    return this.transitionInternal(operationId, ["planned"], "applying", undefined, undefined, false, undefined, undefined, marks,
+      current => attemptKey(current) === expectedAttempt && current.headlessDates?.retired !== true,
+      current => current.headlessDates ? { headlessDates: { ...current.headlessDates, admitted: true } } : {});
+  }
+
+  /** Retire, on a plan still `planned` that holds it, an application attempt: from then on no apply admits it
+   * (`admitAttempt`), so its absence of effect can be closed for good (worker fence, save journal abandonment) before
+   * a new attempt dates the plan. */
+  retireAttempt(operationId: string, expectedAttempt: string): ObsidianNoteReplacePlan {
+    const current = this.get(operationId);
+    if (!current || current.status !== "planned" || !current.headlessDates || attemptKey(current) !== expectedAttempt) {
+      throw new ObsidianNoteReplaceConcurrencyError();
+    }
+    if (current.headlessDates.retired) return current;
+    return this.replacePlanned(current, { ...current, headlessDates: { ...current.headlessDates, retired: true },
+      updatedAt: new Date(this.now()).toISOString() });
+  }
+
+  /** True when the attempt the plan holds was dated by another runtime whose lease is still fresh: that apply may
+   * still be on its way to the admission. */
+  attemptOwnerMayBeLive(plan: Pick<ObsidianNoteReplacePlan, "headlessDates">): boolean {
+    const owner = plan.headlessDates?.owner;
+    return owner !== undefined && owner !== this.executionOwner.instanceId
+      && this.executionOwnerHasFreshLease({ instanceId: owner } as ObsidianNoteReplacePlan["executionOwner"]);
+  }
+
+  private replacePlanned(current: ObsidianNoteReplacePlan, updated: ObsidianNoteReplacePlan): ObsidianNoteReplacePlan {
     const result = this.db
       .prepare(
         `UPDATE obsidian_note_replace_plans SET payload_json = ?, updated_at = ?
          WHERE operation_id = ? AND status = 'planned' AND payload_json = ?`,
       )
-      .run(
-        JSON.stringify(updated),
-        updated.updatedAt,
-        operationId,
-        JSON.stringify(current),
-      );
+      .run(JSON.stringify(updated), updated.updatedAt, current.operationId, JSON.stringify(current));
     if (Number(result.changes) !== 1) throw new ObsidianNoteReplaceConcurrencyError();
     return updated;
   }
@@ -948,10 +1001,12 @@ export class ObsidianNoteReplaceJournal {
     settlementEvidence: ModifiedTimeSettlementEvidence | undefined,
     effectProof?: OperationProof,
     marks?: { saveJournalPrepared?: true },
+    guard?: (current: ObsidianNoteReplacePlan) => boolean,
+    patch?: (current: ObsidianNoteReplacePlan) => Pick<ObsidianNoteReplacePlan, "headlessDates">,
   ): ObsidianNoteReplacePlan {
     this.maybePurgeTerminalPlans();
     const current = this.get(operationId);
-    if (!current || !expected.includes(current.status)) {
+    if (!current || !expected.includes(current.status) || (guard && !guard(current))) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
     if (
@@ -965,6 +1020,7 @@ export class ObsidianNoteReplaceJournal {
     const nowMs = this.now();
     const updated: ObsidianNoteReplacePlan = {
       ...current,
+      ...(patch ? patch(current) : {}),
       status: next,
       updatedAt: new Date(nowMs).toISOString(),
       ...(next === "applying"

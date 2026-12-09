@@ -1,14 +1,14 @@
 import path from "node:path";
 import { McpError } from "../../types-global/errors.js";
 import { config } from "../../config/index.js";
-import { stampAttempt, type HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { abandonTrialPublication, confirmTrialPublication, saveJournalPlanId } from "./publicationJournalTrial.js";
-import { SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
+import { admitApplication, APPLY_IN_PROGRESS_MESSAGE, APPLY_IN_PROGRESS_RETRY, serializedApply, type HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { abandonTrialPublicationIfKept, confirmTrialPublication, saveJournalPlanId } from "./publicationJournalTrial.js";
+import { refuseAttempt, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
 import { stagingNameOf } from "./headlessReplacePublication.js";
-import type { FilesystemWriteResult } from "./headlessWriteAuthority.js";
+import type { FilesystemWriteCommand, FilesystemWriteResult } from "./headlessWriteAuthority.js";
 import {
-  ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
+  attemptKey, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 
 /* Published replacement of an existing note without Obsidian (note-replace, off by default). The worker
@@ -17,6 +17,8 @@ import {
 
 export const HEADLESS_NOTE_REPLACE_PROOF = "headless-note-replace";
 const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
+/** Status or recover found that an interrupted replacement never started: the plan is applicable again. */
+const NOT_STARTED_RETRY = "publication_not_started_retry";
 const SEAL_CONFLICTS = new Set(["headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates",
   "headless_operation_file_changed"]);
 
@@ -57,55 +59,50 @@ function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
   if (result.phase === "committed") return confirm(journal, plan);
   if (result.phase === "conflict") return move(journal, plan, "conflict", result.reason ?? "aborted_external_change");
   // Abandoned (a stop before the exchange, settled by recovery): the note keeps the version it had.
-  try { abandonTrialPublication(plan); } catch { return move(journal, plan, "outcome_unknown", "save_journal_publication_pending"); }
+  if (!abandonTrialPublicationIfKept(plan)) return move(journal, plan, "outcome_unknown", "save_journal_publication_pending");
   return move(journal, plan, "rejected", result.reason ?? "publication_not_started");
 }
 
-/** Apply one sealed replacement. A refusal before the effect leaves the note untouched. */
+/** Apply one sealed replacement. A refusal before the effect leaves the note untouched. The applies of one plan are
+ * serialized in this runtime, and admitted across runtimes by the plan journal's attempt checks (admitApplication). */
 export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
-  if (plan.status !== "planned") {
-    // A stop before the effect (worker reservation still planned) gives the same plan back to apply.
-    plan = await reconcileHeadlessNoteReplace(journal, planner, plan);
-    if (plan.status !== "planned") return plan;
-  }
-  if (!config.headlessCreateSaveJournalDirectory) return move(journal, plan, "rejected", "save_journal_required");
-  let admitted = await planner.replacementCommand(plan);
-  if ("refusal" in admitted) {
-    const reason = "headless_markdown_seal_" + admitted.refusal;
-    return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-  }
-  // The date values take the time of the attempt that publishes. The bytes to publish are recorded on the plan before
-  // the worker's row exists, so status, recover and the commit reason on them, even after a stop before the effect.
-  // An earlier attempt that returned the plan to planned published nothing: it is retired first, then dated again.
-  const stamped = await stampAttempt(planner, plan);
-  if (stamped === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
-  if (stamped && "refusal" in stamped) {
-    const reason = "headless_markdown_seal_" + stamped.refusal;
-    return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-  }
-  if (stamped) {
-    try { plan = journal.recordAppliedDates(plan.operationId, stamped.content, stamped.sha256, stamped.dates); }
-    catch (error) {
-      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
-      return journal.get(plan.operationId) ?? plan;
+  return serializedApply(journal, plan.operationId, async () => {
+    plan = journal.get(plan.operationId) ?? plan;
+    if (plan.status !== "planned") {
+      // A stop before the effect (worker reservation still planned) gives the same plan back to apply.
+      plan = await reconcileHeadlessNoteReplace(journal, planner, plan);
+      if (plan.status !== "planned") return plan;
     }
-    admitted = await planner.replacementCommand(plan);
-    if ("refusal" in admitted) {
-      const reason = "headless_markdown_seal_" + admitted.refusal;
-      return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-    }
-  }
-  let applying: ObsidianNoteReplacePlan;
-  // The worker's row exists (planned) before the plan says applying: from then on a missing row is a lost journal,
-  // never a proof that no effect started.
-  planner.reserveReplacement(admitted.command);
-  try {
-    applying = journal.transition(plan.operationId, ["planned"], "applying", undefined, undefined, undefined, { saveJournalPrepared: true });
-  } catch (error) {
-    if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
-    return journal.get(plan.operationId) ?? plan;
-  }
+    if (!config.headlessCreateSaveJournalDirectory) return refuseAttempt(journal, plan, "rejected", "save_journal_required");
+    return applyReplacement(journal, planner, plan);
+  });
+}
+
+async function applyReplacement(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
+  plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
+  // The bytes to publish are recorded on the plan (date values set by the attempt that publishes) before the worker's
+  // row exists, so status, recover and the commit reason on them, even after a stop before the effect.
+  const admission = await admitApplication<Extract<FilesystemWriteCommand, { kind: "replace" }>>(journal, planner, plan.operationId, {
+    async command(candidate) {
+      const admitted = await planner.replacementCommand(candidate);
+      return "refusal" in admitted ? { refusal: "headless_markdown_seal_" + admitted.refusal } : { value: admitted.command };
+    },
+    classify: reason => SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected",
+    // The worker's row exists (planned) before the plan says applying: from then on a missing row is a lost journal,
+    // never a proof that no effect started.
+    beforeAdmission(_candidate, command) { planner.reserveReplacement(command); return undefined; },
+    // Another apply took the plan first. The row reserved for this attempt is closed if the plan no longer holds the
+    // attempt (it was retired meanwhile): no apply admits it any more. Otherwise an apply admitted this same attempt.
+    async lostAdmission(candidate) {
+      const now = journal.get(candidate.operationId);
+      if (now && attemptKey(now) !== attemptKey(candidate)) { try { await planner.closeAttempt(candidate); } catch { /* the worker's recovery settles it */ } }
+    },
+    marks: () => ({ saveJournalPrepared: true }),
+  });
+  if ("answer" in admission) return admission.answer;
+  const applying = admission.admitted;
+  const admitted = { command: admission.value };
   try {
     return await record(journal, applying, await planner.replaceNote(admitted.command));
   } catch (error) {
@@ -125,7 +122,7 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
       return { ...planned, failure: SYNC_RUNNING_RETRY };
     }
     // Refused before any effect: a receipt the save journal may have kept is settled, never left to verify.
-    try { abandonTrialPublication(applying); } catch { /* none was kept, or the journal cannot open: no receipt */ }
+    abandonTrialPublicationIfKept(applying); // none was kept, or the journal cannot open: no receipt
     return move(journal, applying, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
 }
@@ -151,12 +148,18 @@ export async function reconcileHeadlessNoteReplace(journal: ObsidianNoteReplaceJ
     return record(journal, plan, { operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) });
   }
   // No effect started (a planned reservation): an interrupted plan can be applied again. A missing row is a lost journal.
-  if (plan.status === "outcome_unknown" && row?.phase === "planned") return move(journal, plan, "planned");
+  if (plan.status === "outcome_unknown" && row?.phase === "planned") {
+    const planned = move(journal, plan, "planned");
+    // This receipt only: the interrupted attempt never started, and the next apply dates the plan at its own time.
+    return planned.status === "planned" ? { ...planned, failure: NOT_STARTED_RETRY } : planned;
+  }
   return plan;
 }
 
 const MESSAGES: Record<string, string> = {
+  [APPLY_IN_PROGRESS_RETRY]: APPLY_IN_PROGRESS_MESSAGE,
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment.",
+  [NOT_STARTED_RETRY]: "The interrupted replacement never started: its worker had not begun the exchange, so the note was not changed. The plan is applicable again (status planned): send the same apply to publish it; its date values will be those of that apply.",
   save_journal_required: "This replacement needs the save journal (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR) to keep both versions first. The note was not changed.",
   save_journal_prepare_refused: "The save journal could not keep both versions of the note (absent, full, misplaced, closed for maintenance or another generation), so the note was not changed.",
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
@@ -182,7 +185,7 @@ export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "
   if (plan.headlessMarkdown?.family !== "note-replace" || !plan.failure) return undefined;
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
-    return failure === SYNC_RUNNING_RETRY ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true } : undefined;
+    return failure === SYNC_RUNNING_RETRY || failure === NOT_STARTED_RETRY || failure === APPLY_IN_PROGRESS_RETRY ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true } : undefined;
   }
   if (plan.status === "outcome_unknown") {
     return { reasonCode: failure, message: MESSAGES[failure] ?? MESSAGES.publication_unverified!, mutationMayHaveApplied: true, retryable: true };

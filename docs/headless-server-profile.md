@@ -525,18 +525,37 @@ else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
 - the dates are those of the attempt that publishes. An attempt that wrote
   nothing and gave the plan back to `planned` (`Sync was running`, a save
   journal answer it could not read, a stop before the effect settled by
-  status or recover) fixes no date for the next one. Before dating the plan
+  status or recover, whose answer then says `publication_not_started_retry`)
+  fixes no date for the next one. Before dating the plan
   again, the next apply closes that attempt for good under the vault lock, as
   one that never started, so that no late worker can still publish its bytes,
   and the save journal abandons its copy (kept, never published). Each attempt
   that dates the plan again is a publication of its own: its save journal
   identifier is `<operationId>~<n>` (`saveJournalPlanId`, `refusal.keptFile`),
   the first one keeps `operationId`. When the earlier attempt is not proven to
-  have written nothing, it is not closed: the apply continues it with its own
-  bytes and status settles what it did. If the save journal cannot abandon its
+  have written nothing, it is not closed: the plan goes to `outcome_unknown`
+  and status settles what it did. If the save journal cannot abandon its
   copy, the plan is `rejected` (`save_journal_prepare_refused`) and the note is
   unchanged. An apply sent again after a publication (an answer lost) writes
   nothing and keeps its dates;
+- concurrent applies of one plan never publish two attempts. In one server
+  they run one after the other: an apply sent again while one is in flight
+  waits for it, then answers its outcome. Across servers sharing the plan
+  journal, each step is a comparison-exchange on the attempt the plan holds:
+  dating an attempt, retiring it (from then on no apply admits it), and the
+  admission (`planned` to `applying`), which checks the attempt too. An
+  attempt dated by another server whose lease is fresh
+  (`MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS`, 30 s by default) is never
+  retired nor dated over: the apply starts nothing and answers
+  `headless_apply_in_progress_retry` (`mutationMayHaveApplied: false`,
+  retryable); once that lease lapses, the next apply retires it, closes it as
+  above, and dates its own;
+- one exception keeps the dates of an attempt that wrote nothing: a creation
+  stopped after the save journal kept its copy, when the journal is then
+  saturated. A new attempt would be a new plan for the journal, refused while
+  it is saturated; the exact replay of the kept one is the only publication it
+  still admits. The next apply then publishes that attempt as recorded (its
+  bytes, its date values, its identifier);
 - `planDigest` does not change when the application sets the dates.
 
 **Breaking for clients that read the expected bytes in the plan.** Whenever

@@ -571,6 +571,46 @@ try {
         assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
       } finally { await instance.close(); }
     });
+    // I1: an attempt stopped after the save journal kept its copy, then the journal saturates. A new attempt would be a
+    // new plan for the journal, refused while it is saturated; the exact replay of the kept one is the only publication
+    // it still admits. The apply sent again replays that attempt as recorded (its bytes, its date values) and commits.
+    if (wanted("r3-integration")) await check("R3 actual MCP: a stopped attempt whose copy a saturated journal keeps is replayed exactly",async()=>{
+      const satRoot=path.join(scratch,"r3-stopped-saturated");await mkdir(satRoot);
+      await writeFile(path.join(satRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
+      await freshReceipt();
+      const stoppedServer=await server({...settings,[rootKey]:satRoot,OPTIMIKE_TEST_R3_CRASH:"after_prepare"});
+      const id=key("r3-stopped-saturated"),relative="Allowed/R3-stopped-saturated.md";
+      let planned;
+      try {
+        planned=(await plan(stoppedServer,relative,id,"Prepared, then the journal saturates.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        await assert.rejects(apply(stoppedServer,planned,id));
+      } finally { await stoppedServer.close(); }
+      const stopped=recorded(planned);
+      const fill=openJournal({root:satRoot,vault,syncRoots:[]});
+      try {
+        assert.equal(fill.preparedStatus(stopped.planId).copy,"intact");
+        for(let i=0;i<100&&!fill.capacityStatus().saturated;i++) {
+          try { fill.append({path:`Filler/${i}.md`,event:"create",origin:"editor-save",bytes:Buffer.from(("capacity filler "+i+"\n").repeat(1000)),observedMs:Date.now()}); }
+          catch(error) { assert.equal(error.code,"JOURNAL_CAPACITY"); }
+        }
+        assert.equal(fill.capacityStatus().saturated,true,"the journal is saturated before the resume");
+      } finally { fill.close(); }
+      const resumed=await server({...settings,[rootKey]:satRoot});
+      try {
+        const answer=(await apply(resumed,planned,id)).body;
+        const now=recorded(planned);
+        assert.equal(now.planId,stopped.planId,"the kept attempt is replayed, not dated again");
+        assert.equal(now.sha256,stopped.sha256,"its exact bytes");
+        const j=openJournal({root:satRoot,vault,syncRoots:[]});
+        try {
+          assert.equal(j.preparedStatus(`${stopped.planId}~1`),null,"no new attempt was offered to the journal");
+          assert.equal(j.preparedStatus(stopped.planId).state,settledHere(answer));
+        } finally { j.close(); }
+        published(planned,await bytes(relative));
+        assert.equal(linksFor(relative),1);
+      } finally { await resumed.close(); }
+    });
     if (wanted("r3-integration")) await check("R3 actual MCP: crash after publication recovers the same plan without another vault effect",async()=>{
       await freshReceipt();const instance=await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_publication"});
       const relative="Allowed/R3-after.md",id=key("r3-after");let planned;
@@ -1076,8 +1116,14 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
         assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
         const j=openJournal({root:fullRoot,vault,syncRoots:[]});
         try { const kept=j.preparedStatus(operationId(planned)); assert.equal(kept.state,"prepared"); assert.equal(kept.copy,"intact"); } finally { j.close(); }
+        // The error was transient: the journal is not saturated. The apply sent again is then the attempt that
+        // publishes, dated at its own time under its own identifier; the uncertain attempt's copy is abandoned. A
+        // saturated journal is the other case: its kept copy is replayed exactly (the I1 case above).
+        const probe=openJournal({root:fullRoot,vault,syncRoots:[]});
+        try { assert.equal(probe.capacityStatus().saturated,false); } finally { probe.close(); }
         const again=(await apply(instance,planned,id)).body;
         const settled=settledHere(again);
+        assert.equal(recorded(planned).planId,`${operationId(planned)}~1`);
         assert.equal(linksFor(relative),1);
         const k=openJournal({root:fullRoot,vault,syncRoots:[]});
         try {

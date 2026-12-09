@@ -181,16 +181,29 @@ export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
   try { journal.abandonPublication({planId:saveJournalPlanId(plan)}); }
   finally { journal.close(); }
 }
-/** Before a plan's application dates it again: the copy the save journal may keep for the earlier attempt, proven to
- * have published nothing, is abandoned (kept, never released). True when the journal holds no live copy for it any
- * more (abandoned now or before, or never kept); false when that cannot be established. */
-export function retireTrialPublication(plan: ObsidianNoteReplacePlan): boolean {
+/** Abandon the copy the save journal may keep for a plan's attempt proven to have published nothing (kept, never
+ * released). True when the journal holds no live copy for it any more (abandoned now or before, or never kept);
+ * false when that cannot be established. */
+export function abandonTrialPublicationIfKept(plan: ObsidianNoteReplacePlan): boolean {
   try {
     abandonTrialPublication(plan);
     return true;
   } catch (error) {
     return causeOf(error) === "PREPARED_UNKNOWN";
   }
+}
+/** True when the save journal is saturated and keeps, intact and unsettled, the exact copy of the plan's current
+ * attempt: the exact replay of that attempt is then the only publication the journal still admits for it (a new
+ * attempt would be a new plan for the journal, refused while it is saturated). */
+export function savedCopyOnlyReplayable(plan: ObsidianNoteReplacePlan): boolean {
+  let journal: Journal | undefined;
+  try { journal = trial(); } catch { return false; }
+  if (!journal) return false;
+  try {
+    const kept = journal.preparedStatus(saveJournalPlanId(plan)) as (Status & { abandonedAt?: string }) | null;
+    return kept !== null && kept.copy === "intact" && kept.sha256 === plan.afterSha256 && kept.abandonedAt === undefined
+      && kept.publishedSeq === undefined && journal.capacityStatus().saturated;
+  } catch { return false; } finally { try { journal.close(); } catch { /* read only */ } }
 }
 /** The journal after a reconciliation of this server's creations, or why it could not run. */
 /** `unread`: watched paths skipped this time; `skipped`: the same, counted by reason. */

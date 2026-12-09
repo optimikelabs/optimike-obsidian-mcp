@@ -575,7 +575,8 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
 - les dates sont celles de la tentative qui publie. Une tentative qui n'a rien
   écrit et a rendu le plan à `planned` (« Sync was running », une réponse du
   journal de sauvegarde qu'elle n'a pas pu lire, une panne avant l'effet
-  réglée par status ou recover) ne fige aucune date pour la suivante. Avant de
+  réglée par status ou recover, dont la réponse dit alors
+  `publication_not_started_retry`) ne fige aucune date pour la suivante. Avant de
   dater le plan de nouveau, l'apply suivant clôt cette tentative pour de bon
   sous le verrou du coffre, comme jamais commencée, pour qu'aucun worker
   tardif ne puisse encore publier ses octets, et le journal de sauvegarde
@@ -583,12 +584,31 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
   plan de nouveau est une publication à part : son identifiant dans le journal
   de sauvegarde est `<operationId>~<n>` (`saveJournalPlanId`,
   `refusal.keptFile`), la première garde `operationId`. Quand rien ne prouve
-  que la tentative précédente n'a rien écrit, elle n'est pas close : l'apply
-  la poursuit avec ses propres octets et status règle ce qu'elle a fait. Si le
+  que la tentative précédente n'a rien écrit, elle n'est pas close : le plan
+  passe à `outcome_unknown` et status règle ce qu'elle a fait. Si le
   journal de sauvegarde ne peut pas abandonner sa copie, le plan est
   `rejected` (`save_journal_prepare_refused`) et la note est inchangée. Un
   apply renvoyé après une publication (réponse perdue) n'écrit rien et garde
   ses dates ;
+- des applies concurrents d'un même plan ne publient jamais deux tentatives.
+  Dans un serveur, ils passent l'un après l'autre : un apply renvoyé pendant
+  qu'un autre est en cours l'attend, puis répond son issue. Entre serveurs qui
+  partagent le journal des plans, chaque étape est une comparaison-échange sur
+  la tentative que porte le plan : dater une tentative, la retirer (dès lors
+  aucun apply ne l'admet) et l'admission (`planned` vers `applying`), qui
+  vérifie elle aussi la tentative. Une tentative datée par un autre serveur
+  dont le bail est frais (`MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS`,
+  30 s par défaut) n'est jamais retirée ni datée par-dessus : l'apply ne
+  commence rien et répond `headless_apply_in_progress_retry`
+  (`mutationMayHaveApplied: false`, réessayable) ; une fois ce bail échu,
+  l'apply suivant la retire, la clôt comme ci-dessus et date la sienne ;
+- une exception garde les dates d'une tentative qui n'a rien écrit : une
+  création arrêtée après que le journal de sauvegarde a gardé sa copie, quand
+  le journal est ensuite saturé. Une nouvelle tentative serait un nouveau plan
+  pour le journal, refusé tant qu'il est saturé ; le rejeu exact de celle qu'il
+  garde est la seule publication qu'il admet encore. L'apply suivant publie
+  alors cette tentative telle qu'enregistrée (ses octets, ses dates, son
+  identifiant) ;
 - `planDigest` ne change pas quand l'application fixe les dates.
 
 **Rupture pour les clients qui lisent les octets attendus dans le plan.** Dès

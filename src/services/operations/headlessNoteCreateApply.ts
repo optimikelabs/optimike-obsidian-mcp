@@ -1,11 +1,11 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { stampAttempt, type HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { prepareTrialPublication, confirmTrialPublication, abandonTrialPublication } from "./publicationJournalTrial.js";
+import { admitApplication, APPLY_IN_PROGRESS_MESSAGE, APPLY_IN_PROGRESS_RETRY, serializedApply, type HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { prepareTrialPublication, confirmTrialPublication, abandonTrialPublicationIfKept } from "./publicationJournalTrial.js";
 import { SYNC_RUNNING_RETRY, VERDICT } from "./headlessNoteCreate.js";
 import type { OperationProof } from "./contract.js";
-import type { NoteCreationResult } from "./headlessWriteAuthority.js";
+import type { NoteCreationCommand, NoteCreationResult } from "./headlessWriteAuthority.js";
 import {
-  ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
+  attemptKey, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 
 export const HEADLESS_NOTE_CREATE_PROOF = "headless-note-create";
@@ -22,6 +22,16 @@ const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_p
 
 function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, work: () => ObsidianNoteReplacePlan) {
   try { return work(); } catch (error) {
+    if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+    return journal.get(plan.operationId) ?? plan;
+  }
+}
+
+/** A refusal before admission, recorded only while the plan still holds the attempt it was decided on. */
+export function refuseAttempt(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan,
+  next: "conflict" | "rejected", reason: string) {
+  try { return journal.transitionAttempt(plan.operationId, attemptKey(plan), ["planned"], next, reason); }
+  catch (error) {
     if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
     return journal.get(plan.operationId) ?? plan;
   }
@@ -53,7 +63,7 @@ async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteRep
         ...(confirmation.kept && { saveJournalPlanId: confirmation.kept.planId, saveJournalSha256: confirmation.kept.sha256 }) } }));
   }
   if (result.verdict === VERDICT.notPublished) {
-    try { abandonTrialPublication(plan); } catch { return move(journal, plan, "outcome_unknown", "save_journal_publication_pending"); }
+    if (!abandonTrialPublicationIfKept(plan)) return move(journal, plan, "outcome_unknown", "save_journal_publication_pending");
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
   // What was left behind: the private file's name, its vault path if any, and its SHA-256.
@@ -63,49 +73,49 @@ async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteRep
   return move(journal, plan, "failed", reason, left);
 }
 
-/** Apply one sealed creation. A refusal before the intent writes no file for it. */
+/** Apply one sealed creation. A refusal before the intent writes no file for it. The applies of one plan are
+ * serialized in this runtime, and admitted across runtimes by the plan journal's attempt checks (admitApplication). */
 export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "planned") return reconcileHeadlessNoteCreate(journal, planner, plan);
-  let admitted = await planner.creationCommand(plan);
-  if ("refusal" in admitted) {
-    const reason = "headless_markdown_seal_" + admitted.refusal;
-    return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-  }
-  // The date values take the time of the attempt that publishes. The bytes to publish are recorded on the plan before
-  // the save journal keeps them and before the worker's intent, so status reasons on them, even after a stop. An
-  // earlier attempt that returned the plan to planned published nothing: it is retired first, then dated again.
-  const stamped = await stampAttempt(planner, plan);
-  if (stamped === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
-  if (stamped && "refusal" in stamped) {
-    const reason = "headless_markdown_seal_" + stamped.refusal;
-    return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-  }
-  if (stamped) {
-    try { plan = journal.recordAppliedDates(plan.operationId, stamped.content, stamped.sha256, stamped.dates); }
-    catch (error) {
-      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
-      return journal.get(plan.operationId) ?? plan;
-    }
-    admitted = await planner.creationCommand(plan);
-    if ("refusal" in admitted) {
-      const reason = "headless_markdown_seal_" + admitted.refusal;
-      return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
-    }
-  }
-  const prepared = prepareTrialPublication(plan);
-  if (prepared.outcome === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");
-  // A receipt may be durable: nothing starts now, and the plan stays applicable (the exact replay is accepted).
-  if (prepared.outcome === "uncertain") return { ...plan, failure: SAVE_JOURNAL_PREPARE_UNCERTAIN };
-  let applying: ObsidianNoteReplacePlan;
-  // A kept receipt is recorded on the plan with its start: status needs the journal's confirmation to commit it.
-  try {
-    applying = journal.transition(plan.operationId, ["planned"], "applying", undefined, undefined, undefined,
-      prepared.kept ? { saveJournalPrepared: true } : undefined);
-  } catch (error) {
-    if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
-    return journal.get(plan.operationId) ?? plan;
-  }
+  return serializedApply(journal, plan.operationId, async () => {
+    const current = journal.get(plan.operationId) ?? plan;
+    if (current.status !== "planned") return reconcileHeadlessNoteCreate(journal, planner, current);
+    return applyCreation(journal, planner, current);
+  });
+}
+
+async function applyCreation(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
+  plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
+  // The bytes to publish are recorded on the plan (date values set by the attempt that publishes) before the save
+  // journal keeps them and before the worker's intent, so status reasons on them, even after a stop.
+  let kept = false;
+  const admission = await admitApplication<NoteCreationCommand>(journal, planner, plan.operationId, {
+    async command(candidate) {
+      const admitted = await planner.creationCommand(candidate);
+      return "refusal" in admitted ? { refusal: "headless_markdown_seal_" + admitted.refusal } : { value: admitted.command };
+    },
+    classify: reason => CONFLICTS.has(reason) ? "conflict" : "rejected",
+    beforeAdmission(candidate) {
+      const prepared = prepareTrialPublication(candidate);
+      if (prepared.outcome === "refused") return refuseAttempt(journal, candidate, "rejected", "save_journal_prepare_refused");
+      // A receipt may be durable: nothing starts now, and the plan stays applicable (the exact replay is accepted).
+      if (prepared.outcome === "uncertain") return { ...candidate, failure: SAVE_JOURNAL_PREPARE_UNCERTAIN };
+      kept = prepared.kept === true;
+      return undefined;
+    },
+    // Another apply took the plan first. The copy kept for this attempt is abandoned only if the plan no longer holds
+    // it: an apply that admitted the same attempt publishes these same bytes.
+    lostAdmission(candidate) {
+      const now = journal.get(candidate.operationId);
+      if (now && attemptKey(now) !== attemptKey(candidate)) abandonTrialPublicationIfKept(candidate);
+    },
+    // A kept receipt is recorded on the plan with its start: status needs the journal's confirmation to commit it.
+    marks: () => kept ? { saveJournalPrepared: true } : undefined,
+  });
+  if ("answer" in admission) return admission.answer;
+  const applying = admission.admitted;
+  const admitted = { command: admission.value };
   try {
     return await record(journal, applying, await planner.createNote(applying, admitted.command));
   } catch (error) {
@@ -131,7 +141,7 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
     catch { return move(journal, applying, "outcome_unknown", "publication_unverified"); }
     // Proven without effect: the prepared plan is settled, as for a verdict that nothing was published,
     // so the save journal does not keep it as a publication to verify.
-    try { abandonTrialPublication(applying); } catch { return move(journal, applying, "outcome_unknown", "save_journal_publication_pending"); }
+    if (!abandonTrialPublicationIfKept(applying)) return move(journal, applying, "outcome_unknown", "save_journal_publication_pending");
     return move(journal, applying, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
 }
@@ -148,8 +158,9 @@ export async function reconcileHeadlessNoteCreate(journal: ObsidianNoteReplaceJo
 }
 
 const MESSAGES: Record<string, string> = {
+  [APPLY_IN_PROGRESS_RETRY]: APPLY_IN_PROGRESS_MESSAGE,
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not created. The plan stays valid: send the same apply again in a moment.",
-  [SAVE_JOURNAL_PREPARE_UNCERTAIN]: "The save journal could not confirm that it kept this creation's exact bytes, and it may have kept them. Nothing was written to the vault. The plan stays valid: send the same apply again; the journal accepts the exact replay of a plan it kept.",
+  [SAVE_JOURNAL_PREPARE_UNCERTAIN]: "The save journal could not confirm that it kept this creation's exact bytes, and it may have kept them. Nothing was written to the vault. The plan stays valid: send the same apply again. It dates the note at its own time and the copy this attempt may have left is abandoned; if the journal is saturated, the exact copy it kept is replayed instead, the only publication it still accepts.",
   publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
   publication_unverified: "The creation was interrupted. Request status: it settles the creation from the journal without writing again.",
   save_journal_publication_pending: "The save journal could not confirm this creation: another version may have replaced the note before confirmation, or the journal could not be read. Nothing was written again. The exact bytes of this creation stay in the save journal, which lists the plan as a publication to verify; effectProof, when present, gives the plan and their SHA-256. Compare the note with that copy, and request status again.",
@@ -180,7 +191,7 @@ export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "h
   // A plan interrupted by a restart carries a sentence, not a reason code.
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
-    return failure === SYNC_RUNNING_RETRY || failure === SAVE_JOURNAL_PREPARE_UNCERTAIN
+    return failure === SYNC_RUNNING_RETRY || failure === SAVE_JOURNAL_PREPARE_UNCERTAIN || failure === APPLY_IN_PROGRESS_RETRY
       ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true }
       : undefined;
   }

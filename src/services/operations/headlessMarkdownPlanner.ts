@@ -26,10 +26,10 @@ import { markedTestVault } from "./headlessReplacePublication.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration, VERDICT } from "./headlessNoteCreate.js";
-import { reconcileServerCreations, retireTrialPublication, saveJournalPlanId } from "./publicationJournalTrial.js";
+import { abandonTrialPublicationIfKept, reconcileServerCreations, saveJournalPlanId, savedCopyOnlyReplayable } from "./publicationJournalTrial.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
-import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { attemptKey, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 const MAX_NOTE_BYTES = 5 * 1024 * 1024;
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -63,19 +63,108 @@ export type HeadlessMarkdownSeal = {
  * `stampedAt`; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). `attempt`
  * counts the application attempts that set the date values again after earlier ones were proven to have published
  * nothing (absent: the first); each one has its own worker and save journal identifiers (`saveJournalPlanId`). */
-export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite; attempt?: number };
+export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite; attempt?: number;
+  /** The runtime instance whose apply dated this attempt (ObsidianNoteReplaceJournal.recordAppliedDates). */
+  owner?: string;
+  /** The attempt was admitted (`planned` → `applying`): if the plan is `planned` again, it gave the plan back. */
+  admitted?: true;
+  /** No apply may admit this attempt again (ObsidianNoteReplaceJournal.retireAttempt). */
+  retired?: true };
 
-/** The dating of one application attempt: the bytes to record, a refusal of the stamp, nothing to record (a seal
- * that predates dates at application, or an earlier attempt kept, see `retireAttempt`), or `refused` when the save
- * journal could not abandon the copy of a retired attempt. */
-export async function stampAttempt(planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan) {
-  if (!plan.headlessMarkdown?.undatedSha256) return undefined;
-  if (plan.headlessDates) {
-    const retired = await planner.retireAttempt(plan);
-    if (retired === "refused") return "refused" as const;
-    if (retired === "kept") return undefined;
+/** Receipt only (the plan stays `planned`): another apply of this plan, in another runtime still alive, dated it and
+ * may be about to publish. Nothing was started by this apply; send it again in a moment. */
+export const APPLY_IN_PROGRESS_RETRY = "headless_apply_in_progress_retry";
+export const APPLY_IN_PROGRESS_MESSAGE = "Another apply of this plan is in progress on another server instance, so this one started nothing. Send the same apply again in a moment: it returns that apply's outcome, or applies the plan if that one stopped without starting.";
+
+/** The answer of an admission (`admitApplication`): the admitted plan (`applying`, owned by this apply) and what the
+ * family's admission check returned, or the plan to answer with, nothing being started by this apply. */
+export type Admission<T> = { admitted: ObsidianNoteReplacePlan; value: T } | { answer: ObsidianNoteReplacePlan };
+
+/** What a family gives `admitApplication`. `command`: the pre-lock admission of the plan as it would be admitted (a
+ * refusal is a public reason code). `beforeAdmission`: what must exist before the plan says `applying` (the worker's
+ * row of a replacement, the save journal's copy of a creation); an answer stops here, nothing being started.
+ * `lostAdmission`: another apply took the plan first, after `beforeAdmission` ran. */
+export type AdmissionHooks<T> = {
+  command(candidate: ObsidianNoteReplacePlan): Promise<{ refusal: string } | { value: T }>;
+  classify(reason: string): "conflict" | "rejected";
+  beforeAdmission?(candidate: ObsidianNoteReplacePlan, value: T): ObsidianNoteReplacePlan | undefined;
+  lostAdmission?(candidate: ObsidianNoteReplacePlan): void | Promise<void>;
+  marks?(): { saveJournalPrepared?: true } | undefined;
+};
+
+const applying = new WeakMap<ObsidianNoteReplaceJournal, Map<string, Promise<unknown>>>();
+/** The applies of one plan run one after the other in this runtime: an apply sent again while one runs waits for it,
+ * then answers the state it left. Across runtimes, the plan journal's comparison-exchanges decide (admitApplication). */
+export async function serializedApply<T>(journal: ObsidianNoteReplaceJournal, operationId: string, run: () => Promise<T>): Promise<T> {
+  let queue = applying.get(journal);
+  if (!queue) applying.set(journal, queue = new Map());
+  const previous = queue.get(operationId) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(run);
+  const tail = current.catch(() => undefined);
+  queue.set(operationId, tail);
+  try { return await current; } finally { if (queue.get(operationId) === tail) queue.delete(operationId); }
+}
+
+/** Admit one application of a sealed creation or replacement whose seal leaves the date values to the application.
+ * Every decision is a comparison-exchange on the plan as the journal holds it now, never on an older read:
+ * - an attempt dated but never admitted, by another runtime that may still be on its way, is left to it: this apply
+ *   starts nothing and answers so (APPLY_IN_PROGRESS_RETRY);
+ * - the last attempt is admitted as recorded only when the save journal is saturated and keeps its exact copy: the
+ *   exact replay is then the only publication the journal still admits (its date values are those of that attempt);
+ * - otherwise an earlier attempt is first retired (no apply may admit it any more), then closed for good as one that
+ *   never started (`closeAttempt`, under the vault lock), and the save journal abandons its copy; only then does this
+ *   apply date the plan, as the next attempt, so the date values are those of the attempt that publishes. An earlier
+ *   attempt that did start is not dated over: the plan goes to `outcome_unknown`, and status settles it;
+ * - the admission (`planned` → `applying`) checks the attempt too, so only one apply is ever admitted from one state.
+ * Seals made before dates at application are admitted as they are. */
+export async function admitApplication<T>(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
+  operationId: string, hooks: AdmissionHooks<T>): Promise<Admission<T>> {
+  for (let round = 0; round < 4; round++) {
+    let plan = journal.get(operationId);
+    if (!plan || plan.status !== "planned") return { answer: plan! };
+    let key = attemptKey(plan);
+    const settle = (next: "conflict" | "rejected" | "outcome_unknown", reason: string) => {
+      try { return journal.transitionAttempt(operationId, key, ["planned"], next, reason); }
+      catch (error) { if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error; return journal.get(operationId)!; }
+    };
+    const dates = plan.headlessDates;
+    const live = dates !== undefined && !dates.retired;
+    // Dated by another runtime that may still be on its way to the admission: never retired nor dated over here, and
+    // never published with its dates by this apply. The answer says so; once that runtime's lease has lapsed, the
+    // next apply retires it.
+    if (live && !dates.admitted && journal.attemptOwnerMayBeLive(plan) && !savedCopyOnlyReplayable(plan)) {
+      return { answer: { ...plan, failure: APPLY_IN_PROGRESS_RETRY } };
+    }
+    const replay = !plan.headlessMarkdown?.undatedSha256 || (live && savedCopyOnlyReplayable(plan));
+    if (!replay) {
+      if (dates) {
+        try { plan = journal.retireAttempt(operationId, key); }
+        catch (error) { if (error instanceof ObsidianNoteReplaceConcurrencyError) continue; throw error; }
+        key = attemptKey(plan);
+        if (await planner.closeAttempt(plan) === "progressed") return { answer: settle("outcome_unknown", "publication_unverified") };
+        if (!abandonTrialPublicationIfKept(plan)) return { answer: settle("rejected", "save_journal_prepare_refused") };
+      }
+      const stamped = await planner.stampAtApplication(plan);
+      if (!stamped) throw new Error("A seal without dates at application has nothing to date.");
+      if ("refusal" in stamped) {
+        const reason = "headless_markdown_seal_" + stamped.refusal;
+        return { answer: settle(hooks.classify(reason), reason) };
+      }
+      try { plan = journal.recordAppliedDates(operationId, key, stamped.content, stamped.sha256, stamped.dates); }
+      catch (error) { if (error instanceof ObsidianNoteReplaceConcurrencyError) continue; throw error; }
+      key = attemptKey(plan);
+    }
+    const checked = await hooks.command(plan);
+    if ("refusal" in checked) return { answer: settle(hooks.classify(checked.refusal), checked.refusal) };
+    const stop = hooks.beforeAdmission?.(plan, checked.value);
+    if (stop) return { answer: stop };
+    try { return { admitted: journal.admitAttempt(operationId, key, hooks.marks?.()), value: checked.value }; }
+    catch (error) {
+      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+      await hooks.lostAdmission?.(plan);
+    }
   }
-  return planner.stampAtApplication(plan);
+  return { answer: journal.get(operationId)! };
 }
 
 /** Families whose seal leaves the date values to the application. */
@@ -370,37 +459,30 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         ...(earlier ? { attempt: (earlier.attempt ?? 0) + 1 } : {}) } };
   }
 
-  /** Before an application dates again a plan that an earlier attempt dated and returned to `planned` (Sync running,
-   * a save journal answer it could not read, a stop before the effect): that attempt is closed for good under the vault
-   * lock, as one that never started, so that no late worker can publish its bytes, then the copy the save journal may
-   * keep for it is abandoned (kept, never released). `retired`: proven, the application sets the date values now, as
-   * a new attempt. `kept`: the earlier attempt is not proven to have published nothing, or the check could not run; it
-   * keeps its bytes and identifiers, and the application continues it exactly as before (status settles what it did).
-   * `refused`: the earlier attempt is closed, but the save journal could not abandon its copy; nothing starts. */
-  async retireAttempt(plan: ObsidianNoteReplacePlan): Promise<"retired" | "kept" | "refused"> {
+  /** Close for good a retired application attempt (ObsidianNoteReplaceJournal.retireAttempt), under the vault lock, as
+   * one that never started, so that no late worker can still publish its bytes: a creation's missing record is fenced
+   * as never started, a recorded one settled; a replacement's reserved row that never started is abandoned (or, the
+   * note having changed since, settled as a conflict), and a missing row stays missing (no apply admits the attempt
+   * any more, and the row is reserved before any admission). `progressed`: the attempt started, or its worker settled
+   * otherwise; status settles it. A failure to reach the worker is thrown: the attempt stays retired, unclosed, and
+   * the next apply closes it again. */
+  async closeAttempt(plan: ObsidianNoteReplacePlan): Promise<"closed" | "progressed"> {
     const seal = plan.headlessMarkdown;
-    if (!seal?.undatedSha256 || !plan.headlessDates || plan.status !== "planned") return "kept";
-    if (seal.family === "note-create") {
-      // A missing record is fenced as never started; a recorded one is settled without any new effect.
-      let found;
-      try { found = await this.reconcileNote(plan, true); } catch { return "kept"; }
-      if (found.state !== "settled" || found.verdict !== VERDICT.notPublished) return "kept";
-    } else if (seal.family === "note-replace") {
-      // The worker's row exists before any worker runs: without one, no worker ever had these bytes.
-      let row;
-      try { row = this.replacementRow(plan); } catch { return "kept"; }
-      if (row && row.phase !== "abandoned") {
-        if (row.phase !== "planned" || seal.basis.sha256 === null) return "kept";
-        let settled;
-        try {
-          settled = await this.authority.lock.run({ kind: "recover", operationId: this.replacementId(plan),
-            expectedCurrent: seal.basis.sha256, disposition: "abandon",
-            plan: { relativePath: plan.path, expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8") } });
-        } catch { return "kept"; }
-        if (settled.phase !== "abandoned") return "kept";
-      }
-    } else return "kept";
-    return retireTrialPublication(plan) ? "retired" : "refused";
+    if (seal?.family === "note-create") {
+      const found = await this.reconcileNote(plan, true);
+      return found.state === "settled" && found.verdict === VERDICT.notPublished ? "closed" : "progressed";
+    }
+    if (seal?.family !== "note-replace" || seal.basis.sha256 === null) return "progressed";
+    const row = this.replacementRow(plan);
+    if (!row || row.phase === "abandoned") return "closed";
+    if (row.phase !== "planned") return "progressed";
+    let current: string | null;
+    try { current = (await this.snapshot(plan.path)).sha256; }
+    catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error; current = null; }
+    const settled = await this.authority.lock.run({ kind: "recover", operationId: this.replacementId(plan),
+      expectedCurrent: current, disposition: "abandon",
+      plan: { relativePath: plan.path, expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8") } });
+    return settled.phase === "abandoned" || (settled.phase === "conflict" && current !== seal.basis.sha256) ? "closed" : "progressed";
   }
 
   /** Pre-lock admission of a sealed creation. Sync, the date policy, absence,
