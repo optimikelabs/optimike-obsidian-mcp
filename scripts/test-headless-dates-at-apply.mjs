@@ -34,6 +34,7 @@ const { vaultIdentity } = await import("../dist/services/operations/filesystemVa
 const dates = await import("../dist/services/operations/filesystemDatePolicy.js");
 const { operationDigest } = await import("../dist/services/operations/contract.js");
 const { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
+const { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const entry = path.join(repository, "dist", "index.js");
@@ -287,6 +288,30 @@ try {
     assert.equal(refusal(sealed, { maxBytes: 10 }), "size");
     assert.equal(refusal(sealed, { rewrite: { ...seal.rewrite, rewrittenFields: ["created_at", "updated_at"] } }), "dates",
       "a field the seal dated and the policy does not date now");
+  });
+
+  await check("U8 every plan transition, the commit included, is refused when the plan changed since the revision it was decided on", () => {
+    const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "u8-plans.sqlite"));
+    try {
+      const plan = journal.create({ idempotencyKey: "u8", requestDigest: sha("u8"), path: "Allowed/U8.md", beforeSha256: sha("Before.\n"),
+        afterSha256: sha("After.\n"), nextContent: "After.\n", bindingFingerprint: sha("vault") });
+      const applying = journal.transition(plan.operationId, ["planned"], "applying", undefined, undefined, undefined, undefined, plan);
+      const unknown = journal.transition(plan.operationId, ["applying"], "outcome_unknown", "publication_unverified",
+        applying.executionOwner?.attemptId, undefined, undefined, applying);
+      assert.throws(() => journal.transition(plan.operationId, ["outcome_unknown"], "planned", undefined, undefined, undefined, undefined, applying),
+        ObsidianNoteReplaceConcurrencyError, "a move decided on an older revision");
+      const proof = { kind: "test", digest: sha("After.\n") };
+      assert.throws(() => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"], proof, applying),
+        ObsidianNoteReplaceConcurrencyError, "a commit decided on an older revision");
+      assert.equal(journal.get(plan.operationId).status, "outcome_unknown");
+      const settled = { nextContent: "After!\n", afterSha256: sha("After!\n"),
+        headlessDates: { sealedSha256: sha("After.\n"), stampedAt: new Date().toISOString(),
+          dateRewrite: { requestedSha256: sha("After.\n"), resultSha256: sha("After!\n"), rewrittenFields: [], unchangedOtherwise: false } } };
+      const committed = journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
+        { kind: "test", digest: sha("After!\n") }, unknown, settled);
+      assert.equal(committed.status, "committed");
+      assert.equal(committed.afterSha256, sha("After!\n"), "the receipt comes from the effect");
+    } finally { journal.close(); }
   });
 
   // ---- L: the real server (Linux) ----
