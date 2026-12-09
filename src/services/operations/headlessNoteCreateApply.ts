@@ -18,7 +18,7 @@ export const HEADLESS_NOTE_CREATE_OTHER_NAME = "headless-note-create-other-name"
 /** The save journal's preparation failed without one of its own refusals, and a receipt may be durable. */
 export const SAVE_JOURNAL_PREPARE_UNCERTAIN = "save_journal_prepare_uncertain";
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
-  "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis"]);
+  "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates"]);
 
 function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, work: () => ObsidianNoteReplacePlan) {
   try { return work(); } catch (error) {
@@ -67,10 +67,29 @@ async function record(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteRep
 export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "planned") return reconcileHeadlessNoteCreate(journal, planner, plan);
-  const admitted = await planner.creationCommand(plan);
+  let admitted = await planner.creationCommand(plan);
   if ("refusal" in admitted) {
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
+  // The date values take the time of this application. The bytes to publish are recorded on the plan before the
+  // save journal keeps them and before the worker's intent, so status reasons on them, even after a stop.
+  const stamped = plan.headlessMarkdown?.undatedSha256 && !plan.headlessDates ? await planner.stampAtApplication(plan) : undefined;
+  if (stamped && "refusal" in stamped) {
+    const reason = "headless_markdown_seal_" + stamped.refusal;
+    return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
+  if (stamped) {
+    try { plan = journal.recordAppliedDates(plan.operationId, stamped.content, stamped.sha256, stamped.dates); }
+    catch (error) {
+      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+      return journal.get(plan.operationId) ?? plan;
+    }
+    admitted = await planner.creationCommand(plan);
+    if ("refusal" in admitted) {
+      const reason = "headless_markdown_seal_" + admitted.refusal;
+      return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+    }
   }
   const prepared = prepareTrialPublication(plan);
   if (prepared.outcome === "refused") return move(journal, plan, "rejected", "save_journal_prepare_refused");

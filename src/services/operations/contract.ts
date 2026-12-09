@@ -61,8 +61,12 @@ export type OperationReceipt = {
     frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string } };
   frontmatterFormat?: FrontmatterAssessment;
   /** Headless sealed writes only: what the date policy changed between the
-   * submitted content and the sealed (published) content. */
-  dateRewrite?: { requestedSha256: string; resultSha256: string; rewrittenFields: string[]; unchangedOtherwise: boolean };
+   * submitted content and the content it describes. With `datesSetAt: "apply"`,
+   * the date values are set by the application: before it, the sealed preview;
+   * from `appliedAt` on, the bytes recorded for publication, whose SHA-256 is
+   * `resultSha256`. Without it (older seals), the sealed bytes are published. */
+  dateRewrite?: { requestedSha256: string; resultSha256: string; rewrittenFields: string[]; unchangedOtherwise: boolean;
+    datesSetAt?: "apply"; appliedAt?: string };
   admittedAt: string;
   updatedAt: string;
   terminalAt?: string;

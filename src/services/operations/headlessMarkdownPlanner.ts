@@ -17,7 +17,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, type DateRewrite } from "./filesystemDatePolicy.js";
+import { applyFilesystemDates, datesMatchApplication, describeAppliedDates, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
@@ -51,8 +51,20 @@ export type HeadlessMarkdownSeal = {
   /** What the date policy changed between the submitted and the sealed
    * content (see `describeDateRewrite`). Absent in seals made before this field existed. */
   dateRewrite?: DateRewrite;
+  /** SHA-256 of the sealed content without the lines of the managed date fields. Present (creations and
+   * replacements sealed since this field exists): the seal binds every byte but the date values, which the
+   * application sets at its own time (`HeadlessMarkdownPlanner.stampAtApplication`). Absent: the sealed bytes are
+   * published as they are, dates included. */
+  undatedSha256?: string;
   digest: string;
 };
+
+/** The bytes an application publishes, recorded on the plan before the effect: their date values were set at
+ * `stampedAt`; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). */
+export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite };
+
+/** Families whose seal leaves the date values to the application. */
+const DATES_AT_APPLICATION = new Set<HeadlessMarkdownFamily>(["note-create", "note-replace"]);
 
 function sealedSyncReceipt(seal: Omit<HeadlessMarkdownSeal, "digest">): SealedSyncReceipt {
   return { fingerprint: seal.syncReceiptFingerprint, ...(seal.syncReceipt ?? {}) };
@@ -247,14 +259,16 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
     const { receipt } = await this.requireFreshSync();
+    const undated = DATES_AT_APPLICATION.has(family) && !composedFrontmatter ? undatedSha256(datePolicy, content) : undefined;
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
       syncReceiptFingerprint: receipt!.fingerprint,
       syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
       projectedSha256: hash(proposed),
       dateRewrite: describeDateRewrite(datePolicy, proposed, content),
+      ...(undated ? { undatedSha256: undated } : {}),
     };
-    return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
+    return { content, proof: { ...seal, digest: this.sealDigest(seal, undated ?? hash(content)) } };
   }
 
   private async observeBasis(basis: PlanBasis): Promise<PlanBasis> {
@@ -283,7 +297,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (seal.basis.path !== plan.path || beforeSha256 !== plan.beforeSha256
         || seal.intentDigest !== (plan.idempotencyIdentity ?? seal.projectedSha256)
         || (plan.projection && plan.projection.intentDigest !== seal.intentDigest)
-        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return { refusal: "seal" };
+        || hash(plan.nextContent) !== plan.afterSha256
+        || digest !== this.sealDigest(seal, seal.undatedSha256 ?? plan.afterSha256)
+        || (seal.undatedSha256 === undefined && plan.headlessDates !== undefined)) return { refusal: "seal" };
     let permissions;
     try { permissions = await this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
     catch (error) {
@@ -292,12 +308,49 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     let datePolicy;
     try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
     if (seal.policyDigest !== operationDigest({ permissions, datePolicy: datePolicy.digest })) return { refusal: "policy" };
+    // The plan's bytes (sealed, or stamped at application) differ from the sealed ones only on the date lines.
+    if (seal.undatedSha256 !== undefined && undatedSha256(datePolicy, plan.nextContent) !== seal.undatedSha256) return { refusal: "seal" };
     if (!observe) return { datePolicy: datePolicy.digest };
     try { if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal))) return { refusal: "sync_receipt" }; }
     catch { return { refusal: "sync_receipt" }; }
     try { if (!isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis))) return { refusal: "basis" }; }
     catch { return { refusal: "basis" }; }
     return { datePolicy: datePolicy.digest };
+  }
+
+  /** At application, before any effect: the bytes to publish, with the date values the policy sets taken now (the
+   * modification by the same rules as the seal, the creation kept or added). Refused unless they differ from the
+   * sealed bytes on the date lines only, and every field the seal set is set again. Undefined when there is nothing
+   * to stamp: a seal that predates this, or bytes already stamped and recorded by an earlier attempt (published as
+   * recorded, so a resumed application and its recovery see the same bytes). The caller records them on the plan
+   * before the effect. */
+  async stampAtApplication(plan: ObsidianNoteReplacePlan):
+    Promise<{ refusal: string } | { content: string; sha256: string; dates: HeadlessAppliedDates } | undefined> {
+    const seal = plan.headlessMarkdown;
+    if (!seal?.undatedSha256 || plan.headlessDates) return undefined;
+    let datePolicy;
+    try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
+    let source;
+    try { source = seal.basis.sha256 === null ? undefined : await this.snapshot(plan.path); }
+    catch { return { refusal: "basis" }; }
+    if (source && source.sha256 !== seal.basis.sha256) return { refusal: "basis" };
+    const now = Date.now();
+    const { content, set, values } = applyFilesystemDates(datePolicy, plan.path, plan.nextContent, now,
+      source && { content: source.content, birthtimeMs: Number(source.stat.birthtimeMs) });
+    // Every byte but the date lines is the sealed plan (also checked by the seal), and no date value comes from the
+    // plan's preview: a field the policy does not set now keeps the replaced note's entry (none for a creation), as the
+    // seal's base binds it. A difference there is a plan that is not the sealed one.
+    if (!describeDateRewrite(datePolicy, plan.nextContent, content).unchangedOtherwise
+        || !datesMatchApplication(datePolicy, content, source?.content ?? "", values)) return { refusal: "seal" };
+    // A field the seal dated and the policy no longer dates now (a clock set back): the plan is stale.
+    const sealedSet = (seal.dateRewrite?.rewrittenFields ?? []).map(normalizeDateKey);
+    if (sealedSet.some(key => !set.includes(key))) return { refusal: "dates" };
+    if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) return { refusal: "size" };
+    const dateRewrite = seal.dateRewrite
+      ? describeAppliedDates(datePolicy, seal.dateRewrite, plan.nextContent, content, source?.content ?? "")
+      : describeDateRewrite(datePolicy, plan.nextContent, content);
+    return { content, sha256: hash(content),
+      dates: { sealedSha256: plan.afterSha256, stampedAt: new Date(now).toISOString(), dateRewrite } };
   }
 
   /** Pre-lock admission of a sealed creation. Sync, the date policy, absence,

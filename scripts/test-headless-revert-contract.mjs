@@ -124,10 +124,10 @@ try {
     const [row] = (await plans()).filter(item => item.idempotencyKey === "revert-1");
     const result = row.nextContent;
 
-    // The receipt.
+    // The receipt: a preview of the sealed bytes; the application sets the date values again at its own time.
     assert.deepEqual(plan.dateRewrite, { requestedSha256: sha(requested), resultSha256: sha(result),
-      rewrittenFields: ["updated_at"], unchangedOtherwise: true });
-    assert.equal(plan.dateRewrite.resultSha256, row.afterSha256, "the receipt names the sealed bytes the apply publishes");
+      rewrittenFields: ["updated_at"], unchangedOtherwise: true, datesSetAt: "apply" });
+    assert.equal(plan.dateRewrite.resultSha256, row.afterSha256, "before the application, the receipt names the sealed preview");
     const status = await call(client, "note_replace_status", { planRef: plan.planRef });
     assert.deepEqual(status.dateRewrite, plan.dateRewrite, "status repeats the same account");
     const detailed = await call(client, "note_replace_status", { planRef: plan.planRef, responseMode: "detailed" });
@@ -143,7 +143,7 @@ try {
     assert.equal(createdAfter, frontmatter(current).created_at, "creation keeps its value");
     assert.equal(createdAfter, createdJournal);
     const stamped = new Date(updatedAfter + "Z").getTime();
-    assert.ok(stamped >= before && stamped <= after, `modification takes the server's time (${updatedAfter})`);
+    assert.ok(stamped >= before && stamped <= after, `the preview's modification is the server's time at the plan (${updatedAfter})`);
     assert.notEqual(updatedAfter, updatedJournal);
     assert.equal(await readFile(path.join(vault, note), "utf8"), current, "planning leaves the note unchanged");
   } finally { await client.close(); }

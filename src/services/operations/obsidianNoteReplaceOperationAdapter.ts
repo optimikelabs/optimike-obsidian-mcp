@@ -1,6 +1,7 @@
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { receiptDateRewrite } from "./filesystemDatePolicy.js";
 import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
 import { headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
@@ -519,7 +520,8 @@ function planDigest(
     backendBinding: plan.bindingFingerprint,
     path: plan.path,
     beforeSha256: plan.beforeSha256,
-    afterSha256: plan.afterSha256,
+    // The sealed bytes: the plan's digest does not change when its application sets the date values.
+    afterSha256: plan.headlessDates?.sealedSha256 ?? plan.afterSha256,
     requestDigest: plan.requestDigest,
     ...(plan.idempotencyIdentity
       ? { idempotencyIdentity: plan.idempotencyIdentity }
@@ -565,7 +567,7 @@ function receipt(
     planDigest: digest,
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
-    ...(plan.headlessMarkdown?.dateRewrite ? { dateRewrite: plan.headlessMarkdown.dateRewrite } : {}),
+    ...(receiptDateRewrite(plan) ? { dateRewrite: receiptDateRewrite(plan) } : {}),
     phase: current.phase,
     outcome: current.outcome,
     ...(headlessNoteReplaceRefusal(plan) ? { refusal: headlessNoteReplaceRefusal(plan) } : {}),

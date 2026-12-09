@@ -17,7 +17,8 @@ import {
 
 export const HEADLESS_NOTE_REPLACE_PROOF = "headless-note-replace";
 const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
-const SEAL_CONFLICTS = new Set(["headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_operation_file_changed"]);
+const SEAL_CONFLICTS = new Set(["headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates",
+  "headless_operation_file_changed"]);
 
 /** This runtime is alive while it records an answer: its lease is renewed first, so that synchronous work after the
  * worker's answer (save journal, worker journal) cannot let the execution sweep erase that answer. */
@@ -69,10 +70,29 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
     if (plan.status !== "planned") return plan;
   }
   if (!config.headlessCreateSaveJournalDirectory) return move(journal, plan, "rejected", "save_journal_required");
-  const admitted = await planner.replacementCommand(plan);
+  let admitted = await planner.replacementCommand(plan);
   if ("refusal" in admitted) {
     const reason = "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
+  // The date values take the time of this application. The bytes to publish are recorded on the plan before the
+  // worker's row exists, so status, recover and the commit reason on them, even after a stop before the effect.
+  const stamped = plan.headlessMarkdown?.undatedSha256 && !plan.headlessDates ? await planner.stampAtApplication(plan) : undefined;
+  if (stamped && "refusal" in stamped) {
+    const reason = "headless_markdown_seal_" + stamped.refusal;
+    return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+  }
+  if (stamped) {
+    try { plan = journal.recordAppliedDates(plan.operationId, stamped.content, stamped.sha256, stamped.dates); }
+    catch (error) {
+      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+      return journal.get(plan.operationId) ?? plan;
+    }
+    admitted = await planner.replacementCommand(plan);
+    if ("refusal" in admitted) {
+      const reason = "headless_markdown_seal_" + admitted.refusal;
+      return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
+    }
   }
   let applying: ObsidianNoteReplacePlan;
   // The worker's row exists (planned) before the plan says applying: from then on a missing row is a lost journal,

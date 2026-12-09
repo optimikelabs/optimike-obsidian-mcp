@@ -12,7 +12,7 @@ import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } fro
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { applyHeadlessNoteCreate, headlessNoteCreateRefusal, reconcileHeadlessNoteCreate, unavailable } from "./headlessNoteCreateApply.js";
 import { reconcileServerCreations } from "./publicationJournalTrial.js";
-import { normalizeDateKey } from "./filesystemDatePolicy.js";
+import { normalizeDateKey, receiptDateRewrite } from "./filesystemDatePolicy.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -88,7 +88,7 @@ export class NoteCreateOperationAdapter {
     if (createPolicyDigest(plan.policy) !== plan.policyDigest || row.path !== plan.path || row.bindingFingerprint !== plan.bindingFingerprint ||
         row.idempotencyIdentity !== intent(row.path, row.headlessMarkdown?.projectedSha256 ?? row.afterSha256) || row.projection.intentDigest !== row.idempotencyIdentity ||
         row.beforeSha256 !== absence({ path: row.path, bindingFingerprint: row.bindingFingerprint }) ||
-        row.requestDigest !== operationDigest({ ...plan, contentSha256: row.afterSha256,
+        row.requestDigest !== operationDigest({ ...plan, contentSha256: row.headlessDates?.sealedSha256 ?? row.afterSha256,
           ...(row.headlessMarkdown ? { headlessMarkdown: row.headlessMarkdown } : {}),
           ...(Object.hasOwn(row.projection.proof, "typeWarnings") ? { typeWarnings: row.projection.proof.typeWarnings } : {}) }) ||
         (["planned", "applying", "outcome_unknown"].includes(row.status) && noteCreateHash(row.nextContent) !== row.afterSha256)) bad("create_seal_mismatch");
@@ -260,6 +260,7 @@ export class NoteCreateOperationAdapter {
       typeWarnings: row.projection?.proof.typeWarnings ?? [],
       applyAllowed, recoveryAllowed: false,
       ...(refusal ? { refusal } : {}),
+      ...(row.headlessMarkdown?.undatedSha256 ? { dateRewrite: receiptDateRewrite(row) } : {}),
       nextAction: row.status === "planned" ? applyAllowed ? "apply" : "none"
         : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       indexing: "not_certified", authorAttribution: "not_proven", admittedAt: row.createdAt, updatedAt: row.updatedAt,

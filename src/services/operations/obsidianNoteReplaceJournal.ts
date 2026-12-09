@@ -100,6 +100,9 @@ export type ObsidianNoteReplacePlan = {
   /** The save journal (R3) kept a prepared copy of this plan before its effect started: only the journal's
    * confirmation settles it as committed, whatever the server's configuration when status runs. */
   saveJournalPrepared?: true;
+  /** Headless creations and replacements: the date values were set at application, and `nextContent` /
+   * `afterSha256` were replaced by the bytes to publish before the effect started (see `recordAppliedDates`). */
+  headlessDates?: import("./headlessMarkdownPlanner.js").HeadlessAppliedDates;
 };
 
 export class ObsidianNoteReplaceConcurrencyError extends Error {
@@ -663,6 +666,41 @@ export class ObsidianNoteReplaceJournal {
       effectProof,
       marks,
     );
+  }
+
+  /** Record, on a plan still `planned`, the bytes its application will publish (date values set now) before any
+   * effect: from then on status, recover and the commit reason on these bytes. Recorded once; a later attempt
+   * publishes the same bytes. */
+  recordAppliedDates(
+    operationId: string,
+    nextContent: string,
+    afterSha256: string,
+    dates: NonNullable<ObsidianNoteReplacePlan["headlessDates"]>,
+  ): ObsidianNoteReplacePlan {
+    const current = this.get(operationId);
+    if (!current || current.status !== "planned" || current.headlessDates) {
+      throw new ObsidianNoteReplaceConcurrencyError();
+    }
+    const updated: ObsidianNoteReplacePlan = {
+      ...current,
+      nextContent,
+      afterSha256,
+      headlessDates: dates,
+      updatedAt: new Date(this.now()).toISOString(),
+    };
+    const result = this.db
+      .prepare(
+        `UPDATE obsidian_note_replace_plans SET payload_json = ?, updated_at = ?
+         WHERE operation_id = ? AND status = 'planned' AND payload_json = ?`,
+      )
+      .run(
+        JSON.stringify(updated),
+        updated.updatedAt,
+        operationId,
+        JSON.stringify(current),
+      );
+    if (Number(result.changes) !== 1) throw new ObsidianNoteReplaceConcurrencyError();
+    return updated;
   }
 
   beginModifiedTimeSettlementObservation(
