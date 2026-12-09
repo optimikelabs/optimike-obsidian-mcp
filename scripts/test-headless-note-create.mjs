@@ -21,6 +21,19 @@ const wanted = name => !only || only.includes(name);
 const linuxMount = process.argv.includes("--linux-mount");
 
 const scratch = await realpath(await mkdtemp(path.join(argument("scratch") ?? process.env.OPTIMIKE_TEST_SCRATCH ?? os.tmpdir(), "note-create-")));
+const crossSecond = process.argv.includes("--cross-second");
+// Test-only clock for --cross-second: Date.now is the real time plus the offset of clock.json, read at each call.
+const CLOCK = `import fs from "node:fs";
+const real = Date.now.bind(Date), read = fs.readFileSync.bind(fs), file = process.env.OPTIMIKE_TEST_CLOCK_CONTROL;
+Date.now = () => { let offset = 0; try { offset = JSON.parse(read(file, "utf8")).offset ?? 0; } catch {} return real() + offset; };
+`;
+let clockOffset = 0;
+const realNow = Date.now.bind(Date);
+if (crossSecond) Date.now = () => realNow() + clockOffset;
+const advanceClock = async ms => {
+  clockOffset += ms;
+  await writeFile(path.join(scratch, "clock.json"), JSON.stringify({ offset: clockOffset }));
+};
 const state = path.join(scratch, "state");
 process.env.LOCALAPPDATA = state;
 process.env.XDG_STATE_HOME = state;
@@ -30,6 +43,9 @@ const { Client } = await import("@modelcontextprotocol/client");
 const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
 const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
 const { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
+const { undatedSha256 } = await import("../dist/services/operations/filesystemDatePolicy.js");
+/** The date fields of this suite's date policy (data.json below). */
+const DATE_KEYS = { keys: ["created_at", "updated_at"] };
 
 const vault = path.join(scratch, "vault");
 const staging = path.join(scratch, "staging");
@@ -61,7 +77,10 @@ const env = () => ({
   MCP_TRANSPORT_TYPE: "stdio", MCP_LOG_LEVEL: "error", SEMANTIC_SEARCH_PREWARM: "false",
   LOCALAPPDATA: state, XDG_STATE_HOME: state, OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(scratch, "lock-root"), TMP: scratch, TEMP: scratch, TMPDIR: scratch,
   AUDIT_LOG: auditLog, AUDIT_ROOTS: JSON.stringify(auditRoots), AUDIT_STAGING: staging, FAULT_DIR: faults,
-  NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(path.join(scratch, "fault.mjs")).href,
+  ...(crossSecond ? { OPTIMIKE_TEST_CLOCK_CONTROL: path.join(scratch, "clock.json") } : {}),
+  NODE_OPTIONS: [process.env.NODE_OPTIONS,
+    ...(crossSecond ? ["--import=" + pathToFileURL(path.join(scratch, "clock.mjs")).href] : []),
+    "--import=" + pathToFileURL(path.join(scratch, "fault.mjs")).href,
     "--import=" + pathToFileURL(path.join(scratch, "audit.mjs")).href].filter(Boolean).join(" "),
 });
 
@@ -241,9 +260,19 @@ async function call(instance, name, args) {
 }
 
 const names = async instance => new Set((await instance.client.listTools()).tools.map(item => item.name));
-const plan = (instance, relative, idempotencyKey, content = "New note.\n") =>
-  call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey, content });
-const apply = (instance, planned, idempotencyKey) => call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey });
+// --cross-second: a controlled clock, never a wait (docs/testing.md rule 6). Before the first apply of a plan, the clock
+// of this process, of the servers and of their workers (clock.mjs, loaded first) moves one second ahead, so the
+// dates the application sets can never fall in the second of the plan's preview (they take the application's time).
+const plannedRefs = new Set();
+const plan = async (instance, relative, idempotencyKey, content = "New note.\n") => {
+  const result = await call(instance, "obsidian_note_create_plan", { path: relative, idempotencyKey, content });
+  if (result.body?.planRef) plannedRefs.add(result.body.planRef);
+  return result;
+};
+const apply = async (instance, planned, idempotencyKey) => {
+  if (crossSecond && plannedRefs.delete(planned.planRef)) await advanceClock(1_000);
+  return call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey });
+};
 const status = (instance, planned) => call(instance, "obsidian_note_create_status", { planRef: planned.planRef });
 const reasonOf = result => result.body?.refusal?.reasonCode ?? result.body?.error?.details?.reasonCode;
 
@@ -285,6 +314,31 @@ function creations() {
   db.exec("PRAGMA busy_timeout = 5000");
   try { return db.prepare("SELECT id, path, state, verdict, reason, stage_name FROM headless_note_creations ORDER BY created_at").all(); }
   finally { db.close(); }
+}
+
+/** What the application recorded on a creation's plan before any effect (plan journal, read only). The plan's own
+ * `expectedContentSha256` is only a preview: the application sets the date values at its own time, then records the
+ * bytes it publishes. `undatedSha256` is the seal's digest of the content without the date lines. */
+function recorded(planned) {
+  authority ??= createFilesystemWriteAuthority(vault, defaultFilesystemAuthorityStateDirectory());
+  const db = new DatabaseSync(authority.journal + ".markdown-plans", { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  let row;
+  try {
+    row = JSON.parse(db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?")
+      .get(planned.planRef.split(":").at(-1)).payload_json);
+  } finally { db.close(); }
+  assert.ok(row.headlessDates, "the application recorded the bytes it publishes before any effect");
+  assert.equal(row.headlessDates.dateRewrite.resultSha256, row.afterSha256);
+  return { sha256: row.afterSha256, undatedSha256: row.headlessMarkdown.undatedSha256 };
+}
+/** Published bytes: exactly those recorded before the effect, and the sealed plan outside the date lines. */
+function published(planned, content) {
+  assert.ok(content, "the note exists");
+  const { sha256, undatedSha256: sealed } = recorded(planned);
+  assert.equal(sha(content), sha256, "the bytes recorded before the effect");
+  assert.equal(undatedSha256(DATE_KEYS, content.toString("utf8")), sealed, "the sealed plan outside the date lines");
+  return sha256;
 }
 
 async function bytes(relative) {
@@ -396,6 +450,7 @@ try {
   await mkdir(faults, { recursive: true });
   await mkdir(staging, { recursive: true });
   await writeFile(path.join(scratch, "fault.mjs"), FAULT);
+  if (crossSecond) { await writeFile(path.join(scratch, "clock.mjs"), CLOCK); await advanceClock(0); }
   await writeFile(path.join(scratch, "audit.mjs"), AUDIT);
   await writeFile(auditLog, "");
   await mkdir(path.join(vault, ".obsidian/plugins/frontmatter-date-manager"), { recursive: true });
@@ -464,7 +519,7 @@ try {
       assert.equal(await bytes(relative),undefined);
       const saved=r3State(copyPlan);
       assert.equal(saved.state,"prepared");assert.equal(saved.copy,"intact");
-      assert.equal(saved.restoredSha256,copyPlan.expectedContentSha256);
+      assert.equal(saved.restoredSha256,recorded(copyPlan).sha256);
       assert.equal(linksFor(relative),0);
       const resumed=await server(settings);
       try {
@@ -474,9 +529,9 @@ try {
           // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
           const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
           assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
-          assert.equal(kept?.saveJournalSha256,copyPlan.expectedContentSha256,JSON.stringify(kept));
+          assert.equal(kept?.saveJournalSha256,recorded(copyPlan).sha256,JSON.stringify(kept));
         } else pending((await status(resumed,copyPlan)).body);
-        assert.equal(sha(await bytes(relative)),copyPlan.expectedContentSha256);
+        published(copyPlan,await bytes(relative));
         assert.equal(linksFor(relative),1);
       } finally { await resumed.close(); }
     });
@@ -512,7 +567,7 @@ try {
         assert.ok(planned.planRef,JSON.stringify(planned));
         await assert.rejects(apply(instance,planned,id));
       } finally { await instance.close(); }
-      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      published(planned,await bytes(relative));
       assert.equal(r3State(planned).state,"prepared");assert.equal(linksFor(relative),1);
       const fresh=await recovered();
       try {
@@ -533,7 +588,7 @@ try {
         assert.ok(planned.planRef,JSON.stringify(planned));
         await assert.rejects(apply(instance,planned,id));
       } finally { await instance.close(); }
-      assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+      published(planned,await bytes(relative));
       assert.equal(r3State(planned).state,"prepared");
       const bare=await server({NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href});
       try {
@@ -565,7 +620,7 @@ try {
       const journalState=planned=>{const j=openJournal({root:a2Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
       const unconfirmed=async(instance,relative,id,text)=>{await freshReceipt();const planned=(await plan(instance,relative,id,text)).body;
         assert.ok(planned.planRef,JSON.stringify(planned));pending((await apply(instance,planned,id)).body);
-        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);return planned;};
+        published(planned,await bytes(relative));return planned;};
       // Only identity-unavailable, and every skipped note is counted: unread is the sum of the counts.
       const onlyUnavailable=(body,atLeast)=>{const last=body.serverReconciliation?.last;assert.ok(last,JSON.stringify(body.serverReconciliation));
         assert.equal(last.done,true,JSON.stringify(last));assert.ok(!Number.isNaN(Date.parse(last.at)));
@@ -617,7 +672,7 @@ try {
         assert.equal((await apply(instance,planned,id)).body.outcome,"committed");return planned;};
       const restorable=async(instance,loss,planned)=>{assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
         const restored=(await alerts(instance,{alertId:loss.alertId,includeBytes:true})).restored;
-        assert.equal(restored?.verified,true,JSON.stringify(restored));assert.equal(restored.sha256,planned.expectedContentSha256);};
+        assert.equal(restored?.verified,true,JSON.stringify(restored));assert.equal(restored.sha256,recorded(planned).sha256);};
       let instance=await server(a2);
       const lost="Allowed/A2-lost.md",stopped="Allowed/A2-stopped.md";let lostPlan,stoppedPlan;
       try {
@@ -669,7 +724,7 @@ try {
           first=(await apply(writer,planned,id)).body;
         } finally { await writer.close(); }
         assert.notEqual(first?.outcome,"committed",JSON.stringify(first));
-        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+        published(planned,await bytes(relative));
         assert.equal(linksFor(relative),1);
         assert.equal(r3State(planned).state,"prepared","the production variable kept the copy before the effect");
         const bare=await production({clock:true});
@@ -687,7 +742,7 @@ try {
           const settled=settledHere(answer);
           if (confirmsHere) {
             assert.equal(answer.effectProof?.details?.saveJournalPlanId,operationId(planned),JSON.stringify(answer));
-            assert.equal(answer.effectProof?.details?.saveJournalSha256,planned.expectedContentSha256,JSON.stringify(answer));
+            assert.equal(answer.effectProof?.details?.saveJournalSha256,recorded(planned).sha256,JSON.stringify(answer));
           } else pending((await status(journaled,planned)).body);
         } finally { await journaled.close(); }
         assert.equal(r3State(planned).state,confirmsHere?"published":"prepared");
@@ -705,7 +760,7 @@ try {
           first=(await apply(writer,planned,id)).body;
         } finally { await writer.close(); }
         assert.notEqual(first?.outcome,"committed",JSON.stringify(first));
-        assert.equal(sha(await bytes(relative)),planned.expectedContentSha256);
+        published(planned,await bytes(relative));
         assert.equal(linksFor(relative),1);
         const never=()=>{const j=openJournal({root:r3Root,vault,syncRoots:[]});try{return j.preparedStatus(operationId(planned));}finally{j.close();}};
         assert.equal(never(),null,"never prepared");
@@ -730,7 +785,7 @@ try {
         assert.ok(planned.planRef,JSON.stringify(planned));
         await assert.rejects(apply(instance,planned,id));
       } finally { await instance.close(); }
-      const planId=operationId(planned),expected=planned.expectedContentSha256;
+      const planId=operationId(planned),expected=published(planned,await bytes(relative));
       assert.equal(sha(await bytes(relative)),expected);
       // Controlled external writer, after actual server termination, before recovery.
       await writeFile(path.join(vault,relative),"External replacement before confirmation.\n");
@@ -1300,7 +1355,7 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
       assert.equal(applied.postflight, "verified");
       assert.equal(applied.effectProof?.kind, "headless-note-create");
       const written = await bytes("Allowed/Sub/First.md");
-      assert.equal(sha(written), planned.expectedContentSha256);
+      assert.equal(published(planned, written), applied.expectedContentSha256, "the application's receipt names the published bytes");
       assert.match(written.toString("utf8"), /First note\./u);
       assert.equal((await stat(path.join(vault, "Allowed/Sub/First.md"))).nlink, 1, "the private name is gone");
       assert.deepEqual(await residue(), []);

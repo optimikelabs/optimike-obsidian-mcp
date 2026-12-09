@@ -180,13 +180,13 @@ export function sealFilesystemDates(policy: FilesystemDatePolicy, path: string, 
 /** Set the managed date values on `next` (BOM removed) at `now`: the creation field when `fields` (the note's own
  * properties) has none, the modification field when the change counts for the policy and the save interval elapsed. */
 function stampDates(policy: FilesystemDatePolicy, path: string, bom: string, next: string, eol: string, now: number,
-  fields: Record<string, unknown>, source?: { content: string; birthtimeMs: number }): { content: string; set: string[] } {
-  if (!managedNote(policy, path, bom + next)) return { content: bom + next, set: [] };
+  fields: Record<string, unknown>, source?: { content: string; birthtimeMs: number }): Stamped {
+  if (!managedNote(policy, path, bom + next)) return { content: bom + next, set: [], values: {} };
   const { fdm } = policy;
   const created = Object.entries(fields).find(([key]) => normalizeDateKey(key) === normalizeDateKey(fdm.headerCreated))?.[1];
   const setCreated = fdm.enableCreateTime && (created == null || created === "");
   const setUpdated = changesModification(policy, source?.content, bom + next) && saveIntervalElapsed(policy, source?.content, now);
-  if (!setCreated && !setUpdated) return { content: bom + next, set: [] };
+  if (!setCreated && !setUpdated) return { content: bom + next, set: [], values: {} };
   const fm = frontmatterEnvelope(bom + next);
   if (!fm) next = `---${eol}---${eol}${next}`;
   else if (fm.yaml.trim() === "{}") next = (bom + next).slice(bom.length, fm.start) + (bom + next).slice(fm.end);
@@ -196,15 +196,49 @@ function stampDates(policy: FilesystemDatePolicy, path: string, bom: string, nex
   if (setCreated) {
     values.push({ op: "set", key: fdm.headerCreated, value: timestamp(source?.birthtimeMs ?? now, seconds) });
   }
-  return { content: bom + renderFilesystemDates(next, values), set: values.map(value => normalizeDateKey(value.key)) };
+  return { content: bom + renderFilesystemDates(next, values), set: values.map(value => normalizeDateKey(value.key)),
+    values: Object.fromEntries(values.map(value => [normalizeDateKey(value.key), String((value as { value: unknown }).value)])) };
+}
+
+/** Stamped content, the normalized keys given a value, and those values. */
+type Stamped = { content: string; set: string[]; values: Record<string, string> };
+
+/** The managed date entries of a content, by normalized key (key as spelled, value). */
+function dateEntries(managed: Set<string>, content: string) {
+  const entries = new Map<string, Array<[string, unknown]>>();
+  for (const [key, value] of Object.entries(properties(content))) {
+    const normalized = normalizeDateKey(key);
+    if (managed.has(normalized)) entries.set(normalized, [...(entries.get(normalized) ?? []), [key, value]]);
+  }
+  return entries;
+}
+
+/** At application: true only when every managed date field of `published` holds what the application may give it. A
+ * field the policy set now holds exactly that value (`values`: the application's time, or the file's birth time for a
+ * creation field added to a note without one). Any other field holds exactly the entry of `reference` (the replaced
+ * note, read at application and bound by the seal's base; nothing for a creation), present or absent alike: a date
+ * value the application does not set is never taken from the plan's preview. */
+export function datesMatchApplication(policy: Pick<FilesystemDatePolicy, "keys">, published: string, reference: string,
+  values: Record<string, string>): boolean {
+  const managed = new Set(policy.keys.map(normalizeDateKey));
+  const after = dateEntries(managed, published);
+  const before = dateEntries(managed, reference);
+  for (const key of managed) {
+    const entries = after.get(key) ?? [];
+    if (key in values) {
+      if (entries.length !== 1 || entries[0]![1] !== values[key]) return false;
+    } else if (!isDeepStrictEqual(entries, before.get(key) ?? [])) return false;
+  }
+  return true;
 }
 
 /** At application: the sealed content with the date values the policy sets taken now, by the same rules as the
  * seal. `source` is the note a replacement replaces, read at application; a creation has none, so its creation and
  * modification fields both take `now`. `set` lists the normalized keys given a value. Every other byte of `sealed`
- * is kept; the caller refuses any other difference (`describeDateRewrite(...).unchangedOtherwise`). */
+ * is kept; the caller refuses any other difference (`describeDateRewrite(...).unchangedOtherwise`), and any date
+ * value the policy does not set now that is not the replaced note's (`datesMatchApplication`). */
 export function applyFilesystemDates(policy: FilesystemDatePolicy, path: string, sealed: string, now: number,
-  source?: { content: string; birthtimeMs: number }): { content: string; set: string[] } {
+  source?: { content: string; birthtimeMs: number }): Stamped {
   const bom = sealed.startsWith("\uFEFF") ? "\uFEFF" : "";
   const eol = sealed.includes("\r\n") && !/(?<!\r)\n/u.test(sealed) ? "\r\n" : "\n";
   return stampDates(policy, path, bom, sealed.slice(bom.length), eol, now, source ? properties(source.content) : {}, source);

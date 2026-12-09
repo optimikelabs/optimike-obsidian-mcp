@@ -288,17 +288,25 @@ async function judgeAlert(instance, planId, relative, expected, afterStatus) {
   return { afterStatus, tool: found.length, toolError: error, names: found.map(l => ({ alertId: l.alertId, planId: l.report?.planId, path: l.path })),
     restored, ok: afterStatus > 0 && found.length > 0 && restored?.tool === expected && restored?.store === expected };
 }
-// Une création committed, vue sur A avec les octets du plan : précondition des contrôles A2.
+// Les octets publiés d'une création sont ceux que nomme le reçu de l'application : le plan n'en montre qu'un aperçu,
+// l'application fixe les dates à son heure, sur le contenu demandé (requestedSha256).
+// Sans politique de dates, aucun dateRewrite : les octets publiés sont alors exactement le contenu demandé.
+const publishedAs = (applied, content, published) => Boolean(published && applied?.outcome === "committed"
+  && sha(published) === applied.expectedContentSha256
+  && (applied.dateRewrite === undefined ? applied.expectedContentSha256 === sha(content)
+    : Boolean(applied.dateRewrite.appliedAt) && applied.dateRewrite.requestedSha256 === sha(content) && applied.dateRewrite.resultSha256 === applied.expectedContentSha256));
+// Une création committed, vue sur A avec les octets enregistrés par l'application : précondition des contrôles A2.
 async function createCommitted(instance, c) {
   const id = `r2c-${c.name}-${process.pid}`;
   await freshReceipt();
-  const planned = await call(instance, "obsidian_note_create_plan", { path: c.path, idempotencyKey: id, content: `${c.name} version serveur ${mode}\n` });
+  const content = `${c.name} version serveur ${mode}\n`;
+  const planned = await call(instance, "obsidian_note_create_plan", { path: c.path, idempotencyKey: id, content });
   const applied = planned.planRef && await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: id });
   const published = await bytesAt(c.path);
-  if (applied?.outcome !== "committed" || !published || sha(published) !== planned.expectedContentSha256) {
+  if (!publishedAs(applied, content, published)) {
     return { ...c, sens: 0, verdict: "NON JOUÉ", why: JSON.stringify(applied || planned).slice(0, 300) };
   }
-  return { ...c, sens: 0, planId: planned.planRef.split(":").at(-1), expected: planned.expectedContentSha256,
+  return { ...c, sens: 0, planId: planned.planRef.split(":").at(-1), expected: applied.expectedContentSha256,
     other: Buffer.from(`${c.name} version de l'autre appareil\n`) };
 }
 const controls = [];
@@ -333,11 +341,12 @@ try {
       const applied = await call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey: id });
       result.applied = applied.outcome;
       const published = await bytesAt(c.path);
-      // Précondition (comme au banc) : committed, et la note scellée est sur A avec les octets du plan.
-      if (applied.outcome !== "committed" || !published || sha(published) !== planned.expectedContentSha256) {
+      // Précondition (comme au banc) : committed, et la note est sur A avec les octets enregistrés par l'application.
+      if (!publishedAs(applied, content, published)) {
         result.verdict = "NON JOUÉ"; result.why = "pas de création committed vue sur A : " + JSON.stringify(applied).slice(0, 300); continue;
       }
       const serverBytes = published;
+      const expected = applied.expectedContentSha256;
       // L'effet de Sync observé au banc, après le committed (passe suivante de A).
       await EFFECTS[c.effect](c, other);
       const onDisk = await bytesAt(c.path);
@@ -345,7 +354,7 @@ try {
       const status = await call(instance, "obsidian_note_create_status", { planRef: planned.planRef });
       result.statusAfter = status.outcome + (status.refusal?.reasonCode ? " / " + status.refusal.reasonCode : "");
       const planId = planned.planRef.split(":").at(-1);
-      result.copy = judgeCopy(planId, c.path, planned.expectedContentSha256);
+      result.copy = judgeCopy(planId, c.path, expected);
       // --alerts : le status ne rapproche plus (observation) ; le plan suivant, si.
       if (alerts) result.afterStatusOnly = storedLosses(planId, c.path).length;
       if (alerts) await nextPlan(instance);
@@ -366,7 +375,7 @@ try {
           const notices = journal.publicationsToVerify().filter(f => f.planId === planId);
           result.signal = { alerts: mine.length, reasons: [...new Set(mine.map(f => f.reasonCode ?? f.kind))],
             namesAgent: mine.some(f => f.author === "agent" || f.publication), publicationNotices: notices.length,
-            restoredFromAlert: mine[0] ? (() => { try { return sha(journal.restoreDisappearance(mine[0].seq, mine[0].triggerSeq)) === planned.expectedContentSha256; } catch (error) { return String(error.message).slice(0, 120); } })() : null };
+            restoredFromAlert: mine[0] ? (() => { try { return sha(journal.restoreDisappearance(mine[0].seq, mine[0].triggerSeq)) === expected; } catch (error) { return String(error.message).slice(0, 120); } })() : null };
         } finally { journal.close(); }
       }
       if (c.sens === 1) {
@@ -374,7 +383,7 @@ try {
         if (result.afterSync === "version serveur") { result.verdict = "NON JOUÉ"; result.why = "simulation sans effet"; continue; }
         result.verdict = result.copy.present && result.copy.bound && result.copy.exact ? "VERT" : "ROUGE";
         if (alerts) {
-          result.alert = await judgeAlert(instance, planId, c.path, planned.expectedContentSha256, afterPlan);
+          result.alert = await judgeAlert(instance, planId, c.path, expected, afterPlan);
           if (!result.alert.ok) result.verdict = "ROUGE";
         }
       } else {

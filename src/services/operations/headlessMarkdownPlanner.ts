@@ -17,7 +17,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { applyFilesystemDates, describeAppliedDates, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite } from "./filesystemDatePolicy.js";
+import { applyFilesystemDates, datesMatchApplication, describeAppliedDates, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
@@ -335,11 +335,17 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     catch { return { refusal: "basis" }; }
     if (source && source.sha256 !== seal.basis.sha256) return { refusal: "basis" };
     const now = Date.now();
-    const { content, set } = applyFilesystemDates(datePolicy, plan.path, plan.nextContent, now,
+    const { content, set, values } = applyFilesystemDates(datePolicy, plan.path, plan.nextContent, now,
       source && { content: source.content, birthtimeMs: Number(source.stat.birthtimeMs) });
-    const sealedSet = (seal.dateRewrite?.rewrittenFields ?? []).map(normalizeDateKey);
+    // Every byte but the date lines is the sealed plan (also checked by the seal), and no date value comes from the
+    // plan's preview: a field the policy does not set now keeps the replaced note's entry (none for a creation), as the
+    // seal's base binds it. A difference there is a plan that is not the sealed one.
     if (!describeDateRewrite(datePolicy, plan.nextContent, content).unchangedOtherwise
-        || sealedSet.some(key => !set.includes(key)) || Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) return { refusal: "dates" };
+        || !datesMatchApplication(datePolicy, content, source?.content ?? "", values)) return { refusal: "seal" };
+    // A field the seal dated and the policy no longer dates now (a clock set back): the plan is stale.
+    const sealedSet = (seal.dateRewrite?.rewrittenFields ?? []).map(normalizeDateKey);
+    if (sealedSet.some(key => !set.includes(key))) return { refusal: "dates" };
+    if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) return { refusal: "size" };
     const dateRewrite = seal.dateRewrite
       ? describeAppliedDates(datePolicy, seal.dateRewrite, plan.nextContent, content, source?.content ?? "")
       : describeDateRewrite(datePolicy, plan.nextContent, content);

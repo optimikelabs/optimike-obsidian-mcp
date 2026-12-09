@@ -543,6 +543,53 @@ invalide le plan.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
 
+### Dates d'une écriture sans Obsidian
+
+La création et la modification prennent l'heure de l'application, comme
+Obsidian avec Frontmatter Date Manager quand il enregistre ; le plan scelle
+tout le reste. La règle vaut pour `obsidian_note_create_*` et
+`obsidian_note_replace_*` (décrits plus bas) :
+
+- le plan scelle le contenu sans les valeurs des champs de la politique de
+  dates : son sceau lie le SHA-256 du contenu scellé, lignes de ces champs
+  retirées. Les valeurs de dates du plan sont un aperçu, et son reçu le dit
+  (`dateRewrite.datesSetAt: "apply"`, sans `appliedAt`) ;
+- l'application ne fixe à l'heure du serveur que les champs que la politique
+  de dates date à ce moment : pour une création, les deux champs ; pour un
+  remplacement, le champ de modification quand le mode d'empreinte et
+  `minSecondsBetweenSaves`, jugés à ce moment, le demandent, et le champ de
+  création seulement si la note n'en a pas (il prend alors la date de naissance
+  du fichier, comme au scellement) ;
+- toute autre valeur de date reste scellée : un champ que l'application ne
+  fixe pas porte exactement l'entrée de la note remplacée, relue à
+  l'application et liée par la base du sceau (une création n'en a pas).
+  L'application refuse toute autre différence entre les octets qu'elle
+  publierait et le plan scellé, lignes de dates comprises
+  (`headless_markdown_seal_seal`, ou `headless_markdown_seal_dates` quand un
+  champ daté au scellement n'est plus dû, par exemple après un recul de
+  l'horloge), avant tout effet : la note est inchangée ;
+- avant tout effet, l'application enregistre sur le plan les octets qu'elle
+  publie. Status, recover, `verified`, le journal de sauvegarde et le reçu
+  raisonnent sur ces octets, y compris après une panne entre cet
+  enregistrement et la publication. Une nouvelle application du même plan
+  (après « Sync was running », ou une panne avant l'effet) publie les octets
+  enregistrés sans les dater de nouveau ;
+- `planDigest` ne change pas quand l'application fixe les dates.
+
+**Rupture pour les clients qui lisent les octets attendus dans le plan.** Dès
+que l'application fixe une date dans une autre seconde que le plan, ce qui est
+presque toujours le cas d'une création, `expectedContentSha256` du plan
+(création), `afterSha256` et `dateRewrite.resultSha256` du plan (remplacement)
+nomment l'aperçu, pas le fichier publié. Lisez-les dans le reçu de
+l'application ou d'un status ultérieur (`dateRewrite.appliedAt` présent) :
+`expectedContentSha256` de la création, `afterProof.details.sha256` et
+`dateRewrite.resultSha256` du remplacement nomment alors les octets publiés.
+
+Les plans scellés avant cette règle n'ont pas de `datesSetAt` et gardent
+l'ancien comportement : leurs dates ont été fixées au scellement et sont
+publiées telles quelles. `node scripts/test-headless-dates-at-apply.mjs`
+vérifie cette règle (Linux pour la publication).
+
 ### Créer des notes sans Obsidian (laboratoire)
 
 Ce mode publie des plans `note-create` scellés pendant qu’Obsidian est fermé.
@@ -1096,40 +1143,6 @@ octets du journal et `nextContent` ne diffèrent que par les lignes des champs
 de dates ; `dateRewrite` couvre le passage de `nextContent` au résultat. Les
 plans scellés avant ce champ n'ont pas de `dateRewrite`.
 
-#### Dates d'une écriture sans Obsidian
-
-La création et la modification prennent l'heure de l'application, comme
-Obsidian avec Frontmatter Date Manager quand il enregistre ; le plan scelle
-tout le reste. La règle vaut pour `obsidian_note_create_*` et
-`obsidian_note_replace_*` :
-
-- le plan scelle le contenu sans les valeurs des champs de la politique de
-  dates : son sceau lie le SHA-256 du contenu scellé, lignes de ces champs
-  retirées. Les valeurs de dates du plan sont un aperçu, et son reçu le dit
-  (`dateRewrite.datesSetAt: "apply"`, sans `appliedAt`) ;
-- l'application fixe ces valeurs à l'heure du serveur, selon la politique de
-  dates : pour une création, les deux champs ; pour un remplacement, le champ
-  de création garde sa valeur, ou il est ajouté si la note n'en a pas, et le
-  champ de modification suit le mode d'empreinte et `minSecondsBetweenSaves`,
-  jugés à ce moment ;
-- l'application refuse toute différence entre les octets qu'elle publierait et
-  le plan scellé autre que les lignes de ces champs
-  (`headless_markdown_seal_seal` ou `headless_markdown_seal_dates`, avant tout
-  effet : la note est inchangée) ;
-- avant tout effet, l'application enregistre sur le plan les octets qu'elle
-  publie. Status, recover, `verified`, le journal de sauvegarde et le reçu
-  raisonnent sur ces octets, y compris après une panne entre cet
-  enregistrement et la publication. Une nouvelle application du même plan
-  (après « Sync was running », ou une panne avant l'effet) publie les octets
-  enregistrés sans les dater de nouveau ;
-- `planDigest` ne change pas quand l'application fixe les dates.
-  `expectedContentSha256` du reçu de création et `afterProof` du remplacement
-  nomment les octets publiés.
-
-Les plans scellés avant cette règle n'ont pas de `datesSetAt` et gardent
-l'ancien comportement : leurs dates ont été fixées au scellement et sont
-publiées telles quelles. `node scripts/test-headless-dates-at-apply.mjs`
-vérifie cette règle (Linux pour la publication).
 `node scripts/test-headless-revert-contract.mjs` vérifie ce contrat sur un
 coffre synthétique.
 
