@@ -112,10 +112,10 @@ async function resend(family, runtimes, { lapsed = false } = {}) {
   const B = settle(late(() => b[family].apply(ref, relative)));
   const [read] = await ahead(second.reached, B, "the resend reaches its admission check while the first is held at its own");
   const order = { resendRead: read.status };
-  first.open();
+  order.firstHeld = first.open("the first apply is held at its admission check while the resend reaches its own");
   const answers = { first: await watch(A, "the first apply answers") };
   const settled = revision(a, id);
-  second.open();
+  order.resendHeld = second.open("the resend is held at its admission check until the first one answered");
   answers.resend = await watch(B, "the resend answers");
   order.resendMovedNothing = revision(a, id) === settled;
   return { ...await outcome(a, family, relative, ref, answers), order };
@@ -136,13 +136,14 @@ async function stale(family) {
   await ahead(first.reached, A, "the first apply reaches its admission check");
   const B = settle(late(() => a[family].apply(ref, relative)));
   const [read] = await ahead(second.reached, B, "the resend reaches its admission check while the first is held at its own");
-  first.open();
+  const firstHeld = first.open("the first apply is held at its admission check while the resend reaches its own");
   await ahead(worker.reached, A, "the first apply is admitted and reaches its worker");
   const admitted = revision(a, id);
-  second.open();
+  const resendHeld = second.open("the resend is held at its admission check while the first is admitted");
   const answers = { resend: await ahead(B, A, "the resend answers while the first one's worker is held") };
-  const order = { resendRead: read.status, admittedStatus: JSON.parse(admitted).status, resendMovedNothing: revision(a, id) === admitted };
-  worker.open();
+  const order = { resendRead: read.status, admittedStatus: JSON.parse(admitted).status, resendMovedNothing: revision(a, id) === admitted,
+    firstHeld, resendHeld };
+  order.workerHeld = worker.open("the first apply's worker is held until the resend answered");
   answers.first = await watch(A, "the first apply answers");
   return { ...await outcome(a, family, relative, ref, answers), order };
 }

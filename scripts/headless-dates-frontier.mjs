@@ -223,7 +223,7 @@ async function lapsed(mode) {
   const A = settle(a.replace.apply(ref, relative)), aPending = pending(A);
   await ahead(worker.reached, A, "A is admitted and held before its worker");
   lapse(a);
-  const order = { aHeldBeforeWorker: true, aLeaseLapsed: !leased(a) };
+  const order = { aLeaseLapsed: !leased(a) };
   await freshReceipt();
   out.bStatus = await settle(late(() => b.replace.status(ref)));
   order.bStatusWhileAPending = aPending();
@@ -232,12 +232,12 @@ async function lapsed(mode) {
     out.bApply = await settle(b.replace.apply(ref, relative));
     order.bApplyWhileAPending = aPending();
     start = Date.now();
-    worker.open();
+    order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and applies");
     out.aApply = await watch(A, "A answers");
   } else {
     out.bRecover = await settle(b.replace.recover(ref, relative));
     order.bRecoverWhileAPending = aPending();
-    worker.open();
+    order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and recovers");
     out.aApply = await watch(A, "A answers");
     // The late worker, fenced, dated nothing and wrote nothing.
     order.lateWorkerDatedNothing = !b.planner.appliedDates(b.journal.get(idOf(ref))) && (await diskOf(relative)) === before;
@@ -411,7 +411,7 @@ S["unknown-not-masked"] = async () => {
   const A = settle(a.replace.apply(ref, relative)), aPending = pending(A);
   await ahead(worker.reached, A, "A is admitted and held before its worker");
   lapse(a);
-  const order = { aHeldBeforeWorker: true, aLeaseLapsed: !leased(a) };
+  const order = { aLeaseLapsed: !leased(a) };
   await freshReceipt();
   out.status1 = await settle(late(() => b.replace.status(ref)));
   const other = next.replace("After.", "Other.");
@@ -419,7 +419,7 @@ S["unknown-not-masked"] = async () => {
   out.status2 = await settle(b.replace.status(ref));
   order.secondPlanWhileAPending = aPending();
   out.planAfter = a.journal.get(idOf(ref)).status;
-  worker.open();
+  order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and plans the note again");
   out.aApply = await watch(A, "A answers");
   await freshReceipt();
   out.second = await settle(b.replace.apply(ref2, "Unknown-second"));
@@ -457,10 +457,10 @@ async function doubleRecover(mode) {
   const admitted = settle(a.replace.apply(ref, relative));
   await ahead(worker.reached, admitted, "an apply is admitted after the first recover and held before its worker");
   out.admitted = a.journal.get(id).status;
-  const order = { lateFenceHeldBeforeFirstRecover: true, applyAdmittedBeforeLateFence: out.admitted === "applying" };
-  lateFence.open();
+  const order = { applyAdmittedBeforeLateFence: out.admitted === "applying" };
+  order.lateFenceHeldBeforeFirstRecover = lateFence.open("the second recover is held at its fence while the first recovers and an apply is admitted");
   out.lateRecover = await watch(lateRecover, "the second recover answers");
-  worker.open();
+  worker.open("the admitted apply is held before its worker until the late fence answered");
   out.apply = await watch(admitted, "the superseded apply answers");
   out.afterApply = { status: a.journal.get(id).status, untouched: (await diskOf(relative)) === before, sealed: sealed() === sealedAtPlan };
   await advance();
@@ -498,9 +498,9 @@ S["moved-before-superseded"] = async () => {
   await ahead(lateFence.reached, lateRecover, "the late recover reads the plan and is held at its fence");
   out.recover1 = await settle(late(() => a.replace.recover(ref, relative)));
   const workerC = hold(a.planner, "replaceNote");
-  const C = settle(a.replace.apply(ref, relative)), cPending = pending(C);
+  const C = settle(a.replace.apply(ref, relative));
   await ahead(workerC.reached, C, "C is admitted and held before its worker");
-  lateFence.open();
+  lateFence.open("the late recover is held at its fence while the first recovers and C is admitted");
   out.lateRecover = await watch(lateRecover, "the late recover answers");
   lapse(a);
   await advance();
@@ -512,12 +512,12 @@ S["moved-before-superseded"] = async () => {
   const D = settle(b.replace.apply(ref, relative));
   await ahead(workerD.reached, D, "D is admitted and held before its worker");
   const dRevision = JSON.stringify(b.journal.get(id));
-  const order = { cHeldBeforeWorker: cPending(), cSweptToUnknown: out.planAfterSweep === "outcome_unknown",
+  const order = { cSweptToUnknown: out.planAfterSweep === "outcome_unknown",
     recoveredUnderLock: out.recover3.reasonCode === "publication_not_started_retry", dAdmitted: JSON.parse(dRevision).status === "applying" };
-  workerC.open();
+  order.cHeldBeforeWorker = workerC.open("C is held before its worker while B sweeps, recovers and admits D");
   out.c = await watch(C, "C answers");
   out.afterC = { status: b.journal.get(id).status, dUntouched: JSON.stringify(b.journal.get(id)) === dRevision };
-  workerD.open();
+  workerD.open("D is held before its worker until C answered");
   out.d = await watch(D, "D answers");
   const end = await settleAll(b, "replace", relative, ref, {});
   const found = lies(out, end, await diskOf(relative));
