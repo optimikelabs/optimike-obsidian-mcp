@@ -7,6 +7,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { directVaultFreshness } from "./headlessVaultReader.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
+import { semanticGenerationBudget } from "./semanticGenerationBudget.js";
 import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError } from "./headlessSearchQuery.js";
 import type { Fallback } from "./headlessHybridSearch.js";
 import type { SemanticFailure, SemanticJob, SemanticWorkerMessage } from "./headlessHybridSearchWorker.js";
@@ -60,7 +61,7 @@ function setSemanticDeadline(slot: SemanticSlot, ms: number, reason: string) {
 
 function createSemanticSlot(): SemanticSlot {
   const worker = new Worker(new URL("./headlessHybridSearchWorker.js", import.meta.url), {
-    resourceLimits: { maxOldGenerationSizeMb: 256 },
+    resourceLimits: { maxOldGenerationSizeMb: semanticGenerationBudget().heapMb },
   });
   const slot: SemanticSlot = { worker };
   worker.on("message", (message: SemanticWorkerMessage) => {
