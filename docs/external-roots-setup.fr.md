@@ -512,7 +512,8 @@ le proxy possède la racine locale et le journal.
 4. Ne pas appeler `external_move_apply` : il ne peut muter sur aucune
    plateforme.
 5. Ne pas appeler `external_move_rollback` : la récupération reste uniquement
-   diagnostique/manuelle.
+   diagnostique/manuelle. Le profil `operational` ne liste aucun de ces deux
+   points d’entrée.
 
 Le dossier parent cible doit déjà exister. Source et cible doivent être des
 fichiers réguliers dans la même racine logique et sur le même volume ; la cible

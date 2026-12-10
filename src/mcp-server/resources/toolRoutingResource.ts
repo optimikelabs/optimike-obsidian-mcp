@@ -54,8 +54,11 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
 The \`operational\` profile retains complete workflows, Operon, external roots
 and distinct direct capabilities. It hides redundant direct note/frontmatter
 mutations when their governed lifecycles are complete, and reserves historical
-whole-Base replacement for \`full\`. Use a governed frontmatter patch for tags
-in YAML; the retained direct tag helper has a separate composite/inline contract.
+whole-Base replacement and the always-refusing
+\`external_move_apply\`/\`external_move_rollback\` for \`full\`; the
+\`external_move_plan\`/\`external_move_status\` pair it keeps is diagnostic only.
+Use a governed frontmatter patch for tags in YAML; the retained direct tag
+helper has a separate composite/inline contract.
 The \`full\` profile remains explicit compatibility, not a recovery bypass.
 
 ## Governed sequence

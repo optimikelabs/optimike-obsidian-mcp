@@ -72,7 +72,8 @@ Optimike MCP 3.9.0 ajoute ces capacités après qualification locale ordonnée. 
 Tous les modes enregistrent aussi `external_runtime_status`,
 `external_roots_list`, `external_list`, `external_stat`, `external_read`,
 `external_handoff`, `external_references_scan`, `external_move_plan`,
-`external_move_status`, `external_move_apply` et `external_move_rollback`. Sans
+`external_move_status`, `external_move_apply` et `external_move_rollback` ; le
+profil `operational` ne liste pas ces deux derniers, qui ne peuvent que refuser. Sans
 `MCP_EXTERNAL_ROOTS_FILE`, le statut reste désactivé et les opérations échouent
 fermées.
 

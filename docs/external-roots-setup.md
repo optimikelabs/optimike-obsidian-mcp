@@ -495,6 +495,7 @@ and journal.
    is active.
 4. Do not call `external_move_apply`; it cannot mutate on any platform.
 5. Do not call `external_move_rollback`; recovery is diagnostic/manual only.
+   The `operational` profile does not list either endpoint.
 
 The target parent must already exist. Source and target must be regular-file
 paths in the same logical root and filesystem volume, and the target must be

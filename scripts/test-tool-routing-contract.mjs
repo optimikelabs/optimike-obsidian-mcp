@@ -76,6 +76,25 @@ for (const [overlappingTool, preferredTool] of routingPairs) {
   );
 }
 
+// Presence alone lets a swapped recommendation pass. Within one bullet of the
+// canonical priorities, "use"/"prefer" (alone or as "use `x` or ...") must
+// introduce the preferred tool before the overlapping tool is first named.
+const priorityBullets = TOOL_ROUTING_RESOURCE_TEXT.split(/\n(?=- )|\n\n/u);
+const backticked = (name) => "`" + name + "`";
+for (const [overlappingTool, preferredTool] of routingPairs) {
+  const recommends = priorityBullets.some((bullet) => {
+    const overlapping = bullet.indexOf(backticked(overlappingTool));
+    const recommendation = bullet.search(
+      new RegExp("\\b(?:use|prefer)\\s+(?:`[a-z_]+`\\s+or\\s+)?" + backticked(preferredTool), "u"),
+    );
+    return overlapping !== -1 && recommendation !== -1 && recommendation < overlapping;
+  });
+  assert.ok(
+    recommends,
+    `routing resource must recommend ${preferredTool} before naming ${overlappingTool}`,
+  );
+}
+
 for (const relativePath of [
   "docs/mcp-routing-guide.md",
   "docs/mcp-routing-guide.fr.md",
