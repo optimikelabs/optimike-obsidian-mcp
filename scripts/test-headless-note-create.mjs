@@ -44,6 +44,7 @@ const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdi
 const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
 const { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
 const { undatedSha256 } = await import("../dist/services/operations/filesystemDatePolicy.js");
+const { operationDigest } = await import("../dist/services/operations/contract.js");
 /** The date fields of this suite's date policy (data.json below). */
 const DATE_KEYS = { keys: ["created_at", "updated_at"] };
 
@@ -316,9 +317,9 @@ function creations() {
   finally { db.close(); }
 }
 
-/** What the application recorded on a creation's plan before any effect (plan journal, read only). The plan's own
- * `expectedContentSha256` is only a preview: the application sets the date values at its own time, then records the
- * bytes it publishes. `undatedSha256` is the seal's digest of the content without the date lines. */
+/** The bytes a creation's worker dated under the vault lock, before any effect (read only): from the plan once committed
+ * (its receipt comes from the effect), otherwise from the worker's journal. The plan's own `expectedContentSha256` is only
+ * a preview. `undatedSha256` is the seal's digest of the content without the date lines. */
 function recorded(planned) {
   authority ??= createFilesystemWriteAuthority(vault, defaultFilesystemAuthorityStateDirectory());
   const db = new DatabaseSync(authority.journal + ".markdown-plans", { readOnly: true });
@@ -328,9 +329,18 @@ function recorded(planned) {
     row = JSON.parse(db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?")
       .get(planned.planRef.split(":").at(-1)).payload_json);
   } finally { db.close(); }
-  assert.ok(row.headlessDates, "the application recorded the bytes it publishes before any effect");
-  assert.equal(row.headlessDates.dateRewrite.resultSha256, row.afterSha256);
-  return { sha256: row.afterSha256, undatedSha256: row.headlessMarkdown.undatedSha256 };
+  if (row.headlessDates) {
+    assert.equal(row.headlessDates.dateRewrite.resultSha256, row.afterSha256);
+    return { sha256: row.afterSha256, undatedSha256: row.headlessMarkdown.undatedSha256 };
+  }
+  const worker = new DatabaseSync(authority.journal, { readOnly: true });
+  let stamp;
+  try {
+    stamp = worker.prepare("SELECT stamp FROM headless_applied_dates WHERE id = ?")
+      .get(operationDigest({ headlessNoteCreate: row.operationId, binding: authority.binding }))?.stamp;
+  } finally { worker.close(); }
+  assert.ok(stamp, "the worker recorded the bytes it dated before any effect");
+  return { sha256: JSON.parse(stamp).sha256, undatedSha256: row.headlessMarkdown.undatedSha256 };
 }
 /** Published bytes: exactly those recorded before the effect, and the sealed plan outside the date lines. */
 function published(planned, content) {
@@ -506,33 +516,93 @@ try {
       if (confirmsHere) { assert.equal(answer?.outcome, "committed", JSON.stringify(answer)); return "published"; }
       pending(answer); return "prepared";
     };
-    let copyPlan;
-    if (wanted("r3-integration")) await check("R3 actual MCP: durable prepared copy exists before any vault effect", async()=>{
+    if (wanted("r3-integration")) await check("R3 actual MCP: durable prepared copy exists before any vault effect; a worker stopped there is refused under the lock", async()=>{
       await freshReceipt();
       const instance = await server({...settings,OPTIMIKE_TEST_R3_CRASH:"after_prepare"});
       const id=key("r3-before"), relative="Allowed/R3-before.md";
+      let planned;
       try {
-        copyPlan=(await plan(instance,relative,id,"Prepared before any effect.\n")).body;
-        assert.ok(copyPlan.planRef,JSON.stringify(copyPlan));
-        await assert.rejects(apply(instance,copyPlan,id));
+        planned=(await plan(instance,relative,id,"Prepared before any effect.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        // The worker dated the bytes and the save journal kept them, then the worker died before its intent.
+        const first=(await apply(instance,planned,id)).body;
+        assert.equal(first.outcome,"outcome_unknown",JSON.stringify(first));
+        assert.equal(first.refusal?.mutationMayHaveApplied,true);
       } finally { await instance.close(); }
       assert.equal(await bytes(relative),undefined);
-      const saved=r3State(copyPlan);
+      const saved=r3State(planned);
       assert.equal(saved.state,"prepared");assert.equal(saved.copy,"intact");
-      assert.equal(saved.restoredSha256,recorded(copyPlan).sha256);
       assert.equal(linksFor(relative),0);
       const resumed=await server(settings);
       try {
-        const answer=(await apply(resumed,copyPlan,id)).body;
-        assert.equal(r3State(copyPlan).state,settledHere(answer));
+        // A plan is dated once: the worker proves under the lock that nothing was linked, and the plan is refused.
+        const answer=(await apply(resumed,planned,id)).body;
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal?.mutationMayHaveApplied,false);
+        const abandoned=r3State(planned);
+        assert.ok(abandoned.abandonedAt,"the dated copy is abandoned, never published");
+        assert.equal(abandoned.restoredSha256,saved.restoredSha256,"and stays restorable");
+        assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
+        const again=(await apply(resumed,planned,id)).body;
+        assert.equal(again.outcome,"rejected","never published later with the stopped worker's dates");
+        // Planned again, the creation is dated and published by the worker that writes.
+        await freshReceipt();
+        const id2=key("r3-before-again");
+        const replanned=(await plan(resumed,relative,id2,"Prepared before any effect.\n")).body;
+        assert.ok(replanned.planRef,JSON.stringify(replanned));
+        const answer2=(await apply(resumed,replanned,id2)).body;
+        assert.equal(r3State(replanned).state,settledHere(answer2));
         if (confirmsHere) {
           // The receipt names the kept copy: its plan and the exact bytes' SHA-256.
-          const kept=(await status(resumed,copyPlan)).body.effectProof?.details;
-          assert.equal(kept?.saveJournalPlanId,operationId(copyPlan),JSON.stringify(kept));
-          assert.equal(kept?.saveJournalSha256,recorded(copyPlan).sha256,JSON.stringify(kept));
-        } else pending((await status(resumed,copyPlan)).body);
-        published(copyPlan,await bytes(relative));
+          const kept=(await status(resumed,replanned)).body.effectProof?.details;
+          assert.equal(kept?.saveJournalPlanId,operationId(replanned),JSON.stringify(kept));
+          assert.equal(kept?.saveJournalSha256,recorded(replanned).sha256,JSON.stringify(kept));
+        } else pending((await status(resumed,replanned)).body);
+        published(replanned,await bytes(relative));
         assert.equal(linksFor(relative),1);
+      } finally { await resumed.close(); }
+    });
+    // I1: a worker stopped after the save journal kept its dated copy, then the journal saturates. A plan is dated once:
+    // the apply sent again is refused under the lock, the stopped worker's dates are never published, and a new plan
+    // meets the full journal's honest refusal. Nothing is written.
+    if (wanted("r3-integration")) await check("R3 actual MCP: I1, a stopped dated creation is refused and never replayed with its dates, even when the journal saturates",async()=>{
+      const satRoot=path.join(scratch,"r3-stopped-saturated");await mkdir(satRoot);
+      await writeFile(path.join(satRoot,"settings.json"),JSON.stringify({retentionDays:30,maxBytes:256*1024}));
+      await freshReceipt();
+      const stoppedServer=await server({...settings,[rootKey]:satRoot,OPTIMIKE_TEST_R3_CRASH:"after_prepare"});
+      const id=key("r3-stopped-saturated"),relative="Allowed/R3-stopped-saturated.md";
+      let planned;
+      try {
+        planned=(await plan(stoppedServer,relative,id,"Prepared, then the journal saturates.\n")).body;
+        assert.ok(planned.planRef,JSON.stringify(planned));
+        assert.equal((await apply(stoppedServer,planned,id)).body.outcome,"outcome_unknown");
+      } finally { await stoppedServer.close(); }
+      const fill=openJournal({root:satRoot,vault,syncRoots:[]});
+      try {
+        assert.equal(fill.preparedStatus(operationId(planned)).copy,"intact");
+        for(let i=0;i<100&&!fill.capacityStatus().saturated;i++) {
+          try { fill.append({path:`Filler/${i}.md`,event:"create",origin:"editor-save",bytes:Buffer.from(("capacity filler "+i+"\n").repeat(1000)),observedMs:Date.now()}); }
+          catch(error) { assert.equal(error.code,"JOURNAL_CAPACITY"); }
+        }
+        assert.equal(fill.capacityStatus().saturated,true,"the journal is saturated before the resume");
+      } finally { fill.close(); }
+      const resumed=await server({...settings,[rootKey]:satRoot});
+      try {
+        const answer=(await apply(resumed,planned,id)).body;
+        assert.equal(answer.outcome,"rejected",JSON.stringify(answer));
+        assert.equal(answer.refusal?.mutationMayHaveApplied,false);
+        assert.equal(await bytes(relative),undefined,"never published with the stopped worker's dates");
+        assert.equal(linksFor(relative),0);
+        const j=openJournal({root:satRoot,vault,syncRoots:[]});
+        try { assert.ok(j.preparedStatus(operationId(planned)).abandonedAt,"the dated copy is abandoned"); } finally { j.close(); }
+        await freshReceipt();
+        const id2=key("r3-stopped-saturated-again");
+        const replanned=(await plan(resumed,relative,id2,"Prepared, then the journal saturates.\n")).body;
+        const second=(await apply(resumed,replanned,id2)).body;
+        assert.equal(second.outcome,"rejected",JSON.stringify(second));
+        assert.equal(second.refusal?.reasonCode,"save_journal_prepare_refused");
+        assert.equal(second.refusal?.mutationMayHaveApplied,false);
+        assert.equal(await bytes(relative),undefined);
       } finally { await resumed.close(); }
     });
     if (wanted("r3-integration")) await check("R3 actual MCP: full journal refuses preparation with no vault effect",async()=>{
@@ -866,7 +936,7 @@ try {
     // Contre-revue du 05/12 (I2): the worker refuses with proof of no effect (the target appeared after the
     // server's admission, before the worker's check); the server answers conflict. Its prepared plan must
     // be settled (abandoned), or the save journal shows a publication to verify that never happened.
-    if (wanted("r3-refusal")) await check("R3 actual MCP: a refusal proven without effect abandons the prepared plan",async()=>{
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a refusal proven without effect keeps no copy in the save journal",async()=>{
       await freshReceipt();const instance=await server(settings);
       const relative="Allowed/R3-refused.md",id=key("r3-refused"),fault=path.join(faults,"readdir-competitor");
       try {
@@ -879,9 +949,12 @@ try {
         assert.equal(answer.refusal?.reasonCode,"headless_create_target_exists");
         assert.equal((await bytes(relative)).toString(),"Competitor.\n","the competitor's note is untouched");
         assert.equal(linksFor(relative),0);
-        const kept=r3State(planned);
-        assert.equal(kept.copy,"intact");assert.equal(kept.publishedSeq,undefined);
-        assert.ok(kept.abandonedAt,"no effect is proven: the prepared plan is abandoned, so it never becomes a publication to verify: "+JSON.stringify(kept));
+        // Refused by the worker's admission, before it dated the bytes: the save journal never kept a copy of them.
+        const j=openJournal({root:r3Root,vault,syncRoots:[]});
+        try {
+          assert.equal(j.preparedStatus(operationId(planned)),null);
+          assert.deepEqual(j.publicationsToVerify().filter(item=>item.planId===operationId(planned)),[]);
+        } finally { j.close(); }
       } finally { await rm(fault,{force:true}); await instance.close(); }
     });
     // Contre-revue du 05/12 (B3): an unexplained storage error, persisted by another connection (the
@@ -1011,10 +1084,9 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
         try { assert.equal(j.preparedStatus(operationId(planned)).state,settled); } finally { j.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
-    // Item 5: a preparation that fails without one of the journal's refusals, after its receipt became durable,
-    // is neither a refusal nor a receipt for the server: nothing is written, the plan stays applicable, and the
-    // same apply settles it (the journal accepts the exact replay of the plan it kept).
-    if (wanted("r3-refusal")) await check("R3 actual MCP: an uncertain preparation writes nothing and the same apply resumes it",async()=>{
+    // Item 5: a preparation that fails without one of the journal's refusals, after its receipt became durable. The
+    // worker abandons that copy under the lock (it can never be published) and refuses: nothing is written, honestly.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: an uncertain preparation writes nothing, its copy is abandoned and the plan refused",async()=>{
       const unsureRoot=path.join(scratch,"r3-uncertain");await mkdir(unsureRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-uncertain",
         `preparePublication(request){const kept=journal.preparePublication(request);if(fire())throw new Error("lost after the commit");return kept;}`);
@@ -1024,23 +1096,23 @@ module.exports={...store,openJournal(config){const journal=store.openJournal(con
         const planned=(await plan(instance,relative,id,"Small note, receipt uncertain.\n")).body;
         assert.ok(planned.planRef,JSON.stringify(planned));
         const first=(await apply(instance,planned,id)).body;
-        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
-        assert.equal(first?.outcome,null,JSON.stringify(first));
-        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_uncertain");
+        assert.equal(existsSync(armed),false,"the seam ran in the worker's preparation");
+        assert.equal(first?.outcome,"rejected",JSON.stringify(first));
+        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_refused");
         assert.equal(first?.refusal?.mutationMayHaveApplied,false);
         assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
         const j=openJournal({root:unsureRoot,vault,syncRoots:[]});
-        try { assert.equal(j.preparedStatus(operationId(planned)).state,"prepared","the receipt was durable"); } finally { j.close(); }
+        try {
+          assert.ok(j.preparedStatus(operationId(planned)).abandonedAt,"the durable copy is abandoned, never published");
+          assert.deepEqual(j.publicationsToVerify().filter(item=>item.planId===operationId(planned)),[]);
+        } finally { j.close(); }
         const again=(await apply(instance,planned,id)).body;
-        const settled=settledHere(again);
-        assert.equal(linksFor(relative),1);
-        const k=openJournal({root:unsureRoot,vault,syncRoots:[]});
-        try { assert.equal(k.preparedStatus(operationId(planned)).state,settled); } finally { k.close(); }
+        assert.equal(again.outcome,"rejected");assert.equal(linksFor(relative),0);
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
-    // H2: a replay of a plan whose receipt is kept meets a transient SQLITE_FULL. The journal says the receipt is kept
-    // (receiptKept): the server reads it back, so the plan stays uncertain and retryable, never condemned.
-    if (wanted("r3-refusal")) await check("R3 actual MCP: a transient SQLITE_FULL on the replay of a kept receipt stays uncertain, and the same apply settles it",async()=>{
+    // H2: the check of a kept receipt meets a transient SQLITE_FULL (receiptKept). A plan is dated and prepared once: the
+    // worker abandons that copy under the lock and refuses honestly. Nothing is written, nothing is left to verify.
+    if (wanted("r3-refusal")) await check("R3 actual MCP: a transient SQLITE_FULL on a kept receipt is an honest refusal, its copy abandoned",async()=>{
       const fullRoot=path.join(scratch,"r3-replay-full");await mkdir(fullRoot,{recursive:true});
       const {wrapper,armed}=await failingJournal("r3-replay-full",
         `preparePublication(request){const kept=journal.preparePublication(request);if(!fire())return kept;
@@ -1053,18 +1125,17 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
         const planned=(await plan(instance,relative,id,"Small note, the replay meets a full disk.\n")).body;
         assert.ok(planned.planRef,JSON.stringify(planned));
         const first=(await apply(instance,planned,id)).body;
-        assert.equal(existsSync(armed),false,"the seam ran in the server's trial");
-        assert.equal(first?.outcome,null,JSON.stringify(first));
-        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_uncertain",JSON.stringify(first));
+        assert.equal(existsSync(armed),false,"the seam ran in the worker's preparation");
+        assert.equal(first?.outcome,"rejected",JSON.stringify(first));
+        assert.equal(first?.refusal?.reasonCode,"save_journal_prepare_refused",JSON.stringify(first));
         assert.equal(first?.refusal?.mutationMayHaveApplied,false);
         assert.equal(await bytes(relative),undefined);assert.equal(linksFor(relative),0);
         const j=openJournal({root:fullRoot,vault,syncRoots:[]});
-        try { const kept=j.preparedStatus(operationId(planned)); assert.equal(kept.state,"prepared"); assert.equal(kept.copy,"intact"); } finally { j.close(); }
-        const again=(await apply(instance,planned,id)).body;
-        const settled=settledHere(again);
-        assert.equal(linksFor(relative),1);
-        const k=openJournal({root:fullRoot,vault,syncRoots:[]});
-        try { assert.equal(k.preparedStatus(operationId(planned)).state,settled); } finally { k.close(); }
+        try {
+          const kept=j.preparedStatus(operationId(planned));
+          assert.ok(kept.abandonedAt,"abandoned, never published");assert.equal(kept.copy,"intact","and restorable");
+          assert.deepEqual(j.publicationsToVerify().filter(item=>item.planId===operationId(planned)),[]);
+        } finally { j.close(); }
       } finally { await rm(armed,{force:true}); await instance.close(); }
     });
   }
@@ -1490,7 +1561,7 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
     } finally { await rm(marker, { force: true }); await rm(contended, { force: true }); await first.close(); await second.close(); }
   });
 
-  if (wanted("sync-started")) await check("Sync starts between the two admissions: nothing is linked and the same plan applies later", async () => {
+  if (wanted("sync-started")) await check("Sync starts between the two admissions: nothing is linked, the dated plan is refused and a new plan applies later", async () => {
     await freshReceipt();
     const marker = path.join(scratch, `pause-${++sequence}.marker`);
     const relative = "Allowed/Sync-started.md";
@@ -1505,18 +1576,22 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
       // The first admission passed; Sync is running at the last one.
       await freshReceipt({ state: "running" });
       await unlink(marker);
+      // The worker had dated the bytes: a plan is dated once, so it is refused, with the proof that nothing was linked.
       const refused = (await applying).body;
-      assert.equal(refused.outcome, null, JSON.stringify(refused));
-      assert.equal(refused.refusal?.reasonCode, "headless_markdown_sync_running_retry");
-      assert.equal(refused.nextAction, "apply");
+      assert.equal(refused.outcome, "rejected", JSON.stringify(refused));
+      assert.equal(refused.refusal?.reasonCode, "dated_attempt_stopped");
+      assert.equal(refused.refusal?.mutationMayHaveApplied, false);
     } finally { await rm(marker, { force: true }); await instance.close(); }
     assert.equal(await bytes(relative), undefined);
     assert.deepEqual(await residue(), []);
-    assert.deepEqual(creations().filter(row => row.path === relative), [], "the refused creation leaves no record");
+    assert.deepEqual(creations().filter(row => row.path === relative).map(row => [row.state, row.verdict]), [["settled", "not_published"]]);
     await freshReceipt();
     const again = await server();
     try {
-      const applied = (await apply(again, planned, id)).body;
+      const id2 = key("sync-started-again");
+      const replanned = (await plan(again, relative, id2)).body;
+      assert.ok(replanned.planRef, JSON.stringify(replanned));
+      const applied = (await apply(again, replanned, id2)).body;
       assert.equal(applied.outcome, "committed", JSON.stringify(applied));
     } finally { await again.close(); }
     assert.ok((await bytes(relative)).toString().endsWith("New note.\n"), "the sealed note is published");

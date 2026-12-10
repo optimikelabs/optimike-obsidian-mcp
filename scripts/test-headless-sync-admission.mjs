@@ -129,8 +129,10 @@ try {
   const holder = new DatabaseSync(lockPath);
   try {
     holder.exec("BEGIN IMMEDIATE");
+    // The worker refuses before it holds the lock: its answer proves that nothing was written. Without that proof an
+    // apply that meets a busy lock is recorded `outcome_unknown` instead of refused.
     await assert.rejects(checkConfiguredHeadlessSyncWrite(authority, { waitMs: 0 }),
-      error => error.details?.reasonCode === "headless_vault_lock_busy");
+      error => error.details?.reasonCode === "headless_vault_lock_busy" && error.details?.mutationMayHaveApplied === false);
   } finally {
     holder.close();
   }
