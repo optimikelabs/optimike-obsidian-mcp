@@ -518,14 +518,17 @@ else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
   date lines included (`headless_markdown_seal_seal`, or
   `headless_markdown_seal_dates` when a field the seal dated is no longer due,
   as after a clock set back), before any effect: the note is unchanged;
-- the dates are set by the write worker, under the vault lock, after every
-  check that can refuse the write (base, Sync, date policy, seal) and just
-  before the save journal keeps the bytes. The worker records them in its own
-  journal; the plan stays as sealed until it is `committed`, and its receipt
-  (`appliedAt`, `resultSha256`, `afterProof`, `expectedContentSha256`) is then
-  copied from what the worker published. A refusal before that point (for
-  example `Sync was running`) dates nothing: the same plan is applied again
-  later, at its own time;
+- the dates are set by the write worker, under the vault lock, after the
+  checks of the base, Sync, date policy and seal, and just before the save
+  journal keeps the bytes. Two refusals remain possible after dating: the save
+  journal itself (`save_journal_prepare_refused`) and, for a creation, Sync
+  read again just before the link (`dated_attempt_stopped` when it runs);
+  neither writes anything, and the plan is refused: plan it again. The worker
+  records the dates in its own journal; the plan stays as sealed until it is
+  `committed`, and its receipt (`appliedAt`, `resultSha256`, `afterProof`,
+  `expectedContentSha256`) is then copied from what the worker published. A
+  refusal before dating (for example `Sync was running`) dates nothing: the
+  same plan is applied again later, at its own time;
 - a plan is dated once. A worker that stops after dating and before its effect
   (a crash, a lost server) leaves the plan `outcome_unknown`; `recover` then
   proves under the vault lock that nothing was written, abandons the dated copy
@@ -533,7 +536,10 @@ else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
   `dated_attempt_stopped` (`mutationMayHaveApplied: false`): plan it again. A
   worker that stops before dating is given back to apply by `recover` only
   (`publication_not_started_retry`), once the lock proves that nothing
-  started; status never gives a plan back from a read made without the lock;
+  started; status never gives a plan back from a read made without the lock.
+  A worker admitted before such a recover refuses under the lock, before
+  dating; its apply gives the plan back to apply
+  (`publication_not_started_retry`) unless the plan changed since;
 - `planDigest` does not change when the application sets the dates.
 
 **Breaking for clients that read the expected bytes in the plan.** Whenever

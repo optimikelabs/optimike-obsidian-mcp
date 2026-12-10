@@ -797,6 +797,8 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
     ["F9", "in-progress-stuck", "an admission check that throws admits nothing: the other server applies at once"],
     ["F9b", "in-progress-stuck", "the same for a creation", { FAM: "create" }],
     ["F10", "unknown-not-masked", "an unknown publication stays unknown with its alert: neither status nor a new plan on the same note masks or closes it"],
+    ["F11", "double-recover", "a second recover decided on a stale read fences an apply admitted after the first: that apply gives the plan back, never leaves it applying with no worker"],
+    ["F11b", "double-recover-same", "the same with both recovers and the apply in one server"],
   ]) {
     await check(`${name} ${title}`, async () => {
       if (linuxOnly()) return "skipped";

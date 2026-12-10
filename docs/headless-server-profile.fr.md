@@ -569,13 +569,16 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
   champ daté au scellement n'est plus dû, par exemple après un recul de
   l'horloge), avant tout effet : la note est inchangée ;
 - les dates sont posées par le worker d'écriture, sous le verrou du coffre,
-  après tous les contrôles qui peuvent refuser l'écriture (base, Sync,
-  politique de dates, sceau) et juste avant que le journal de sauvegarde garde
-  les octets. Le worker les enregistre dans son propre journal ; le plan reste
-  tel que scellé jusqu'à `committed`, et son reçu (`appliedAt`,
-  `resultSha256`, `afterProof`, `expectedContentSha256`) est alors copié de ce
-  que le worker a publié. Un refus avant ce point (par exemple « Sync was
-  running ») ne date rien : le même plan est appliqué plus tard, à son heure ;
+  après les contrôles de la base, de Sync, de la politique de dates et du
+  sceau, et juste avant que le journal de sauvegarde garde les octets. Deux
+  refus restent possibles après la datation : le journal de sauvegarde
+  lui-même (`save_journal_prepare_refused`) et, pour une création, Sync relu
+  juste avant le lien (`dated_attempt_stopped` s'il tourne) ; aucun n'écrit
+  rien, et le plan est refusé : replanifiez. Le worker enregistre les dates
+  dans son propre journal ; le plan reste tel que scellé jusqu'à `committed`,
+  et son reçu (`appliedAt`, `resultSha256`, `afterProof`,
+  `expectedContentSha256`) est alors copié de ce que le worker a publié. Un
+  refus avant la datation (par exemple « Sync was running ») ne date rien : le même plan est appliqué plus tard, à son heure ;
 - un plan n'est daté qu'une fois. Un worker qui s'arrête après la datation et
   avant son effet (panne, serveur perdu) laisse le plan `outcome_unknown` ;
   `recover` prouve alors sous le verrou du coffre que rien n'a été écrit,
@@ -585,7 +588,9 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
   datation n'est rendu à l'application que par `recover`
   (`publication_not_started_retry`), une fois que le verrou prouve que rien
   n'a commencé ; status ne rend jamais un plan sur une lecture faite sans le
-  verrou ;
+  verrou. Un worker admis avant un tel `recover` refuse sous le verrou, avant
+  la datation ; son apply rend alors le plan à l'application
+  (`publication_not_started_retry`), sauf si le plan a changé depuis ;
 - `planDigest` ne change pas quand l'application fixe les dates.
 
 **Rupture pour les clients qui lisent les octets attendus dans le plan.** Dès

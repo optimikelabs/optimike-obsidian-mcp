@@ -385,6 +385,49 @@ S["unknown-not-masked"] = async () => {
   return { ok: !found.length, found, out, end };
 };
 
+/** F11 (double recover): two recovers of one unknown plan, the second decided on its read made before the first gave the
+ * plan back, and an apply admitted between them. The late fence supersedes that apply's worker, which refuses under the
+ * lock before dating anything: the apply gives its own revision back to apply instead of leaving the plan `applying`
+ * with no worker while its server lives. Ordered by breakpoints only (`two`: the second recover on another runtime). */
+async function doubleRecover(mode) {
+  const a = await open(), b = mode === "two" ? await open() : a, relative = `Allowed/Double-${mode}.md`;
+  const ref = await planReplace(a, relative), id = idOf(ref), out = {};
+  const sealed = () => { const p = a.journal.get(id); return JSON.stringify([p.afterSha256, sha(p.nextContent), p.headlessDates ?? null]); };
+  const sealedAtPlan = sealed();
+  failOnce(a.planner, "replaceNote", () => true, stopped);
+  out.first = await settle(a.replace.apply(ref, relative));
+  const lateFence = hold(b.planner, "fenceReplacement");
+  const late = settle(b.replace.recover(ref, relative));
+  await lateFence.reached;
+  out.recover = await settle(a.replace.recover(ref, relative));
+  const worker = hold(a.planner, "replaceNote");
+  const admitted = settle(a.replace.apply(ref, relative));
+  await worker.reached;
+  out.admitted = a.journal.get(id).status;
+  lateFence.open();
+  out.lateRecover = await late;
+  worker.open();
+  out.apply = await admitted;
+  out.afterApply = { status: a.journal.get(id).status, untouched: (await diskOf(relative)) === before, sealed: sealed() === sealedAtPlan };
+  await freshReceipt();
+  const start = Date.now();
+  out.again = await settle(a.replace.apply(ref, relative));
+  const end = await settleAll(a, "replace", relative, ref, {});
+  const found = lies(out, end, await diskOf(relative));
+  if (out.first.outcome !== "outcome_unknown") found.push("the first apply was not left unknown");
+  if (out.recover.reasonCode !== "publication_not_started_retry") found.push("the first recover did not give the plan back");
+  if (out.admitted !== "applying") found.push("the apply was not admitted before the late fence");
+  if (out.afterApply.status === "applying") found.push("the superseded apply left the plan applying with no worker");
+  if (!out.apply.applyAllowed || out.apply.reasonCode !== "publication_not_started_retry" || out.apply.mma !== false) found.push("the superseded apply did not give the plan back to apply");
+  if (!out.afterApply.untouched) found.push("the note changed before the apply that publishes");
+  if (!out.afterApply.sealed) found.push("the plan given back is not the sealed plan");
+  if (end.status !== "committed" || !end.diskIsPlan) found.push("not published once");
+  if (!end.updatedAt || end.updatedAt < second(start)) found.push(`dates older than the apply that writes (${end.updatedAt} < ${second(start)})`);
+  return { ok: !found.length, found, out, end };
+}
+S["double-recover"] = () => doubleRecover("two");
+S["double-recover-same"] = () => doubleRecover("same");
+
 const result = await Promise.race([S[scenario](), sleep(240_000).then(() => ({ ok: false, timedOut: true }))]);
 console.log("RESULT " + JSON.stringify(result));
 process.exit(0);

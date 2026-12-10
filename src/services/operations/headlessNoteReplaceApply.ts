@@ -111,8 +111,14 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
       const planned = move(journal, applying, "planned");
       return { ...planned, failure: SYNC_RUNNING_RETRY };
     }
-    // A recover fenced this attempt and gave the plan back: the plan and its copy are no longer this attempt's.
-    if (reason === "headless_replacement_superseded") return journal.get(plan.operationId) ?? applying;
+    // A recover fenced the row after this attempt was reserved. The worker refused under the lock on a planned, undated
+    // row: nothing was dated or written. This attempt's own revision goes back to apply (the next apply reserves the new
+    // epoch); if the plan moved since (a recover gave it back, another apply took it), the revision check refuses and
+    // the plan is read again. Never left applying with no worker, even when the fence came from a stale read.
+    if (reason === "headless_replacement_superseded") {
+      const planned = move(journal, applying, "planned");
+      return planned.status === "planned" ? { ...planned, failure: NOT_STARTED_RETRY } : planned;
+    }
     // Refused before any effect: a copy the save journal may have kept is settled, never left to verify.
     try { abandonTrialPublication(applying); } catch { /* none was kept, or the journal cannot open: no receipt */ }
     return move(journal, applying, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
