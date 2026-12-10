@@ -318,7 +318,6 @@ S["natural3"] = async () => {
     const answers = await Promise.all([A, B, C]);
     stop = true;
     await poll;
-    if (answers.some(r => r.reasonCode === "headless_apply_in_progress_retry")) await settle(b.replace.apply(ref, relative));
     const end = await settleAll(a, "replace", relative, ref, {});
     found.push(...lies(Object.fromEntries(answers.map((r, k) => [`${i}.${k}`, r])), end, await diskOf(relative)));
     const kind = `${end.status}|${end.untouched ? "untouched" : end.diskIsPlan ? "disk=plan" : "disk!=plan"}`;

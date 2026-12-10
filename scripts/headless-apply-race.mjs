@@ -160,8 +160,6 @@ async function natural(runtimes) {
     await sleep((i * 7) % 60);
     const B = settle(b.replace.apply(ref, relative));
     await Promise.all([A, B]);
-    // The resend answered while the first was in flight: it is sent again, as its answer says, once that one is done.
-    if ((await B).reasonCode === "headless_apply_in_progress_retry") await settle(b.replace.apply(ref, relative));
     const end = await outcome(a, "replace", relative, ref, {});
     const kind = `${end.status}|${end.untouched ? "untouched" : end.diskSha256 === end.planSha256 ? "disk=plan" : "disk!=plan"}`;
     counts[kind] = (counts[kind] ?? 0) + 1;
