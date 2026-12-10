@@ -8,7 +8,7 @@ Le serveur MCP principal enregistre vingt-cinq outils Operon :
 
 - `operon_status`
 - `operon_get_configuration`
-- `operon_list_tasks`
+- `operon_list_tasks` (même entrée, même lecteur et même résultat que `operon_query_tasks` ; non listé par le profil `operational`)
 - `operon_get_task`
 - `operon_query_tasks`
 - `operon_query_saved_filter`

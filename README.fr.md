@@ -56,10 +56,10 @@ Le runtime répond à ce que le backend peut exécuter. Il ne décide pas combie
 | Travail général sur le coffre                        | `standard`  |                          32 |
 | Notes, tags, Bases et Canvas                         | `authoring` |                          56 |
 | Workflows Tasks / Operon                             | `tasks`     |                          38 |
-| Usage courant complet, préférence gouvernée | `operational` | 101 |
+| Usage courant complet, préférence gouvernée | `operational` | 98 |
 | Surface complète explicite, admin et spécialisations | `full`      |                          106 |
 
-Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 104 outils operational et 109 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard. En 3.0, l’absence de profil sélectionne `standard`. `smart_semantic_search` est le seul nom de recherche sémantique enregistré ; les anciens alias `smart_search` et `smart-search` ont été supprimés. `full` reste disponible par opt-in explicite pour toute la surface du runtime actif. `bases_upsert_config` reste une voie de compatibilité whole-Base réservée à `full` ; l’authoring normal utilise la création/écriture de lignes bornée et la famille gouvernée des formules.
+Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 101 outils operational et 109 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard. En 3.0, l’absence de profil sélectionne `standard`. `smart_semantic_search` est le seul nom de recherche sémantique enregistré ; les anciens alias `smart_search` et `smart-search` ont été supprimés. `full` reste disponible par opt-in explicite pour toute la surface du runtime actif. `bases_upsert_config` reste une voie de compatibilité whole-Base réservée à `full` ; l’authoring normal utilise la création/écriture de lignes bornée et la famille gouvernée des formules.
 
 Sélectionner le profil avant `tools/list` :
 
@@ -165,7 +165,7 @@ dans une même racine configurée. `external_move_apply`,
 `external_move_rollback` et toute récupération mutante automatique sont
 désactivés sur toutes les plateformes avec la raison
 `native_handle_relative_mutation_unavailable`; les gates d’écriture historiques
-ne peuvent pas les activer. Les reçus redacted, le journal privé et les preuves hash/CAS restent conservés pour une future primitive auditée. Cette surface n’est pas exposée en HTTP direct et n’ajoute pas de create, replace, delete, upload ou sync générique.
+ne peuvent pas les activer. Le profil `operational` ne liste pas ces deux points d’entrée ; `full` les garde pour les appelants qui attendent le refus stable. Les reçus redacted, le journal privé et les preuves hash/CAS restent conservés pour une future primitive auditée. Cette surface n’est pas exposée en HTTP direct et n’ajoute pas de create, replace, delete, upload ou sync générique.
 
 Le cœur MCP n’embarque pas de moteur PDF, Office ou OCR. Le client appelant assure l’extraction binaire et vérifie taille et SHA-256.
 

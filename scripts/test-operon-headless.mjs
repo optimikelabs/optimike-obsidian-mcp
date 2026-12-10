@@ -225,7 +225,7 @@ try {
       const connected = mode === "live" || mode === "hybrid";
       await withOperonClient({ ...options, profile, mode, localReads: "", url, token: connected ? "synthetic-fixture" : "" }, async client => {
         const tools = (await client.listTools()).tools;
-        const taskTool = tools.find(tool => tool.name === "operon_list_tasks");
+        const taskTool = tools.find(tool => tool.name === "operon_query_tasks");
         if (profile === "standard" || profile === "authoring") {
           assert.equal(taskTool, undefined, profile);
           return;
@@ -233,7 +233,7 @@ try {
         assert.ok(taskTool, profile);
         const status = await callOperon(client, "operon_status", {}, true);
         assert.equal(status.source, connected ? "operon-live" : "unavailable", profile + "/" + mode);
-        if (connected) assert.equal((await callOperon(client, "operon_list_tasks")).source, "operon-live");
+        if (connected) assert.equal((await callOperon(client, "operon_query_tasks")).source, "operon-live");
         else assert.equal(status.snapshot?.taskCount, undefined);
         if (!connected && profile === "tasks") {
           assert.equal(tools.some(tool => tool.name === "operon_query_saved_filter"), false);

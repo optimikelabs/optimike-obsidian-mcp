@@ -17,7 +17,8 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
   It reads through Desktop or the optional direct Markdown reader and accepts only a path and a key.
 - Semantic search: use \`smart_semantic_search\`. It is the only registered
   semantic-search tool in 3.0.
-- Operon-managed tasks: use \`operon_list_tasks\` or \`operon_query_tasks\`. Use
+- Operon-managed tasks: use \`operon_query_tasks\`. Where it is listed,
+  \`operon_list_tasks\` takes the same input and returns the same result. Use
   \`list_all_tasks\` and \`query_tasks\` only for legacy Obsidian Tasks-compatible
   Markdown inspection.
 - Complete replacement of an existing Markdown note in live/hybrid mode: prefer
@@ -54,8 +55,10 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
 The \`operational\` profile retains complete workflows, Operon, external roots
 and distinct direct capabilities. It hides redundant direct note/frontmatter
 mutations when their governed lifecycles are complete, and reserves historical
-whole-Base replacement for \`full\`. Use a governed frontmatter patch for tags
-in YAML; the retained direct tag helper has a separate composite/inline contract.
+whole-Base replacement, the \`operon_list_tasks\` duplicate and the
+always-refusing \`external_move_apply\`/\`external_move_rollback\` for \`full\`.
+Use a governed frontmatter patch for tags in YAML; the retained direct tag
+helper has a separate composite/inline contract.
 The \`full\` profile remains explicit compatibility, not a recovery bypass.
 
 ## Governed sequence

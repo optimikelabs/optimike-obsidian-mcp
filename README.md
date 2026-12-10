@@ -56,10 +56,10 @@ Runtime answers what the backend can execute. It does not decide how many tools 
 | General vault work                                | `standard`  |                    32 |
 | Notes, tags, Bases and Canvas authoring           | `authoring` |                    56 |
 | Tasks / Operon workflows                          | `tasks`     |                    38 |
-| Complete daily workflows with governed preference | `operational` | 101 |
+| Complete daily workflows with governed preference | `operational` | 98 |
 | Explicit complete, admin and specialized surfaces | `full`      |                    106 |
 
-The counts above exclude three optional asset tools: the current local configuration exposes 104 operational and 109 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
+The counts above exclude three optional asset tools: the current local configuration exposes 101 operational and 109 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
 
 In 3.0, an unspecified profile defaults to `standard`. `smart_semantic_search` is the only registered semantic-search name; the former `smart_search` and `smart-search` aliases have been removed. `full` remains an explicit opt-in for the complete active-runtime surface. `bases_upsert_config` is a `full`-only whole-Base compatibility path; legacy whole-file config writes are default-off, while normal authoring uses bounded Base creation/row writes plus the governed formula family.
 
@@ -163,7 +163,7 @@ External roots are disabled by default. They are an authorization broker, not an
 
 `external_references_scan`, `external_move_plan` and `external_move_status` are
 diagnostic only. `external_move_apply`, `external_move_rollback` and any automatic mutating recovery are disabled on every platform until an audited native handle-relative mutation primitive exists; the runtime reason is
-`native_handle_relative_mutation_unavailable`. The contract still preserves
+`native_handle_relative_mutation_unavailable`. The `operational` profile does not list these two endpoints; `full` keeps them for callers that expect the stable unsupported result. The contract still preserves
 redacted receipts, private SQLite snapshots, legacy-binding and stale session/binding checks, and exact-CAS evidence for a future implementation.
 
 The MCP core does not embed PDF, Office or OCR engines. The caller owns binary extraction and verifies size and SHA-256.

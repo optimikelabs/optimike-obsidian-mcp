@@ -222,7 +222,7 @@
       "query": "obsidian list tasks due this week",
       "holdoutQueries": ["list tasks due this week", "upcoming tasks by date range", "obsidian show todos deadline week"],
       "observedQueries": ["list tasks due today"],
-      "expectedTools": ["operon_query_tasks", "operon_find_tasks", "operon_list_tasks"]
+      "expectedTools": ["operon_query_tasks", "operon_find_tasks"]
     },
     {
       "id": "task-reschedule",

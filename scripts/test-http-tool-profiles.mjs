@@ -360,7 +360,7 @@ try {
   const operationalToken = await signToken("profile-operational");
   const operational = await initializeClient(baseUrl,"/mcp/operational",operationalToken,"operational",5);
   const operationalNames=toolNames(await call(operational,baseUrl,"tools/list"));
-  assert.deepEqual(operationalNames,fullNames,"operational preserves complete readonly functionality on a runtime without governed writes");
+  const leftToFull=["external_move_apply","external_move_rollback","operon_list_tasks"];assert.ok(leftToFull.every(name=>fullNames.includes(name)));assert.deepEqual(operationalNames,fullNames.filter(name=>!leftToFull.includes(name)),"operational preserves complete readonly functionality on a runtime without governed writes, minus the duplicate and always-refusing tools it leaves to full");
   const operationalStatus=successfulToolPayload(await call(operational,baseUrl,"tools/call",{name:"obsidian_runtime_status",arguments:{}}),"operational doctor");
   assert.equal(operationalStatus.capabilityManifest.profile,"operational");
 

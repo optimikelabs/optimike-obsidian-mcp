@@ -57,7 +57,7 @@ assert.ok(
 );
 
 const routingPairs = [
-  ["list_all_tasks", "operon_list_tasks"],
+  ["list_all_tasks", "operon_query_tasks"],
   ["query_tasks", "operon_query_tasks"],
   ["obsidian_update_note", "obsidian_text_patch_plan"],
   ["obsidian_search_replace", "obsidian_text_patch_plan"],

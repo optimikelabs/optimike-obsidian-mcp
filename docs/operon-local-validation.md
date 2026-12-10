@@ -539,7 +539,7 @@ acceptance build:
 
 1. Complete one successful live snapshot.
 2. Stop Obsidian or disable Local REST API.
-3. Run `operon_list_tasks` again.
+3. Run `operon_query_tasks` again.
 
 PASS when:
 
