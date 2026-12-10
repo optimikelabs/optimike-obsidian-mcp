@@ -75,14 +75,13 @@ const OPERON_LIVE_ONLY_READ_TOOLS = new Set([
 
 /**
  * Registered tools that `operational` leaves to `full`: each one either
- * duplicates another visible tool or can only refuse, so it adds a routing
- * choice without adding a capability.
+ * replaces a whole Base configuration or can only refuse.
+ * operon_list_tasks stays visible: it duplicates operon_query_tasks but is
+ * the discovery anchor for generic "list tasks" requests.
  */
 const OPERATIONAL_HIDDEN_TOOLS = new Set([
   // Replaces a whole Base configuration; not a fallback for governed edits.
   "bases_upsert_config",
-  // Same input schema, reader query and result as operon_query_tasks.
-  "operon_list_tasks",
   // Always refuse: no native external move primitive is admitted. The
   // diagnostic external_move_plan/status pair stays visible.
   "external_move_apply",
@@ -123,7 +122,7 @@ export const TOOL_PROFILES: Readonly<
   operational: {
     id: "operational",
     description:
-      "Complete operational surface with governed note/frontmatter preference, read-only frontmatter access, tasks, external documents and distinct direct capabilities. Historical whole-Base replacement, the operon_list_tasks duplicate of operon_query_tasks and the always-refusing external_move_apply/rollback are reserved for full compatibility.",
+      "Complete operational surface with governed note/frontmatter preference, read-only frontmatter access, tasks, external documents and distinct direct capabilities. Historical whole-Base replacement and the always-refusing external_move_apply/rollback are reserved for full compatibility.",
     groups: TOOL_GROUP_IDS,
     preferCanonicalAlternatives: true,
   },

@@ -231,7 +231,8 @@ PASS: P0 is zero. Investigate every P1 before the pilot.
 
 ## 8. MCP surface
 
-Run the MCP in `live` or `hybrid` with API credentials and inspect:
+Run the MCP in `live` or `hybrid` with API credentials and the `tasks`,
+`operational` or `full` profile, and inspect:
 
 ```text
 operon_status
@@ -539,7 +540,7 @@ acceptance build:
 
 1. Complete one successful live snapshot.
 2. Stop Obsidian or disable Local REST API.
-3. Run `operon_query_tasks` again.
+3. Run `operon_list_tasks` again.
 
 PASS when:
 

@@ -243,7 +243,7 @@ The authoritative English guarantees and compatibility matrix are in the
 - `operon_status`: inspect live Bridge compatibility and persisted snapshot state;
 - `operon_get_configuration`: read the live task-semantic Operon settings and their signed stale fallback;
   optional `forceRefresh` requests a complete live rebuild.
-- `operon_list_tasks` (not in the `operational` profile; same input and result as `operon_query_tasks`): list tasks from a live-generation-validated snapshot or an
+- `operon_list_tasks`: list tasks from a live-generation-validated snapshot or an
   explicitly stale persisted fallback.
 - `operon_get_task`: read one task by durable `operonId`.
 - `operon_query_tasks`: filter by task IDs, stable pipeline/status IDs, visible workflow labels, text, source, checkbox, priority,

@@ -186,7 +186,7 @@ try {
   }
 
   const operational=await openProxy(vault,port,"operational");
-  try {const names=(await operational.listTools()).tools.map(x=>x.name);assertHeadlessProfileNames(names,"operational");assert.ok(names.includes("external_read"));const status=await operational.callTool({name:"obsidian_runtime_status",arguments:{}});assert.equal(JSON.parse(status.content[0].text).capabilityManifest.profile,"full");for(const name of ["operon_list_tasks","external_move_apply","external_move_rollback"]){assert.ok(!names.includes(name),name);const hidden=await operational.callTool({name,arguments:{}});assert.equal(hidden.isError,true,name);assert.match(hidden.content[0].text,/tool_not_exposed/u,name);}}
+  try {const names=(await operational.listTools()).tools.map(x=>x.name);assertHeadlessProfileNames(names,"operational");assert.ok(names.includes("external_read"));const status=await operational.callTool({name:"obsidian_runtime_status",arguments:{}});assert.equal(JSON.parse(status.content[0].text).capabilityManifest.profile,"full");assert.ok(names.includes("operon_list_tasks"));for(const name of ["external_move_apply","external_move_rollback"]){assert.ok(!names.includes(name),name);const hidden=await operational.callTool({name,arguments:{}});assert.equal(hidden.isError,true,name);assert.match(hidden.content[0].text,/tool_not_exposed/u,name);}}
   finally{await operational.close().catch(()=>undefined);}
 
   const limited = await openProxy(vault, port, "full", "obsidian_runtime_status");

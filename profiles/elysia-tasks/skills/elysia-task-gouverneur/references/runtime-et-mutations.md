@@ -37,7 +37,7 @@ Lecture :
 
 - `operon_status`
 - `operon_get_configuration`
-- `operon_list_tasks` (même entrée et même résultat que `operon_query_tasks` ; absent du profil `operational`)
+- `operon_list_tasks`
 - `operon_get_task`
 - `operon_query_tasks`
 - `operon_query_saved_filter`
