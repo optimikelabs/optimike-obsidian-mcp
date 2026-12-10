@@ -50,7 +50,7 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 // Controlled clock (docs/testing.md, rule 6): the server and its worker load clock.mjs, whose Date.now is the real
 // time plus an offset this test writes to clock.json. The test advances it between a plan and its application, never
 // by waiting; `clock()` is the same time on this side.
-const clockModule = path.join(scratch, "clock.mjs");
+const clockModule = path.join(here, "headless-test-clock.mjs");
 const clockControl = path.join(scratch, "clock.json");
 let offset = 0;
 const clock = () => Date.now() + offset;
@@ -316,10 +316,6 @@ try {
 
   // ---- L: the real server (Linux) ----
   // Loaded by the server and its worker (NODE_OPTIONS): Date.now is the real time plus the offset of clock.json.
-  await writeFile(clockModule, `import { readFileSync } from "node:fs";
-const real = Date.now.bind(Date), file = process.env.OPTIMIKE_TEST_CLOCK_CONTROL;
-Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, "utf8")).offset ?? 0; } catch {} return real() + offset; };
-`);
   await writeFile(clockControl, JSON.stringify({ offset }));
   await mkdir(path.join(vault, "Allowed"), { recursive: true });
   await mkdir(path.join(vault, ".obsidian/plugins/frontmatter-date-manager"), { recursive: true });
@@ -787,7 +783,9 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
     }
   });
   // ---- F: the frontier, witnesses of the counter-review (scripts/headless-dates-frontier.mjs) ----
-  const frontier = async (scenario, env = {}) => {
+  // Each witness reports the steps of the order it names, as observed (awaited events, a controlled clock): every step
+  // listed here must be there and true, so a witness that passed without its interleaving fails.
+  const frontier = async (scenario, env = {}, steps = []) => {
     const directory = await mkdtemp(path.join(scratch, `frontier-${scenario}-`));
     const { stdout } = await execFileAsync(process.execPath, [path.join(here, "headless-dates-frontier.mjs"), scenario, directory],
       { cwd: path.dirname(here), timeout: 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...env } });
@@ -795,25 +793,28 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
     assert.ok(line, stdout.slice(-2000));
     const result = JSON.parse(line.slice("RESULT ".length));
     assert.ok(result.ok, `${scenario}: ${JSON.stringify(result).slice(0, 4000)}`);
+    assert.deepEqual(Object.keys(result.order ?? {}).sort(), [...steps].sort(), `${scenario}: steps reported ${JSON.stringify(result.order)}`);
+    for (const step of steps) assert.equal(result.order[step], true, `${scenario}: not played: ${step} ${JSON.stringify(result.order)}`);
   };
-  for (const [name, scenario, title, env] of [
-    ["F1", "kept-lock", "a worker dead before the lock: status keeps the plan unknown; recover gives it back only once the lock proves nothing started; the apply then dates at its own time"],
-    ["F2", "kept-kill", "a worker dead before the lock, then the recover worker too: the plan stays unknown until recover decides under the lock"],
-    ["F3", "lapse-b-first", "a live server's lease lapses before its worker: the other server's status and apply never say nothing was written; one publication"],
-    ["F4", "lapse-a-first", "a live server's lease lapses before its worker: recover fences the row under the lock, the late worker never runs, the apply sent then publishes"],
-    ["F5", "lapse-create", "a creation worker holds the lock while its server's lease lapses: no other answer says nothing was written; one publication"],
-    ["F6", "natural3", "applies from two servers and a status poller, without breakpoints: one publication each, honest answers"],
-    ["F7", "cas-external", "an external write before the apply or before the exchange is never overwritten nor committed"],
-    ["F8", "i1-saturated", "I1: a dated attempt stopped before its effect is refused under the lock, its dates never published, and the full journal refuses a new plan honestly"],
-    ["F9", "in-progress-stuck", "an admission check that throws admits nothing: the other server applies at once"],
-    ["F9b", "in-progress-stuck", "the same for a creation", { FAM: "create" }],
-    ["F10", "unknown-not-masked", "an unknown publication stays unknown with its alert: neither status nor a new plan on the same note masks or closes it"],
-    ["F11", "double-recover", "a second recover decided on a stale read fences an apply admitted after the first: that apply gives the plan back, never leaves it applying with no worker"],
-    ["F11b", "double-recover-same", "the same with both recovers and the apply in one server"],
+  const held = ["aHeldBeforeWorker", "aLeaseLapsed"];
+  for (const [name, scenario, title, env, steps] of [
+    ["F1", "kept-lock", "a worker dead before the lock: status keeps the plan unknown; recover gives it back only once the lock proves nothing started; the apply then dates at its own time", {}, ["firstWorkerDiedBeforeLock", "recoverMetHeldLock", "blockedAnsweredWhileHeld"]],
+    ["F2", "kept-kill", "a worker dead before the lock, then the recover worker too: the plan stays unknown until recover decides under the lock", {}, ["firstWorkerDiedBeforeLock", "recoverWorkerDied"]],
+    ["F3", "lapse-b-first", "a live server's lease lapses before its worker: the other server's status and apply never say nothing was written; one publication", {}, [...held, "bStatusWhileAPending", "bApplyWhileAPending"]],
+    ["F4", "lapse-a-first", "a live server's lease lapses before its worker: recover fences the row under the lock, the late worker never runs, the apply sent then publishes", {}, [...held, "bStatusWhileAPending", "bRecoverWhileAPending", "lateWorkerDatedNothing"]],
+    ["F5", "lapse-create", "a creation worker holds the lock while its server's lease lapses: no other answer says nothing was written; one publication", {}, ["aPausedUnderLock", "aLeaseLapsed", "bWhileAPaused"]],
+    ["F6", "natural3", "applies from two servers and a status poller, without breakpoints: one publication each, honest answers", {}, []],
+    ["F7", "cas-external", "an external write before the apply or before the exchange is never overwritten nor committed", {}, ["externalBeforeApply", "lateWriteBeforeExchange"]],
+    ["F8", "i1-saturated", "I1: a dated attempt stopped before its effect is refused under the lock, its dates never published, and the full journal refuses a new plan honestly", {}, ["stoppedAfterDating", "resumeAfterClockMoved"]],
+    ["F9", "in-progress-stuck", "an admission check that throws admits nothing: the other server applies at once", {}, ["aAdmissionThrew", "aAnsweredBeforeB"]],
+    ["F9b", "in-progress-stuck", "the same for a creation", { FAM: "create" }, ["aAdmissionThrew", "aAnsweredBeforeB"]],
+    ["F10", "unknown-not-masked", "an unknown publication stays unknown with its alert: neither status nor a new plan on the same note masks or closes it", {}, [...held, "secondPlanWhileAPending"]],
+    ["F11", "double-recover", "a second recover decided on a stale read fences an apply admitted after the first: that apply gives the plan back, never leaves it applying with no worker", {}, ["lateFenceHeldBeforeFirstRecover", "applyAdmittedBeforeLateFence"]],
+    ["F11b", "double-recover-same", "the same with both recovers and the apply in one server", {}, ["lateFenceHeldBeforeFirstRecover", "applyAdmittedBeforeLateFence"]],
   ]) {
     await check(`${name} ${title}`, async () => {
       if (linuxOnly()) return "skipped";
-      await frontier(scenario, env);
+      await frontier(scenario, env, steps);
     });
   }
 } finally {

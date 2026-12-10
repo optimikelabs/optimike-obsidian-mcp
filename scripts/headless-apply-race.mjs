@@ -25,6 +25,7 @@ Object.assign(process.env, {
   LOCALAPPDATA: state, XDG_STATE_HOME: state, OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(scratch, "lock-root"),
 });
 const dist = file => import(pathToFileURL(path.join(repo, "dist", file)).href);
+const { ahead, hold, late, watch } = await import(pathToFileURL(path.join(repo, "scripts", "headless-breakpoints.mjs")).href);
 const { vaultIdentity } = await dist("services/operations/filesystemVaultIdentity.js");
 const { syncVaultBinding } = await dist("services/syncVaultBinding.js");
 const fdm = { enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at", headerUpdated: "updated_at",
@@ -54,30 +55,6 @@ const { openJournal } = createRequire(import.meta.url)(path.join(repo, "plugins"
 const saved = fn => { const j = openJournal({ root: saveJournal, vault, syncRoots: [] }); try { return fn(j); } finally { j.close(); } };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Hold the first call of planner[method] whose arguments match, until opened; `reached` gives those arguments. */
-function hold(planner, method, matches) {
-  let hit, release, used = false;
-  const reached = new Promise(resolve => { hit = resolve; });
-  const opened = new Promise(resolve => { release = resolve; });
-  const real = planner[method].bind(planner);
-  planner[method] = async (...args) => {
-    if (!used && matches(...args)) { used = true; hit(args); await opened; }
-    return real(...args);
-  };
-  return { reached, open: release, get used() { return used; } };
-}
-/** A watchdog that only fails a hung step (docs/testing.md, rule 6): it never orders events. */
-const watch = (promise, step, ms = 60_000) => {
-  let timer;
-  const hung = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`hung: ${step}`)), ms); });
-  return Promise.race([promise, hung]).finally(() => clearTimeout(timer));
-};
-/** `event` must happen before `other` settles: otherwise the scenario did not exercise the order it names, and fails. */
-const ahead = (event, other, step) => watch(Promise.race([event,
-  other.then(value => { throw new Error(`not exercised: ${step} (answered first: ${JSON.stringify(value)})`); })]), step);
-/** A slow runner, simulated: the resend starts this many ms late. The witnesses must hold whatever the value. */
-const lateBy = Number(process.env.OPTIMIKE_TEST_RACE_RESEND_DELAY_MS ?? 0);
-const late = start => (lateBy > 0 ? new Promise(resolve => setTimeout(resolve, lateBy)).then(start) : start());
 /** The plan's revision in the journal, to prove which decision moved it. */
 const revision = (a, id) => JSON.stringify(a.journal.get(id));
 /** The n-th admission check of the plan (the planner's command, before the plan is admitted and before any date). */
