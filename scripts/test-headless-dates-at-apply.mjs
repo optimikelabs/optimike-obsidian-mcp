@@ -739,7 +739,16 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
     assert.ok(line, stdout.slice(-2000));
     const result = JSON.parse(line.slice("RESULT ".length));
     assert.ok(!result.timedOut, `${scenario} did not settle`);
+    assert.equal(result.broken, undefined, `${scenario}: ${result.broken}`);
     return result;
+  };
+  // The order each scenario names happened (awaited, never timed): the resend decided on the plan still planned, and
+  // that decision moved nothing; in the stale scenarios, after the first apply was admitted.
+  const ordered = (result, label) => {
+    const seen = JSON.stringify(result.order);
+    assert.equal(result.order?.resendRead, "planned", `${label}: the resend read the plan before the first was admitted ${seen}`);
+    if (label.endsWith("-stale")) assert.equal(result.order.admittedStatus, "applying", `${label}: the first was admitted ${seen}`);
+    assert.equal(result.order.resendMovedNothing, true, `${label}: the resend's decision on its older read moved the plan ${seen}`);
   };
   const settledOnce = (result, label) => {
     const seen = JSON.stringify(result);
@@ -756,16 +765,18 @@ Date.now = () => { let offset = 0; try { offset = JSON.parse(readFileSync(file, 
     ["A1", "replace-same", "replacement resent in the same server while the first apply is not admitted: one publication, the commit answered"],
     ["A2", "replace-live", "replacement resent to a second server while the first is not admitted: one publication, honest answers"],
     ["A3", "replace-lapsed", "replacement resent to a second server once the first one's lease lapsed: one publication, honest answers"],
-    ["A4", "replace-stale", "replacement resent from a read older than the admission of the first: the revision check refuses it"],
+    ["A4", "replace-stale", "replacement resent from a read older than the admission of the first: its decision on that read is refused and moves nothing"],
     ["A5", "create-same", "creation resent in the same server while the first apply is not admitted: one publication, the commit answered"],
     ["A6", "create-live", "creation resent to a second server while the first is not admitted: one publication, honest answers"],
     ["A7", "create-lapsed", "creation resent to a second server once the first one's lease lapsed: one publication, honest answers"],
-    ["A8", "create-stale", "creation resent from a read older than the admission of the first: the revision check refuses it"],
+    ["A8", "create-stale", "creation resent from a read older than the admission of the first: its decision on that read is refused and moves nothing"],
   ];
   for (const [name, scenario, title] of scenarios) {
     await check(`${name} ${title}`, async () => {
       if (linuxOnly()) return "skipped";
-      settledOnce(await race(scenario), scenario);
+      const result = await race(scenario);
+      ordered(result, scenario);
+      settledOnce(result, scenario);
     });
   }
   await check("A9 thirty resends 0 to 60 ms after the first, same server and second server, without breakpoints", async () => {

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [scenario, scratch] = process.argv.slice(2);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -24,7 +24,7 @@ Object.assign(process.env, {
   MCP_WRITE_MODE: "guarded", MCP_VAULT_INSTRUCTIONS: "off", MCP_TOOL_PROFILE: "full", MCP_LOG_LEVEL: "error",
   LOCALAPPDATA: state, XDG_STATE_HOME: state, OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(scratch, "lock-root"),
 });
-const dist = file => import(path.join(repo, "dist", file));
+const dist = file => import(pathToFileURL(path.join(repo, "dist", file)).href);
 const { vaultIdentity } = await dist("services/operations/filesystemVaultIdentity.js");
 const { syncVaultBinding } = await dist("services/syncVaultBinding.js");
 const fdm = { enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at", headerUpdated: "updated_at",
@@ -54,18 +54,32 @@ const { openJournal } = createRequire(import.meta.url)(path.join(repo, "plugins"
 const saved = fn => { const j = openJournal({ root: saveJournal, vault, syncRoots: [] }); try { return fn(j); } finally { j.close(); } };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Hold the first call of planner[method] whose arguments match, until opened. */
+/** Hold the first call of planner[method] whose arguments match, until opened; `reached` gives those arguments. */
 function hold(planner, method, matches) {
   let hit, release, used = false;
   const reached = new Promise(resolve => { hit = resolve; });
   const opened = new Promise(resolve => { release = resolve; });
   const real = planner[method].bind(planner);
   planner[method] = async (...args) => {
-    if (!used && matches(...args)) { used = true; hit(); await opened; }
+    if (!used && matches(...args)) { used = true; hit(args); await opened; }
     return real(...args);
   };
   return { reached, open: release, get used() { return used; } };
 }
+/** A watchdog that only fails a hung step (docs/testing.md, rule 6): it never orders events. */
+const watch = (promise, step, ms = 60_000) => {
+  let timer;
+  const hung = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`hung: ${step}`)), ms); });
+  return Promise.race([promise, hung]).finally(() => clearTimeout(timer));
+};
+/** `event` must happen before `other` settles: otherwise the scenario did not exercise the order it names, and fails. */
+const ahead = (event, other, step) => watch(Promise.race([event,
+  other.then(value => { throw new Error(`not exercised: ${step} (answered first: ${JSON.stringify(value)})`); })]), step);
+/** A slow runner, simulated: the resend starts this many ms late. The witnesses must hold whatever the value. */
+const lateBy = Number(process.env.OPTIMIKE_TEST_RACE_RESEND_DELAY_MS ?? 0);
+const late = start => (lateBy > 0 ? new Promise(resolve => setTimeout(resolve, lateBy)).then(start) : start());
+/** The plan's revision in the journal, to prove which decision moved it. */
+const revision = (a, id) => JSON.stringify(a.journal.get(id));
 /** The n-th admission check of the plan (the planner's command, before the plan is admitted and before any date). */
 const nth = n => { let seen = 0; return () => ++seen === n; };
 /** The lease of runtime `a` lapses while it is still running (a stalled server): another runtime may then retire. */
@@ -73,7 +87,7 @@ const lapse = a => {
   a.journal.renewExecutionLease = () => {};
   a.journal.db.prepare("DELETE FROM obsidian_note_replace_runtime_leases WHERE instance_id = ?").run(a.journal.executionOwner.instanceId);
 };
-const answer = r => r && { outcome: r.outcome ?? null, status: r.status ?? null, reasonCode: r.refusal?.reasonCode ?? null,
+const answer = r => r && { outcome: r.outcome ?? null, phase: r.phase ?? null, reasonCode: r.refusal?.reasonCode ?? null,
   mutationMayHaveApplied: r.refusal?.mutationMayHaveApplied ?? null, resultSha256: r.dateRewrite?.resultSha256 ?? null };
 const settle = promise => promise.then(answer, error => ({ threw: error?.details?.reasonCode ?? error?.message ?? String(error) }));
 
@@ -105,48 +119,55 @@ async function outcome(a, family, relative, ref, answers) {
     toVerify, answers };
 }
 
-/** A resend while the first apply is held at its admission check; the resend is held at its own, if it reaches it. Then
- * the first goes on, then the resend. `lapsed`: the first runtime's lease lapses before the resend. */
+/** A resend while the first apply is held at its admission check: the resend reaches its own, on the plan still planned,
+ * and is held there. Then the first goes on to its answer, then the resend. `lapsed`: the first runtime's lease lapses
+ * before the resend. Witness: the resend, deciding on its older read, never moves the plan the first settled. */
 async function resend(family, runtimes, { lapsed = false } = {}) {
   const a = await open(), b = runtimes === 2 ? await open() : a;
   const relative = `Allowed/Race-${family}-${runtimes}-${lapsed ? "lapsed" : "live"}.md`;
-  const ref = await planOf(a, family, relative);
+  const ref = await planOf(a, family, relative), id = ref.split(":").at(-1);
   const check = family === "replace" ? "replacementCommand" : "creationCommand";
   const first = hold(a.planner, check, nth(1));
   const second = hold(b.planner, check, nth(runtimes === 2 ? 1 : 2));
   const A = settle(a[family].apply(ref, relative));
-  await first.reached;
+  await ahead(first.reached, A, "the first apply reaches its admission check");
   if (lapsed) lapse(a);
-  const B = settle(b[family].apply(ref, relative));
-  await Promise.race([second.reached, B, sleep(500)]);
+  const B = settle(late(() => b[family].apply(ref, relative)));
+  const [read] = await ahead(second.reached, B, "the resend reaches its admission check while the first is held at its own");
+  const order = { resendRead: read.status };
   first.open();
-  const answers = { first: await A };
+  const answers = { first: await watch(A, "the first apply answers") };
+  const settled = revision(a, id);
   second.open();
-  answers.resend = await B;
-  return outcome(a, family, relative, ref, answers);
+  answers.resend = await watch(B, "the resend answers");
+  order.resendMovedNothing = revision(a, id) === settled;
+  return { ...await outcome(a, family, relative, ref, answers), order };
 }
 
 /** A resend that reads the plan planned while the first apply is held at its admission check, then is held itself while
- * the first is admitted and reaches its worker; the resend goes on (from its older read), then the worker. */
+ * the first is admitted and held before its worker; the resend goes on (from its older read) to its answer, then the
+ * worker. Witness: the resend's decision on its older read is refused, and leaves the first's admission as it was. */
 async function stale(family) {
   const a = await open();
   const relative = `Allowed/Stale-${family}.md`;
-  const ref = await planOf(a, family, relative);
+  const ref = await planOf(a, family, relative), id = ref.split(":").at(-1);
   const check = family === "replace" ? "replacementCommand" : "creationCommand";
   const first = hold(a.planner, check, nth(1));
   const second = hold(a.planner, check, nth(2));
   const worker = hold(a.planner, family === "replace" ? "replaceNote" : "createNote", () => true);
   const A = settle(a[family].apply(ref, relative));
-  await first.reached;
-  const B = settle(a[family].apply(ref, relative));
-  await Promise.race([second.reached, B, sleep(500)]);
+  await ahead(first.reached, A, "the first apply reaches its admission check");
+  const B = settle(late(() => a[family].apply(ref, relative)));
+  const [read] = await ahead(second.reached, B, "the resend reaches its admission check while the first is held at its own");
   first.open();
-  await Promise.race([worker.reached, A]);
+  await ahead(worker.reached, A, "the first apply is admitted and reaches its worker");
+  const admitted = revision(a, id);
   second.open();
-  await Promise.race([B, sleep(500)]);
+  const answers = { resend: await ahead(B, A, "the resend answers while the first one's worker is held") };
+  const order = { resendRead: read.status, admittedStatus: JSON.parse(admitted).status, resendMovedNothing: revision(a, id) === admitted };
   worker.open();
-  const answers = { first: await A, resend: await B };
-  return outcome(a, family, relative, ref, answers);
+  answers.first = await watch(A, "the first apply answers");
+  return { ...await outcome(a, family, relative, ref, answers), order };
 }
 
 /** Pairs of applies of fresh plans, the resend sent 0 to 60 ms after the first, without breakpoints. */
@@ -182,6 +203,7 @@ const scenarios = {
   "natural-same": () => natural(1),
   "natural-live": () => natural(2),
 };
-const result = await Promise.race([scenarios[scenario](), sleep(120_000).then(() => ({ timedOut: true }))]);
+const result = await Promise.race([scenarios[scenario]().catch(error => ({ broken: error?.message ?? String(error) })),
+  sleep(120_000).then(() => ({ timedOut: true }))]);
 console.log("RESULT " + JSON.stringify(result));
 process.exit(0);
