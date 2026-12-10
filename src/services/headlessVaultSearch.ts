@@ -71,6 +71,22 @@ function createSemanticSlot(): SemanticSlot {
     }
     clearTimeout(slot.deadline);
     slot.deadline = undefined;
+    if ("restart" in message) {
+      // The job needs a new generation and this worker keeps its query encoder:
+      // a fresh worker takes the job and loads the generation cold.
+      stopSemanticWorker(slot);
+      semanticSlot = undefined;
+      const job = message.restart;
+      try {
+        keepSemanticWorker(semanticSlot = createSemanticSlot());
+        dispatchSemanticJob(semanticSlot, job);
+      } catch {
+        job.port.close();
+        rememberSemanticFailure({ reason: "The semantic search worker could not start.", retry: true });
+        if (semanticSlot) stopSemanticWorker(semanticSlot);
+      }
+      return;
+    }
     rememberSemanticFailure(message.failure);
   });
   worker.on("error", (error: Error & { code?: string }) => {
@@ -87,10 +103,20 @@ function createSemanticSlot(): SemanticSlot {
     if (!slot.stopping) {
       rememberSemanticFailure({ reason: "The semantic search worker stopped.", retry: true });
     }
-    semanticSlot = undefined;
+    if (semanticSlot === slot) semanticSlot = undefined;
   });
   worker.unref();
   return slot;
+}
+
+function keepSemanticWorker(slot: SemanticSlot) {
+  clearTimeout(slot.idle);
+  slot.idle = setTimeout(() => stopSemanticWorker(slot), SEMANTIC_IDLE_MS).unref();
+}
+
+function dispatchSemanticJob(slot: SemanticSlot, work: SemanticJob) {
+  slot.worker.postMessage(work, [work.port]);
+  setSemanticDeadline(slot, SEMANTIC_PREPARE_MS, "The semantic search worker timed out preparing the index.");
 }
 
 function startSemanticSearch(query: string, scope: string): { semanticPort?: MessagePort; semanticFallback?: Fallback } {
@@ -106,15 +132,13 @@ function startSemanticSearch(query: string, scope: string): { semanticPort?: Mes
     return unavailable()!;
   }
   const slot = semanticSlot;
-  clearTimeout(slot.idle);
-  slot.idle = setTimeout(() => stopSemanticWorker(slot), SEMANTIC_IDLE_MS).unref();
+  keepSemanticWorker(slot);
   if (slot.deadline) return unavailable() ?? {};
 
   const { port1, port2 } = new MessageChannel();
   const work: SemanticJob = { query, scope, port: port2, rejected: rejectedGenerationKey };
   try {
-    slot.worker.postMessage(work, [port2]);
-    setSemanticDeadline(slot, SEMANTIC_PREPARE_MS, "The semantic search worker timed out preparing the index.");
+    dispatchSemanticJob(slot, work);
     return { semanticPort: port1, ...unavailable() };
   } catch {
     port1.close();
