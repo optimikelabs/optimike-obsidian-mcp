@@ -85,6 +85,19 @@ function failOnce(object, method, matches, error) {
   object[method] = async (...args) => { if (!used && matches(...args)) { used = true; throw error(); } return real(...args); };
   return { get used() { return used; } };
 }
+/** What the first call of object[method] answered, seen as it returns: `{ threw: reasonCode, mma }` when it was refused,
+ * `{ resolved: true }` otherwise, null while it has not answered. Wrapped over a `hold`, it sees the held call itself. */
+function answered(object, method) {
+  const real = object[method].bind(object);
+  let seen = null, used = false;
+  object[method] = async (...args) => {
+    if (used) return real(...args);
+    used = true;
+    try { const value = await real(...args); seen = { resolved: true }; return value; }
+    catch (error) { seen = { threw: error?.details?.reasonCode ?? error?.message ?? String(error), mma: error?.details?.mutationMayHaveApplied ?? null }; throw error; }
+  };
+  return () => seen;
+}
 /** Whether `promise` has settled yet (read at the moment a step acts). */
 const pending = promise => { let done = false; promise.then(() => { done = true; }, () => { done = true; }); return () => !done; };
 const stopped = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "worker stopped (injected)",
@@ -229,22 +242,27 @@ async function lapsed(mode) {
   const worker = hold(a.planner, "replaceNote");
   const A = settle(a.replace.apply(ref, relative)), aPending = pending(A);
   await ahead(worker.reached, A, "A is admitted and held before its worker");
+  // Observed, not declared: when A is held, and again once B read status, A's worker has dated and written nothing yet.
+  const workerNotRun = async () => !a.planner.appliedDates(a.journal.get(idOf(ref))) && (await diskOf(relative)) === before;
+  out.aWorkerNotRun = { whenHeld: await workerNotRun() };
   lapse(a);
   const order = { aLeaseLapsed: !leased(a) };
   await freshReceipt();
   out.bStatus = await settle(late(() => b.replace.status(ref)));
   order.bStatusWhileAPending = aPending();
+  out.aWorkerNotRun.whenBReadStatus = await workerNotRun();
+  const notRun = out.aWorkerNotRun.whenHeld && out.aWorkerNotRun.whenBReadStatus;
   let start;
   if (mode === "b-first") {
     out.bApply = await settle(b.replace.apply(ref, relative));
     order.bApplyWhileAPending = aPending();
     start = Date.now();
-    order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and applies");
+    order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and applies") && notRun;
     out.aApply = await watch(A, "A answers");
   } else {
     out.bRecover = await settle(b.replace.recover(ref, relative));
     order.bRecoverWhileAPending = aPending();
-    order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and recovers");
+    order.aHeldBeforeWorker = worker.open("A is held before its worker while B reads status and recovers") && notRun;
     out.aApply = await watch(A, "A answers");
     // The late worker, fenced, dated nothing and wrote nothing.
     order.lateWorkerDatedNothing = !b.planner.appliedDates(b.journal.get(idOf(ref))) && (await diskOf(relative)) === before;
@@ -492,7 +510,8 @@ S["double-recover-same"] = () => doubleRecover("same");
 
 /** F12 (superseded after the plan moved): C (server A) is admitted after a first recover and held before its worker; a
  * late recover, decided on its older read, fences the row; A stalls (its lease lapses); B sweeps C's admission to unknown,
- * recovers it under the lock and admits D, held before its worker. C's worker is then refused as superseded: C gives back
+ * recovers it under the lock and admits D, held before its worker. C's worker is then refused as superseded (observed:
+ * its own answer under the lock, and nothing dated or written before D runs): C gives back
  * only the revision it decided on, so it must leave D's admission as it is and not answer that the plan can be applied
  * again. D then publishes once, and the plan commits on the bytes on disk. */
 S["moved-before-superseded"] = async () => {
@@ -504,6 +523,7 @@ S["moved-before-superseded"] = async () => {
   await ahead(lateFence.reached, lateRecover, "the late recover reads the plan and is held at its fence");
   out.recover1 = await settle(late(() => a.replace.recover(ref, relative)));
   const workerC = hold(a.planner, "replaceNote");
+  const cWorker = answered(a.planner, "replaceNote");
   const C = settle(a.replace.apply(ref, relative));
   await ahead(workerC.reached, C, "C is admitted and held before its worker");
   lateFence.open("the late recover is held at its fence while the first recovers and C is admitted");
@@ -522,12 +542,17 @@ S["moved-before-superseded"] = async () => {
     recoveredUnderLock: out.recover3.reasonCode === "publication_not_started_retry", dAdmitted: JSON.parse(dRevision).status === "applying" };
   order.cHeldBeforeWorker = workerC.open("C is held before its worker while B sweeps, recovers and admits D");
   out.c = await watch(C, "C answers");
-  out.afterC = { status: b.journal.get(id).status, dUntouched: JSON.stringify(b.journal.get(id)) === dRevision };
+  // C's own worker answered under the lock (not inferred from C's answer, which reads the same either way).
+  out.cWorker = cWorker();
+  out.afterC = { status: b.journal.get(id).status, dUntouched: JSON.stringify(b.journal.get(id)) === dRevision,
+    noteUntouched: (await diskOf(relative)) === before, undated: !b.planner.appliedDates(b.journal.get(id)) };
+  order.cRefusedAsSuperseded = out.cWorker?.threw === "headless_replacement_superseded" && out.cWorker.mma === false;
   workerD.open("D is held before its worker until C answered");
   out.d = await watch(D, "D answers");
   const end = await settleAll(b, "replace", relative, ref, {});
   const found = lies(out, end, await diskOf(relative));
   if (!out.afterC.dUntouched) found.push(`C's superseded answer moved D's admission (${out.afterC.status})`);
+  if (!out.afterC.noteUntouched || !out.afterC.undated) found.push("C's superseded worker dated or wrote the note");
   if (saysNothing(out.c) && end.status === "committed") found.push("C answered that the plan can be applied again while D published it");
   if (end.status !== "committed" || !end.diskIsPlan) found.push("not published once");
   found.push(...unplayed(order));

@@ -811,7 +811,7 @@ try {
     ["F10", "unknown-not-masked", "an unknown publication stays unknown with its alert: neither status nor a new plan on the same note masks or closes it", {}, [...held, "secondPlanWhileAPending"]],
     ["F11", "double-recover", "a second recover decided on a stale read fences an apply admitted after the first: that apply gives the plan back, never leaves it applying with no worker", {}, ["lateFenceHeldBeforeFirstRecover", "applyAdmittedBeforeLateFence"]],
     ["F11b", "double-recover-same", "the same with both recovers and the apply in one server", {}, ["lateFenceHeldBeforeFirstRecover", "applyAdmittedBeforeLateFence"]],
-    ["F12", "moved-before-superseded", "an apply superseded after its plan moved on (swept, recovered, admitted again) gives back only its own revision: the new admission is left as it is and publishes once", {}, ["cHeldBeforeWorker", "cSweptToUnknown", "recoveredUnderLock", "dAdmitted"]],
+    ["F12", "moved-before-superseded", "an apply superseded after its plan moved on (swept, recovered, admitted again) gives back only its own revision: the new admission is left as it is and publishes once", {}, ["cHeldBeforeWorker", "cSweptToUnknown", "recoveredUnderLock", "dAdmitted", "cRefusedAsSuperseded"]],
   ]) {
     await check(`${name} ${title}`, async () => {
       if (linuxOnly()) return "skipped";
