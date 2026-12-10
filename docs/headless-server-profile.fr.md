@@ -591,9 +591,13 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
   sauvegarde, rien ne dit si l'échange a eu lieu : le plan se règle en
   `conflict` avec `replacement_effect_unproven`
   (`mutationMayHaveApplied: true`). Rien n'a été déplacé ni perdu, donc le
-  journal de sauvegarde ne lève aucune alerte ; comparez la note aux versions
-  qu'il garde avant toute autre modification. Un worker arrêté avant la
-  datation n'est rendu à l'application que par `recover`
+  journal de sauvegarde ne signale aucune perte. Ce règlement ne confirme ni
+  n'abandonne la copie de la nouvelle version gardée dans le journal :
+  15 minutes après la préparation de cette copie, `obsidian_save_journal_alerts`
+  la liste dans `publicationsToVerify` (`publication:<planId>`, aucune version
+  observée), une incertitude à vérifier, pas une perte. Comparez la note aux
+  versions que le journal garde avant toute autre modification. Un worker
+  arrêté avant la datation n'est rendu à l'application que par `recover`
   (`publication_not_started_retry`), une fois que le verrou prouve que rien
   n'a commencé ; status ne rend jamais un plan sur une lecture faite sans le
   verrou. Un worker admis avant un tel `recover` refuse sous le verrou, avant
