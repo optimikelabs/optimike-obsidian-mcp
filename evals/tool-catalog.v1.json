@@ -1386,7 +1386,7 @@
       }
     },
     "operational": {
-      "description": "Complete operational surface with governed note/frontmatter preference, read-only frontmatter access, tasks, external documents and distinct direct capabilities. Historical whole-Base replacement is reserved for full compatibility.",
+      "description": "Complete operational surface with governed note/frontmatter preference, read-only frontmatter access, tasks, external documents and distinct direct capabilities. Historical whole-Base replacement and the always-refusing external_move_apply/rollback are reserved for full compatibility.",
       "modes": {
         "live": [
           "asset_import_apply",
@@ -1415,9 +1415,7 @@
           "bases_upsert_rows",
           "external_handoff",
           "external_list",
-          "external_move_apply",
           "external_move_plan",
-          "external_move_rollback",
           "external_move_status",
           "external_read",
           "external_references_scan",
@@ -1522,9 +1520,7 @@
           "bases_upsert_rows",
           "external_handoff",
           "external_list",
-          "external_move_apply",
           "external_move_plan",
-          "external_move_rollback",
           "external_move_status",
           "external_read",
           "external_references_scan",
@@ -1605,9 +1601,7 @@
         "hybrid-degraded": [
           "external_handoff",
           "external_list",
-          "external_move_apply",
           "external_move_plan",
-          "external_move_rollback",
           "external_move_status",
           "external_read",
           "external_references_scan",
@@ -1658,9 +1652,7 @@
           "bases_query",
           "external_handoff",
           "external_list",
-          "external_move_apply",
           "external_move_plan",
-          "external_move_rollback",
           "external_move_status",
           "external_read",
           "external_references_scan",
@@ -1712,9 +1704,7 @@
           "bases_query",
           "external_handoff",
           "external_list",
-          "external_move_apply",
           "external_move_plan",
-          "external_move_rollback",
           "external_move_status",
           "external_read",
           "external_references_scan",
@@ -1770,9 +1760,7 @@
           "bases_upsert_rows",
           "external_handoff",
           "external_list",
-          "external_move_apply",
           "external_move_plan",
-          "external_move_rollback",
           "external_move_status",
           "external_read",
           "external_references_scan",
@@ -2865,19 +2853,10 @@
         "headless-filesystem"
       ],
       "profiles": [
-        "full",
-        "operational"
+        "full"
       ],
       "profileModes": {
         "full": [
-          "live",
-          "hybrid-live",
-          "hybrid-degraded",
-          "headless-readonly",
-          "headless-guarded",
-          "headless-filesystem"
-        ],
-        "operational": [
           "live",
           "hybrid-live",
           "hybrid-degraded",
@@ -2943,19 +2922,10 @@
         "headless-filesystem"
       ],
       "profiles": [
-        "full",
-        "operational"
+        "full"
       ],
       "profileModes": {
         "full": [
-          "live",
-          "hybrid-live",
-          "hybrid-degraded",
-          "headless-readonly",
-          "headless-guarded",
-          "headless-filesystem"
-        ],
-        "operational": [
           "live",
           "hybrid-live",
           "hybrid-degraded",

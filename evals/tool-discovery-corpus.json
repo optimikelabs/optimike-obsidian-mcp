@@ -225,6 +225,51 @@
       "expectedTools": ["operon_query_tasks", "operon_find_tasks", "operon_list_tasks"]
     },
     {
+      "id": "task-inventory",
+      "requests": {
+        "en": "List my tasks.",
+        "fr": "Liste mes tâches."
+      },
+      "query": "list tasks",
+      "expectedTools": ["operon_query_tasks", "operon_list_tasks"]
+    },
+    {
+      "id": "task-inventory-pending",
+      "requests": {
+        "en": "List my pending tasks.",
+        "fr": "Liste mes tâches en attente."
+      },
+      "query": "list my pending tasks",
+      "expectedTools": ["operon_query_tasks", "operon_list_tasks"]
+    },
+    {
+      "id": "task-inventory-todos",
+      "requests": {
+        "en": "List my open todos.",
+        "fr": "Liste mes tâches ouvertes."
+      },
+      "query": "list my open todos",
+      "expectedTools": ["operon_query_tasks", "operon_list_tasks"]
+    },
+    {
+      "id": "task-inventory-fr",
+      "requests": {
+        "en": "List the tasks.",
+        "fr": "Liste les tâches."
+      },
+      "query": "lister les tâches",
+      "expectedTools": ["operon_query_tasks", "operon_list_tasks"]
+    },
+    {
+      "id": "task-deadline-today",
+      "requests": {
+        "en": "Change the deadline of this task to today.",
+        "fr": "Change l'échéance de cette tâche à aujourd'hui."
+      },
+      "query": "change deadline today",
+      "expectedTools": ["operon_update_task"]
+    },
+    {
       "id": "task-reschedule",
       "requests": {
         "en": "Change the due date of my task \"Renew passport\" to Monday.",

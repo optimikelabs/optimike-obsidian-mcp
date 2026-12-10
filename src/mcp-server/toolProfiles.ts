@@ -73,6 +73,19 @@ const OPERON_LIVE_ONLY_READ_TOOLS = new Set([
   "operon_list_pending_recoveries",
 ]);
 
+/**
+ * Registered tools that `operational` leaves to `full`: each one either
+ * replaces a whole Base configuration or can only refuse.
+ */
+const OPERATIONAL_HIDDEN_TOOLS = new Set([
+  // Replaces a whole Base configuration; not a fallback for governed edits.
+  "bases_upsert_config",
+  // Always refuse: no native external move primitive is admitted. The
+  // diagnostic external_move_plan/status pair stays visible.
+  "external_move_apply",
+  "external_move_rollback",
+]);
+
 export const TOOL_PROFILES: Readonly<
   Record<ToolProfileId, ToolProfileDefinition>
 > = {
@@ -107,7 +120,7 @@ export const TOOL_PROFILES: Readonly<
   operational: {
     id: "operational",
     description:
-      "Complete operational surface with governed note/frontmatter preference, read-only frontmatter access, tasks, external documents and distinct direct capabilities. Historical whole-Base replacement is reserved for full compatibility.",
+      "Complete operational surface with governed note/frontmatter preference, read-only frontmatter access, tasks, external documents and distinct direct capabilities. Historical whole-Base replacement and the always-refusing external_move_apply/rollback are reserved for full compatibility.",
     groups: TOOL_GROUP_IDS,
     preferCanonicalAlternatives: true,
   },
@@ -254,7 +267,7 @@ function finalizeProfileEntries(
     selected = suppressPreferredFallbacks(selected, headless);
   }
   if (definition.id === "operational") {
-    selected = selected.filter((entry) => entry.name !== "bases_upsert_config");
+    selected = selected.filter((entry) => !OPERATIONAL_HIDDEN_TOOLS.has(entry.name));
   }
   assertGovernedFamiliesAtomic(selected, headless);
   return [...selected].sort((left, right) =>

@@ -472,6 +472,9 @@ machine-local JSON configuration.
 - `external_move_rollback`: diagnostic-only registration; mutating recovery is
   disabled on every platform under the same boundary.
 
+The `operational` profile does not list `external_move_apply` or
+`external_move_rollback`; `full` keeps both.
+
 The reference record assembled by scan and plan contains the logical `rootId`,
 root-relative path, source SHA-256, occurrence classification and source note
 path. Only `rootId` plus relative path are serialized in the stable
