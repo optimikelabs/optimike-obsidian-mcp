@@ -407,6 +407,9 @@ minimale des notes candidates indexées (strictement supérieure à 0 et au plus
 égale à 100, `90` par défaut). Les notes que l’encodage ou le seuil de
 taille écarte après les exclusions d’inventaire comptent parmi les candidates.
 Le lecteur vérifie que les compteurs de couverture correspondent aux vecteurs.
+`SMART_ENV_GENERATION_MAX_ROWS` plafonne les lignes de vecteurs admises
+(`60000` par défaut) ; ses bornes et le réglage de tas du worker qui
+l’accompagne sont décrits dans le [profil serveur headless](headless-server-profile.fr.md).
 Le service peut conserver la génération existante tant que l’inventaire est
 identique, même si elle expire. Une construction explicite renouvelle sa date
 de publication.
