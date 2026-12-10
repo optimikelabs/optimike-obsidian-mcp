@@ -584,7 +584,15 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
   `recover` prouve alors sous le verrou du coffre que rien n'a été écrit,
   abandonne la copie datée du journal de sauvegarde (restaurable, jamais
   publiée) et refuse le plan avec `dated_attempt_stopped`
-  (`mutationMayHaveApplied: false`) : replanifiez. Un worker arrêté avant la
+  (`mutationMayHaveApplied: false`) : replanifiez. Un worker de remplacement
+  arrêté après sa marque durable d'échange laisse lui aussi le plan
+  `outcome_unknown`. Si sa reprise trouve alors la note encore dans la version
+  remplacée et la nouvelle version prouvée gardée dans le journal de
+  sauvegarde, rien ne dit si l'échange a eu lieu : le plan se règle en
+  `conflict` avec `replacement_effect_unproven`
+  (`mutationMayHaveApplied: true`). Rien n'a été déplacé ni perdu, donc le
+  journal de sauvegarde ne lève aucune alerte ; comparez la note aux versions
+  qu'il garde avant toute autre modification. Un worker arrêté avant la
   datation n'est rendu à l'application que par `recover`
   (`publication_not_started_retry`), une fois que le verrou prouve que rien
   n'a commencé ; status ne rend jamais un plan sur une lecture faite sans le
