@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -72,6 +72,7 @@ test("a new generation is observed and loaded only in a worker that has not used
   const NativeWorker = workerThreads.Worker;
   const semanticWorkers = [];
   let outcome;
+  let onSemanticJob;
   workerThreads.Worker = class extends NativeWorker {
     constructor(url, options) {
       const semantic = url.href.endsWith("/headlessHybridSearchWorker.js");
@@ -95,13 +96,15 @@ test("a new generation is observed and loaded only in a worker that has not used
         "const setTimer = globalThis.setTimeout;",
         "globalThis.setTimeout = (callback, ms, ...args) => setTimer(callback, ms === 150 ? 2 ** 31 - 1 : ms, ...args);",
       ]).concat("import(url);").join("\n"), { ...options, eval: true, workerData: { url: url.href, flags } });
-      if (semantic) semanticWorkers.push(Object.assign(this, { exited: once(this, "exit") }));
+      if (semantic) semanticWorkers.push(Object.assign(this, { exited: once(this, "exit"), jobs: 0 }));
       this.semantic = semantic;
     }
 
     postMessage(...args) {
       if (this.semantic) {
         const worker = this;
+        worker.jobs++;
+        onSemanticJob?.(worker);
         outcome = new Promise(resolve => worker.on("message", function report(message) {
           if (message === "encoding") return;
           worker.off("message", report);
@@ -134,10 +137,11 @@ test("a new generation is observed and loaded only in a worker that has not used
       OLLAMA_BASE_URL: "http://127.0.0.1:" + server.address().port,
     });
     const { searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
+    const run = () => searchHeadless({ query: "zzqxw", mode: "ranked", responseMode: "compact", page: 1,
+      pageSize: 10, maxMatchesPerFile: 1, contextLength: 50, freshRead: true }, { sinceDate: null, untilDate: null });
     // One search, then the end of the last semantic job posted for it: the next search finds the worker idle.
     const search = async () => {
-      const { hybridSearch } = await searchHeadless({ query: "zzqxw", mode: "ranked", responseMode: "compact", page: 1,
-        pageSize: 10, maxMatchesPerFile: 1, contextLength: 50, freshRead: true }, { sinceDate: null, untilDate: null });
+      const { hybridSearch } = await run();
       return { hybridSearch, report: await outcome };
     };
 
@@ -158,6 +162,52 @@ test("a new generation is observed and loaded only in a worker that has not used
     assert.equal(Atomics.load(flags, 0), 0, "no worker observes or loads a generation after using its query encoder");
     assert.equal(semanticWorkers.length, 2, "a fresh worker loads the new generation");
     await semanticWorkers[0].exited; // the worker that used its query encoder stops
+
+    // Same manifest, newer vector file: only the cache key changes, so the check before the index load hands the job on.
+    const later = new Date(Date.now() + 60_000);
+    await utimes(path.join(root, "generations", "two", vectorFiles(fingerprint).notes), later, later);
+    assert.equal((await search()).report.failure, undefined, "the job after a vector file change loads the index");
+    const reindexed = await search();
+    assert.equal(reindexed.hybridSearch.mode, "hybrid", JSON.stringify(reindexed.hybridSearch));
+    assert.equal(reindexed.hybridSearch.generationId, "two");
+    assert.equal(Atomics.load(flags, 0), 0, "no index load next to a used query encoder when only the cache key changes");
+    assert.equal(semanticWorkers.length, 3, "a fresh worker loads the index of the same manifest");
+    await semanticWorkers[1].exited;
+
+    // Same directory, manifest touched in place: its version changes, so the check before the observation hands the job on.
+    await utimes(path.join(root, "generations", "two", "generation.json"), later, later);
+    assert.equal((await search()).report.failure, undefined, "the job after a manifest change in place loads the generation");
+    const reobserved = await search();
+    assert.equal(reobserved.hybridSearch.mode, "hybrid", JSON.stringify(reobserved.hybridSearch));
+    assert.equal(reobserved.hybridSearch.generationId, "two");
+    assert.equal(Atomics.load(flags, 0), 0, "no manifest read next to a used query encoder when its version changes in place");
+    assert.equal(semanticWorkers.length, 4, "a fresh worker observes the manifest changed in place");
+    await semanticWorkers[2].exited;
+
+    // A search that arrives while the fresh worker loads the handed-on job cold posts no second job to it: the
+    // handed-on job holds the single semantic slot with its preparation deadline. Ordered by the dispatch, not by time.
+    await activateGeneration(pointer, "one");
+    const fresh = semanticWorkers.length;
+    const handedOn = new Promise(resolve => {
+      onSemanticJob = worker => {
+        if (worker !== semanticWorkers[fresh]) return;
+        onSemanticJob = undefined;
+        resolve("handed on");
+      };
+    });
+    const switching = run();
+    assert.equal(await Promise.race([handedOn, switching.then(() => "answered", () => "failed")]), "handed on",
+      "the switching job is handed to a fresh worker");
+    await run();
+    await switching;
+    assert.equal(semanticWorkers[fresh].jobs, 1, "a search during the cold load posts no second job to the fresh worker");
+    assert.equal((await outcome).failure, undefined, "the handed-on job loads the generation");
+    const back = await search();
+    assert.equal(back.hybridSearch.mode, "hybrid", JSON.stringify(back.hybridSearch));
+    assert.equal(back.hybridSearch.generationId, "one");
+    assert.equal(Atomics.load(flags, 0), 0, "no worker observes or loads a generation after using its query encoder");
+    assert.equal(semanticWorkers.length, fresh + 1, "one fresh worker per switch");
+    await semanticWorkers[3].exited;
   } finally {
     server.close();
     await rm(root, { recursive: true, force: true });

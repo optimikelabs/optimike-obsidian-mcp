@@ -351,7 +351,11 @@ Windows raise the coverage of a corpus of long notes, but the admission minimum
 
 For the headless hybrid search, set `TRANSFORMERS_MODEL_DIR` to the same
 directory. The search worker loads the model on the first query and stops at
-idle. The Smart Connections built-in model path is unchanged.
+idle. It also reloads the model on the first query after each new generation:
+a fresh worker reads the generation cold, then loads the model again. On a test
+bench this delayed the return of semantic ranking by up to about 2.7 seconds
+(20,000 rows); meanwhile the search returns lexical results, as during any
+index load. The Smart Connections built-in model path is unchanged.
 `smart_semantic_search` still reads only `SMART_ENV_DIR`.
 
 `scripts/lab-semantic-transformers.mjs --model-dir DIR --work EMPTY_DIR
