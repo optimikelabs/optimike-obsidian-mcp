@@ -373,7 +373,12 @@ d’admission (90 % par défaut) s’applique encore aux notes qui restent refus
 
 Pour la recherche hybride headless, régler `TRANSFORMERS_MODEL_DIR` sur le
 même dossier. Le worker de recherche charge le modèle à la première requête et
-s’arrête à l’inactivité. Le chemin du modèle intégré de Smart Connections ne
+s’arrête à l’inactivité. Il recharge aussi le modèle à la première requête qui
+suit chaque nouvelle génération : un worker neuf lit la génération à froid, puis
+charge de nouveau le modèle. Sur un banc d’essai, le retour du classement
+sémantique a pris jusqu’à environ 2,7 secondes de plus (20 000 lignes) ; pendant
+ce temps, la recherche renvoie des résultats lexicaux, comme pendant tout
+chargement d’index. Le chemin du modèle intégré de Smart Connections ne
 change pas. `smart_semantic_search` lit toujours seulement `SMART_ENV_DIR`.
 
 `scripts/lab-semantic-transformers.mjs --model-dir DIR --work DOSSIER_VIDE

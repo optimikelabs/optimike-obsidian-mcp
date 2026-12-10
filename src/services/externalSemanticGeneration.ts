@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, promises as fs } from "node:fs";
+import { createReadStream, promises as fs, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { z } from "zod/v3";
 import { readGenerationEncoderProfile, type SemanticEncoderProfile } from "./semanticEncoderProfile.js";
@@ -163,8 +163,7 @@ export async function observeSemanticGeneration(
   };
   const manifestStat = await requiredFile("generation.json");
   if (manifestStat.size > 48n * 1024n * 1024n) throw new Error("Semantic generation manifest is too large");
-  const manifestVersion = [manifestStat.dev, manifestStat.ino, manifestStat.size,
-    manifestStat.mtimeNs, manifestStat.ctimeNs].join(":");
+  const manifestVersion = manifestVersionOf(manifestStat);
   let manifest: ExternalSemanticGeneration["manifest"];
   let manifestDigest: string;
   if (previous?.directory === directory && previous.manifestVersion === manifestVersion) {
@@ -223,6 +222,18 @@ export async function observeSemanticGeneration(
     .digest("hex");
   const metadataBytes = stats.slice(0, -2).reduce((sum, file) => sum + file.size, manifestStat.size);
   return { id, directory, cacheKey, sourceFiles, metadataBytes, manifestDigest, manifestVersion, manifest };
+}
+
+function manifestVersionOf({ dev, ino, size, mtimeNs, ctimeNs }: BigIntStats): string {
+  return [dev, ino, size, mtimeNs, ctimeNs].join(":");
+}
+
+// Whether observing the pointer now would read a manifest other than `previous`, without reading it.
+export async function semanticGenerationChanged(previous?: SemanticGenerationObservation): Promise<boolean> {
+  const pointer = await captureSemanticGenerationPointer();
+  if (!pointer) return false;
+  return pointer.directory !== previous?.directory || manifestVersionOf(
+    await fs.lstat(path.join(pointer.directory, "generation.json"), { bigint: true })) !== previous.manifestVersion;
 }
 
 export async function resolveExternalSemanticGeneration(

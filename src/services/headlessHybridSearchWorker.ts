@@ -6,17 +6,23 @@ import { createTransformersQueryEncoder } from "../adapters/embed/transformers.j
 import { SemanticQueryEncoderError, verifyExternalSemanticQueryEncoder } from "./externalSemanticQueryEncoder.js";
 import type { SemanticEncoderProfile } from "./semanticEncoderProfile.js";
 import {
-  fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration, type SemanticGenerationObservation,
+  fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration, semanticGenerationChanged,
+  type SemanticGenerationObservation,
 } from "./externalSemanticGeneration.js";
 import { coverageRefusal, fallback, type Fallback, type SemanticInput, type SemanticReply } from "./headlessHybridSearch.js";
 import { validQueryVector } from "./semanticSearchHealth.js";
 
 export type SemanticJob = { query: string; scope: string; port: MessagePort; rejected?: string };
 export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true; fallback?: Fallback };
-export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure };
+export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure } | { restart: SemanticJob };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
 let loaded: { generation: SemanticGenerationObservation; index: Index; norms: Float64Array } | undefined;
 let observed: SemanticGenerationObservation | undefined;
+// A query encoder, once used, stays resident in this heap. Reading another
+// generation's manifest or index next to it can exceed the heap limit and
+// abort the whole process, so a fresh worker observes and loads it instead.
+let encoderUsed = false;
+const restart = Symbol("restart");
 
 function norm(vector: ArrayLike<number>): number {
   let sum = 0;
@@ -30,12 +36,13 @@ function cosine(query: readonly number[], queryNorm: number, vector: ArrayLike<n
   return norm ? dot / (queryNorm * norm) : 0;
 }
 
-async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<SemanticInput | SemanticFailure> {
+async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<SemanticInput | SemanticFailure | typeof restart> {
   const env = process.env;
   if ((env.ENABLE_QUERY_EMBEDDING ?? "true").toLowerCase() !== "true")
     return { reason: "Semantic query embedding is disabled.", retry: true };
   let generation;
   try {
+    if (encoderUsed && await semanticGenerationChanged(observed)) return restart;
     generation = await resolveExternalSemanticGeneration(observed);
     if (!generation) {
       loaded = undefined;
@@ -56,6 +63,7 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
       if (rejected === cacheKey) {
         return { reason: "The external semantic generation failed validation.", cacheKey };
       }
+      if (encoderUsed) return restart;
       port.postMessage("loading");
       const index = await readExternalSemanticGeneration(generation);
       loaded = { generation: observed,
@@ -70,6 +78,7 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
   const { model } = generation.manifest;
   parentPort!.postMessage("encoding" satisfies SemanticWorkerMessage);
   port.postMessage("encoding");
+  encoderUsed = true;
   try {
     const sealed = generation.manifest.encoderProfile;
     const vector = sealed === undefined ? await (await getQueryEmbedder({
@@ -137,6 +146,10 @@ parentPort!.on("message", async (job: SemanticJob) => {
   const { port } = job;
   try {
     const outcome = await prepare(job);
+    if (outcome === restart) {
+      parentPort!.postMessage({ restart: job } satisfies SemanticWorkerMessage, [port]);
+      return;
+    }
     const failure = "reason" in outcome ? outcome : undefined;
     // The lexical request may already have closed its port. The supervisor
     // needs the outcome even after the caller received its lexical fallback.
