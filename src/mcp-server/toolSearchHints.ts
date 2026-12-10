@@ -54,7 +54,8 @@ export const TOOL_SEARCH_HINTS: Readonly<Record<string, string>> = {
 
   // Operon tasks.
   operon_list_tasks: "show todos",
-  operon_query_tasks: "filter: due date, status, priority, tag, project, path",
+  operon_query_tasks:
+    "list, show todos: due date, today, week, deadline, upcoming, status, priority, tag, project, path",
   operon_find_tasks: "search projects, todos: text, ranked results",
   operon_create_task: "add new todo, due date, priority",
   operon_update_task: "edit: description, deadline (due), priority, tags",
