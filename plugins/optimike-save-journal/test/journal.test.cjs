@@ -4190,6 +4190,47 @@ test("an exact reconciled move records both names and keeps watching the new pat
   assert.deepEqual(journal.checkDisappearances().map(f => f.path), ["Destination.md"]);
 });
 
+test("a move proven by file identity keeps judging its destination, even when its source path is reused", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Old\n");
+  const kept = save(journal, "Old\nImportant\n");
+  assert.deepEqual(journal.relocateIdentified("Note.md", "Destination.md", Buffer.from("Old\nImportant\n")), { changed: false });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.ok(journal.watchedPaths().has("Destination.md"));
+  // Another file at the source is another note: it takes nothing from the moved one.
+  put(journal, "Another note\n", { path: "Note.md", event: "create" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  // The moved note stays protected at its new path.
+  put(journal, null, { path: "Destination.md", event: "delete" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => f.path), ["Destination.md"]);
+  assert.equal(findings[0].sha256, kept.sha256);
+  assert.deepEqual(journal.restoreDisappearance(findings[0].seq), Buffer.from("Old\nImportant\n"));
+});
+
+test("a move matched only by content still alerts when its source path is reused", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Old\n");
+  save(journal, "Old\nImportant\n");
+  assert.equal(journal.reconcileRelocation("Note.md", "Destination.md", Buffer.from("Old\nImportant\n")), true);
+  put(journal, "Another note\n", { path: "Note.md", event: "create" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.details.sourcePresent]), [["Destination.md", true]]);
+});
+
+test("a move proven by file identity with changed bytes is judged as a change at its destination", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Old\n");
+  save(journal, "Old\nImportant\n");
+  assert.deepEqual(journal.relocateIdentified("Note.md", "Destination.md", Buffer.from("Old\nImportant\nAdded\n")), { changed: true });
+  assert.deepEqual(journal.checkDisappearances(), [], "only added lines");
+  assert.equal(journal.relocateIdentified("Destination.md", "Destination.md", Buffer.from("Old\n")), null, "an occupied destination is refused");
+  put(journal, "Old\n", { path: "Destination.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.details.missing]), [["Destination.md", ["Important"]]]);
+});
+
 test("live relocation requires an exact recent external creation and one candidate", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();

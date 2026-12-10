@@ -5,7 +5,9 @@ import { createRequire } from "node:module";
 import { config } from "../../config/index.js";
 import { logger } from "../../utils/internal/logger.js";
 import { constants } from "node:fs";
-import { open, readlink, realpath, type FileHandle } from "node:fs/promises";
+import { lstat, open, readdir, readlink, realpath, type FileHandle } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { filesystemIdentity } from "./filesystemVaultIdentity.js";
 import path from "node:path";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import type { ReplacePublication } from "./headlessReplacePublication.js";
@@ -18,6 +20,9 @@ type Journal = {
   abandonPublication(request: {planId:string}): unknown;
   watchedPaths(): Set<string>;
   reconcile(name: string, bytes: Buffer | null): void;
+  reconciliationHead(name: string): { sha256: string } | null;
+  publicationPlanOf(name: string): string | null;
+  relocateIdentified(source: string, destination: string, bytes: Buffer): { changed: boolean } | null;
   checkDisappearances(): unknown;
   directory: string;
   close(): void;
@@ -29,8 +34,8 @@ const RECENT_WRITE_MS = 2_000;
 const MAX_READ_BYTES = 64 * 1024 * 1024;
 /** Why a watched note was not read now. Each is counted (ServerReconciliation.skipped), never silent. */
 export type SkipReason = "identity-unavailable" | "identity-mismatch" | "not-regular-file" | "link-count" | "too-large" |
-  "recent-write" | "changed-while-read" | "unreadable";
-type GuardedRead = { bytes: Buffer | null } | { skipped: SkipReason };
+  "recent-write" | "changed-while-read" | "unreadable" | "relocation-pending";
+type GuardedRead = { bytes: Buffer | null; identity?: string } | { skipped: SkipReason };
 /** What this server's save journal reads of a watched note in the vault. One invariant: the bytes come from the file
  * whose path, as the kernel resolves it once opened (/proc/self/fd), is exactly the note's expected real path in the
  * vault (real vault path + note path), at the open and again after the read. The file is opened once, without following
@@ -78,8 +83,40 @@ async function guardedRead(name: string, settled: boolean): Promise<GuardedRead>
       return { skipped: "changed-while-read" };
     }
     const closing = await identity();
-    return closing ? { skipped: closing } : { bytes };
+    return closing ? { skipped: closing } : { bytes, identity: filesystemIdentity(after) };
   } finally { await file.close(); }
+}
+/** N6: the file identity (dev:ino:birth) that R2 recorded for the creation of a plan, or null. Registered by the
+ * headless planner, which owns the operation journal; nothing else answers it. */
+let creationIdentity: ((planId: string) => string | null) | undefined;
+export function registerCreationIdentity(lookup: (planId: string) => string | null): void { creationIdentity = lookup; }
+type Found = { path: string; bytes: Buffer } | "defer" | null;
+/** N6: every vault name of the file with this identity, by identity only (never by name or content). A move is
+ * proven only with exactly one such name, outside hidden folders (.trash, .obsidian...), a note, one kernel link,
+ * not written within RECENT_WRITE_MS and unchanged while read. Anything else proves nothing: null. */
+async function findByIdentity(identity: string, source: string): Promise<Found> {
+  const root = await realpath(config.obsidianVaultPath!);
+  const matches: string[] = [];
+  const pending = [root];
+  try {
+    for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const full = path.join(directory, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) { pending.push(full); continue; }
+        if (!entry.isFile()) continue;
+        const stat = await lstat(full, { bigint: true }).catch(() => undefined);
+        if (stat?.isFile() && filesystemIdentity(stat) === identity) matches.push(path.relative(root, full).split(path.sep).join("/"));
+      }
+    }
+  } catch { return null; }
+  if (matches.length !== 1) return null;
+  const name = matches[0]!;
+  if (name === source || name.split("/").some(part => part.startsWith(".")) || !/\.md$/iu.test(name)) return null;
+  const read = await guardedRead(name, true);
+  if ("skipped" in read) return read.skipped === "recent-write" || read.skipped === "changed-while-read" ? "defer" : null;
+  if (!read.bytes || read.identity !== identity) return null;
+  return { path: name, bytes: read.bytes };
 }
 function trial(): Journal | undefined {
   const testModule = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
@@ -132,7 +169,8 @@ export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
 }
 /** The journal after a reconciliation of this server's creations, or why it could not run. */
 /** `unread`: watched paths skipped this time; `skipped`: the same, counted by reason. */
-export type ServerReconciliation = { done: true; directory: string; unread: number; skipped: Partial<Record<SkipReason, number>> } |
+export type Relocated = { from: string; to: string; changed: boolean; proof: "identity" };
+export type ServerReconciliation = { done: true; directory: string; unread: number; skipped: Partial<Record<SkipReason, number>>; relocated: Relocated[] } |
   { done: false; cause: string };
 /** What starts a reconciliation: server startup, a note-create plan or apply, or, while replacements are published
  * without Obsidian, a note-replace plan or apply (tools that already write). */
@@ -140,7 +178,7 @@ export type ReconciliationTrigger = "startup" | "obsidian_note_create_plan" | "o
   "obsidian_note_replace_plan" | "obsidian_note_replace_apply";
 /** The last reconciliation run by this server process since it started, as obsidian_save_journal_alerts reports it. */
 export type LastReconciliation = { at: string; trigger: ReconciliationTrigger } &
-  ({ done: true; unread: number; skipped: Partial<Record<SkipReason, number>> } | { done: false; cause: string });
+  ({ done: true; unread: number; skipped: Partial<Record<SkipReason, number>>; relocated: Relocated[] } | { done: false; cause: string });
 let last: LastReconciliation | undefined;
 export function lastServerReconciliation(): LastReconciliation | undefined { return last; }
 /** The folder in which the save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this vault, resolved as the
@@ -166,7 +204,7 @@ export async function reconcileServerCreations(trigger: ReconciliationTrigger): 
   if (!config.headlessCreateSaveJournalDirectory) return undefined;
   const result = await reconcile();
   last = { at: new Date(Date.now()).toISOString(), trigger,
-    ...(result.done ? { done: true, unread: result.unread, skipped: result.skipped } : result) };
+    ...(result.done ? { done: true, unread: result.unread, skipped: result.skipped, relocated: result.relocated } : result) };
   return result;
 }
 async function reconcile(): Promise<ServerReconciliation> {
@@ -176,23 +214,45 @@ async function reconcile(): Promise<ServerReconciliation> {
     let unread = 0;
     const skipped: Partial<Record<SkipReason, number>> = {};
     const skip = (reason: SkipReason) => { unread++; skipped[reason] = (skipped[reason] ?? 0) + 1; };
+    const relocated: Relocated[] = [];
     for (const name of journal.watchedPaths()) {
       let bytes: Buffer | null;
+      let identity: string | undefined;
       try {
         // Guarded read, and a note written within the last RECENT_WRITE_MS is not judged yet: a loss that happened
         // less than that before this run is recorded at the next one.
         const read = await guardedRead(name, true);
         if ("skipped" in read) { skip(read.skipped); continue; }
         bytes = read.bytes;
+        identity = read.identity;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") { skip("unreadable"); continue; }
         bytes = null;
+      }
+      // N6: the creation's own file left this path (absent, or another file in its place with other bytes). Only a
+      // proof of identity (R2's recorded dev:ino:birth found under exactly one other note name) records a move.
+      const head = journal.reconciliationHead(name)?.sha256 ?? null;
+      const changed = bytes === null || createHash("sha256").update(bytes).digest("hex") !== head;
+      const planId = head && changed && creationIdentity ? journal.publicationPlanOf(name) : null;
+      const own = planId ? creationIdentity!(planId) : null;
+      if (own && identity !== own) {
+        const found = await findByIdentity(own, name);
+        if (found === "defer") { skip("relocation-pending"); continue; }
+        if (found) {
+          const moved = journal.relocateIdentified(name, found.path, found.bytes);
+          if (moved) {
+            relocated.push({ from: name, to: found.path, changed: moved.changed, proof: "identity" });
+            // Another file now holds the old path: a first observation there, judged as such.
+            if (bytes !== null) journal.reconcile(name, bytes);
+            continue;
+          }
+        }
       }
       journal.reconcile(name, bytes);
     }
     journal.checkDisappearances();
     if (unread) logger.info(`Save journal reconciliation skipped ${unread} path(s) until the next run: ${JSON.stringify(skipped)}.`);
-    return { done: true, directory: journal.directory, unread, skipped };
+    return { done: true, directory: journal.directory, unread, skipped, relocated };
   } catch (error) {
     logger.warning(`Save journal reconciliation of this server's creations failed (${causeOf(error)}).`);
     return { done: false, cause: causeOf(error) };

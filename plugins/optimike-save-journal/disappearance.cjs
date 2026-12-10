@@ -621,9 +621,11 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     // (owner decision 8b of 04/12). Its deleted bytes stay recoverable.
     if (entry.event === "delete") continue;
     if (entry.event === "rename") {
-      if (hash === entry.sha256 && hash && !from) continue;
-      if (beforeHeads && (priorFrom || !prior)) continue;
-      if (beforeHeads && !from && hash) {
+      // N6: a move proven by file identity is not a copy, so a new file at its source takes nothing from it.
+      if (hash === entry.sha256 && hash && (!from || entry.identityMove)) continue;
+      // N6: after a move proven by identity, a file at its source is another file: it never stands for these bytes.
+      if (beforeHeads && ((priorFrom && !entry.identityMove) || !prior)) continue;
+      if (beforeHeads && (!from || entry.identityMove) && hash) {
         const { before, after, depleted, old, current, beforePartial, afterPartial } = context(entry.path);
         if (!depleted.size) continue;
         saved = bytes(entry.sha256);

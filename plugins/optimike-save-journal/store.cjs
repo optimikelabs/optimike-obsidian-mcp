@@ -105,6 +105,8 @@ const PREPARED_TABLE = `CREATE TABLE IF NOT EXISTS prepared_versions (planId TEX
   CREATE INDEX IF NOT EXISTS prepared_path_seq ON prepared_versions(path, afterSeq);
   CREATE TRIGGER IF NOT EXISTS schema5_new_plan BEFORE INSERT ON prepared_versions BEGIN SELECT ${WRITER_FUNCTION}(); END`;
 const DEVICE_NAME = "device-format-1.sqlite";
+// N6: a relocation matched by content (matched-relocation) or proven by file identity (identity-relocation).
+const RELOCATED = new Set(["matched-relocation", "identity-relocation"]);
 const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
 const EARLIER_DEVICE = /^device(?:-format-\d+)?\.sqlite$/;
 // Synthetic identity of a notice about an earlier file: seq 0, triggerSeq EARLIER_ALERT - id.
@@ -873,9 +875,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     function trackSave(entry, ageMs, s = live) {
       const { seq, path: name, fromPath, origin, event, sha256, capturedMs, contentSource } = entry;
       if (fromPath) {
-        if (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation") {
+        if (origin === "editor-save" || isAttributedMove(entry) || RELOCATED.has(contentSource)) {
           s.movePins.run(name, fromPath);
-          const deletion = contentSource === "matched-relocation" && priorAtPath.get(fromPath, seq);
+          const deletion = RELOCATED.has(contentSource) && priorAtPath.get(fromPath, seq);
           if (deletion?.event === "delete") {
             s.reattachSave.run(name, fromPath, deletion.seq);
             s.markDeletion.run(capturedMs, ageMs, deletion.seq, seq);
@@ -996,7 +998,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       FROM entries e JOIN live_deletions d ON d.seq = e.seq WHERE e.sha256 = ? LIMIT 2`);
     const nextDeletion = db.prepare("SELECT MIN(readyMs) AS readyMs FROM live_deletions");
     const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
-      AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
+      AND contentSource IN ('matched-relocation', 'identity-relocation') ORDER BY seq DESC LIMIT 1`);
     const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite,
       p.preimageSeq, c.orderOnly, c.contentOnly
       FROM disappearance_checks c JOIN entries e ON e.seq = c.seq
@@ -1056,9 +1058,10 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
     // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
     const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
-      CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
-      sha256, previousSha256, localWrite, ${published ? publicationPlan : "NULL"} AS publication FROM entries e
-      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation'
+      CASE WHEN contentSource IN ('matched-relocation', 'identity-relocation') THEN 'editor-save' ELSE origin END AS origin,
+      sha256, previousSha256, localWrite, contentSource = 'identity-relocation' AS identityMove,
+      ${published ? publicationPlan : "NULL"} AS publication FROM entries e
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource IN ('matched-relocation', 'identity-relocation')
           ${published ? `OR ${publicationPlan} IS NOT NULL` : ""})
         AND unattestedEditor = 0 AND seq < ? AND (path = ? OR fromPath = ?)`);
     const unpublishedHistory = historyOf(false);
@@ -1067,7 +1070,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     let governedWrite;
     const localHistory = () => hasPrepared.get() ? (publishedHistory ??= historyOf(true)) : unpublishedHistory;
     const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
-      WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
+      WHERE (origin = 'editor-save' OR contentSource IN ('matched-relocation', 'identity-relocation') OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
       WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
@@ -2142,7 +2145,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
             for (const name of names) {
               track(name);
               for (const entry of localHistory().iterate(trigger.seq, name, name)) {
-                histories.set(entry.seq, entry);
+                // N6: a move proven by identity keeps naming the plan whose publication it carries.
+                histories.set(entry.seq, entry.identityMove && !entry.publication
+                  ? { ...entry, publication: planBefore(entry.fromPath, entry.seq) } : entry);
                 names.add(entry.path);
                 if (isAttributedMove(entry, trigger.contentOnly)) names.add(entry.fromPath);
               }
@@ -2414,6 +2419,38 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       append({ path: destination, fromPath: source, origin: "external", event: "rename",
         matchedRelocation: true, bytes, observedMs: now() });
       return true;
+    }
+
+    // N6: the plan whose publication a watched name descends from, following this journal's own renames back, each
+    // hop bounded by the rename's seq (a path reused by a later plan never answers for an earlier move).
+    function publicationPlanOf(name) {
+      return planBefore(journalPath(name), Number.MAX_SAFE_INTEGER);
+    }
+    function planBefore(current, bound) {
+      if (!hasPrepared.get()) return null;
+      for (let hops = 0; hops < 64; hops++) {
+        const plan = db.prepare(`SELECT planId, publishedSeq FROM prepared_versions WHERE path = ? AND publishedSeq IS NOT NULL
+          AND publishedSeq < ? ORDER BY publishedSeq DESC LIMIT 1`).get(current, bound);
+        const move = db.prepare(`SELECT seq, fromPath FROM entries WHERE path = ? AND event = 'rename' AND fromPath IS NOT NULL
+          AND seq < ? ORDER BY seq DESC LIMIT 1`).get(current, bound);
+        if (!move || (plan && plan.publishedSeq > move.seq)) return plan?.planId ?? null;
+        current = move.fromPath; bound = move.seq;
+      }
+      return null;
+    }
+
+    // N6: a move proven by the caller from file identity (never from content). Records the rename with the kept head
+    // bytes, then, if the destination holds other bytes, a modification there, judged like any other change.
+    function relocateIdentified(source, destination, bytes) {
+      const digest = head.get(journalPath(source))?.sha256;
+      if (!digest || !bytes || head.get(journalPath(destination))) return null;
+      const kept = restore(digest);
+      if (!kept) return null;
+      append({ path: destination, fromPath: source, origin: "external", event: "rename", matchedRelocation: true,
+        identityRelocation: true, bytes: kept, observedMs: now() });
+      const changed = sha256(bytes) !== digest;
+      if (changed) append({ path: destination, origin: "external", event: "modify", bytes, observedMs: now() });
+      return { changed };
     }
 
     function reconcile(name, bytes) {
@@ -3007,7 +3044,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
-          let contentSource = matchedRelocation ? "matched-relocation" : event === "delete" ? "captured"
+          let contentSource = matchedRelocation ? (input.identityRelocation ? "identity-relocation" : "matched-relocation") : event === "delete" ? "captured"
             : firstPreimage ? "observed-before-first-write" : null;
           // Bytes already stored under this digest are checked, whatever the event. Bytes that fail
           // their SHA-256 are replaced by these, which were just hashed to that digest, and a lasting
@@ -3135,6 +3172,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
 
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
+      publicationPlanOf, relocateIdentified,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
