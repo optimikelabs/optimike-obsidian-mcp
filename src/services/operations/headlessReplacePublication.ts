@@ -13,8 +13,9 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string };
 type Journal = {
   reconcile(name: string, bytes: Buffer | null): void;
-  preparePublication(request: { planId: string; path: string; bytes: Buffer; sha256: string; baseSha256: string }): unknown;
-  preparedStatus(planId: string): { copy: string } | null;
+  preparePublication(request: { planId: string; path: string; bytes: Buffer; sha256: string; baseSha256: string | null }): unknown;
+  preparedStatus(planId: string): { copy: string; abandonedAt?: string; publishedSeq?: number } | null;
+  abandonPublication(request: { planId: string }): unknown;
   capacityStatus(): { saturated: boolean };
   directory: string;
   close(): void;
@@ -42,14 +43,14 @@ const causeOf = (error: unknown) => {
   return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : "UNKNOWN";
 };
 function refused(cause: string) {
-  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The save journal refused to keep this replacement, so the note was not changed.",
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The save journal refused to keep this version of the note, so the note was not written.",
     { reasonCode: SAVE_JOURNAL_PREPARE_REFUSED, cause, mutationMayHaveApplied: false, retryable: false });
 }
 
 function open(publication: ReplacePublication, vault: string) {
   const require = createRequire(import.meta.url);
   const store = require(publication.journalModule) as { openJournal(config: { root: string; vault: string; syncRoots: string[] }): Journal };
-  const reader = require(path.join(path.dirname(publication.journalModule), "reader.cjs")) as { openReader(directory: string): Reader };
+  const reader = () => require(path.join(path.dirname(publication.journalModule), "reader.cjs")) as { openReader(directory: string): Reader };
   return { journal: store.openJournal({ root: publication.journalRoot, vault, syncRoots: [] }), reader };
 }
 
@@ -65,7 +66,7 @@ export function prepareReplacement(publication: ReplacePublication, vault: strin
     journal.reconcile(relativePath, Buffer.from(before));
     journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(after), sha256: afterSha256, baseSha256 });
     if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
-    const reader = opened.reader.openReader(journal.directory);
+    const reader = opened.reader().openReader(journal.directory);
     try {
       if (sha(reader.restore(baseSha256)) !== baseSha256 || sha(reader.restore(afterSha256)) !== afterSha256) throw refused("COPY_UNREADABLE");
     } finally { reader.close(); }
@@ -78,12 +79,42 @@ export function prepareReplacement(publication: ReplacePublication, vault: strin
   }
 }
 
+/** Prepare the dated bytes of a creation (no base), under the vault lock, before any effect. A refusal, or an answer
+ * that leaves the copy uncertain (it is then abandoned, so the plan can never publish it), throws before any effect. */
+export function prepareCreation(publication: ReplacePublication, vault: string, relativePath: string, bytes: Uint8Array) {
+  let opened: ReturnType<typeof open>;
+  try { opened = open(publication, vault); } catch (error) { throw refused(causeOf(error)); }
+  const { journal } = opened;
+  try {
+    if (journal.capacityStatus().saturated) throw refused("JOURNAL_SATURATED");
+    journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(bytes), sha256: sha(bytes), baseSha256: null });
+    if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
+  } catch (error) {
+    try { journal.abandonPublication({ planId: publication.planId }); } catch { /* none was kept */ }
+    if (error instanceof McpError) throw error;
+    throw refused(causeOf(error));
+  } finally {
+    try { journal.close(); } catch { /* what was recorded stands */ }
+  }
+}
+
+/** Under the vault lock, for a dated attempt that stopped before its effect (its row still planned): the copy the save
+ * journal may keep for it is abandoned (kept, never published). Throws when it cannot tell, or when it was published. */
+export function closeStoppedCopy(publication: ReplacePublication, vault: string) {
+  const { journal } = open(publication, vault);
+  try {
+    const kept = journal.preparedStatus(publication.planId);
+    if (kept?.publishedSeq !== undefined) throw new Error("A published copy for a planned row.");
+    if (kept && !kept.abandonedAt) journal.abandonPublication({ planId: publication.planId });
+  } finally { journal.close(); }
+}
+
 /** At recovery: the save journal reads these exact bytes back now. Undefined when it cannot (absent, closed, no copy). */
 export function provenKept(publication: ReplacePublication, vault: string, bytes: Uint8Array): KeptCopy | undefined {
   try {
     const { journal, reader } = open(publication, vault);
     try {
-      const copy = reader.openReader(journal.directory);
+      const copy = reader().openReader(journal.directory);
       try { return Buffer.from(bytes).equals(copy.restore(sha(bytes))) ? keptCopy(sha(bytes)) : undefined; } finally { copy.close(); }
     } finally { journal.close(); }
   } catch { return undefined; }

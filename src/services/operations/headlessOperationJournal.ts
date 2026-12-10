@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { filesystemJournalPath, type FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
 import { headlessRelocationHistoryTriggers, headlessWriteHistorySchema } from "./headlessWriteHistory.js";
+import type { StampedDates } from "./filesystemDatePolicy.js";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
@@ -269,6 +270,8 @@ export class HeadlessOperationJournal {
           id TEXT PRIMARY KEY, verified INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS headless_file_staged (id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS headless_applied_dates (id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS headless_file_epochs (id TEXT PRIMARY KEY, epoch INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS headless_file_revision (
           id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
         );
@@ -324,9 +327,12 @@ class HeadlessJournalTransaction {
     `).run(new Date(now - RETENTION_MS).toISOString());
     this.db.prepare("DELETE FROM headless_note_creations WHERE state = 'settled' AND updated_at < ?")
       .run(new Date(now - RETENTION_MS).toISOString());
-    for (const table of ["headless_file_reasons", "headless_file_postflight", "headless_file_publications", "headless_file_operations"]) {
+    for (const table of ["headless_file_reasons", "headless_file_postflight", "headless_file_publications", "headless_file_epochs",
+      "headless_file_operations"]) {
       this.db.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM expired_operation_ids)`);
     }
+    this.db.exec(`DELETE FROM headless_applied_dates WHERE id NOT IN (SELECT id FROM headless_file_operations)
+      AND id NOT IN (SELECT id FROM headless_note_creations)`);
     this.db.exec(`
       DELETE FROM headless_write_history WHERE family='relocation' AND operation_id IN (SELECT id FROM expired_operation_ids);
       DROP TABLE expired_operation_ids;
@@ -374,6 +380,34 @@ class HeadlessJournalTransaction {
   recordPostflight(id: string, verified: boolean): boolean {
     this.db.prepare("INSERT OR IGNORE INTO headless_file_postflight VALUES (?, ?)").run(id, Number(verified));
     return this.db.prepare("SELECT verified FROM headless_file_postflight WHERE id = ?").get(id)?.verified === 1;
+  }
+
+  /** The dates the worker set under the lock for the attempt that publishes `id` (one per row or creation), with
+   * the bytes they gave. A replacement's row is then bound to those bytes: recovery checks its images against them. */
+  recordDates(id: string, stamp: StampedDates, planDigest?: string): void {
+    if (planDigest !== undefined) {
+      const row = this.read(id);
+      if (!row || row.phase !== "planned" || !DIGEST.test(planDigest)) throw new McpError(BaseErrorCode.CONFLICT, "The headless operation changed.");
+      this.db.prepare("UPDATE headless_file_operations SET payload = ? WHERE binding = ? AND id = ? AND phase = 'planned'")
+        .run(JSON.stringify({ ...row.payload, planDigest }), this.binding, id);
+    }
+    this.db.prepare("INSERT INTO headless_applied_dates VALUES (?, ?)").run(id, JSON.stringify(stamp));
+  }
+
+  appliedDates(id: string): StampedDates | undefined {
+    const row = this.db.prepare("SELECT stamp FROM headless_applied_dates WHERE id = ?").get(id);
+    return row ? JSON.parse(row.stamp as string) as StampedDates : undefined;
+  }
+
+  /** The fence of a planned row: a worker admitted before the last fence (recover) is refused before any effect. */
+  epoch(id: string): number {
+    return Number(this.db.prepare("SELECT epoch FROM headless_file_epochs WHERE id = ?").get(id)?.epoch ?? 0);
+  }
+
+  bumpEpoch(id: string): number {
+    const next = this.epoch(id) + 1;
+    this.db.prepare("INSERT OR REPLACE INTO headless_file_epochs VALUES (?, ?)").run(id, next);
+    return next;
   }
 
   /** A published replacement's staging file is complete and its exchange may run from now on. Durable before the

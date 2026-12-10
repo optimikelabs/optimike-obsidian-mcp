@@ -64,7 +64,7 @@ async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => b
         }
         if (performance.now() >= deadline) {
           throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The headless vault lock is busy. No write was started.",
-            { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true });
+            { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true, mutationMayHaveApplied: false });
         }
         await delay(25);
       }

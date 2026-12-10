@@ -6,7 +6,9 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { findSiblingPathCollisions, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
+import { readVaultDatePolicy, stampSealedDates, type StampedDates } from "./filesystemDatePolicy.js";
+import { prepareCreation } from "./headlessReplacePublication.js";
+import { DATED_ATTEMPT_STOPPED } from "./filesystemWriteEffect.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import { assertProtectionAvailable, publicationSite, stagingVisibleThroughMounts, within } from "./headlessCreateProtection.js";
 import { PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
@@ -198,18 +200,7 @@ function directoryChain(root: string, directory: string): string | null {
 }
 
 async function datePolicyDigest(root: string) {
-  return (await readFilesystemDatePolicy(async (relative, optional) => {
-    try {
-      const filename = await resolveUniqueVaultDiskPath(root, relative);
-      if (path.relative(root, filename).split(path.sep).join("/") !== relative) throw new Error("Date configuration spelling.");
-      const entry = await lstat(filename);
-      if (!entry.isFile() || entry.size > 1024 * 1024) throw new Error("Date configuration entry.");
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(filename));
-    } catch (error) {
-      if (optional && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;
-      throw error;
-    }
-  })).digest;
+  return (await readVaultDatePolicy(root)).digest;
 }
 
 /** Every check before the effect, in order. Reads only; throws a refusal. */
@@ -676,15 +667,17 @@ async function settleRow(context: FilesystemWriteWorkerContext, row: NoteCreatio
     const removal = stage ? await removePrivate(context, stage, row.stageIdentity, true) : "absent";
     if (removal === "pending") return result(row);
     if (removal === "removed" && row.stageIdentity !== null) {
-      if (row.state === "link_refused" && row.reason === SYNC_RUNNING_RETRY) {
+      const dated = journalOf(context).transaction(tx => tx.appliedDates(row.id)) !== undefined;
+      if (row.state === "link_refused" && row.reason === SYNC_RUNNING_RETRY && !dated) {
         // Sync started after the first admission: nothing was linked and the
-        // private file has no name left. The record is withdrawn so that the
+        // private file has no name left. An undated record is withdrawn so that the
         // same plan can run again, as when the first admission sees Sync running.
         journalOf(context).transaction(tx => tx.withdrawCreation(row.id, "link_refused"));
         return { operationId: row.id, state: "absent" };
       }
+      // A plan is dated once: a dated creation stopped before its link is refused, to plan again.
       return result(advance(context, row, "settled", { verdict: VERDICT.notPublished,
-        reason: row.state === "link_refused" ? row.reason : "publication_not_started" }));
+        reason: row.state !== "link_refused" ? "publication_not_started" : row.reason === SYNC_RUNNING_RETRY ? DATED_ATTEMPT_STOPPED : row.reason }));
     }
     if (await privateFileInVault(context, row, { matchByIdentityAndContent: true, excludeTargetPath: false })) {
       row = advance(context, row, "verified", { verdict: VERDICT.leftBehind, reason: IN_VAULT });
@@ -748,16 +741,33 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
   }
   await settleUnsettled(context);
   creating = true;
-  const after = sha256(command.bytes);
   const admitted = await admit(context, command);
   if (control.cancelled()) throw overdue();
+  // The dates of the attempt that publishes: taken now, under the lock, after every check but the save journal. From
+  // here the plan is dated once: its intent records them, so it never starts again with other dates.
+  let stamped: StampedDates | undefined;
+  if (command.dates) {
+    const dated = stampSealedDates(await readVaultDatePolicy(context.root), command.dates, command.relativePath,
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(command.bytes), undefined, Date.now());
+    if ("refusal" in dated) throw refused("headless_markdown_seal_" + dated.refusal, "The sealed plan cannot be dated now.");
+    stamped = dated;
+    command = { ...command, bytes: Buffer.from(dated.content, "utf8") };
+  }
+  if (command.saveJournal) {
+    prepareCreation(command.saveJournal, context.root, command.relativePath, command.bytes);
+    if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_R3_CRASH === "after_prepare") process.kill(process.pid, "SIGKILL");
+  }
+  const after = sha256(command.bytes);
   await pauseAt("before_intent");
   crashAt("before_intent");
   const stageName = "create-" + randomUUID() + ".tmp";
   // The disk spelling: an existing parent may be named in NFD or with an NBSP.
   const recorded = path.relative(context.root, admitted.target).split(path.sep).join("/");
-  journalOf(context).transaction(tx => tx.insertCreation({ id: command.operationId, path: recorded, afterSha256: after,
-    stageName, state: "intent", chain: admitted.chain, verdict: null, reason: null }));
+  journalOf(context).transaction(tx => {
+    tx.insertCreation({ id: command.operationId, path: recorded, afterSha256: after, stageName, state: "intent",
+      chain: admitted.chain, verdict: null, reason: null });
+    if (stamped) tx.recordDates(command.operationId, stamped);
+  });
   let row = journalOf(context).transaction(tx => tx.creation(command.operationId))!;
   await pauseAt("after_intent");
   crashAt("after_intent");

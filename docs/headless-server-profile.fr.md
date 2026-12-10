@@ -568,12 +568,29 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
   (`headless_markdown_seal_seal`, ou `headless_markdown_seal_dates` quand un
   champ daté au scellement n'est plus dû, par exemple après un recul de
   l'horloge), avant tout effet : la note est inchangée ;
-- avant tout effet, l'application enregistre sur le plan les octets qu'elle
-  publie. Status, recover, `verified`, le journal de sauvegarde et le reçu
-  raisonnent sur ces octets, y compris après une panne entre cet
-  enregistrement et la publication. Une nouvelle application du même plan
-  (après « Sync was running », ou une panne avant l'effet) publie les octets
-  enregistrés sans les dater de nouveau ;
+- les dates sont posées par le worker d'écriture, sous le verrou du coffre,
+  après les contrôles de la base, de Sync, de la politique de dates et du
+  sceau, et juste avant que le journal de sauvegarde garde les octets. Deux
+  refus restent possibles après la datation : le journal de sauvegarde
+  lui-même (`save_journal_prepare_refused`) et, pour une création, Sync relu
+  juste avant le lien (`dated_attempt_stopped` s'il tourne) ; aucun n'écrit
+  rien, et le plan est refusé : replanifiez. Le worker enregistre les dates
+  dans son propre journal ; le plan reste tel que scellé jusqu'à `committed`,
+  et son reçu (`appliedAt`, `resultSha256`, `afterProof`,
+  `expectedContentSha256`) est alors copié de ce que le worker a publié. Un
+  refus avant la datation (par exemple « Sync was running ») ne date rien : le même plan est appliqué plus tard, à son heure ;
+- un plan n'est daté qu'une fois. Un worker qui s'arrête après la datation et
+  avant son effet (panne, serveur perdu) laisse le plan `outcome_unknown` ;
+  `recover` prouve alors sous le verrou du coffre que rien n'a été écrit,
+  abandonne la copie datée du journal de sauvegarde (restaurable, jamais
+  publiée) et refuse le plan avec `dated_attempt_stopped`
+  (`mutationMayHaveApplied: false`) : replanifiez. Un worker arrêté avant la
+  datation n'est rendu à l'application que par `recover`
+  (`publication_not_started_retry`), une fois que le verrou prouve que rien
+  n'a commencé ; status ne rend jamais un plan sur une lecture faite sans le
+  verrou. Un worker admis avant un tel `recover` refuse sous le verrou, avant
+  la datation ; son apply rend alors le plan à l'application
+  (`publication_not_started_retry`), sauf si le plan a changé depuis ;
 - `planDigest` ne change pas quand l'application fixe les dates.
 
 **Rupture pour les clients qui lisent les octets attendus dans le plan.** Dès
@@ -841,8 +858,10 @@ configurable.
 
 - Si le magasin ne peut pas s’ouvrir (par exemple un dossier dans le coffre),
   est plein ou refuse le plan, la création est `rejected` avec
-  `save_journal_prepare_refused` et rien n’est écrit. Si sa réponse est
-  incertaine, le plan reste `planned` et rien n’est écrit.
+  `save_journal_prepare_refused` et rien n’est écrit. Le worker d'écriture
+  prépare la copie sous le verrou du coffre, une fois les octets datés ; si la
+  réponse du magasin est incertaine, le worker abandonne cette copie et la
+  création est `rejected` de la même façon : rien n’est écrit.
 - Le serveur ne transmet aucun dossier synchronisé au magasin : celui-ci
   refuse un dossier dans le coffre, mais ne détecte pas les autres dossiers
   synchronisés. Ne placez pas le dossier dans un dossier synchronisé.
@@ -1131,11 +1150,11 @@ détaillé) porte `dateRewrite` :
 | Champ | Sens |
 | --- | --- |
 | `requestedSha256` | SHA-256 de `nextContent` tel qu'envoyé : la version choisie avec les lignes de dates actuelles |
-| `resultSha256` | Avant l'application, SHA-256 de l'aperçu scellé. À partir d'`appliedAt`, SHA-256 des octets que l'application publie, le fichier sur disque une fois `committed` (égal à `afterProof.details.sha256`) |
+| `resultSha256` | Tant que le plan n'est pas `committed`, SHA-256 de l'aperçu scellé. Une fois `committed` (`appliedAt` présent), SHA-256 des octets que le worker a publiés, le fichier sur disque (égal à `afterProof.details.sha256`) |
 | `rewrittenFields` | Liste exacte des champs de dates dont la valeur diffère entre `nextContent` et ce résultat, écrits comme dans le résultat ; vide si aucun ne diffère |
 | `unchangedOtherwise` | `true` seulement si `nextContent` et ce résultat sont identiques à l'octet près hors des lignes des champs de dates |
 | `datesSetAt` | `"apply"` : le scellement laisse les valeurs des dates à l'application. Absent des plans scellés avant cette règle, qui publient leurs octets scellés tels quels |
-| `appliedAt` | Moment où l'application a fixé les dates (ISO 8601, heure du serveur) ; absent tant que le reçu montre l'aperçu |
+| `appliedAt` | Moment où le worker d'écriture a fixé les dates sous le verrou du coffre (ISO 8601, heure du serveur) ; présent une fois `committed`, absent tant que le reçu montre l'aperçu |
 
 Le reçu ne nomme pas la version choisie : le serveur ne lit pas le journal de
 sauvegarde quand il planifie. L'appelant garde ce SHA-256 et vérifie que les

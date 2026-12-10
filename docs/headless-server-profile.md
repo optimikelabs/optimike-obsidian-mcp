@@ -518,12 +518,28 @@ else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
   date lines included (`headless_markdown_seal_seal`, or
   `headless_markdown_seal_dates` when a field the seal dated is no longer due,
   as after a clock set back), before any effect: the note is unchanged;
-- before any effect, the application records the bytes it publishes on the
-  plan. Status, recover, `verified`, the save journal and the receipt reason
-  on those bytes, including after a stop between that record and the
-  publication. A later apply of the same plan (after `Sync was running`, or a
-  stop before the effect) publishes the recorded bytes and does not date them
-  again;
+- the dates are set by the write worker, under the vault lock, after the
+  checks of the base, Sync, date policy and seal, and just before the save
+  journal keeps the bytes. Two refusals remain possible after dating: the save
+  journal itself (`save_journal_prepare_refused`) and, for a creation, Sync
+  read again just before the link (`dated_attempt_stopped` when it runs);
+  neither writes anything, and the plan is refused: plan it again. The worker
+  records the dates in its own journal; the plan stays as sealed until it is
+  `committed`, and its receipt (`appliedAt`, `resultSha256`, `afterProof`,
+  `expectedContentSha256`) is then copied from what the worker published. A
+  refusal before dating (for example `Sync was running`) dates nothing: the
+  same plan is applied again later, at its own time;
+- a plan is dated once. A worker that stops after dating and before its effect
+  (a crash, a lost server) leaves the plan `outcome_unknown`; `recover` then
+  proves under the vault lock that nothing was written, abandons the dated copy
+  in the save journal (restorable, never published) and refuses the plan with
+  `dated_attempt_stopped` (`mutationMayHaveApplied: false`): plan it again. A
+  worker that stops before dating is given back to apply by `recover` only
+  (`publication_not_started_retry`), once the lock proves that nothing
+  started; status never gives a plan back from a read made without the lock.
+  A worker admitted before such a recover refuses under the lock, before
+  dating; its apply gives the plan back to apply
+  (`publication_not_started_retry`) unless the plan changed since;
 - `planDigest` does not change when the application sets the dates.
 
 **Breaking for clients that read the expected bytes in the plan.** Whenever
@@ -772,8 +788,10 @@ effect on the vault. The journal module is this repository's
 
 - If the journal cannot open (for example the directory is inside the vault),
   is full, or refuses the plan, the creation is `rejected` with
-  `save_journal_prepare_refused` and nothing is written. If its answer is
-  uncertain, the plan stays `planned` and nothing is written.
+  `save_journal_prepare_refused` and nothing is written. The write worker
+  prepares the copy under the vault lock, once it dated the bytes; if the
+  journal's answer is uncertain, the worker abandons that copy and the
+  creation is `rejected` the same way: nothing is written.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.
@@ -1042,11 +1060,11 @@ detailed) carries `dateRewrite`:
 | Field | Meaning |
 | --- | --- |
 | `requestedSha256` | SHA-256 of `nextContent` as sent: the chosen version with the current date lines |
-| `resultSha256` | Before the application, SHA-256 of the sealed preview. From `appliedAt` on, SHA-256 of the bytes the application publishes, the file on disk once `committed` (equal to `afterProof.details.sha256`) |
+| `resultSha256` | Until the plan is `committed`, SHA-256 of the sealed preview. Once `committed` (`appliedAt` present), SHA-256 of the bytes the worker published, the file on disk (equal to `afterProof.details.sha256`) |
 | `rewrittenFields` | Exact list of the date fields whose value differs between `nextContent` and that result, as spelled in the result; empty when none does |
 | `unchangedOtherwise` | `true` only when `nextContent` and that result are byte-identical outside the lines of the date fields |
 | `datesSetAt` | `"apply"`: the seal leaves the date values to the application. Absent on plans sealed before this rule, which publish their sealed bytes as they are |
-| `appliedAt` | When the application set the date values (ISO 8601, server time); absent while the receipt shows the preview |
+| `appliedAt` | When the write worker set the date values under the vault lock (ISO 8601, server time); present once `committed`, absent while the receipt shows the preview |
 
 The receipt does not name the chosen version: the server does not read the
 save journal when it plans. The caller keeps that SHA-256 and checks that the
