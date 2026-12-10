@@ -484,6 +484,50 @@ async function doubleRecover(mode) {
 S["double-recover"] = () => doubleRecover("two");
 S["double-recover-same"] = () => doubleRecover("same");
 
+/** F12 (superseded after the plan moved): C (server A) is admitted after a first recover and held before its worker; a
+ * late recover, decided on its older read, fences the row; A stalls (its lease lapses); B sweeps C's admission to unknown,
+ * recovers it under the lock and admits D, held before its worker. C's worker is then refused as superseded: C gives back
+ * only the revision it decided on, so it must leave D's admission as it is and not answer that the plan can be applied
+ * again. D then publishes once, and the plan commits on the bytes on disk. */
+S["moved-before-superseded"] = async () => {
+  const a = await open(), b = await open(), relative = "Allowed/Moved.md", ref = await planReplace(a, relative), id = idOf(ref), out = {};
+  failOnce(a.planner, "replaceNote", () => true, stopped);
+  out.first = await settle(a.replace.apply(ref, relative));
+  const lateFence = hold(b.planner, "fenceReplacement");
+  const lateRecover = settle(b.replace.recover(ref, relative));
+  await ahead(lateFence.reached, lateRecover, "the late recover reads the plan and is held at its fence");
+  out.recover1 = await settle(late(() => a.replace.recover(ref, relative)));
+  const workerC = hold(a.planner, "replaceNote");
+  const C = settle(a.replace.apply(ref, relative)), cPending = pending(C);
+  await ahead(workerC.reached, C, "C is admitted and held before its worker");
+  lateFence.open();
+  out.lateRecover = await watch(lateRecover, "the late recover answers");
+  lapse(a);
+  await advance();
+  await freshReceipt();
+  out.bStatus = await settle(b.replace.status(ref));
+  out.planAfterSweep = b.journal.get(id).status;
+  out.recover3 = await settle(b.replace.recover(ref, relative));
+  const workerD = hold(b.planner, "replaceNote");
+  const D = settle(b.replace.apply(ref, relative));
+  await ahead(workerD.reached, D, "D is admitted and held before its worker");
+  const dRevision = JSON.stringify(b.journal.get(id));
+  const order = { cHeldBeforeWorker: cPending(), cSweptToUnknown: out.planAfterSweep === "outcome_unknown",
+    recoveredUnderLock: out.recover3.reasonCode === "publication_not_started_retry", dAdmitted: JSON.parse(dRevision).status === "applying" };
+  workerC.open();
+  out.c = await watch(C, "C answers");
+  out.afterC = { status: b.journal.get(id).status, dUntouched: JSON.stringify(b.journal.get(id)) === dRevision };
+  workerD.open();
+  out.d = await watch(D, "D answers");
+  const end = await settleAll(b, "replace", relative, ref, {});
+  const found = lies(out, end, await diskOf(relative));
+  if (!out.afterC.dUntouched) found.push(`C's superseded answer moved D's admission (${out.afterC.status})`);
+  if (saysNothing(out.c) && end.status === "committed") found.push("C answered that the plan can be applied again while D published it");
+  if (end.status !== "committed" || !end.diskIsPlan) found.push("not published once");
+  found.push(...unplayed(order));
+  return { ok: !found.length, found, order, out, end };
+};
+
 // A step that cannot play its order throws `not exercised` (or `hung`): the scenario fails with it.
 const result = await Promise.race([S[scenario]().catch(error => ({ ok: false, broken: error?.message ?? String(error) })),
   sleep(240_000).then(() => ({ ok: false, timedOut: true }))]);
