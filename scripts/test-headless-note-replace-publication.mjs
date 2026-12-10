@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -121,6 +121,7 @@ function journalOf(root) {
     directory: journal.directory,
     restore,
     notices: () => journal.publicationsToVerify(),
+    versionsAt: relative => [...reader.entries({ path: relative })].map(entry => entry.sha256),
     close: () => { reader.close(); journal.close(); },
   };
 }
@@ -140,6 +141,23 @@ async function rawPlanFailures() {
     } finally { db.close(); }
   }
   return lines.join("\n");
+}
+
+/** Same window as RECENT_WRITE_MS in src/services/operations/publicationJournalTrial.ts: a server's reconciliation does
+ * not read a note whose mtime or ctime is younger than this. */
+const RECENT_WRITE_MS = 2_000;
+const clockModule = pathToFileURL(path.join(repository, "scripts", "headless-test-clock.mjs")).href;
+/** The overrides of a server whose controlled clock (scripts/headless-test-clock.mjs) sees the note's last write, read
+ * now from its mtime and ctime, at least RECENT_WRITE_MS old, so its startup reconciliation reads the note. Time is
+ * advanced from the observed write, never waited (docs/testing.md, rule 6); the advance is bounded, past it the case fails. */
+async function settledFor(relative, label) {
+  const { mtimeMs, ctimeMs } = await stat(path.join(vault, relative));
+  const offset = Math.max(0, Math.ceil(Math.max(mtimeMs, ctimeMs) + RECENT_WRITE_MS - Date.now()) + 1);
+  assert.ok(offset <= RECENT_WRITE_MS + 1_000, `${relative} was written ${offset - RECENT_WRITE_MS - 1} ms after this process's clock: no bounded advance settles it`);
+  const control = path.join(scratch, `clock-${label}.json`);
+  await writeFile(control, JSON.stringify({ offset }));
+  return { OPTIMIKE_TEST_CLOCK_CONTROL: control,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + clockModule].filter(Boolean).join(" ") };
 }
 
 let skippedBecause;
@@ -386,10 +404,17 @@ try {
       const answer = await status(restarted, p);
       assert.equal(answer.body.outcome, "outcome_unknown", JSON.stringify(answer.body));
     } finally { await restarted.close(); }
-    const again = await server(root);
+    // The other version is observed by a startup reconciliation that reads the note once its write is RECENT_WRITE_MS
+    // old; the restarted server above may start within that window. The next one starts with its clock past it.
+    const again = await server(root, await settledFor(relative, "b6"));
     await again.close();
     const judge = journalOf(root);
     try {
+      const observed = judge.prepared(operationId(p));
+      assert.ok(observed?.state === "diverged" && judge.versionsAt(relative).includes(sha(later)),
+        `the save journal never observed the version that replaced ${relative} (state ${observed?.state}, versions ` +
+        `${JSON.stringify(judge.versionsAt(relative))}, expected ${sha(later)}): no startup reconciliation read it, ` +
+        `each server started within RECENT_WRITE_MS of the write`);
       assert.ok(judge.notices().some(notice => notice.planId === operationId(p)), "the notice survives restarts");
       assert.equal(judge.prepared(operationId(p)).abandonedAt, undefined);
       assert.deepEqual(judge.restore(sha(after)), Buffer.from(after));

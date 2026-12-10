@@ -534,6 +534,17 @@ else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
   proves under the vault lock that nothing was written, abandons the dated copy
   in the save journal (restorable, never published) and refuses the plan with
   `dated_attempt_stopped` (`mutationMayHaveApplied: false`): plan it again. A
+  replacement's worker that stops after its durable exchange mark also leaves
+  the plan `outcome_unknown`. If its recovery then finds the note still holding
+  the replaced version and the new version proven kept in the save journal,
+  nothing tells whether the exchange ran: the plan settles `conflict` with
+  `replacement_effect_unproven` (`mutationMayHaveApplied: true`). Nothing was
+  displaced or lost, so the save journal reports no loss. This settlement
+  neither confirms nor abandons the save journal's copy of the new version:
+  15 minutes after that copy was prepared, `obsidian_save_journal_alerts` lists
+  it under `publicationsToVerify` (`publication:<planId>`, no version of it
+  observed), an uncertainty to check, not a loss. Compare the note with the
+  versions the save journal keeps before any other change. A
   worker that stops before dating is given back to apply by `recover` only
   (`publication_not_started_retry`), once the lock proves that nothing
   started; status never gives a plan back from a read made without the lock.
