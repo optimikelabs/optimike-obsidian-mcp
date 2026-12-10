@@ -445,7 +445,7 @@ async function main() {
       ["obsidian_search_replace", "obsidian_text_patch_plan"],
       ["obsidian_manage_frontmatter", "obsidian_frontmatter_patch_plan"],
       ["bases_upsert_config", "bases_formula_patch_plan"],
-      ["list_all_tasks", "operon_query_tasks"],
+      ["list_all_tasks", "operon_list_tasks"],
       ["query_tasks", "operon_query_tasks"],
     ];
     for (const [directName, preferredName] of routingDescriptionContracts) {
@@ -465,7 +465,7 @@ async function main() {
           "vault-relative",
           "defaults to the vault root",
           "traversal components (`..`)",
-          "operon_query_tasks",
+          "operon_list_tasks",
         ],
       ],
       [

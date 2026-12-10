@@ -17,9 +17,7 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
   It reads through Desktop or the optional direct Markdown reader and accepts only a path and a key.
 - Semantic search: use \`smart_semantic_search\`. It is the only registered
   semantic-search tool in 3.0.
-- Operon-managed tasks: use \`operon_query_tasks\`. Its duplicate
-  \`operon_list_tasks\` (\`tasks\`, \`operational\`, \`full\`) takes the same input
-  and returns the same result. Use
+- Operon-managed tasks: use \`operon_list_tasks\` or \`operon_query_tasks\`. Use
   \`list_all_tasks\` and \`query_tasks\` only for legacy Obsidian Tasks-compatible
   Markdown inspection.
 - Complete replacement of an existing Markdown note in live/hybrid mode: prefer

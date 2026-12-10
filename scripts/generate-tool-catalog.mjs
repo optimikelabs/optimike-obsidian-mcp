@@ -17,7 +17,7 @@ const STATIC_REQUIREMENTS = ["vault-cache", "asset-policy", "direct-vault-read",
 // These are compatibility routes, not aliases: the old names remain distinct
 // public tools and are retained only so callers can migrate safely.
 const COMPATIBILITY_FALLBACKS = Object.freeze({
-  list_all_tasks: ["operon_query_tasks"],
+  list_all_tasks: ["operon_list_tasks"],
   query_tasks: ["operon_query_tasks"],
   bases_upsert_config: ["bases_formula_patch_plan"],
 });

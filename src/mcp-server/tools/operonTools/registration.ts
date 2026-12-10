@@ -189,8 +189,8 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
     "operon_query_tasks",
     {
       description: filesystem
-        ? "List or filter local Operon tasks (for example tasks due today or this week) with supported fields, dates, relations and list membership. Unsupported fields are refused."
-        : "List or filter Operon tasks (for example tasks due today or this week) by identity, text, source, checkbox, stable workflow/status IDs, visible workflow labels, priority, tier, path, tags, parent, dates, canonical/custom fields, or unmanaged file-task properties. Prefer pipelineIds/statusIds from operon_get_configuration so UI language changes do not break automations. fieldEquals matches a whole value (a list only in full and in order); use fieldIncludes for list membership, e.g. fieldIncludes: { assignees: \"Claude\" }. Responses always declare source and freshness.",
+        ? "Query local Operon tasks with supported fields, dates, relations and list membership. Unsupported fields are refused."
+        : "Query Operon tasks by identity, text, source, checkbox, stable workflow/status IDs, visible workflow labels, priority, tier, path, tags, parent, dates, canonical/custom fields, or unmanaged file-task properties. Prefer pipelineIds/statusIds from operon_get_configuration so UI language changes do not break automations. fieldEquals matches a whole value (a list only in full and in order); use fieldIncludes for list membership, e.g. fieldIncludes: { assignees: \"Claude\" }. Responses always declare source and freshness.",
       inputSchema: filesystem
         ? filesystemReadInput(OperonQuerySchema.shape)
         : mcpSchema(OperonQuerySchema.shape),

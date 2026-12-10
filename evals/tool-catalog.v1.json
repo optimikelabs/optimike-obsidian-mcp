@@ -3218,7 +3218,7 @@
       },
       "replacement": {
         "tools": [
-          "operon_query_tasks"
+          "operon_list_tasks"
         ]
       }
     },

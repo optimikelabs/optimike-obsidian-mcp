@@ -76,8 +76,6 @@ const OPERON_LIVE_ONLY_READ_TOOLS = new Set([
 /**
  * Registered tools that `operational` leaves to `full`: each one either
  * replaces a whole Base configuration or can only refuse.
- * operon_list_tasks stays visible: it duplicates operon_query_tasks but is
- * the discovery anchor for generic "list tasks" requests.
  */
 const OPERATIONAL_HIDDEN_TOOLS = new Set([
   // Replaces a whole Base configuration; not a fallback for governed edits.
