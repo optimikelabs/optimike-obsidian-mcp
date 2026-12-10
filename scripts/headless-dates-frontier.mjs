@@ -8,7 +8,7 @@
 // usage: node scripts/headless-dates-frontier.mjs <scenario> <scratch directory>
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -37,10 +37,15 @@ await writeFile(clockControl, JSON.stringify({ offset: 0 }));
 process.env.OPTIMIKE_TEST_CLOCK_CONTROL = clockControl;
 process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, "--import=" + clockModule].filter(Boolean).join(" ");
 await import(clockModule);
-let offset = 0;
+let offset = 0, monotonic = 0;
+/** Written whole (a rename), so a worker reading the clock never sees a partial file. */
+const writeClock = async () => { await writeFile(clockControl + ".next", JSON.stringify({ offset, monotonic })); await rename(clockControl + ".next", clockControl); };
 /** Move the clock of this server and its workers forward. 10 s stays well inside the 30 s execution lease (renewed every
  * 5 s), and puts every date written before it at an earlier second than any date written after it. */
-const advance = async (ms = 10_000) => { offset += ms; await writeFile(clockControl, JSON.stringify({ offset })); };
+const advance = async (ms = 10_000) => { offset += ms; await writeClock(); };
+/** Move only the monotonic clock (performance.now) of this server and its workers: a product deadline measured on it
+ * expires at once, never waited out. */
+const expire = async ms => { monotonic += ms; await writeClock(); };
 const dist = file => import(pathToFileURL(path.join(repo, "dist", file)).href);
 const { ahead, appeared, hold, late, watch } = await import(pathToFileURL(path.join(repo, "scripts", "headless-breakpoints.mjs")).href);
 const { vaultIdentity } = await dist("services/operations/filesystemVaultIdentity.js");
@@ -168,7 +173,7 @@ const S = {};
 
 /** F1/F2 (kept): the worker of the first apply dies before taking the lock. Status never gives the plan back from a read
  * without the lock; recover gives it back only once it decided under the lock (here held by another process until the
- * blocked recover has met it and answered, or its worker dies too). The apply sent then, the clock moved on, publishes
+ * blocked recover has met it and answered once its wait expired on the controlled clock, or its worker dies too). The apply sent then, the clock moved on, publishes
  * with its own dates, never older ones. */
 async function kept(mode) {
   const a = await open(), relative = `Allowed/Kept-${mode}.md`, ref = await planReplace(a, relative), out = {}, order = {};
@@ -186,6 +191,8 @@ async function kept(mode) {
     const blocked = settle(late(() => a.replace.recover(ref, relative)));
     await ahead(met, blocked, "the recover meets the vault lock held by another process");
     order.recoverMetHeldLock = true;
+    // Its wait for the lock (15 s, measured on performance.now) expires now, on the controlled clock, not in real time.
+    await expire(15_001);
     out.blockedRecover = await watch(blocked, "the blocked recover answers");
     order.blockedAnsweredWhileHeld = lock.held;
     lock.release();
