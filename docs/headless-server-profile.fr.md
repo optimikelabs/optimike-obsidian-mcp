@@ -887,6 +887,16 @@ configurable.
   plans qu’il y a préparés), puis lance le contrôle de pertes du magasin. Une
   création remplacée, supprimée ou renommée ailleurs depuis `committed` ouvre
   alors une alerte de perte qui nomme son plan (`report.planId`) et son chemin.
+  Le déplacement du fichier même de la création, même un déplacement que son
+  identité de fichier pourrait prouver, n’est jamais consigné comme un
+  déplacement : l’alerte à son chemin s’ouvre, garde ses octets et reste
+  ouverte jusqu’à ce qu’une personne la traite (Confirmer la suppression,
+  Ignorer) ; aucune passe ne la ferme. Un contenu identique que le magasin
+  connaît ailleurs y est indiqué comme non prouvé (`identicalContentAt`,
+  `identicalContentProven: false`) et ne la ferme jamais. Le rapprochement lit
+  et inscrit un chemin surveillé à la fois et ne parcourt jamais le coffre ; un
+  chemin qui ne peut pas être inscrit n’arrête ni les autres ni le contrôle des
+  pertes.
   `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
   `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
   magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à

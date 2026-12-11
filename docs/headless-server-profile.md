@@ -815,7 +815,15 @@ effect on the vault. The journal module is this repository's
   records in the journal what the paths of its creations (the plans it
   prepared there) hold now, then runs the journal's own loss check. A creation
   replaced, removed or renamed away since `committed` then opens a loss alert
-  that names its plan (`report.planId`) and path. `obsidian_save_journal_alerts`
+  that names its plan (`report.planId`) and path. A move of the creation's own
+  file, even one its file identity could prove, is never recorded as a move:
+  the alert at the creation's path opens, keeps its bytes and stays open until
+  a person handles it (Confirm deletion, Ignore); no run closes it. Equal
+  content found elsewhere in the journal is shown on it, unproven
+  (`identicalContentAt`, `identicalContentProven: false`), and never closes
+  it. The reconciliation reads and records one watched path at a time and
+  never walks the vault; one path that cannot be recorded never stops the
+  others nor the loss check. `obsidian_save_journal_alerts`
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
   SHA-256. It writes the save journal only, never the vault, and runs only at
   server startup and at each `obsidian_note_create_plan` and

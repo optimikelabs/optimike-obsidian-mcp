@@ -176,11 +176,16 @@ async function reconcile(): Promise<ServerReconciliation> {
     let unread = 0;
     const skipped: Partial<Record<SkipReason, number>> = {};
     const skip = (reason: SkipReason) => { unread++; skipped[reason] = (skipped[reason] ?? 0) + 1; };
+    // A path that moved, even one whose move file identity could prove, is recorded as it is now: its loss alert opens
+    // and stays open until a person handles it (equal content found elsewhere is shown on it, unproven). Each path is
+    // read and recorded in turn, so no more than one note is held at a time. Guarded read, and a note written within
+    // the last RECENT_WRITE_MS is not judged yet: a loss that happened less than that before this run is recorded at
+    // the next. One path that cannot be recorded never keeps the others, nor the loss check, from running.
+    let failure: unknown;
+    let failed = false;
     for (const name of journal.watchedPaths()) {
       let bytes: Buffer | null;
       try {
-        // Guarded read, and a note written within the last RECENT_WRITE_MS is not judged yet: a loss that happened
-        // less than that before this run is recorded at the next one.
         const read = await guardedRead(name, true);
         if ("skipped" in read) { skip(read.skipped); continue; }
         bytes = read.bytes;
@@ -188,9 +193,10 @@ async function reconcile(): Promise<ServerReconciliation> {
         if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") { skip("unreadable"); continue; }
         bytes = null;
       }
-      journal.reconcile(name, bytes);
+      try { journal.reconcile(name, bytes); } catch (error) { if (!failed) { failed = true; failure = error; } }
     }
     journal.checkDisappearances();
+    if (failed) throw failure;
     if (unread) logger.info(`Save journal reconciliation skipped ${unread} path(s) until the next run: ${JSON.stringify(skipped)}.`);
     return { done: true, directory: journal.directory, unread, skipped };
   } catch (error) {

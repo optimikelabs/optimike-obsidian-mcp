@@ -720,8 +720,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
 
   french() { return /^fr(?:[-_]|$)/i.test(getLanguage?.() ?? ""); }
 
+  // Closed alerts of earlier versions, which closed on equal content found elsewhere.
   matchingContent(destination) {
     return (this.french() ? "contenu identique retrouvé dans " : "identical content found in ") + destination;
+  }
+
+  // N6: equal content elsewhere is shown on an open alert, never taken as the note.
+  unprovenContent(paths) {
+    return this.french()
+      ? "Contenu identique retrouvé à " + paths.join(", ") + " — non prouvé : l’alerte reste ouverte."
+      : "Identical content found at " + paths.join(", ") + " — not proven: the alert stays open.";
   }
 
   alertCount(count) {
@@ -1129,6 +1137,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       modal.contentEl.createEl("h3", { text: label });
       modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
       if (finding.recoveredAt) modal.contentEl.createEl("p", { text: this.recoveredText(finding) });
+      if (finding.identicalContentAt?.length) modal.contentEl.createEl("p", { text: this.unprovenContent(finding.identicalContentAt) });
       if (finding.sha256) {
         const button = modal.contentEl.createEl("button", { text: french ? "Télécharger la version sauvegardée" : "Download saved version" });
         button.addEventListener("click", () => this.requestRecovery(finding));
@@ -1368,11 +1377,6 @@ module.exports = class OptimikeSaveJournal extends Plugin {
             message.startup === true);
           if (this.closing || this.generation !== generation) return;
           if (message.causes) this.showSuspension(message.causes, message.startup === true);
-          if (message.matchedContent) {
-            const prefix = this.french() ? "Alerte close : " : "Alert closed: ";
-            new Notice(prefix + this.matchingContent(message.matchedContent), 5_000);
-            if (this.lossReview) this.send({ type: "open-disappearances", refresh: true });
-          }
           if (message.list && (!message.refresh || this.lossReview)) {
             const name = message.refresh ? this.lossReviewName : undefined;
             const forNote = finding => !name || finding.path === name;
