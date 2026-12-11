@@ -91,6 +91,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.agentGate = installAgentGate?.(vault, this.app.fileManager, {
         suspended: () => this.agentWriteSuspension(),
         onRefused: refusal => this.agentWriteRefused(refusal),
+        journalPlugin: this.manifest.id,
       }) ?? null;
       this.queueLimit = MAX_CAPTURE_BYTES;
 

@@ -162,7 +162,8 @@ function bindChannelMessages({ port1, port2 }, context) {
 
 function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   normalizePath = name => name, { knownPlugin = () => false, sync, recovery, composer,
-    modalPrototype, buttonPrototype, renderer, onSyncDownload, scriptSettings = () => ({}), openViews = () => [] } = {}) {
+    modalPrototype, buttonPrototype, renderer, onSyncDownload, scriptSettings = () => ({}), openViews = () => [],
+    agentPlugins = AGENT_PLUGINS } = {}) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
   if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
@@ -190,6 +191,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   let dispatchedScope;
   const hasTrigger = typeof vault.trigger === "function";
   const watchedEvents = new Set(["create", "modify", "delete", "rename"]);
+  const agents = new Set(agentPlugins);
 
   async function* notesIn(folder, signal, turn = { until: performance.now() + 5 }) {
     if (!Array.isArray(folder?.children)) return;
@@ -663,6 +665,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     // A file-manager call is an explicit local action. Vault/adapter calls and
     // filesystem watcher callbacks alone carry no author. Match both paths
     // before passing that provenance into the adapter operation's async scope.
+    // An agent plugin's call (the bridge's governed delete and move), found as
+    // the agent gate finds it, is no person's gesture: it is a plugin's local
+    // write, as through vault.rename or vault.trash.
     for (const [method, event] of [["renameFile", "rename"], ["trashFile", "delete"]]) {
       const original = fileManager?.[method];
       if (typeof original !== "function") continue;
@@ -675,6 +680,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const action = {
           event, file, source: file.path,
           destination: event === "rename" ? normalizePath(args[0]) : undefined,
+          agent: Boolean(agentCaller(hookFor.get(managerWithProvenance) ?? managerWithProvenance, agents)),
         };
         return fileAction.run(action, async () => {
           try {
@@ -862,13 +868,13 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         !action.recordedChildren?.has(file) && oldName.startsWith(action.source + "/") &&
         belongsTo(file, action.file) && name === action.destination + oldName.slice(action.source.length)) {
       (action.recordedChildren ??= new WeakSet()).add(file);
-      return { ...scope, local: true, explicit: true };
+      return { ...scope, local: true, explicit: !action.agent };
     }
     const local = action?.event === event && !action.finished && !action.recorded && action.file === file &&
       (event === "rename" ? action.source === oldName && action.destination === name : action.source === name);
     if (local) {
       action.recorded = true;
-      return { ...scope, local: true, explicit: true };
+      return { ...scope, local: true, explicit: !action.agent };
     }
     const deletionRoot = scope?.deletionRoot;
     if (event === "delete" && deletionRoot &&
@@ -876,7 +882,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         (action?.source !== name || action.file === file)) {
       // The adapter matched this delete, even if its snapshot timed out.
       return action && !action.finished && name.startsWith(action.source + "/")
-        ? { ...scope, local: true, explicit: true } : scope;
+        ? { ...scope, local: true, explicit: !action.agent } : scope;
     }
     if (event === "rename" && scope?.localRename && scope.localRename.source === oldName && scope.localRename.destination === name) {
       return { ...scope, local: true };
@@ -929,6 +935,30 @@ const AGENT_GATED = {
 };
 const AGENT_GATE_HOOKS = new WeakSet();
 
+// The first agent plugin with a frame on the stack above `hook`, or null.
+function agentCaller(hook, agents) {
+  const savedLimit = Error.stackTraceLimit;
+  const trace = {};
+  try {
+    Error.stackTraceLimit = 64;
+    Error.captureStackTrace(trace, hook);
+  } finally {
+    Error.stackTraceLimit = savedLimit;
+  }
+  for (const frame of typeof trace.stack === "string" ? trace.stack.split("\n").slice(1) : []) {
+    for (const match of frame.matchAll(PLUGIN_FRAME)) {
+      const id = match[1] ?? match[2];
+      if (agents.has(id)) return id;
+    }
+  }
+  return null;
+}
+
+// A vault-relative path compared as the disk sees it: one separator, no dot segment, any case.
+function configKey(name) {
+  return path.posix.normalize(name.replace(/\\/g, "/")).replace(/^(?:\.\/|\/)+|\/+$/g, "").toLowerCase();
+}
+
 function agentWriteError(reason, agent) {
   return Object.assign(new Error("Save journal suspended agent writes: " + reason +
     ". Human saves in Obsidian continue. Retry when the journal can capture again."),
@@ -937,33 +967,26 @@ function agentWriteError(reason, agent) {
 
 // Installed apart from the capture hooks, so it stays active when they fall back to events.
 // suspended() returns the reason agent writes are refused, or null.
-function installAgentGate(vault, fileManager, { suspended, onRefused = () => {}, agentPlugins = AGENT_PLUGINS } = {}) {
+// The configuration folder stays open to agents (the Local REST API writes its own settings there), except
+// what keeps the journal running: its own plugin folder, the list of enabled plugins, and the folders above them.
+function installAgentGate(vault, fileManager, { suspended, onRefused = () => {}, agentPlugins = AGENT_PLUGINS,
+  journalPlugin = "optimike-save-journal" } = {}) {
   const adapter = vault?.adapter;
   if (!adapter || typeof suspended !== "function") return null;
   const agents = new Set(agentPlugins);
   const configDir = typeof vault.configDir === "string" && vault.configDir ? vault.configDir : null;
   const outsideConfig = name => !configDir || (name !== configDir && !name.startsWith(configDir + "/"));
-  const guarded = name => typeof name === "string" && outsideConfig(name) &&
-    (isNote(name) || adapter.files?.[name]?.type === "folder");
+  const config = configDir && configKey(configDir);
+  const journalDir = config && config + "/plugins/" + configKey(journalPlugin);
+  const journalFiles = name => {
+    if (!config) return false;
+    const key = configKey(name);
+    return key === config || key === config + "/plugins" || key === config + "/community-plugins.json" ||
+      key === journalDir || key.startsWith(journalDir + "/");
+  };
+  const guarded = name => typeof name === "string" && ((outsideConfig(name) &&
+    (isNote(name) || adapter.files?.[name]?.type === "folder")) || journalFiles(name));
   const nameOf = file => typeof file === "string" ? file : file?.path;
-
-  function agentCaller(hook) {
-    const savedLimit = Error.stackTraceLimit;
-    const trace = {};
-    try {
-      Error.stackTraceLimit = 64;
-      Error.captureStackTrace(trace, hook);
-    } finally {
-      Error.stackTraceLimit = savedLimit;
-    }
-    for (const frame of typeof trace.stack === "string" ? trace.stack.split("\n").slice(1) : []) {
-      for (const match of frame.matchAll(PLUGIN_FRAME)) {
-        const id = match[1] ?? match[2];
-        if (agents.has(id)) return id;
-      }
-    }
-    return null;
-  }
 
   const hooks = [];
   let enabled = true;
@@ -977,7 +1000,7 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
       const targets = [nameOf(file), typeof args[0] === "string" && /rename|copy/i.test(method) ? args[0] : undefined];
       if (targets.some(guarded)) {
         const reason = suspended();
-        const agent = reason && agentCaller(hook);
+        const agent = reason && agentCaller(hook, agents);
         if (agent) {
           const error = agentWriteError(reason, agent);
           try { onRefused({ agent, method, path: targets.find(guarded), reason }); } catch { /* the refusal stands */ }
