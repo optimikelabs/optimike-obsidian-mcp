@@ -1205,8 +1205,10 @@ query encoder as described in [Semantic index producer](semantic-index-producer.
 Shared-cache search, including hybrid mode without the API, refuses `mode: ranked`
 with `headless_search_ranked_unavailable`. Use exact mode for lexical results. A disk read requested with `freshRead: true` requires direct filesystem search and otherwise returns `headless_search_fresh_read_unavailable`.
 
-Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
-using reciprocal rank fusion, then paginates at most 100 results. On hybrid
+Hybrid ranking fuses two ranked lists of at most 100 notes with reciprocal rank
+fusion, one vote per signal family: the lexical ranks, and the dense ranks, where a
+note scores the better of its note vector and its best section. It then paginates
+at most 100 results. On hybrid
 responses, `totalFilesFound` counts the fused results and `hybridSearch.lexicalTotal`
 counts all lexical matches in scope. `hybridSearch.lexicalTruncated` indicates that
 at least one lexical match is outside the fused results. A semantic-only
