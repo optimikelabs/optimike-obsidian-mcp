@@ -1248,7 +1248,8 @@ setting and its bounds, never the value. A generation over a limit returns
 lexical results with `semanticStatus: "unavailable"` and the reason
 `The external semantic generation exceeds the hybrid search memory budget.`
 It stays refused until its identity changes.
-With the local e5-small query encoder and a 640 MiB heap, generations of 73,000
+With the local e5-small query encoder and a 640 MiB heap, on Windows and in a
+Linux container, generations of 73,000
 and 88,000 rows were served cold, warm and after a generation change; the
 worker heap stayed below 340 MiB. Vectors live outside the V8 heap and the
 encoder's native memory is not counted in it: size the host or container from

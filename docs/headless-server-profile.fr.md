@@ -1354,7 +1354,8 @@ Une génération qui dépasse une limite renvoie les résultats lexicaux avec
 `semanticStatus: "unavailable"` et le motif
 `The external semantic generation exceeds the hybrid search memory budget.`
 Elle reste refusée jusqu’à ce que son identité change. Avec l’encodeur local
-e5-small et un tas de 640 Mio, des générations de 73 000 et 88 000 lignes ont
+e5-small et un tas de 640 Mio, sous Windows et dans un conteneur Linux, des
+générations de 73 000 et 88 000 lignes ont
 été servies à froid, à chaud et après un changement de génération ; le tas du
 worker est resté sous 340 Mio. Les vecteurs vivent hors du tas V8 et la mémoire
 native de l’encodeur n’y est pas comptée : dimensionner l’hôte ou le conteneur
