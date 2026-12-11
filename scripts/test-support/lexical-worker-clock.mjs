@@ -100,12 +100,13 @@ if (isMainThread && process.env.LEXICAL_CLOCK_FILE) {
 }
 
 if (!isMainThread && process.env.LEXICAL_CLOCK_URL && process.env.LEXICAL_GATE_DIR) {
-  const gateDir = path.resolve(process.env.LEXICAL_GATE_DIR) + path.sep;
+  const gateDir = path.resolve(process.env.LEXICAL_GATE_DIR);
   const opened = new Set();
   const open = fs.promises.open;
   fs.promises.open = async (entry, ...args) => {
     const file = path.resolve(String(entry));
-    if (file.startsWith(gateDir) && !opened.has(file)) {
+    const relative = path.relative(gateDir, file);
+    if (!path.isAbsolute(relative) && !relative.startsWith(".." + path.sep) && relative !== ".." && !opened.has(file)) {
       opened.add(file);
       await new Promise((resolve, reject) => {
         get(`${process.env.LEXICAL_CLOCK_URL}/gate?thread=${threadId}`, response => {

@@ -343,7 +343,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
           "  return setTimer(callback, Atomics.load(grace, 0) ? 0 : 2 ** 31 - 1, ...args);",
           "};",
           "import(url);",
-        ].join("\n"), { ...options, eval: true, workerData: { grace, url: url.href } });
+        ].join("\n"), { ...options, eval: true, workerData: { ...options?.workerData, grace, url: url.href } });
         lexicalWorker = this;
         return;
       }
@@ -552,12 +552,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.deepEqual([...order(page1), ...order(page2)], order(none));
     assert.equal((await settled({ page: 3, pageSize: 50 })).results.length, 0);
 
-    // Check that the short-lived lexical slot comes back without restarting semantics.
+    // Check that the primary lexical worker restarts without restarting semantics.
     // Its idle expiry is called instead of waited for.
     const lexicalBefore = lexicalStarts;
     const lexicalExit = once(lexicalWorker, "exit", { signal: AbortSignal.timeout(5_000) });
     expireLexical();
     await lexicalExit;
+    // The slot becomes available when the termination promise settles after the exit event.
+    await new Promise(resolve => setImmediate(resolve));
     const afterIdle = await settled(decisionScope);
     assert.equal(afterIdle.hybridSearch.semanticStatus, "ready");
     assert.equal(lexicalStarts, lexicalBefore + 1);

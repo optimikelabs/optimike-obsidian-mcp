@@ -1265,12 +1265,19 @@ Linux container, generations of 73,000
 and 88,000 rows were served cold, warm and after a generation change; the
 worker heap stayed below 340 MiB. Vectors live outside the V8 heap and the
 encoder's native memory is not counted in it: size the host or container from
-the process resident memory, not from the heap setting. Measured on Windows 11
-(Node 24) with an 8,832-note vault copy, a 59,462-row generation and the
-primary search worker holding 226.7 MiB of estimated indexes, the peak working
-set of the whole process (`PeakWorkingSet64`, lexical search included) was
-1,569 MiB with one search at a time and 1,949 MiB with two overlapping hybrid
-searches. These are not Linux container measurements.
+the process resident memory, not from the heap setting.
+
+On Windows 11 (Node 24), a separate test used 8,832 notes, a 59,462-row
+generation, the local multilingual-e5-small encoder and a 640 MiB semantic
+worker heap limit. With the primary lexical worker idle timeout set to
+60 seconds, the server process peaked at 1,572 MiB for sequential searches
+and 2,002 MiB for two overlapping hybrid searches (Windows
+`PeakWorkingSet64`, including startup). The primary lexical worker and the
+semantic worker can both retain memory during a minute of inactivity.
+An earlier run with a 10-second primary timeout and the same index budget
+estimated 226.7 MiB of retained lexical indexes after a warm search.
+Linux container memory remains unverified for the 60-second configuration.
+
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker

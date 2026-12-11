@@ -1373,13 +1373,21 @@ générations de 73 000 et 88 000 lignes ont
 été servies à froid, à chaud et après un changement de génération ; le tas du
 worker est resté sous 340 Mio. Les vecteurs vivent hors du tas V8 et la mémoire
 native de l’encodeur n’y est pas comptée : dimensionner l’hôte ou le conteneur
-sur la mémoire résidente du processus, pas sur le réglage du tas. Mesuré sous
-Windows 11 (Node 24) avec une copie de coffre de 8 832 notes, une génération de
-59 462 lignes et 226,7 Mio d’index estimés dans le worker de recherche
-principal, le pic de mémoire de travail du processus entier
-(`PeakWorkingSet64`, recherche lexicale comprise) était de 1 569 Mio avec une
-recherche à la fois et de 1 949 Mio avec deux recherches hybrides simultanées.
-Ce ne sont pas des mesures en conteneur Linux. Une génération invalide reste refusée jusqu’à ce que
+sur la mémoire résidente du processus, pas sur le réglage du tas.
+
+Un essai distinct sous Windows 11 (Node 24) portait sur 8 832 notes et une
+génération de 59 462 lignes, avec l’encodeur local multilingual-e5-small
+et un tas limité à 640 Mio pour le worker sémantique. Avec un délai
+d’inactivité de 60 secondes pour le worker lexical principal, le processus
+serveur a atteint un pic de 1 572 Mio en recherche séquentielle et de
+2 002 Mio avec deux recherches hybrides simultanées (`PeakWorkingSet64`
+sous Windows, démarrage compris). Les workers lexical principal et sémantique
+peuvent tous deux conserver leur mémoire pendant une minute d’inactivité.
+Un essai antérieur avec un délai de 10 secondes et le même budget d’index
+estimait à 226,7 Mio les index lexicaux conservés après une recherche à chaud.
+La mémoire en conteneur Linux reste à vérifier avec le délai de 60 secondes.
+
+Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de

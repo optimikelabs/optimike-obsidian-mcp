@@ -990,16 +990,32 @@ function fingerprint(payload) {
     payload.results.map(hit => [hit.path, hit.score, hit.matchCount])]);
 }
 
+const workerClock = path.resolve("scripts/test-support/lexical-worker-clock.mjs");
+
+function workerControl(clockFile) {
+  const control = readFileSync(clockFile, "utf8");
+  // The idle delays run on the fixture's virtual clock; the watchdog only fails a hung fixture.
+  return async (route, query = {}) => (await fetch(`${control}/${route}?${new URLSearchParams(query)}`,
+    { signal: AbortSignal.timeout(15_000) })).json();
+}
+
 test("the primary search worker keeps a corpus above 16 MiB warm while the overflow worker keeps 16 MiB", async () => {
   // About 28 MiB of estimated indexes: the 16 MiB overflow budget keeps a
   // little more than half of them and retokenizes the rest on every search.
   const corpus = path.join(scratch, "index-budget");
   const counters = path.join(scratch, "index-budget-counters");
+  const clockFile = path.join(scratch, "index-budget-clock.txt");
   await mkdir(counters, { recursive: true });
   const notes = 160;
   await writeIndexCorpus(corpus, ["Budget"], notes, 2200);
+  for (const round of [0, 1]) {
+    const folder = path.join(corpus, "Held", String(round));
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "Note.md"), "heldword\n", "utf8");
+  }
   await withClient(async client => {
-    const args = { query: "budgetword", mode: "ranked", pageSize: 5 };
+    const call = workerControl(clockFile);
+    const args = { query: "budgetword", mode: "ranked", pageSize: 5, searchInPath: "Budget" };
     const first = await good(client, args);
     assert.equal(first.totalFilesFound, notes);
     // Each note has four indexed fields; every one is tokenized once.
@@ -1012,8 +1028,17 @@ test("the primary search worker keeps a corpus above 16 MiB warm while the overf
     // then retokenizes what its smaller budget could not keep.
     for (let round = 0; round < 2; round++) {
       before = tokenizationsByThread(counters);
-      const pair = await Promise.all([good(client, args), good(client, args)]);
-      for (const result of pair) assert.equal(fingerprint(result), fingerprint(first));
+      // Block a fresh read on the primary so even a fast stdio client cannot serialize the searches.
+      const holding = good(client, { query: "heldword", searchInPath: `Held/${round}` });
+      holding.catch(() => {});
+      const { threads: [primary] } = await call("gated");
+      try {
+        assert.equal(fingerprint(await good(client, args)), fingerprint(first));
+      } finally {
+        await call("release", { thread: primary });
+        await holding;
+      }
+      assert.equal(fingerprint(await good(client, args)), fingerprint(first));
       const deltas = [...tokenizationsByThread(counters)]
         .map(([file, count]) => count - (before.get(file) ?? 0)).sort((a, b) => a - b);
       assert.equal(deltas.length, 2, "two overlapping searches did not use two workers");
@@ -1021,10 +1046,12 @@ test("the primary search worker keeps a corpus above 16 MiB warm while the overf
       if (round === 0) assert.equal(deltas[1], notes * 4);
       else assert.ok(deltas[1] > 0 && deltas[1] < notes * 4, `overflow worker retokenized ${deltas[1]} fields`);
     }
-  }, { vaultPath: corpus, preload: tokenizeCounter, env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters } });
+  }, {
+    vaultPath: corpus,
+    preload: [tokenizeCounter, workerClock],
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
 });
-
-const workerClock = path.resolve("scripts/test-support/lexical-worker-clock.mjs");
 
 test("an idle primary worker stays warm for a minute, the overflow worker for ten seconds, and neither stops while a search runs", async () => {
   const corpus = path.join(scratch, "worker-idle");
@@ -1036,10 +1063,7 @@ test("an idle primary worker stays warm for a minute, the overflow worker for te
   await mkdir(path.join(corpus, "Held"), { recursive: true });
   await writeFile(path.join(corpus, "Held", "Note.md"), "heldword\n", "utf8");
   await withClient(async client => {
-    const control = readFileSync(clockFile, "utf8");
-    // The idle delays run on the fixture's virtual clock; the watchdog only fails a hung fixture.
-    const call = async (route, query = {}) => (await fetch(`${control}/${route}?${new URLSearchParams(query)}`,
-      { signal: AbortSignal.timeout(15_000) })).json();
+    const call = workerControl(clockFile);
     const advance = async ms => (await call("advance", { ms })).workers;
     const stopped = workers => workers.filter(worker => worker.stopRequested).map(worker => worker.thread);
     const warm = { query: "budgetword", mode: "ranked", searchInPath: "Warm" };
@@ -1078,8 +1102,24 @@ test("an idle primary worker stays warm for a minute, the overflow worker for te
     assert.equal(fingerprint(restarted.result), fingerprint(cold));
     const [[next, fields]] = restarted.threads;
     assert.ok(next !== primary && next !== overflow && fields === notes * 4, JSON.stringify([...restarted.threads]));
-    // Ten seconds later the overflow worker leaves; the primary worker stays warm for the rest of its minute.
-    assert.deepEqual(stopped(await advance(10_000)), [primary, overflow]);
+    // Hold the new primary while the overflow worker's ten-second delay expires.
+    // Reusing the overflow worker must cancel the deferred stop and give it a new delay.
+    const holding = good(client, held);
+    holding.catch(() => {});
+    await call("gated", { thread: next });
+    try {
+      const loaded = await tokenized(warm);
+      assert.deepEqual([...loaded.threads], [[overflow, notes * 4]]);
+      assert.deepEqual(stopped(await advance(10_000)), [primary], "overflow stopped during a primary search");
+      const reused = await tokenized(warm);
+      assert.equal(fingerprint(reused.result), fingerprint(cold));
+      assert.deepEqual([...reused.threads], [], "overflow lost its indexes while its stop was deferred");
+    } finally {
+      await call("release", { thread: next });
+      await holding;
+    }
+    assert.deepEqual(stopped(await advance(9_999)), [primary], "reused overflow kept its expired deadline");
+    assert.deepEqual(stopped(await advance(1)), [primary, overflow]);
     await call("exit", { thread: overflow });
     assert.deepEqual(stopped(await advance(49_999)), [primary, overflow]);
     const kept = await tokenized(warm);
