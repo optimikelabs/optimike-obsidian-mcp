@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFileSync, watch } from "node:fs";
+import { readdirSync, readFileSync, watch } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -957,4 +957,36 @@ test("hybrid ranking is absent from all five tool profiles without a positive se
       assert.deepEqual(result.results.map(hit => hit.path), ["Rank/A.md", "Rank/Heading.md", "Rank/Body.md"], profile);
     }, { env: { MCP_TOOL_PROFILE: profile, OBSIDIAN_HEADLESS_HYBRID_SEARCH: "false" } });
   }
+});
+
+test("warm ranked searches reuse every cached lexical index of a corpus above the former 16 MiB budget", async () => {
+  // About 28 MiB of estimated indexes: the former budget kept a little more
+  // than half of them and retokenized the rest on every ranked search.
+  const corpus = path.join(scratch, "index-budget");
+  const counters = path.join(scratch, "index-budget-counters");
+  await mkdir(counters, { recursive: true });
+  const notes = 160;
+  for (let note = 0; note < notes; note++) {
+    const words = Array.from({ length: 2200 }, (_, word) => `n${note}w${word}`);
+    await mkdir(path.join(corpus, "Budget"), { recursive: true });
+    await writeFile(path.join(corpus, "Budget", `Note ${note}.md`), `budgetword ${words.join(" ")}\n`, "utf8");
+  }
+  const tokenizations = () => readdirSync(counters)
+    .reduce((total, file) => total + Number(readFileSync(path.join(counters, file), "utf8")), 0);
+  await withClient(async client => {
+    const args = { query: "budgetword", mode: "ranked", pageSize: 5 };
+    const first = await good(client, args);
+    assert.equal(first.totalFilesFound, notes);
+    const afterFirst = tokenizations();
+    // Each note has four indexed fields; every one is tokenized once.
+    assert.equal(afterFirst, notes * 4);
+    const second = await good(client, args);
+    assert.deepEqual(second.results.map(hit => [hit.path, hit.score, hit.matchCount]),
+      first.results.map(hit => [hit.path, hit.score, hit.matchCount]));
+    assert.equal(tokenizations() - afterFirst, 0, "a warm ranked search retokenized cached notes");
+  }, {
+    vaultPath: corpus,
+    preload: path.resolve("scripts/test-support/lexical-tokenize-counter.mjs"),
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters },
+  });
 });

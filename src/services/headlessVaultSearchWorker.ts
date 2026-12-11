@@ -22,7 +22,10 @@ const MAX_SNIPPET_CHARS = 256 * 1024;
 const REGEX_TIMEOUT_MS = 1000;
 const FILE_READ_CONCURRENCY = 16;
 const CACHE_MAX_TEXT_BYTES = 128 * 1024 * 1024;
-const CACHE_MAX_INDEX_BYTES = 16 * 1024 * 1024;
+// Ranked searches retokenize every note whose index is not cached. On a
+// 9,000-note vault the estimated indexes total about 240 MiB (about 160 MiB
+// of V8 heap): a smaller budget retokenized most of the corpus on each query.
+const CACHE_MAX_INDEX_BYTES = 256 * 1024 * 1024;
 const CACHE_MAX_AGE_MS = 60_000;
 const CACHE_RACY_WINDOW_NS = 2_000_000_000n;
 const REGEX_BATCH_CHARS = 4 * 1024 * 1024;
