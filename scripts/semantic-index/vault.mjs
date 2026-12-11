@@ -224,9 +224,11 @@ export async function lineWindows(relative, raw, maxTokens, tokens) {
 }
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-export async function readSourceParts(vault, relative, expected, chunking) {
+// `resume(digest)` true: the caller takes this note's parts from the previous generation, so it is not parsed.
+export async function readSourceParts(vault, relative, expected, chunking, resume = () => false) {
   const bytes = await readSource(vault, relative, expected);
   const digest = sha256(bytes);
+  if (resume(digest)) return { digest, resumed: true };
   let text;
   try {
     text = decoder.decode(bytes);

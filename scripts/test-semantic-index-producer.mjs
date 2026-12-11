@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { appendFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, unlink, utimes, watch, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, unlink, utimes, watch, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,8 +14,10 @@ import { promisify } from "node:util";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
 import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
+import { fuseHybrid } from "../dist/services/headlessHybridSearch.js";
 import { bitnetClient } from "./semantic-index/bitnet.mjs";
 import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
+import { describeArtifact, sourceFile, sourceLine } from "./semantic-index/generation.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
 import { inventory, lineWindows } from "./semantic-index/vault.mjs";
 import { pruneGenerations } from "./semantic-index/service.mjs";
@@ -677,7 +679,14 @@ test("a changing note retains its published vectors while stable changes publish
   const f = await fixture(t);
   await f.put("A-Hot.md", note("Original hot note"));
   await f.put("B-Stable.md", note("Original stable note"));
+  const refusal = { path: "A-Hot.md", reason: "document_too_long", blockKey: "#Heading" };
+  f.refuseBatch(items => items.some(item => item.source_path === refusal.path + refusal.blockKey));
   const first = await f.run();
+  assert.deepEqual(first.skipped, [refusal]);
+  f.refuseBatch(() => false);
+  // As if an earlier producer version had built the first generation.
+  const firstManifest = path.join(f.generation(first.generation), "generation.json");
+  await writeFile(firstManifest, JSON.stringify({ ...await f.manifest(first.generation), producerVersion: "0.0.0-other" }) + "\n");
   const from = f.requests.length;
   const holdHot = Promise.withResolvers();
   await f.withService(async () => {
@@ -694,6 +703,10 @@ test("a changing note retains its published vectors while stable changes publish
       const partial = await f.until(status => status.generation !== first.generation && status.pendingChanges === 1);
       const manifest = await f.manifest(partial.generation);
       assert.equal(manifest.sources["A-Hot.md"].sha256, hash(note("Original hot note")));
+      // The retained note keeps its section refusal. Chunked by another producer version, it is never resumed:
+      // the generation that retains it records no producer version.
+      assert.deepEqual(manifest.skipped, [refusal]);
+      assert.equal(manifest.producerVersion, undefined);
       assert.equal(manifest.sources["B-Stable.md"].sha256, hash(note("Published change")));
       assert.deepEqual((await f.load(partial.generation)).notes.map(row => row.notePath), ["A-Hot.md", "B-Stable.md"]);
       const encoded = f.requests.slice(from).filter(row => row.source_path.startsWith("B-Stable.md")).map(row => row.input);
@@ -1887,6 +1900,7 @@ async function transformersPackageFixture(root) {
   await writeFile(path.join(hf, "package.json"), JSON.stringify({ name: "@huggingface/transformers", type: "module", main: "index.js" }));
   await writeFile(path.join(hf, "index.js"), `import { createHash } from "node:crypto";
 export const env = {};
+import { appendFileSync } from "node:fs";
 export async function pipeline() {
   const run = async input => {
     const bytes = [...createHash("sha512").update(input).digest()];
@@ -1895,6 +1909,7 @@ export async function pipeline() {
     return { data: Float32Array.from(raw, value => value / norm) };
   };
   run.tokenizer = text => {
+    if (process.env.SEMANTIC_TEST_TOKEN_LOG) appendFileSync(process.env.SEMANTIC_TEST_TOKEN_LOG, JSON.stringify(text.split("\\n")[0]) + "\\n");
     const n = 2 + (text.match(/\\S+/gu) ?? []).length + 5 * (text.match(/\\u331a/gu) ?? []).length;
     if (n > 20000) throw new RangeError("Maximum call stack size exceeded");
     return { input_ids: { dims: [1, n] } };
@@ -1998,4 +2013,177 @@ test("--long-note-windows publishes windows as sections and their normalized mea
   // Windows need the transformers backend and no excluded heading.
   await refuses(/requires --backend transformers/u, "--long-note-windows", "--exclude-heading", "Long");
   await assert.rejects(f.run("--long-note-windows", "--rebuild"), /requires --backend transformers/u);
+});
+
+// Everything a generation publishes, except its id and times.
+async function publishedState(index, id) {
+  const directory = path.join(index, "generations", id);
+  const { generation, createdAt, builtAt, ...manifest } = JSON.parse(await readFile(path.join(directory, "generation.json"), "utf8"));
+  assert.equal(generation, id);
+  assert.ok(createdAt && builtAt);
+  const files = {};
+  for (const file of Object.keys(manifest.artifacts).sort()) files[file] = hash(await readFile(path.join(directory, file)));
+  return { manifest, files };
+}
+
+const packageVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
+const activeManifestFile = async index => path.join(index, "generations",
+  (await readFile(path.join(index, "CURRENT"), "utf8")).trim(), "generation.json");
+
+// Resumption witness. From the same previous generation, the run that resumes unchanged notes (`index`) publishes
+// exactly what a run that cannot resume them publishes: the same previous generation without producerVersion.
+// Both publish what a fresh index publishes, apart from the encoded and reused counts.
+async function resumptionWitness(root, index, produce, ...args) {
+  const plain = path.join(root, "plain-" + randomUUID());
+  const fresh = path.join(root, "fresh-" + randomUUID());
+  await cp(index, plain, { recursive: true });
+  const manifestFile = await activeManifestFile(plain);
+  const { producerVersion, ...previous } = JSON.parse(await readFile(manifestFile, "utf8"));
+  assert.match(producerVersion, /^\d+\.\d+\.\d+/u);
+  await writeFile(manifestFile, JSON.stringify(previous) + "\n");
+  const resumed = await produce(index, ...args);
+  const unresumed = await produce(plain, ...args);
+  const rebuilt = await produce(fresh, ...args.filter(arg => arg !== "--rebuild"));
+  const state = await publishedState(index, resumed.generation);
+  assert.deepEqual(state, await publishedState(plain, unresumed.generation));
+  const counts = ({ manifest: { stats: { encoded, reused, ...stats }, ...manifest }, files }) => ({ manifest: { ...manifest, stats }, files });
+  assert.deepEqual(counts(state), counts(await publishedState(fresh, rebuilt.generation)));
+  assert.equal(state.manifest.producerVersion, packageVersion);
+  await Promise.all([plain, fresh].map(directory => rm(directory, { recursive: true, force: true })));
+  return { resumed, unresumed, state };
+}
+
+// A generation of another producer version may have chunked the same bytes differently: here, other tags.
+async function forgeOtherProducer(index, relative) {
+  const manifestFile = await activeManifestFile(index);
+  const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
+  manifest.producerVersion = "0.0.0-other";
+  manifest.sources[relative].tags = ["chunked-by-another-version"];
+  const directory = path.dirname(manifestFile);
+  await writeFile(path.join(directory, sourceFile), Object.entries(manifest.sources)
+    .map(([source, value]) => sourceLine(source, value, manifest.fingerprint)).join(""));
+  manifest.artifacts[sourceFile] = await describeArtifact(path.join(directory, sourceFile));
+  await writeFile(manifestFile, JSON.stringify(manifest) + "\n");
+}
+
+test("an unchanged long note is resumed without tokenizing it, and the generation is the one a non-resuming run publishes", { timeout: 180_000 }, async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  const install = await transformersPackageFixture(path.join(f.root, "install"));
+  const tokenLog = path.join(f.root, "tokens.log");
+  // Each run reports the notes it tokenized, from the first line of each tokenizer input (the breadcrumb).
+  async function produce(index, ...args) {
+    await writeFile(tokenLog, "");
+    const result = await promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", install.register,
+      cli, "--enable", "--backend", "transformers", "--model-dir", install.modelDir, "--vault", f.vault, "--index", index, "--model", e5,
+      "--revision", e5Revision, "--model-sha256", install.weightsSha256, "--min-note-chars", "1", "--min-block-chars", "0",
+      "--long-note-windows", ...args],
+    { timeout: producerTimeout, env: { ...process.env, OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "", SEMANTIC_TEST_TOKEN_LOG: tokenLog } })
+      .then(({ stdout }) => JSON.parse(stdout), error => assert.fail(error.stderr));
+    const lines = (await readFile(tokenLog, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+    return { ...result, tokenized: new Set(lines.map(line => /^(?:passage: )?Notes > (\w+)/u.exec(line)[1])) };
+  }
+  await mkdir(path.join(f.vault, "Notes"));
+  const sentence = (i, word) => `Paragraph ${i} ` + `${word} `.repeat(38).trim();
+  const long = (name, size) => `---\ntags: [long]\n---\n# ${name}\n\n` +
+    Array.from({ length: size }, (_, i) => sentence(i, name)).join("\n\n") + "\n";
+  const short = name => `# ${name}\n\nShort #tag-${name} words.\n\n## Detail\n\n${"detail ".repeat(8)}\n`;
+  const names = Array.from({ length: 40 }, (_, i) => "n" + String(i).padStart(2, "0"));
+  for (const [i, name] of names.entries()) await f.put(`Notes/${name}.md`, i % 3 ? short(name) : long(name, 12 + i));
+  const base = await produce(f.index);
+  assert.equal(base.notes, 40);
+  assert.ok(base.sections > 40);
+
+  // Nothing changed: no note is tokenized again, where the run without resumption tokenizes them all.
+  const unchanged = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(unchanged.resumed.tokenized, new Set());
+  assert.equal(unchanged.unresumed.tokenized.size, 40);
+  assert.equal(unchanged.resumed.encoded, 0);
+  assert.equal(unchanged.resumed.notes, 40);
+
+  // One long note changed: only it is tokenized.
+  await f.put("Notes/n03.md", long("n03", 16));
+  const one = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(one.resumed.tokenized, new Set(["n03"]));
+  assert.equal(one.unresumed.tokenized.size, 40);
+
+  // A changed note, an added note, a deleted note and a moved note (same bytes, another path: chunked again).
+  await f.put("Notes/n06.md", long("n06", 9));
+  await f.put("Notes/added.md", short("added"));
+  await unlink(path.join(f.vault, "Notes/n10.md"));
+  await rename(path.join(f.vault, "Notes/n12.md"), path.join(f.vault, "Notes/moved.md"));
+  const mixed = await resumptionWitness(f.root, f.index, produce);
+  assert.equal(mixed.resumed.notes, 40);
+  assert.deepEqual(mixed.resumed.tokenized, new Set(["n06", "added", "moved"]));
+
+  // A note changed, then restored byte for byte.
+  const original = await readFile(path.join(f.vault, "Notes/n09.md"), "utf8");
+  await f.put("Notes/n09.md", original + "\nEdited.\n");
+  await produce(f.index);
+  await f.put("Notes/n09.md", original);
+  await resumptionWitness(f.root, f.index, produce);
+
+  // A previous generation of another producer version is never resumed, even for unchanged bytes.
+  await forgeOtherProducer(f.index, "Notes/n01.md");
+  const other = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(other.state.manifest.sources["Notes/n01.md"].tags, ["tag-n01"]);
+  // Another encoding profile (lockHash) requires --rebuild, which resumes nothing.
+  const profile = await resumptionWitness(f.root, f.index, produce, "--min-block-chars", "40", "--rebuild");
+  assert.notEqual(profile.state.manifest.lockHash, other.state.manifest.lockHash);
+  assert.equal(profile.resumed.reused, 0);
+  // --rebuild under the same profile resumes nothing either.
+  const rebuilt = await resumptionWitness(f.root, f.index, produce, "--min-block-chars", "40", "--rebuild");
+  assert.equal(rebuilt.resumed.reused, 0);
+  const resumedAgain = await resumptionWitness(f.root, f.index, produce, "--min-block-chars", "40");
+  assert.equal(resumedAgain.resumed.encoded, 0);
+  assert.deepEqual(resumedAgain.resumed.tokenized, new Set());
+
+  // The reader serves the resumed generation with sha256 freshness and the coverage of a fresh build.
+  const { fingerprint } = resumedAgain.state.manifest;
+  process.env.SMART_ENV_QUERY_FINGERPRINT = fingerprint;
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  const generation = await resolveExternalSemanticGeneration();
+  assert.equal(generation.id, resumedAgain.resumed.generation);
+  const index = await readExternalSemanticGeneration(generation);
+  const documents = [];
+  for (const name of (await readdir(path.join(f.vault, "Notes"))).sort()) {
+    documents.push({ path: "Notes/" + name, content: await readFile(path.join(f.vault, "Notes", name), "utf8") });
+  }
+  const semantic = {
+    generation,
+    notes: index.notes.map((item, i) => ({ path: item.notePath, readHash: item.readHash,
+      sha256: index.sourceProofs.get(item.notePath).sha256, score: 1 - i / 100 })),
+    sections: index.blocks.refs.map((ref, i) => ({ path: ref.notePath, lineStart: ref.lineStart, lineEnd: ref.lineEnd,
+      readHash: ref.readHash, score: 1 - i / 1000 })),
+  };
+  const { provenance } = fuseHybrid(documents, [], semantic, () => {});
+  assert.equal(provenance.semanticStatus, "ready", provenance.reason);
+  assert.equal(provenance.freshness, "sha256");
+  assert.equal(provenance.staleNotes, 0);
+  assert.deepEqual(provenance.coverage, { indexedNotes: 40, candidateNotes: 40, indexedSections: resumedAgain.resumed.sections,
+    coveragePercent: 100, minCoveragePercent: 90, defaultMinCoveragePercent: 90, excludedNotes: {}, unexplainedExcludedNotes: 0 });
+});
+
+test("a resumed note keeps its section refusals in place among four-item batches, next to notes refused at scan", { timeout: 120_000 }, async t => {
+  const f = await fixture(t);
+  f.refuseBatch(items => items.some(item => item.source_path === "c-refused.md#Too long"));
+  const produce = (index, ...args) => f.run("--index", index, ...args);
+  const names = Array.from({ length: 24 }, (_, i) => "n" + String(i).padStart(2, "0"));
+  for (const name of names) await f.put(name + ".md", `# ${name}\n\nFirst ${name}.\n# Second\n\nMore ${name}.\n`);
+  await f.put("c-refused.md", "# Kept\n\nKept text.\n# Too long\n\nRefused text.\n# Last\n\nLast text.\n");
+  await writeFile(path.join(f.vault, "c-invalid.md"), Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+  await f.put("d-same-key.md", "# Too long\n\nThe same section key in another note is not refused.\n");
+  const base = await produce(f.index);
+  assert.deepEqual(base.skipped, [{ path: "c-invalid.md", reason: "invalid_utf8" },
+    { path: "c-refused.md", reason: "document_too_long", blockKey: "#Too long" }]);
+
+  const unchanged = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(unchanged.resumed.skipped, base.skipped);
+  assert.equal(unchanged.resumed.encoded, 0);
+  // A note changed before the refused one, inside its four-note batch.
+  await f.put("c-before.md", "# Before\n\nAdded before the refusal.\n");
+  await f.put("n23.md", "# n23\n\nChanged.\n");
+  const changed = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(changed.resumed.skipped, base.skipped);
+  assert.ok(f.batches.some(batch => batch.length === 4));
 });

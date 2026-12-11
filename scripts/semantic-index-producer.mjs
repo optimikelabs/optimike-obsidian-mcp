@@ -17,6 +17,9 @@ import { inventory, lineWindows, parserRevision, readSource, readSourceParts, re
 import { createVectorCache, runIndexService } from "./semantic-index/service.mjs";
 import { withProducerLease } from "./semantic-index/producer-lease.mjs";
 
+// Recorded in each generation: a note is resumed from a generation built by the same producer version only.
+const producerVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
+
 const help = `Usage: optimike-semantic-index --enable --vault DIR --index DIR --endpoint ORIGIN
        --model ID --revision REV --model-sha256 SHA256 [--rebuild]
        [--exclude-path RELATIVE/PATH]... [--exclude-heading TITLE]...
@@ -91,7 +94,21 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
       sections: await openFile(path.join(previous.directory, files.sections), "r"),
     };
     const batchSize = manifest.identity.documentDevice === "cuda" ? 4 : 1;
-    const prepare = (entry, part) => ({ ...part, relative: entry.relative, source: entry.source, inputSha256: sha256(part.input) });
+    // Section refusals of the previous generation, kept with the note they belong to when it is reused.
+    const refusedSections = new Map();
+    for (const entry of previous?.manifest.skipped ?? []) {
+      if (entry.blockKey === undefined) continue;
+      if (!refusedSections.has(entry.path)) refusedSections.set(entry.path, []);
+      refusedSections.get(entry.path).push(entry);
+    }
+    // A note whose path and file SHA-256 are unchanged, under the same encoding profile and producer version, is
+    // resumed: its note, section or window parts and its section refusals come from the previous generation without
+    // parsing or tokenizing it, and its rows are then reused like any other unchanged input.
+    const resumable = previous && previous.manifest.lockHash === manifest.lockHash &&
+      previous.manifest.producerVersion === producerVersion ? previous.manifest.sources : undefined;
+    const resumedPart = (ref, key) => ({ ...(key && { key, range: ref.lines }), inputSha256: ref.inputSha256, readHash: ref.readHash });
+    const prepare = (entry, part) => ({ ...part, relative: entry.relative, source: entry.source,
+      inputSha256: part.input === undefined ? part.inputSha256 : sha256(part.input) });
     // --long-note-windows: rows encoded once for a long note's windows, reused
     // for its note row (normalized mean) and its section rows.
     const windowRows = new Map();
@@ -128,15 +145,20 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
           if (part.windows && !importedRowFor(part) && !cached.has(part.inputSha256) &&
               reused.get(part.inputSha256) === undefined) windowRows.set(part.inputSha256, await meanOfWindows(part));
         }
-        const misses = [...new Map(batch.filter(part => !importedRowFor(part) && !cached.has(part.inputSha256) &&
+        const misses = [...new Map(batch.filter(part => !part.refused && !importedRowFor(part) && !cached.has(part.inputSha256) &&
           !windowRows.has(part.inputSha256) &&
           reused.get(part.inputSha256) === undefined).map(part => [part.inputSha256, part])).values()];
+        if (misses.some(part => part.input === undefined)) throw Error("A resumed input has no row in the previous generation");
         const encoded = misses.length ? await client.encode(misses, manifest) : [];
         const fresh = new Map(misses.map((part, index) => {
           vectorCache?.set(cacheKey(part), encoded[index]);
           return [part.inputSha256, encoded[index]];
         }));
         for (const part of batch) {
+          if (part.refused) {
+            skipped.push(part.refused);
+            continue;
+          }
           const existing = cached.get(part.inputSha256);
           const importedRow = importedRowFor(part);
           if (importedRow && importedRow.inputSha256 !== part.inputSha256) {
@@ -151,7 +173,7 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
             continue;
           }
           const provenance = importedRow ? "sc-hash32" : existing?.provenance;
-          const ref = { row: await appendVector(row, kind), readHash: smartTextHash(part.text), inputSha256: part.inputSha256,
+          const ref = { row: await appendVector(row, kind), readHash: part.readHash ?? smartTextHash(part.text), inputSha256: part.inputSha256,
             ...(provenance && { provenance }) };
           if (part.key) part.source.blocks[part.key] = { ...ref, lines: part.range };
           else part.source.note = ref;
@@ -165,7 +187,7 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
     // block rows. Keep only a bounded window of parsed notes in memory.
     async function writeWindow(entries) {
       for (const entry of chunking.longNotes ? entries : []) {
-        if (await client.tokens(prefixed(entry.note.input)) <= model.max_tokens) continue;
+        if (entry.resumed || await client.tokens(prefixed(entry.note.input)) <= model.max_tokens) continue;
         const { windows, overLength } = await lineWindows(entry.relative, entry.note.text, model.max_tokens,
           input => client.tokens(prefixed(input)));
         for (const line of overLength) skipped.push({ path: entry.relative, reason: "document_too_long", lines: [line, line] });
@@ -188,7 +210,8 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
       let sourceParts;
       if (!deferred?.has(relative)) {
         try {
-          sourceParts = await readSourceParts(vault, relative, expected, chunking);
+          sourceParts = await readSourceParts(vault, relative, expected, chunking,
+            digest => resumable?.[relative]?.sha256 === digest);
         } catch (error) {
           if (!deferred || !["ENOENT", "SOURCE_DRIFT"].includes(error.code)) throw error;
           deferred.add(relative);
@@ -209,21 +232,30 @@ async function populate(staging, vault, scan, client, manifest, previous, hashes
         };
         const source = { ...old, note: await copyPart(old.note, "notes"), blocks: Object.create(null) };
         for (const [key, part] of Object.entries(old.blocks)) source.blocks[key] = await copyPart(part, "sections");
+        skipped.push(...refusedSections.get(relative) ?? []);
+        // Parts chunked by another producer version: this generation records no version, so none is resumed from it.
+        if (previous.manifest.producerVersion !== producerVersion) delete manifest.producerVersion;
         sources[relative] = source;
         hashes.set(relative, old.sha256);
         manifest.inventoryStamps[relative] = previous.manifest.inventoryStamps?.[relative] ?? "";
         await metadata.writeFile(sourceLine(relative, source, fingerprint));
         continue;
       }
-      const { digest, parts, reason } = sourceParts;
+      const { digest, parts, reason, resumed } = sourceParts;
       hashes.set(relative, digest);
-      if (!parts) {
+      if (resumed) {
+        const { tags, note, blocks } = resumable[relative];
+        // A refused section has no row; it is reported again at its place among the parts.
+        window.push({ relative, source: { sha256: digest, tags, note: null, blocks: Object.create(null) }, resumed,
+          note: resumedPart(note), blocks: [...Object.entries(blocks).map(([key, ref]) => resumedPart(ref, key)),
+            ...(refusedSections.get(relative) ?? []).map(entry => ({ key: entry.blockKey, refused: entry }))] });
+      } else if (parts) {
+        const { tags, note, blocks } = parts;
+        window.push({ relative, source: { sha256: digest, tags, note: null, blocks: Object.create(null) }, note, blocks });
+      } else {
         skipped.push({ path: relative, reason });
         continue;
       }
-      const { tags, note, blocks } = parts;
-      const source = { sha256: digest, tags, note: null, blocks: Object.create(null) };
-      window.push({ relative, source, note, blocks });
       if (window.length === batchSize) {
         await writeWindow(window);
         window = [];
@@ -364,6 +396,7 @@ async function build(options, vault, index, client, smartEnv, { service, signal,
     vaultBinding: scan.binding,
     fingerprint,
     lockHash,
+    producerVersion,
     sources: Object.create(null),
     skipped,
     stats: { notes: 0, sections: 0, encoded: 0, reused: 0 },
@@ -410,6 +443,7 @@ async function build(options, vault, index, client, smartEnv, { service, signal,
 
   for (;;) {
     manifest.inventoryStamps = { ...initialStamps };
+    manifest.producerVersion = producerVersion;
     manifest.sources = Object.create(null);
     manifest.skipped = [...initialSkipped];
     manifest.stats = { ...initialStats };
