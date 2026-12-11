@@ -1,14 +1,16 @@
-// N6, in the journal alone (any platform): where the journal places the file of a publication, and how a move a
-// server proved by file identity is judged. The proof itself (the guarded read and the walk of the vault) is the
-// server's: scripts/test-save-journal-identity-moves.mjs, on Linux.
+// N6, in the journal alone (any platform): the proof annotates, a person closes. A move of a server creation, even one
+// that file identity could prove, is never recorded as a move: the server records what each watched path holds now,
+// so the alert at the source opens and stays open, with the creation's kept bytes, until a person handles it
+// (Confirm deletion, Ignore). Equal content found elsewhere is shown on it, unproven. The same through the server's
+// real reconciliation, on Linux: scripts/test-save-journal-identity-moves.mjs.
 require("./monotonic-oracle.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { StatementSync } = require("node:sqlite");
-const { openJournal } = require("../store.cjs");
+const { DatabaseSync, StatementSync } = require("node:sqlite");
+const { DB_NAME, openJournal } = require("../store.cjs");
 const { openAlertReader } = require("../reader.cjs");
 const { sha256, vaultIdFor } = require("../paths.cjs");
 
@@ -35,88 +37,138 @@ function setup(t) {
   };
   /** What a reconciliation records of a path: its bytes now, or null when it is absent. */
   const observe = (name, text) => { clock += 10_000; journal.reconcile(name, text === null ? null : Buffer.from(text)); };
-  const proven = (from, to, text) => { clock += 10_000; return journal.relocateIdentified(from, to, Buffer.from(text)); };
-  const places = () => Object.fromEntries(journal.publishedFiles().map(place => [place.planId, place.path]));
   const alerts = () => (journal.checkDisappearances(), journal.openDisappearances());
-  return { journal, publish, observe, proven, places, alerts, advance: ms => { clock += ms; } };
+  /** What the vault holds now, by path, and one server reconciliation of it: every watched path recorded as it is. */
+  const disk = new Map();
+  const pass = () => {
+    clock += 10_000;
+    for (const name of journal.watchedPaths()) journal.reconcile(name, disk.has(name) ? Buffer.from(disk.get(name)) : null);
+    return alerts();
+  };
+  const mv = (from, to) => { disk.set(to, disk.get(from)); disk.delete(from); };
+  /** A person handles the open alerts at a path (of one plan, when named): Confirm deletion when offered, else Ignore. */
+  const personCloses = (name, planId) => {
+    for (const alert of journal.openDisappearances().filter(a => a.path === name && (planId === undefined || a.planId === planId))) {
+      if (alert.confirmableDeletion) journal.confirmDeletion(alert.confirmableDeletion);
+      else journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+    }
+  };
+  /** The open alerts that keep exactly `text`. */
+  const keeping = text => journal.openDisappearances().filter(alert => alert.seq > 0 && alert.sha256 === hex(text) &&
+    journal.restoreDisappearance(alert.seq, alert.triggerSeq)?.toString() === text);
+  const identityMoves = () => {
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME), { readOnly: true });
+    try { return db.prepare("SELECT count(*) AS n FROM entries WHERE contentSource = 'identity-relocation'").get().n; }
+    finally { db.close(); }
+  };
+  const server = (planId, name, text) => { publish(planId, name, text); disk.set(name, text); };
+  return { journal, publish, server, observe, alerts, pass, mv, disk, personCloses, keeping, identityMoves };
 }
 
-test("a publication is placed from its plan forward: a deletion ends its place, whatever comes at the path after", t => {
-  const { journal, publish, observe, places, alerts } = setup(t);
-  publish("plan-1", "Allowed/A.md", "First creation\n");
-  assert.deepEqual(places(), { "plan-1": "Allowed/A.md" });
-  observe("Allowed/A.md", null);
-  assert.deepEqual(alerts().map(alert => [alert.path, alert.planId]), [["Allowed/A.md", "plan-1"]]);
-  assert.deepEqual(places(), {}, "its file left the path: the plan is placed nowhere");
-  // Another file with the same bytes at the same path is not the creation.
-  journal.append({ path: "Allowed/A.md", event: "create", origin: "editor-save", bytes: Buffer.from("First creation\n"), observedMs: start + 60_000 });
-  assert.deepEqual(places(), {}, "equal bytes at the same path do not place the plan again");
-  observe("Allowed/A.md", null);
-  assert.ok(alerts().some(alert => alert.path === "Allowed/A.md" && !alert.planId), "the deletion of the saved file is its own loss");
+/** The lost creation keeps at least one open alert with its last version, and no move was recorded by identity. */
+function stillProtected(fixture, text, planId) {
+  const kept = fixture.keeping(text);
+  assert.ok(kept.length >= 1, "an open alert keeps the lost creation: " + JSON.stringify(fixture.journal.openDisappearances()));
+  assert.ok(kept.some(alert => alert.planId === planId), "and names its plan");
+  assert.equal(fixture.identityMoves(), 0, "no move recorded by identity");
+}
+
+test("the journal records no move from file identity: it has no such entry point", t => {
+  const { journal } = setup(t);
+  assert.equal(journal.relocateIdentified, undefined);
+  assert.equal(journal.publishedFiles, undefined);
 });
 
-test("a place follows only moves proven by identity, and another file at a former place is never the publication", t => {
-  const { journal, publish, observe, proven, places, alerts } = setup(t);
-  publish("plan-x", "Allowed/X.md", "Creation X\n");
-  assert.deepEqual(proven("Allowed/X.md", "Other/A.md", "Creation X\n"), { changed: false });
-  assert.deepEqual(proven("Other/A.md", "Other/B.md", "Creation X\n"), { changed: false });
-  observe("Other/A.md", "Another file\n");
-  assert.deepEqual(places(), { "plan-x": "Other/B.md" }, "the other file at A carries no plan");
-  observe("Other/A.md", null);
-  assert.deepEqual(alerts(), [], "the other file was never published: its deletion loses no publication");
-  // A rename the journal did not prove by identity ends the place: nothing is proven from there again.
-  journal.append({ path: "Other/C.md", fromPath: "Other/B.md", event: "rename", origin: "external", bytes: Buffer.from("Creation X\n"), observedMs: start + 90_000 });
-  assert.deepEqual(places(), {});
+test("a move leaves the source's alert open, with the kept bytes and the destination shown unproven, until a person closes it", t => {
+  const f = setup(t);
+  f.server("plan-1", "Allowed/A.md", "Creation\nIts second line\n");
+  // Another creation of the server at the destination makes it a watched path: its content is then known.
+  f.server("plan-2", "Allowed/B.md", "Draft\n");
+  f.disk.delete("Allowed/B.md");
+  f.pass();
+  f.personCloses("Allowed/B.md", "plan-2");
+  f.mv("Allowed/A.md", "Allowed/B.md");
+  const [alert] = f.pass();
+  assert.deepEqual([alert.path, alert.planId, alert.identicalContentAt, alert.identicalContentProven],
+    ["Allowed/A.md", "plan-1", ["Allowed/B.md"], false]);
+  for (let run = 0; run < 3; run++) assert.equal(f.pass().length, 1, "no run closes it");
+  f.journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+  assert.deepEqual(f.journal.openDisappearances(), [], "a person closed it");
+  assert.ok(f.journal.closedDisappearances().some(closed => closed.path === "Allowed/A.md" && closed.planId === "plan-1"));
 });
 
-test("a later creation published at the same path ends the earlier plan's place", t => {
-  const { publish, places } = setup(t);
-  publish("plan-1", "Allowed/A.md", "First creation\n");
-  publish("plan-2", "Allowed/A.md", "Second creation at the same path\n");
-  assert.deepEqual(places(), { "plan-2": "Allowed/A.md" });
-  // A replacement that read the creation keeps it placed: the note is the same file.
-  publish("plan-3", "Allowed/A.md", "Second creation, replaced\n", hex("Second creation at the same path\n"));
-  assert.deepEqual(places(), { "plan-2": "Allowed/A.md", "plan-3": "Allowed/A.md" });
+// CE411B N1: with moves recorded by identity, a creation moved onto a path that carried a younger creation lost all
+// protection (structural and latestSave are kept by path). With no move recorded, the loss stays at the source.
+test("N1a: moved onto the path of a younger creation deleted and confirmed, then deleted there: the loss stays open", t => {
+  const f = setup(t);
+  const text = "Critical plan-1\nLine 2\n";
+  f.server("plan-1", "Allowed/A.md", text);
+  f.server("plan-2", "Allowed/B.md", "Draft plan-2\n");
+  f.disk.delete("Allowed/B.md"); f.pass(); f.personCloses("Allowed/B.md");
+  f.mv("Allowed/A.md", "Allowed/B.md"); f.pass();
+  f.disk.delete("Allowed/B.md"); f.pass();
+  stillProtected(f, text, "plan-1");
 });
 
-test("moved away and back by proven moves: watched at each place, and a deletion after the return names the plan", t => {
-  const { journal, publish, observe, proven, places, alerts } = setup(t);
-  publish("plan-x", "Allowed/X.md", "Creation X\nIts second line\n");
-  for (const [from, to] of [["Allowed/X.md", "Other/A.md"], ["Other/A.md", "Other/B.md"], ["Other/B.md", "Other/A.md"]]) {
-    assert.deepEqual(proven(from, to, "Creation X\nIts second line\n"), { changed: false });
-    assert.deepEqual(alerts(), []);
-  }
-  assert.deepEqual(places(), { "plan-x": "Other/A.md" });
-  assert.ok(["Allowed/X.md", "Other/A.md", "Other/B.md"].every(name => journal.watchedPaths().has(name)));
-  observe("Other/A.md", null);
-  const found = alerts();
-  assert.deepEqual(found.map(alert => [alert.path, alert.planId, alert.author]), [["Other/A.md", "plan-x", "agent"]]);
-  assert.deepEqual(journal.restoreDisappearance(found[0].seq, found[0].triggerSeq), Buffer.from("Creation X\nIts second line\n"));
+test("N1a: the same, then the destination overwritten: the loss stays open", t => {
+  const f = setup(t);
+  const text = "Critical plan-1\nLine 2\n";
+  f.server("plan-1", "Allowed/A.md", text);
+  f.server("plan-2", "Allowed/B.md", "Draft plan-2\n");
+  f.disk.delete("Allowed/B.md"); f.pass(); f.personCloses("Allowed/B.md");
+  f.mv("Allowed/A.md", "Allowed/B.md"); f.pass();
+  f.disk.set("Allowed/B.md", "Overwritten by Sync\n"); f.pass();
+  stillProtected(f, text, "plan-1");
 });
 
-test("after a proven move, a reordering is the same loss as for a note that never moved", t => {
-  const { publish, observe, proven, alerts } = setup(t);
-  const lines = "First line\nSecond line\n", reordered = "Second line\nFirst line\n";
-  publish("plan-still", "Allowed/Still.md", lines);
-  publish("plan-moved", "Allowed/Moved.md", lines);
-  assert.deepEqual(proven("Allowed/Moved.md", "Other/Moved.md", lines), { changed: false });
-  observe("Allowed/Still.md", reordered);
-  observe("Other/Moved.md", reordered);
-  assert.deepEqual(alerts().map(alert => [alert.path, alert.planId, alert.details.reordered]).sort(), [
-    ["Allowed/Still.md", "plan-still", ["First line", "Second line"]],
-    ["Other/Moved.md", "plan-moved", ["First line", "Second line"]],
-  ]);
+test("N1b: moved onto a path an editor rename left, then deleted there: the loss stays open", t => {
+  const f = setup(t);
+  const text = "Critical plan-1\n";
+  f.server("plan-1", "Allowed/A.md", text);
+  f.server("plan-2", "Allowed/B.md", "Note plan-2\n");
+  f.journal.append({ path: "Allowed/C.md", fromPath: "Allowed/B.md", event: "rename", origin: "editor-save",
+    bytes: Buffer.from("Note plan-2\n"), observedMs: start + 500_000 });
+  f.mv("Allowed/B.md", "Allowed/C.md"); f.pass();
+  f.mv("Allowed/A.md", "Allowed/B.md"); f.pass();
+  f.disk.delete("Allowed/B.md"); f.pass();
+  stillProtected(f, text, "plan-1");
 });
 
-test("after a proven move, a governed replacement of the version its plan read loses nothing; an ungoverned one does", t => {
-  const { publish, observe, proven, alerts } = setup(t);
-  publish("plan-1", "Allowed/A.md", "Title\nLine 1\n");
-  assert.deepEqual(proven("Allowed/A.md", "Allowed/B.md", "Title\nLine 1\n"), { changed: false });
-  publish("plan-2", "Allowed/B.md", "Title\nLine 2\n", hex("Title\nLine 1\n"));
-  assert.deepEqual(alerts(), []);
-  observe("Allowed/B.md", "Title\n");
-  assert.deepEqual(alerts().map(alert => [alert.path, alert.planId, alert.details.missing]), [["Allowed/B.md", "plan-2", ["Line 2"]]]);
+test("N1c: away and back while another creation passed at its path, then deleted: the loss stays open", t => {
+  const f = setup(t);
+  const text = "Round trip plan-1\nLine 2\n";
+  f.server("plan-1", "Allowed/A.md", text);
+  f.mv("Allowed/A.md", "Other/B.md"); f.pass();
+  f.server("plan-2", "Allowed/A.md", "Passing at A\n");
+  f.disk.delete("Allowed/A.md"); f.pass(); f.personCloses("Allowed/A.md", "plan-2");
+  f.mv("Other/B.md", "Allowed/A.md"); f.pass();
+  f.disk.delete("Allowed/A.md"); f.pass();
+  stillProtected(f, text, "plan-1");
 });
+
+test("N1d: moved onto the path of a deleted editor save, then its lines reordered: the loss stays open", t => {
+  const f = setup(t);
+  const text = "First line\nSecond line\n";
+  f.server("plan-1", "Allowed/A.md", text);
+  f.journal.append({ path: "Allowed/B.md", event: "create", origin: "editor-save", bytes: Buffer.from("Editor note B\n"), observedMs: start + 500_000 });
+  f.pass(); f.personCloses("Allowed/B.md");
+  f.mv("Allowed/A.md", "Allowed/B.md"); f.pass();
+  f.disk.set("Allowed/B.md", "Second line\nFirst line\n"); f.pass();
+  stillProtected(f, text, "plan-1");
+});
+
+test("N1e: two creations moved in turn to the same path, each deleted there: the later loss stays open", t => {
+  const f = setup(t);
+  const text = "Important plan-1\n";
+  f.server("plan-1", "Allowed/B.md", text);
+  f.server("plan-2", "Allowed/A.md", "Temporary plan-2\n");
+  f.mv("Allowed/A.md", "Other/C.md"); f.pass();
+  f.disk.delete("Other/C.md"); f.pass(); f.personCloses("Allowed/A.md", "plan-2");
+  f.mv("Allowed/B.md", "Other/C.md"); f.pass();
+  f.disk.delete("Other/C.md"); f.pass();
+  stillProtected(f, text, "plan-1");
+});
+
 
 test("the pass that finds a loss shows the same unproven equal content as the list, from the journal and the reader", t => {
   const { journal, publish, observe } = setup(t);

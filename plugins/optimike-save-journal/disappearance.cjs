@@ -441,12 +441,9 @@ function excerpt(bytes = EMPTY) {
   return bytes.toString("utf8", 0, length).trimEnd() + (length < bytes.length ? "…" : "");
 }
 
-// A move that only changes the path of the same bytes: the local actor's own rename, or (N6) a move a server proved
-// by file identity (identityMove). It protects nothing by itself: the earlier saves and publications of its source
-// follow it to its destination, where they are judged like those of a note that never moved.
 function isAttributedMove(entry, includeEditor = false) {
-  return (entry.localWrite || entry.identityMove || (includeEditor && entry.origin === "editor-save")) &&
-    entry.event === "rename" && entry.fromPath && entry.sha256 && entry.sha256 === entry.previousSha256;
+  return (entry.localWrite || (includeEditor && entry.origin === "editor-save")) && entry.event === "rename" && entry.fromPath &&
+    entry.sha256 && entry.sha256 === entry.previousSha256;
 }
 
 function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory, orderOnly, contentOnly, managed = managedFields() } = {}) {

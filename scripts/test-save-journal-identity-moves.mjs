@@ -7,17 +7,19 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// N6: a move of a server creation is recorded only on proof of file identity, on synthetic vaults and journals.
-//   node scripts/test-save-journal-identity-moves.mjs [--only=I1,I2,...] [--scratch=<parent directory>]
+// N6, proof annotates, a person closes: a move of a server creation is never recorded as a move, not even one that file
+// identity could prove. The server records what each watched path holds now: the loss alert at the creation's path
+// opens and stays open, with the creation's exact bytes, until a person handles it (Confirm deletion, Ignore). On
+// synthetic vaults and journals:
+//   node scripts/test-save-journal-identity-moves.mjs [--only=I1,N1a,...] [--scratch=<parent directory>]
 // Run under `unshare -r -m` for I12 (a second view of the same file through a bind mount); without it, I12 is listed
 // as skipped. Linux only (the guarded read needs /proc/self/fd); elsewhere every case is listed as skipped.
 // The server's reconciliation (publicationJournalTrial.ts) runs in this process, against this repository's store.cjs.
-// The identity R2 recorded for each creation (operation journal, stage_identity) is answered here from the file the
-// case created (registerCreationIdentity): the lookup itself is the headless planner's.
-// Each case is a person's gesture after the creation, then one reconciliation. A move is recorded only when the
-// creation's own file is found under exactly one other note name; in every other case the loss alert stays open with
-// the creation's exact bytes, and equal content never stands for a move.
-//   I1  moved to another folder: recorded as a move (proof identity), no alert; a later deletion there alerts
+// Against a build that still records moves by identity (PR #411 head), the identity R2 recorded for each creation is
+// answered from the file the case created, so the same cases show what that build does (N1, N2: silenced losses).
+// Each case is a person's gesture after the creation, then reconciliations. In every case the loss stays open with
+// the creation's exact bytes, no move is recorded, and the vault is never walked:
+//   I1  moved to another folder: alert open, and still open after the moved file is deleted
 //   I2  deleted, then the same bytes written elsewhere (a new file, as a sync client applying a rename): alert open
 //   I3  copied elsewhere, then the original deleted: alert open
 //   I4  moved, and a second name of the same file in the vault (hard link): alert open
@@ -26,25 +28,31 @@ import { fileURLToPath } from "node:url";
 //   I7  moved and written just before the reconciliation: alert open (never held back)
 //   I8  moved into .trash: alert open
 //   I9  renamed to a name that is not a note (.txt): alert open
-//   I10 deleted; the identity R2 recorded is no longer kept (pruned after 30 days): alert open, even when moved
+//   I10 moved, the identity R2 recorded no longer kept: alert open
 //   I11 deleted; another file later carries the same device and inode number, born at another time: alert open
 //   I12 moved, and the folder that holds it seen a second time through a bind mount: alert open
-//   I13 moved, then replaced by another file between the vault walk and the read: alert open
+//   I13 moved, then replaced by another file between two reads: alert open
 //   I14 deleted, on a file system that keeps no birth time, another file with the same device and inode: alert open
-//   I15 moved onto another creation of this server: no move recorded, both alerts open
-// One reconciliation never depends on the order in which it visits paths, and nothing in it stops the loss check:
-//   I16 moved to a name the journal cannot hold (a colon): alert open, and the other losses and the other move of the
-//       run are recorded
+//   I15 moved onto another creation of this server: both alerts open
+//   I16 moved to a name the journal cannot hold (a colon): alert open, and the other losses of the run are recorded
 //   I17 moved, then made unreadable: alert open, and the other losses of the run are recorded
-//   I18 deleted (alert handled), then another file saved at its path and deleted: that deletion alerts, whatever
-//       became of the first file
-//   I19 moved twice while another file took its first destination: only the creation's own moves are recorded
-//   I20 moved away and back: the return is a move, and a deletion after it alerts
-//   I21 moved, then its lines reordered: alert open, as for a note that never moved
-//   I22 moved, then replaced under a governed plan that read it: no alert
+//   I18 deleted (alert handled), then another file saved at its path and deleted: that deletion alerts
+//   I19 moved three times while another file took its first destination: the first alert stays open
+//   I20 moved away and back: the alert stays open
+//   I21 moved, then its lines reordered: the alert at its path stays open, as the reordering of a note that never moved
+//   I22 moved, then replaced at its new name under a governed plan that read it: no alert there, the first stays open
 //   I23 moved, with a birth time kept only to the millisecond: alert open
-//   I24 three creations moved: one walk of the vault, and none when nothing left its path or changed there
-//   I25 two creations moved in one run, one to the place the other left: both moves recorded, whatever the order
+//   I24 three creations moved: three alerts, and no walk of the vault, at that run or any later one
+//   I25 two creations moved in one run, one to the place the other left: each loss names its own plan
+// The losses PR #411's identity moves silenced (counter-expertise CE411B): each now leaves an open alert that keeps the
+// lost note's last version, and no move is recorded:
+//   N1a moved onto the path of a younger creation deleted and confirmed, then deleted there
+//   N1c moved away and back while another creation passed at its path, then deleted
+//   N1d moved onto the path of a deleted editor save, then its lines reordered
+//   N2a replaced in one run by another file (recorded as a modification), then an editor save there deleted while the
+//       first file came back elsewhere
+//   N2b moved, with a copy of the same bytes left at its path, then that copy deleted
+//   N2c two creations with the same bytes, B to C then A to B in one run, then B deleted
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
 const wanted = name => !only || only.includes(name);
@@ -114,11 +122,13 @@ const plugin = path.join(repository, "plugins", "optimike-save-journal");
 const localRequire = createRequire(import.meta.url);
 const { openJournal } = localRequire(path.join(plugin, "store.cjs"));
 const { sha256: hashOf, vaultIdFor } = localRequire(path.join(plugin, "paths.cjs"));
-const { reconcileServerCreations, registerCreationIdentity } = await import("../dist/services/operations/publicationJournalTrial.js");
+const trial = await import("../dist/services/operations/publicationJournalTrial.js");
+const { reconcileServerCreations } = trial;
 const { filesystemIdentity } = await import("../dist/services/operations/filesystemVaultIdentity.js");
 
+// Only a build that still proves moves by identity (PR #411 head) asks for it; this one has no such entry point.
 const identities = new Map();
-registerCreationIdentity(planId => identities.get(planId) ?? null);
+trial.registerCreationIdentity?.(planId => identities.get(planId) ?? null);
 const full = relative => path.join(vault, ...relative.split("/"));
 const journal = () => openJournal({ root: journalRoot, vault, syncRoots: [] });
 
@@ -152,8 +162,9 @@ function lossesAt(relative) {
   } finally { j.close(); }
 }
 /** The loss of a creation stays open, with its exact bytes, and no move was recorded from its path. */
+const relocatedOf = result => result.relocated ?? [];
 function stillLost(note, result) {
-  assert.deepEqual(result.relocated.filter(move => move.from === note.relative), [], "no move recorded: " + JSON.stringify(result.relocated));
+  assert.deepEqual(relocatedOf(result).filter(move => move.from === note.relative), [], "no move recorded: " + JSON.stringify(result.relocated));
   const losses = lossesAt(note.relative);
   assert.equal(losses.length, 1, "one open loss alert at " + note.relative + ": " + JSON.stringify(losses));
   assert.equal(losses[0].kept, note.content, "the alert keeps the creation's exact bytes");
@@ -172,7 +183,18 @@ function handleAlertsAt(relative) {
     }
   } finally { j.close(); }
 }
-const movesOf = (result, label) => result.relocated.filter(item => item.from.includes(label) || item.to.includes(label));
+const movesOf = (result, label) => relocatedOf(result).filter(item => item.from.includes(label) || item.to.includes(label));
+/** Some open loss alert, at any path, keeps exactly `content`, and the run recorded no move. */
+function keptSomewhere(content, result) {
+  assert.deepEqual(relocatedOf(result), [], "no move recorded");
+  const j = journal();
+  try {
+    const kept = j.openDisappearances().filter(finding => finding.seq > 0 && !finding.kind &&
+      j.restoreDisappearance(finding.seq, finding.triggerSeq)?.toString() === content);
+    assert.ok(kept.length >= 1, "an open alert keeps the lost version: " + JSON.stringify(j.openDisappearances().map(f => [f.path, f.planId])));
+    return kept;
+  } finally { j.close(); }
+}
 const move = async (note, relative) => {
   await fsp.mkdir(path.dirname(full(relative)), { recursive: true });
   await fsp.rename(note.file, full(relative));
@@ -195,17 +217,13 @@ async function check(id, name, run) {
 }
 
 try {
-  await check("I1", "moved to another folder: a move proven by identity, no alert; a later deletion there alerts", async () => {
+  await check("I1", "moved to another folder: alert open, and still open after the moved file is deleted", async () => {
     const note = await created("I1");
     const destination = await move(note, "Other/Filed/I1 renamed.md");
-    const result = await reconcile();
-    assert.deepEqual(result.relocated.filter(m => m.from === note.relative),
-      [{ from: note.relative, to: "Other/Filed/I1 renamed.md", changed: false, proof: "identity" }]);
-    assert.deepEqual(lossesAt(note.relative), []);
-    assert.deepEqual(lossesAt("Other/Filed/I1 renamed.md"), []);
+    stillLost(note, await reconcile());
+    stillLost(note, await reconcile());
     await fsp.rm(destination);
-    await reconcile();
-    assert.deepEqual(lossesAt("Other/Filed/I1 renamed.md").map(loss => loss.kept), [note.content], "the moved creation stays protected");
+    stillLost(note, await reconcile());
   });
 
   await check("I2", "deleted, then the same bytes written elsewhere as a new file: alert open", async () => {
@@ -241,7 +259,7 @@ try {
     const destination = await move(note, "Other/I6.md");
     hooks.onRead.set(destination, () => fs.appendFileSync(destination, "Appended during the read.\n"));
     stillLost(note, await reconcile());
-    assert.equal(hooks.onRead.size, 0, "the destination was read once");
+    assert.equal(hooks.onRead.size, 1, "the destination is never read: nothing looks for a moved file");
   });
 
   await check("I7", "moved and written just before the reconciliation: alert open, never held back", async () => {
@@ -266,7 +284,7 @@ try {
     stillLost(note, await reconcile());
   });
 
-  await check("I10", "moved, but the identity R2 recorded is no longer kept: alert open", async () => {
+  await check("I10", "moved, the identity R2 recorded no longer kept: alert open", async () => {
     const note = await created("I10");
     identities.delete(note.planId);
     await move(note, "Other/I10.md");
@@ -294,12 +312,13 @@ try {
     finally { spawnSync("umount", [full("Other/I12 mirror")]); }
   });
 
-  await check("I13", "moved, then replaced by another file between the vault walk and the read: alert open", async () => {
+  await check("I13", "moved, then replaced by another file between two reads: alert open", async () => {
     const note = await created("I13");
     const destination = await move(note, "Other/I13.md");
-    hooks.afterLstat.set(destination, async () => { await fsp.rm(destination); await fsp.writeFile(destination, note.content); });
     stillLost(note, await reconcile());
-    assert.equal(hooks.afterLstat.size, 0, "the replacement happened after the walk saw the file");
+    await fsp.rm(destination);
+    await fsp.writeFile(destination, note.content);
+    stillLost(note, await reconcile());
   });
 
   await check("I14", "deleted, on a file system without birth time, another file with the same device and inode: alert open", async () => {
@@ -314,7 +333,7 @@ try {
     stillLost(note, await reconcile());
   });
 
-  await check("I15", "moved onto another creation of this server: no move recorded, both alerts open", async () => {
+  await check("I15", "moved onto another creation of this server: both alerts open", async () => {
     const note = await created("I15");
     const other = await created("I15-other", "Other/I15 target.md");
     await fsp.rename(note.file, other.file);
@@ -336,8 +355,7 @@ try {
       stillLost(note, result);
       stillLost(second, result);
       stillLost(third, result);
-      assert.deepEqual(result.relocated.filter(item => item.from === fourth.relative),
-        [{ from: fourth.relative, to: "Other/I16-fourth.md", changed: false, proof: "identity" }], "the move of another creation is still proven");
+      stillLost(fourth, result);
     } finally { await fsp.rm(destination, { force: true }); }
   });
 
@@ -374,56 +392,50 @@ try {
       [["create", hashOf(Buffer.from(note.content))]], "the deletion of the saved file is a loss of that save");
   });
 
-  await check("I19", "moved twice while another file took its first destination: only its own moves are recorded", async () => {
+  await check("I19", "moved three times while another file took its first destination: the first alert stays open", async () => {
     const note = await created("I19");
     await move(note, "Other/I19 A.md");
-    assert.deepEqual(movesOf(await reconcile(), "I19"), [{ from: note.relative, to: "Other/I19 A.md", changed: false, proof: "identity" }]);
+    stillLost(note, await reconcile());
     await fsp.rename(full("Other/I19 A.md"), full("Other/I19 B.md"));
     await fsp.writeFile(full("Other/I19 A.md"), "Another file, written by a person.\n");
-    assert.deepEqual(movesOf(await reconcile(), "I19"), [{ from: "Other/I19 A.md", to: "Other/I19 B.md", changed: false, proof: "identity" }]);
+    stillLost(note, await reconcile());
     await fsp.rename(full("Other/I19 B.md"), full("Other/I19 C.md"));
     await fsp.rm(full("Other/I19 A.md"));
-    assert.deepEqual(movesOf(await reconcile(), "I19"), [{ from: "Other/I19 B.md", to: "Other/I19 C.md", changed: false, proof: "identity" }],
-      "the file deleted at A never was the creation");
-    for (const name of ["Other/I19 A.md", "Other/I19 B.md", "Other/I19 C.md"]) assert.deepEqual(alertsAt(name), [], name);
+    stillLost(note, await reconcile());
     await fsp.rm(full("Other/I19 C.md"));
-    await reconcile();
-    assert.deepEqual(lossesAt("Other/I19 C.md").map(loss => loss.kept), [note.content], "the creation stays protected after three moves");
+    stillLost(note, await reconcile());
   });
 
-  await check("I20", "moved away and back: the return is a move, and a deletion after it alerts", async () => {
+  await check("I20", "moved away and back: the alert stays open", async () => {
     const note = await created("I20");
     await move(note, "Other/I20 A.md");
-    assert.equal(movesOf(await reconcile(), "I20").length, 1);
+    stillLost(note, await reconcile());
     await fsp.rename(full("Other/I20 A.md"), full("Other/I20 B.md"));
-    assert.equal(movesOf(await reconcile(), "I20").length, 1);
+    stillLost(note, await reconcile());
     await fsp.rename(full("Other/I20 B.md"), full("Other/I20 A.md"));
-    assert.deepEqual(movesOf(await reconcile(), "I20"), [{ from: "Other/I20 B.md", to: "Other/I20 A.md", changed: false, proof: "identity" }]);
-    for (const name of ["Other/I20 A.md", "Other/I20 B.md"]) assert.deepEqual(alertsAt(name), [], name);
+    stillLost(note, await reconcile());
     await fsp.rm(full("Other/I20 A.md"));
-    await reconcile();
-    assert.deepEqual(lossesAt("Other/I20 A.md").map(loss => loss.kept), [note.content]);
+    stillLost(note, await reconcile());
   });
 
-  await check("I21", "moved, then its lines reordered: alert open, as for a note that never moved", async () => {
+  await check("I21", "moved, then its lines reordered: the alert at its path stays open, as the reordering of a note that never moved", async () => {
     const lines = "First line of the creation.\nSecond line of the creation.\n";
     const reordered = "Second line of the creation.\nFirst line of the creation.\n";
     const control = await created("I21-control", "Allowed/I21-control.md", lines);
     const note = await created("I21", "Allowed/I21.md", lines);
     const destination = await move(note, "Other/I21.md");
-    assert.equal(movesOf(await reconcile(), "I21").length, 1);
+    stillLost(note, await reconcile());
     await fsp.writeFile(control.file, reordered);
     await fsp.writeFile(destination, reordered);
-    await reconcile();
+    stillLost(note, await reconcile());
     const order = name => alertsAt(name).map(finding => [finding.planId, finding.details?.reordered?.length > 0]);
     assert.deepEqual(order(control.relative), [[control.planId, true]]);
-    assert.deepEqual(order("Other/I21.md"), [[note.planId, true]], "the same loss, named by the same plan, after a move");
   });
 
-  await check("I22", "moved, then replaced under a governed plan that read it: no alert", async () => {
+  await check("I22", "moved, then replaced at its new name under a governed plan that read it: no alert there, the first stays open", async () => {
     const note = await created("I22");
     const destination = await move(note, "Other/I22.md");
-    assert.equal(movesOf(await reconcile(), "I22").length, 1);
+    stillLost(note, await reconcile());
     const replaced = Buffer.from("Agent creation I22.\nIts replaced line.\n");
     const j = journal();
     try {
@@ -432,69 +444,131 @@ try {
       await fsp.writeFile(destination, replaced);
       assert.equal(j.confirmPublication({ planId: "plan-I22-replace", bytes: replaced }).state, "published");
     } finally { j.close(); }
-    await reconcile();
+    stillLost(note, await reconcile());
     assert.deepEqual(alertsAt("Other/I22.md"), [], "a governed replacement of the version its plan read loses nothing");
-    // The same change without a plan is a loss: the excuse is the plan, not the move.
-    const plain = await created("I22-plain");
-    const moved = await move(plain, "Other/I22-plain.md");
-    assert.equal(movesOf(await reconcile(), "I22-plain").length, 1);
-    await fsp.writeFile(moved, "Agent creation I22-plain.\nIts replaced line.\n");
-    await reconcile();
-    assert.deepEqual(alertsAt("Other/I22-plain.md").map(finding => finding.planId), [plain.planId]);
   });
 
   await check("I23", "moved, with a birth time kept only to the millisecond: alert open", async () => {
     const note = await created("I23");
     const recorded = await realLstat(note.file, { bigint: true });
     const coarse = recorded.birthtimeNs / 1_000_000n * 1_000_000n;
-    // What R2 records, and what the file reports, on a file system that keeps birth times to the millisecond.
     identities.set(note.planId, filesystemIdentity({ ...recorded, birthtimeNs: coarse }));
     const destination = await move(note, "Other/I23.md");
     hooks.stat.set(destination, { birthtimeNs: coarse });
     stillLost(note, await reconcile());
   });
 
-  await check("I24", "three creations moved: one walk of the vault, and none when nothing left its path", async () => {
+  await check("I24", "three creations moved: three alerts, and no walk of the vault, at that run or any later one", async () => {
     const notes = [await created("I24-a"), await created("I24-b"), await created("I24-c")];
     for (const note of notes) await move(note, note.relative.replace("Allowed/", "Other/"));
     listed.clear();
-    assert.equal(movesOf(await reconcile(), "I24").length, 3);
-    assert.equal(listed.get(vault), 1, "the vault is walked once for the three moves");
+    const result = await reconcile();
+    for (const note of notes) stillLost(note, result);
+    assert.equal(listed.get(vault), undefined, "no walk of the vault");
+    await fsp.rm(full("Other/I24-a.md"));
+    await fsp.writeFile(full("Other/I24-a.md"), "Another file at the place of the creation.\n");
     listed.clear();
-    assert.deepEqual(movesOf(await reconcile(), "I24"), []);
-    assert.equal(listed.get(vault), undefined, "nothing left its path: no walk");
-    // Another file takes the place of a moved creation: looked for once, when the change is recorded, not at every run.
-    const place = full("Other/I24-a.md");
-    await fsp.rm(place);
-    await fsp.writeFile(place, "Another file at the place of the creation.\n");
-    listed.clear();
-    assert.deepEqual(movesOf(await reconcile(), "I24"), []);
-    assert.equal(listed.get(vault), 1, "the creation's file left its place: one walk");
-    assert.deepEqual(alertsAt("Other/I24-a.md").map(finding => finding.planId), [notes[0].planId]);
-    listed.clear();
-    await reconcile();
-    assert.equal(listed.get(vault), undefined, "nothing changed since: no walk");
+    for (const note of notes) stillLost(note, await reconcile());
+    assert.equal(listed.get(vault), undefined, "still no walk");
   });
 
-  await check("I25", "two creations moved in one run, one to the place the other left: both moves recorded", async () => {
-    // The earlier creation takes the place the later one left: recorded in the order of the plans, its move would
-    // find that place still held.
+  await check("I25", "two creations moved in one run, one to the place the other left: each loss names its own plan", async () => {
     const first = await created("I25-first");
     const second = await created("I25-second");
     await move(second, "Other/I25-second.md");
     await fsp.rename(first.file, second.file);
-    const moves = movesOf(await reconcile(), "I25").sort((a, b) => a.from.localeCompare(b.from));
-    assert.deepEqual(moves, [
-      { from: first.relative, to: second.relative, changed: false, proof: "identity" },
-      { from: second.relative, to: "Other/I25-second.md", changed: false, proof: "identity" },
-    ]);
-    for (const name of [first.relative, second.relative, "Other/I25-second.md"]) assert.deepEqual(alertsAt(name), [], name);
-    await fsp.rm(second.file);
-    await fsp.rm(full("Other/I25-second.md"));
+    const result = await reconcile();
+    assert.deepEqual(movesOf(result, "I25"), []);
+    stillLost(first, result);
+    assert.deepEqual(alertsAt(second.relative).map(finding => finding.planId), [second.planId], "the second creation's bytes were replaced at its path");
+    assert.deepEqual(lossesAt(second.relative).map(loss => loss.kept), [second.content]);
+  });
+
+  // The losses PR #411's identity moves silenced (CE411B N1, N2).
+  await check("N1a", "moved onto the path of a younger creation deleted and confirmed, then deleted there: the loss stays open", async () => {
+    const a = await created("N1a-A", "Allowed/N1a-A.md", "Precious A\nLine 2\n");
+    const b = await created("N1a-B", "Allowed/N1a-B.md", "Draft B\n");
+    await fsp.rm(b.file);
     await reconcile();
-    assert.deepEqual(alertsAt(second.relative).map(finding => finding.planId), [first.planId], "each loss names its own plan");
-    assert.deepEqual(alertsAt("Other/I25-second.md").map(finding => finding.planId), [second.planId]);
-    assert.deepEqual(lossesAt(second.relative).map(loss => loss.kept), [first.content]);
+    const j = journal();
+    try { for (const finding of j.openDisappearances().filter(f => f.path === b.relative)) j.confirmDeletion(finding.confirmableDeletion); }
+    finally { j.close(); }
+    await fsp.rename(a.file, b.file);
+    keptSomewhere(a.content, await reconcile());
+    await fsp.rm(b.file);
+    keptSomewhere(a.content, await reconcile());
+    stillLost(a, await reconcile());
+  });
+
+  await check("N1c", "moved away and back while another creation passed at its path, then deleted: the loss stays open", async () => {
+    const a = await created("N1c-A", "Allowed/N1c-A.md", "Round trip\nLine 2\n");
+    await fsp.rename(a.file, full("Other/N1c-B.md"));
+    keptSomewhere(a.content, await reconcile());
+    const passing = await created("N1c-A2", "Allowed/N1c-A.md", "Passing at A\n");
+    await fsp.rm(passing.file);
+    await reconcile();
+    const j = journal();
+    try {
+      for (const finding of j.openDisappearances().filter(f => f.path === a.relative && f.planId === passing.planId)) {
+        j.resolveDisappearance(finding.seq, finding.triggerSeq, "ignored");
+      }
+    } finally { j.close(); }
+    await fsp.rename(full("Other/N1c-B.md"), a.file);
+    keptSomewhere(a.content, await reconcile());
+    await fsp.rm(a.file);
+    keptSomewhere(a.content, await reconcile());
+  });
+
+  await check("N1d", "moved onto the path of a deleted editor save, then its lines reordered: the loss stays open", async () => {
+    const a = await created("N1d-A", "Allowed/N1d-A.md", "Line alpha\nLine beta\n");
+    const editor = "Other/N1d-B.md";
+    const j = journal();
+    try { j.append({ path: editor, event: "create", origin: "editor-save", bytes: Buffer.from("Editor note B\n"), observedMs: Date.now() }); }
+    finally { j.close(); }
+    await reconcile();
+    handleAlertsAt(editor);
+    await fsp.rename(a.file, full(editor));
+    keptSomewhere(a.content, await reconcile());
+    await fsp.writeFile(full(editor), "Line beta\nLine alpha\n");
+    keptSomewhere(a.content, await reconcile());
+  });
+
+  await check("N2a", "replaced in one run by another file, then an editor save there deleted while the first file came back elsewhere: that loss alerts", async () => {
+    const a = await created("N2a", "Allowed/N2a.md", "Shared content\nLine 2\n");
+    await fsp.rename(a.file, full(".trash/N2a.md"));
+    await fsp.writeFile(a.file, "Another independent file\n");
+    stillLost(a, await reconcile());
+    handleAlertsAt(a.relative);
+    await fsp.writeFile(a.file, a.content);
+    const j = journal();
+    try { j.append({ path: a.relative, event: "modify", origin: "editor-save", bytes: Buffer.from(a.content), observedMs: Date.now() }); }
+    finally { j.close(); }
+    await fsp.rename(full(".trash/N2a.md"), full("Other/N2a-old.md"));
+    await fsp.rm(a.file);
+    const kept = keptSomewhere(a.content, await reconcile());
+    assert.ok(kept.some(finding => finding.path === a.relative), "the deleted editor save alerts at its path");
+  });
+
+  await check("N2b", "moved, with a copy of the same bytes left at its path, then that copy deleted: the loss alerts", async () => {
+    const a = await created("N2b", "Allowed/N2b.md", "Template note\n");
+    await fsp.rename(a.file, full("Other/N2b-backup.md"));
+    await fsp.copyFile(full("Other/N2b-backup.md"), a.file);
+    assert.deepEqual(relocatedOf(await reconcile()), []);
+    await fsp.rm(a.file);
+    stillLost(a, await reconcile());
+  });
+
+  await check("N2c", "two creations with the same bytes, B to C then A to B in one run, then B deleted: the loss alerts", async () => {
+    const template = "Same template\nSection 1\n";
+    const a = await created("N2c-A", "Allowed/N2c-A.md", template);
+    const b = await created("N2c-B", "Allowed/N2c-B.md", template);
+    await fsp.rename(b.file, full("Other/N2c-C.md"));
+    await fsp.rename(a.file, b.file);
+    stillLost(a, await reconcile());
+    await fsp.rm(b.file);
+    const result = await reconcile();
+    stillLost(a, result);
+    stillLost(b, result);
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);

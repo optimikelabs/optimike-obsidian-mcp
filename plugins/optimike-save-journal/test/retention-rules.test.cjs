@@ -190,7 +190,8 @@ test("a journal without deletion identity is kept as is, and the current journal
   } finally { reader.close(); journal.close(); }
 });
 
-test("a move proven by file identity carries the note's versions to its destination, not older identities", awaitingRelease(t => {
+// Nothing records a matched move any more (N6), but a journal written before may hold one: its versions follow it.
+test("a matched move an earlier version recorded carries the note's versions to its destination, not older identities", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
@@ -199,7 +200,7 @@ test("a move proven by file identity carries the note's versions to its destinat
     write(journal, "Moved.md", null, { event: "delete", observedMs: clock.wall });
     const text = "Saved, then moved by a person\n";
     const saved = write(journal, "Moved.md", text, { origin: "editor-save", event: "create", observedMs: clock.wall });
-    assert.deepEqual(journal.relocateIdentified("Moved.md", "Destination.md", Buffer.from(text)), { changed: false });
+    write(journal, "Destination.md", text, { event: "rename", fromPath: "Moved.md", matchedRelocation: true, observedMs: clock.wall });
     // The editor displayed the moved bytes: its recorded base proves it saw them.
     const edited = write(journal, "Destination.md", "Edited after the move\n",
       { origin: "editor-save", editorBaseSha256: saved.sha256, observedMs: clock.wall });

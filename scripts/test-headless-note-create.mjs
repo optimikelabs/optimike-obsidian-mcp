@@ -770,10 +770,10 @@ try {
         await restorable(instance,loss,stoppedPlan);
       } finally { await instance.close(); }
     });
-    // N6 end to end: the identity R2 recorded for a committed creation (operation journal, stage_identity) is what the
-    // reconciliation looks for. A person's move to another note name is recorded as a move, never as a loss, and the note
-    // stays protected there; the alert after its deletion names the plan. The server clock runs 60 s ahead (clockFile).
-    if (wanted("r3-integration") && !viaTestModule && confirmsHere) await check("R3 actual MCP (N6): a committed creation a person moves is recorded as a move by its identity, and stays protected at its new name",async()=>{
+    // N6 end to end, proof annotates and a person closes: a committed creation a person moves to another note name is not
+    // recorded as a move (no `relocated`): the loss alert at its path opens, names its plan, keeps its bytes, and stays
+    // open at the next reconciliations, whatever becomes of the moved file. The server clock runs 60 s ahead (clockFile).
+    if (wanted("r3-integration") && !viaTestModule && confirmsHere) await check("R3 actual MCP (N6): a committed creation a person moves leaves its loss alert open, named by its plan, until a person closes it",async()=>{
       const n6Root=path.join(scratch,"r3-n6");await mkdir(n6Root);
       const n6={...settings,[rootKey]:n6Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};
       const alerts=async instance=>(await call(instance,"obsidian_save_journal_alerts",{state:"open",limit:200})).body;
@@ -787,14 +787,14 @@ try {
         await rename(path.join(vault,"Allowed","N6-moved.md"),path.join(vault,"Allowed","Filed","N6 renamed.md"));
         await trigger(instance,"next");
         const read=await alerts(instance);
-        assert.deepEqual(read.serverReconciliation?.last?.relocated,
-          [{from:"Allowed/N6-moved.md",to:"Allowed/Filed/N6 renamed.md",changed:false,proof:"identity"}],JSON.stringify(read.serverReconciliation));
-        assert.deepEqual(lossesOf(read,"Allowed/N6-moved.md"),[],"a proven move is not a loss");
+        assert.equal(read.serverReconciliation?.last?.done,true,JSON.stringify(read.serverReconciliation));
+        assert.equal(read.serverReconciliation?.last?.relocated,undefined,"no move is recorded");
+        const [loss]=lossesOf(read,"Allowed/N6-moved.md");
+        assert.ok(loss,"the move leaves the loss alert open at the creation's path");
+        assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
         await unlink(path.join(vault,"Allowed","Filed","N6 renamed.md"));
         await trigger(instance,"after");
-        const [loss]=lossesOf(await alerts(instance),"Allowed/Filed/N6 renamed.md");
-        assert.ok(loss,"the moved creation stays protected at its new name");
-        assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
+        assert.equal(lossesOf(await alerts(instance),"Allowed/N6-moved.md").length,1,"still open: only a person closes it");
       } finally { await instance.close(); }
     });
     // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through

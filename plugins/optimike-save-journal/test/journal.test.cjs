@@ -4192,35 +4192,28 @@ test("equal content found elsewhere never records a move: the deletion stays a l
   } finally { alerts.close(); }
 });
 
-test("a move proven by file identity keeps judging its destination, even when its source path is reused", t => {
+// N6, proof annotates, a person closes: no move is recorded from file identity (no entry point is left for it). What a
+// reconciliation records of a moved note is what each watched path holds: its source is gone, and the loss alert there
+// stays open with the kept bytes until a person handles it, whatever comes at either path afterwards.
+test("a moved note is recorded as its paths hold it: the source's loss stays open with its kept bytes, whatever comes after", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
+  assert.equal(journal.relocateIdentified, undefined);
   put(journal, "Old\n");
   const kept = save(journal, "Old\nImportant\n");
-  assert.deepEqual(journal.relocateIdentified("Note.md", "Destination.md", Buffer.from("Old\nImportant\n")), { changed: false });
-  assert.deepEqual(journal.checkDisappearances(), []);
-  assert.ok(journal.watchedPaths().has("Destination.md"));
-  // Another file at the source is another note: it takes nothing from the moved one.
+  put(journal, null, { event: "delete" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.seq]), [["Note.md", kept.seq]]);
+  // Another note at the source, then the moved bytes at the destination, changed and deleted there.
   put(journal, "Another note\n", { path: "Note.md", event: "create" });
-  assert.deepEqual(journal.checkDisappearances(), []);
-  // The moved note stays protected at its new path.
+  put(journal, "Old\nImportant\n", { path: "Destination.md", event: "create" });
+  put(journal, "Old\nImportant\nAdded\n", { path: "Destination.md" });
   put(journal, null, { path: "Destination.md", event: "delete" });
-  const findings = journal.checkDisappearances();
-  assert.deepEqual(findings.map(f => f.path), ["Destination.md"]);
-  assert.equal(findings[0].sha256, kept.sha256);
-  assert.deepEqual(journal.restoreDisappearance(findings[0].seq), Buffer.from("Old\nImportant\n"));
-});
-
-test("a move proven by file identity with changed bytes is judged as a change at its destination", t => {
-  const { open, put, save } = disappearanceFixture(t);
-  const journal = open();
-  put(journal, "Old\n");
-  save(journal, "Old\nImportant\n");
-  assert.deepEqual(journal.relocateIdentified("Note.md", "Destination.md", Buffer.from("Old\nImportant\nAdded\n")), { changed: true });
-  assert.deepEqual(journal.checkDisappearances(), [], "only added lines");
-  assert.equal(journal.relocateIdentified("Destination.md", "Destination.md", Buffer.from("Old\n")), null, "an occupied destination is refused");
-  put(journal, "Old\n", { path: "Destination.md" });
-  assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.details.missing]), [["Destination.md", ["Important"]]]);
+  journal.checkDisappearances();
+  const open_ = journal.openDisappearances().filter(f => f.seq === kept.seq);
+  assert.equal(open_.length, 1, "still open: only a person closes it");
+  assert.deepEqual(journal.restoreDisappearance(kept.seq), Buffer.from("Old\nImportant\n"));
+  journal.resolveDisappearance(open_[0].seq, open_[0].triggerSeq, "ignored");
+  assert.deepEqual(journal.openDisappearances().filter(f => f.seq === kept.seq), []);
 });
 
 test("a pending external deletion survives restart and is released as a loss, whatever equal content appears elsewhere", t => {
