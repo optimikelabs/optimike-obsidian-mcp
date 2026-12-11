@@ -19,11 +19,13 @@ const SEARCH_TIMEOUT_MS = 30_000;
 const SEARCH_STOP_GRACE_MS = 1_500;
 const SEARCH_IDLE_MS = 10_000;
 // Estimated budget for the reusable ranked indexes of the primary worker, the
-// one a search takes whenever it is free. On a 9,000-note vault the estimated
-// indexes total about 240 MiB (about 160 MiB of V8 heap): a 16 MiB budget
-// retokenized most of the corpus on each query. The overflow worker only runs
-// while two searches overlap and keeps the former 16 MiB budget, so overlap
-// does not double the retained indexes.
+// one a search takes whenever it is free. On an 8,832-note vault copy the
+// primary worker held 226.7 MiB of estimated indexes after a warm search
+// (Windows 11, worker counter): a 16 MiB budget retokenized most of the corpus
+// on each query. The cache does not outlive SEARCH_IDLE_MS without a search,
+// so the gain applies to searches less than 10 seconds apart. The overflow
+// worker only runs while two searches overlap and keeps the former 16 MiB
+// budget, so overlap does not double the retained indexes.
 const PRIMARY_INDEX_BUDGET_BYTES = 256 * 1024 * 1024;
 const OVERFLOW_INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
 const slots: Array<{ worker?: Worker; busy: boolean; idle?: NodeJS.Timeout; indexBudgetBytes: number }> = [

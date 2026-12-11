@@ -1285,8 +1285,13 @@ option.
   reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
   déconnexion HTTP arrête la recherche et conserve les lectures terminées
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
-  il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
-  son cache.
+  il est arrêté de force. Un worker qui n’a exécuté aucune recherche pendant
+  10 secondes s’arrête et libère ses caches, index retenus compris, même
+  pendant qu’une recherche tourne sur l’autre worker. Une recherche qui suit
+  10 secondes d’inactivité retokénise donc son périmètre : sur une copie de
+  coffre de 8 832 notes (Windows 11, recherche hybride sur tout le coffre), le
+  p95 était de 13,2 secondes avec 15 secondes entre deux recherches et de
+  4,6 secondes avec 5 secondes.
 
 ### Fraîcheur de `smart_semantic_search`
 
@@ -1368,8 +1373,13 @@ générations de 73 000 et 88 000 lignes ont
 été servies à froid, à chaud et après un changement de génération ; le tas du
 worker est resté sous 340 Mio. Les vecteurs vivent hors du tas V8 et la mémoire
 native de l’encodeur n’y est pas comptée : dimensionner l’hôte ou le conteneur
-sur la mémoire résidente du processus, de 1,3 à 1,5 Gio pour le processus entier
-dans cette mesure (recherche lexicale comprise), pas sur le réglage du tas. Une génération invalide reste refusée jusqu’à ce que
+sur la mémoire résidente du processus, pas sur le réglage du tas. Mesuré sous
+Windows 11 (Node 24) avec une copie de coffre de 8 832 notes, une génération de
+59 462 lignes et 226,7 Mio d’index estimés dans le worker de recherche
+principal, le pic de mémoire de travail du processus entier
+(`PeakWorkingSet64`, recherche lexicale comprise) était de 1 569 Mio avec une
+recherche à la fois et de 1 949 Mio avec deux recherches hybrides simultanées.
+Ce ne sont pas des mesures en conteneur Linux. Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
