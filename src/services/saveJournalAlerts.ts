@@ -197,7 +197,8 @@ function refusalCausesOf(module: ReaderModule, directory: string, file: string):
       id: cause.id, kind: cause.kind, class: "error", refusedAt: cause.refusedAt, count: cause.count,
       ...(cause.planId ? { planId: cause.planId } : {}), ...(cause.path ? { path: cause.path } : {}),
       ...(cause.sha256 ? { sha256: cause.sha256, size: cause.size } : {}),
-      attestation: cause.attestation ?? "not-tried", ...(cause.attestedAt ? { attestedAt: cause.attestedAt } : {}),
+      ...(cause.attestation ? { attestation: cause.attestation } : cause.active ? { attestation: "not-tried" } : {}),
+      ...(cause.attestedAt ? { attestedAt: cause.attestedAt } : {}),
       ...(cause.active
         ? { humanDecisionNeeded: cause.attestation === "unattested" }
         : { liftedAt: cause.liftedAt, liftedBy: cause.liftedBy, proof: cause.proof, ...(cause.resolution ? { resolution: cause.resolution } : {}) }),
