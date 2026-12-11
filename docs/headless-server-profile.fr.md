@@ -1229,7 +1229,9 @@ option.
   les mêmes mots sans ponctuation. Une requête faite seulement de ponctuation
   renvoie `headless_search_no_indexable_terms`. Les autres symboles, comme `#`,
   `*`, `&`, `|` ou `@`, restent refusés, et un opérateur accolé à une
-  ponctuation, comme dans `“-mot”` ou `mot OR?`, reste un opérateur. Le
+  ponctuation, comme dans `“-mot”`, `mot OR?` ou `‘NOT’`, reste un opérateur.
+  Une apostrophe à l’intérieur d’un mot, comme dans `l’éclair`, en fait
+  partie ; en bord de mot, `’` et `'` sont des guillemets. Le
   classement hybride transmet la requête inchangée à l’encodeur sémantique.
   À score égal, le chemin départage les résultats. Le nombre de
   correspondances inclut les métadonnées indexées et peut dépasser le nombre

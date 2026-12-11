@@ -17,7 +17,9 @@ type SearchReason = "ranked_unavailable" | "fresh_read_unavailable" | "invalid_i
 const nativeSyntax = /[:()[\]"\\/]|(?:^|\s)-|(?:^|\s)(?:AND|OR|NOT)(?=\s|$)/u;
 // Ranked mode also accepts sentence punctuation that Obsidian's query language
 // does not interpret and that the tokenizer drops. \s already covers no-break spaces.
-const sentencePunctuation = /[,.;!?…«»“”‘]/gu;
+// An apostrophe (’ or ') inside a word stays part of it, as in l’éclair; at the
+// edge of a word it is a quotation mark, so ‘NOT’ is still an operator.
+const sentencePunctuation = /[,.;!?…«»“”‘]|(?<![\p{L}\p{M}\p{N}])[’']|[’'](?![\p{L}\p{M}\p{N}])/gu;
 
 export function headlessSearchError(code: BaseErrorCode, reason: SearchReason): McpError {
   return new McpError(code, "The local filesystem search could not be completed.", {

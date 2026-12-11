@@ -1133,7 +1133,9 @@ setting.
   like the same words without punctuation. A query made only of punctuation
   returns `headless_search_no_indexable_terms`. Other symbols, such as `#`,
   `*`, `&`, `|` or `@`, stay refused, and an operator next to punctuation, as
-  in `“-word”` or `word OR?`, is still an operator. Hybrid ranking sends the
+  in `“-word”`, `word OR?` or `‘NOT’`, is still an operator. An apostrophe
+  inside a word, as in `l’éclair`, stays part of the word; at the edge of a
+  word, `’` and `'` are quotation marks. Hybrid ranking sends the
   query unchanged to the semantic encoder. Equal scores sort by path. A match count
   includes indexed metadata terms, so a hit may have fewer snippets than matches.
 - Obsidian query operators, quoted phrases and slash-delimited regex are

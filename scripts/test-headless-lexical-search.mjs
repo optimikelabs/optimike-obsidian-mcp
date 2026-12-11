@@ -312,7 +312,8 @@ test("ranked search reads sentence punctuation as spaces and still refuses every
   const plain = { query: "éclair context", mode: "ranked", searchInPath: "Rank", responseMode: "detailed" };
   const expected = (await good(client, plain)).results;
   assert.deepEqual(expected.map(hit => hit.path), ["Rank/Body.md", "Rank/A.md", "Rank/Heading.md"]);
-  for (const query of ["Éclair, context?", "«\u00a0Éclair\u00a0» ; “context”… ‘éclair’ !\u202f.", "Context éclair."]) {
+  for (const query of ["Éclair, context?", "«\u00a0Éclair\u00a0» ; “context”… ‘éclair’ !\u202f.", "Context éclair.",
+    "E\u0301clair, context ?"]) {
     assert.deepEqual((await good(client, { ...plain, query })).results, expected, query);
   }
   for (const query of ["?", "« … » , ; . ! ?", "“ ” ‘ ’", "Le, la ? Les !"]) {
@@ -332,8 +333,15 @@ test("ranked search reads sentence punctuation as spaces and still refuses every
   // In ranked mode an operator next to sentence punctuation is still an operator; other symbols, which a
   // reader could take for a tag, a wildcard or a link, stay refused.
   for (const query of ["“-éclair”", "éclair,-neutral", "éclair OR?", "«NOT» éclair", "#éclair", "éclair*",
-    "éclair & neutral", "éclair | neutral", "¿éclair?", "éclair @neutral"]) {
+    "éclair & neutral", "éclair | neutral", "¿éclair?", "éclair @neutral",
+    // An apostrophe at the edge of a word is a quotation mark, not part of the operator.
+    "‘NOT’ éclair", "éclair ‘OR’ neutral", "éclair ‘AND’ neutral", "‘NOT’", "éclair OR’", "’-éclair",
+    "éclair,’-neutral", "'NOT' éclair", "éclair 'OR' neutral", "'-éclair"]) {
     await refused(client, { ...plain, query }, "VALIDATION_ERROR", "headless_search_unsupported_query");
+  }
+  // An apostrophe inside a word stays part of it.
+  for (const query of ["l’éclair context", "L’OR éclair", "d'éclair context"]) {
+    await good(client, { ...plain, query });
   }
 }));
 
