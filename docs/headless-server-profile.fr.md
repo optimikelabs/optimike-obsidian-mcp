@@ -887,6 +887,18 @@ configurable.
   plans qu’il y a préparés), puis lance le contrôle de pertes du magasin. Une
   création remplacée, supprimée ou renommée ailleurs depuis `committed` ouvre
   alors une alerte de perte qui nomme son plan (`report.planId`) et son chemin.
+  Une exception : le déplacement du fichier même de la création vers un autre
+  nom de note du coffre est consigné comme un déplacement
+  (`serverReconciliation.last.relocated`, `proof: identity`) et la note reste
+  surveillée à son nouveau nom, seulement si le serveur retrouve ce fichier par
+  l’identité que R2 a enregistrée pour lui (périphérique, inode et date de
+  naissance) sous un seul nom de note hors des dossiers cachés, avec un seul
+  lien, non écrit dans les 2 dernières secondes et inchangé pendant sa lecture.
+  Un contenu identique ne tient jamais lieu de cette preuve. Un déplacement vers
+  `.trash/`, un renommage qu’un client de synchronisation applique comme une
+  suppression puis une création, une création dont l’enregistrement a plus de
+  30 jours ou un système de fichiers qui ne garde pas la date de naissance
+  ouvre l’alerte de perte.
   `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
   `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
   magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à

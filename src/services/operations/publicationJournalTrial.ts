@@ -34,7 +34,7 @@ const RECENT_WRITE_MS = 2_000;
 const MAX_READ_BYTES = 64 * 1024 * 1024;
 /** Why a watched note was not read now. Each is counted (ServerReconciliation.skipped), never silent. */
 export type SkipReason = "identity-unavailable" | "identity-mismatch" | "not-regular-file" | "link-count" | "too-large" |
-  "recent-write" | "changed-while-read" | "unreadable" | "relocation-pending";
+  "recent-write" | "changed-while-read" | "unreadable";
 type GuardedRead = { bytes: Buffer | null; identity?: string } | { skipped: SkipReason };
 /** What this server's save journal reads of a watched note in the vault. One invariant: the bytes come from the file
  * whose path, as the kernel resolves it once opened (/proc/self/fd), is exactly the note's expected real path in the
@@ -90,11 +90,15 @@ async function guardedRead(name: string, settled: boolean): Promise<GuardedRead>
  * headless planner, which owns the operation journal; nothing else answers it. */
 let creationIdentity: ((planId: string) => string | null) | undefined;
 export function registerCreationIdentity(lookup: (planId: string) => string | null): void { creationIdentity = lookup; }
-type Found = { path: string; bytes: Buffer } | "defer" | null;
+type Found = { path: string; bytes: Buffer } | null;
 /** N6: every vault name of the file with this identity, by identity only (never by name or content). A move is
  * proven only with exactly one such name, outside hidden folders (.trash, .obsidian...), a note, one kernel link,
- * not written within RECENT_WRITE_MS and unchanged while read. Anything else proves nothing: null. */
+ * not written within RECENT_WRITE_MS and unchanged while read. Anything else proves nothing: null, and the caller
+ * records what the old path holds now, so a loss alert opens there (never deferred: a destination that keeps changing
+ * would otherwise hold a loss back indefinitely). An identity without a birth time (dev:ino only, or birth 0 on a file
+ * system that does not keep it) proves nothing either: a freed inode number can be given to another file. */
 async function findByIdentity(identity: string, source: string): Promise<Found> {
+  if (!/^\d+:\d+:[1-9]\d*$/u.test(identity)) return null;
   const root = await realpath(config.obsidianVaultPath!);
   const matches: string[] = [];
   const pending = [root];
@@ -114,8 +118,7 @@ async function findByIdentity(identity: string, source: string): Promise<Found> 
   const name = matches[0]!;
   if (name === source || name.split("/").some(part => part.startsWith(".")) || !/\.md$/iu.test(name)) return null;
   const read = await guardedRead(name, true);
-  if ("skipped" in read) return read.skipped === "recent-write" || read.skipped === "changed-while-read" ? "defer" : null;
-  if (!read.bytes || read.identity !== identity) return null;
+  if ("skipped" in read || !read.bytes || read.identity !== identity) return null;
   return { path: name, bytes: read.bytes };
 }
 function trial(): Journal | undefined {
@@ -237,7 +240,6 @@ async function reconcile(): Promise<ServerReconciliation> {
       const own = planId ? creationIdentity!(planId) : null;
       if (own && identity !== own) {
         const found = await findByIdentity(own, name);
-        if (found === "defer") { skip("relocation-pending"); continue; }
         if (found) {
           const moved = journal.relocateIdentified(name, found.path, found.bytes);
           if (moved) {

@@ -12,7 +12,7 @@ const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
 const { openJournal, DB_NAME, DEVICE_NAME, AUTHORITY_NAME, preparePortable, preparePortably } = require("../store.cjs");
-const { openReader } = require("../reader.cjs");
+const { openReader, openAlertReader } = require("../reader.cjs");
 const { sha256, vaultIdFor } = require("../paths.cjs");
 
 const DAY = 86_400_000;
@@ -4170,24 +4170,26 @@ test("an oversized comparison stays open across restarts with a reason and exact
   assert.equal(row.kind, "verification-impossible");
 });
 
-test("an exact reconciled move records both names and keeps watching the new path", t => {
+test("equal content found elsewhere never records a move: the deletion stays a loss, shown as unproven", t => {
   const { open, put, save, read } = disappearanceFixture(t);
   const journal = open();
   put(journal, "Old\n");
   const kept = save(journal, "Old\nImportant\n");
-  const recovered = Buffer.from("Old\nImportant\n");
-  assert.equal(journal.reconcileRelocation("Note.md", "Destination.md", Buffer.from("Different\n")), false);
-  assert.equal(journal.reconcileRelocation("Note.md", "Destination.md", recovered), true);
-  assert.deepEqual(journal.checkDisappearances(), []);
-  assert.ok(journal.watchedPaths().has("Destination.md"));
-  assert.equal(journal.reconciliationHead("Note.md"), null);
-  const [moved] = read(journal.directory).entries({ path: "Destination.md" });
-  assert.equal(moved.contentSource, "matched-relocation");
-  assert.equal(moved.origin, "external");
-  assert.equal(moved.fromPath, "Note.md");
-  assert.equal(moved.sha256, kept.sha256);
-  put(journal, "Old\n", { path: "Destination.md" });
-  assert.deepEqual(journal.checkDisappearances().map(f => f.path), ["Destination.md"]);
+  put(journal, null, { event: "delete" });
+  put(journal, "Old\nImportant\n", { path: "Destination.md", event: "create" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.seq]), [["Note.md", kept.seq]]);
+  assert.deepEqual([...read(journal.directory).entries({ path: "Destination.md" })].map(entry => [entry.event, entry.fromPath ?? null]),
+    [["create", null]], "no rename is inferred from equal bytes");
+  const [alert] = journal.openDisappearances().filter(f => f.seq === kept.seq);
+  assert.deepEqual([alert.identicalContentAt, alert.identicalContentProven], [["Destination.md"], false]);
+  assert.deepEqual(journal.closedDisappearances(), []);
+  assert.deepEqual(journal.restoreDisappearance(kept.seq), Buffer.from("Old\nImportant\n"));
+  // The reader the MCP server lists alerts with shows the same note.
+  const alerts = openAlertReader(journal.directory);
+  try {
+    const listed = alerts.read(() => alerts.losses("open")).find(f => f.seq === kept.seq);
+    assert.deepEqual([listed.identicalContentAt, listed.identicalContentProven], [["Destination.md"], false]);
+  } finally { alerts.close(); }
 });
 
 test("a move proven by file identity keeps judging its destination, even when its source path is reused", t => {
@@ -4209,16 +4211,6 @@ test("a move proven by file identity keeps judging its destination, even when it
   assert.deepEqual(journal.restoreDisappearance(findings[0].seq), Buffer.from("Old\nImportant\n"));
 });
 
-test("a move matched only by content still alerts when its source path is reused", t => {
-  const { open, put, save } = disappearanceFixture(t);
-  const journal = open();
-  put(journal, "Old\n");
-  save(journal, "Old\nImportant\n");
-  assert.equal(journal.reconcileRelocation("Note.md", "Destination.md", Buffer.from("Old\nImportant\n")), true);
-  put(journal, "Another note\n", { path: "Note.md", event: "create" });
-  assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.details.sourcePresent]), [["Destination.md", true]]);
-});
-
 test("a move proven by file identity with changed bytes is judged as a change at its destination", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
@@ -4231,23 +4223,7 @@ test("a move proven by file identity with changed bytes is judged as a change at
   assert.deepEqual(journal.checkDisappearances().map(f => [f.path, f.details.missing]), [["Destination.md", ["Important"]]]);
 });
 
-test("live relocation requires an exact recent external creation and one candidate", t => {
-  const { open, put, save } = disappearanceFixture(t);
-  const journal = open();
-  const text = "Saved Markdown\n";
-  const source = save(journal, text);
-  const creation = put(journal, text, { path: "New.md", event: "create", observedMs: start + 300 });
-  const deletion = { path: source.path, event: "delete", origin: "external", observedMs: start + 350 };
-  assert.deepEqual(journal.liveRelocation({ ...deletion, bytes: Buffer.from(text) }), {
-    destination: creation.path, sha256: source.sha256, size: Buffer.byteLength(text),
-  });
-  assert.equal(journal.liveRelocation({ ...deletion, bytes: Buffer.from("Different\n") }), null);
-  assert.equal(journal.liveRelocation({ ...deletion, observedMs: start + 120_301 }), null);
-  put(journal, text, { path: "Also new.md", event: "create", observedMs: start + 320 });
-  assert.equal(journal.liveRelocation(deletion), null);
-});
-
-test("a pending external deletion survives restart and only one later destination can settle it", t => {
+test("a pending external deletion survives restart and is released as a loss, whatever equal content appears elsewhere", t => {
   const { open, put, save } = disappearanceFixture(t);
   let journal = open();
   const text = "An original note with a new paragraph\n";
@@ -4262,54 +4238,28 @@ test("a pending external deletion survives restart and only one later destinatio
   assert.equal(pending.seq, deleted.seq);
   assert.equal(pending.sha256, original.sha256);
   put(journal, text, { path: "New.md", event: "create", observedMs: start + 200 });
-  assert.equal(journal.pendingRelocation(pending).destination, "New.md");
-  put(journal, text, { path: "Also new.md", event: "create", observedMs: start + 300 });
-  assert.equal(journal.pendingRelocation(pending), null);
   journal.releaseDeletion(pending.seq);
-  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [original.seq]);
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [original.seq], "equal content elsewhere settles nothing");
+  assert.deepEqual(journal.openDisappearances().find(f => f.seq === original.seq).identicalContentAt, ["New.md"]);
 });
 
-test("a late exact external creation resolves only recent deletion alerts and keeps their evidence", awaitingRelease(t => {
-  const { open, put, save, advance, read } = disappearanceFixture(t);
+test("a late exact external creation closes nothing: the notified deletion alert stays open, its evidence kept", t => {
+  const { open, put, save, advance } = disappearanceFixture(t);
   const journal = open();
   const source = save(journal, "Retained on a different path\n");
-  const deleted = put(journal, null, { event: "delete" });
+  put(journal, null, { event: "delete" });
   assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [source.seq]);
   journal.markNotified([source.seq]);
   advance(119_997);
   const bytes = journal.restoreDisappearance(source.seq);
-  const same = put(journal, bytes, { event: "create", path: "New.md" });
-  const late = journal.lateRelocation(same);
-  assert.equal(late?.deletion.seq, deleted.seq);
-  assert.equal(late.destination, same.path);
-  journal.append({ origin: "external", event: "rename", path: same.path, fromPath: late.deletion.path,
-    bytes, observedMs: Date.parse(same.savedAt), matchedRelocation: true, matchedDeletion: late.deletion,
-    lateArrival: late.lateArrival });
-  assert.deepEqual(journal.openDisappearances(), []);
-  const reader = read(journal.directory);
-  const [retained] = reader.disappearances();
-  assert.equal(retained.resolution, "identical content found in New.md");
-  assert.deepEqual(journal.closedDisappearances(), [retained]);
-  assert.equal(retained.triggerSeq, deleted.seq);
-  assert.ok(retained.notifiedAt);
+  put(journal, bytes, { event: "create", path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  const [alert] = journal.openDisappearances().filter(f => f.seq === source.seq);
+  assert.ok(alert.notifiedAt);
+  assert.deepEqual([alert.identicalContentAt, alert.identicalContentProven], [["New.md"], false]);
+  assert.deepEqual(journal.closedDisappearances(), []);
   assert.deepEqual(journal.restoreDisappearance(source.seq), bytes);
-
-  const expired = save(journal, "Old loss\n", { path: "Expired.md" });
-  put(journal, null, { event: "delete", path: expired.path });
-  journal.checkDisappearances();
-  journal.markNotified([expired.seq]);
-  advance(120_000);
-  const oldMatch = put(journal, "Old loss\n", { event: "create", path: "After deadline.md" });
-  assert.equal(journal.lateRelocation(oldMatch), null);
-  assert.deepEqual(journal.openDisappearances().map(f => f.seq), [expired.seq]);
-  advance(30 * 86_400_000);
-  // A closed alert stays visible until an expiry rule is qualified (owner decision of 04/12).
-  // Earlier expectation, now waiting for that rule: closedDisappearances() is [].
-  assert.deepEqual(journal.closedDisappearances(), [retained], "a closed alert stays as history");
-  expectsRelease(() => assert.deepEqual(journal.closedDisappearances(), []));
-  journal.prune();
-  expectsRelease(() => assert.ok(![...reader.disappearances()].some(finding => finding.seq === source.seq)));
-}));
+});
 
 test("the disk check uses the supplied freshness clock for the same unchanged snapshot", async t => {
   const config = fixture(t);
@@ -4977,6 +4927,99 @@ test("NEON-5-control: with healthy bytes, the same ambiguous vault rejects the r
   const { receipt } = await relocationScenario(t, false);
   assert.equal(receipt.entry.event, "delete");
   assert.equal(receipt.entry.contentSource, "last-journaled");
+});
+
+// N6 (owner decision of 11/12): equal content never closes, holds back or replaces a loss, in the worker too, where
+// live, held and late matches used to turn a deletion into a move or close its alert.
+async function workerAppends(config, inputs) {
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"), { workerData: { ...config, reconcile: false, maintenance: false } });
+  const seen = [];
+  const waiters = [];
+  worker.on("message", message => { seen.push(message); for (const wake of waiters.splice(0)) wake(); });
+  const next = async predicate => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const found = seen.find(predicate);
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error("worker timeout");
+      await new Promise(resolve => { waiters.push(resolve); setTimeout(resolve, 200); });
+    }
+  };
+  try {
+    await next(message => message.type === "ready");
+    const receipts = [];
+    for (const [index, input] of inputs.entries()) {
+      worker.postMessage({ type: "append", id: index + 1, input });
+      receipts.push(await next(message => message.type === "receipt" && message.id === index + 1));
+    }
+    return receipts;
+  } finally { await worker.terminate(); }
+}
+
+test("N6: a deletion with the same bytes just created elsewhere stays a deletion; its alert shows them, unproven", async t => {
+  const config = fixture(t);
+  const content = "A note filed elsewhere by a sync client, or copied before a real loss.\n";
+  fs.writeFileSync(path.join(config.vault, "Note.md"), content);
+  let journal = openJournal(config);
+  const saved = journal.append({ path: "Note.md", bytes: Buffer.from(content), origin: "editor-save", event: "create",
+    observedMs: Date.now() - 5000 });
+  journal.close();
+  fs.writeFileSync(path.join(config.vault, "Dest.md"), content);
+  fs.unlinkSync(path.join(config.vault, "Note.md"));
+  const nowMs = Date.now();
+  const [, deletion] = await workerAppends(config, [
+    { path: "Dest.md", bytes: Buffer.from(content), origin: "external", event: "create", observedMs: nowMs },
+    { path: "Note.md", bytes: null, origin: "external", event: "delete", observedMs: nowMs + 100 },
+  ]);
+  assert.deepEqual([deletion.entry.event, deletion.entry.path, deletion.entry.fromPath], ["delete", "Note.md", undefined]);
+  journal = openJournal(config);
+  try {
+    for (const held of journal.pendingDeletions()) journal.releaseDeletion(held.seq);
+    assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [saved.seq]);
+    const [alert] = journal.openDisappearances().filter(f => f.seq === saved.seq);
+    assert.deepEqual([alert.identicalContentAt, alert.identicalContentProven], [["Dest.md"], false]);
+  } finally { journal.close(); }
+});
+
+test("N6: an open deletion alert is not closed when the same bytes appear elsewhere", async t => {
+  const config = fixture(t);
+  const content = "A notified loss, then the same bytes under another name.\n";
+  let journal = openJournal(config);
+  const saved = journal.append({ path: "Note.md", bytes: Buffer.from(content), origin: "editor-save", event: "create",
+    observedMs: Date.now() - 5000 });
+  journal.append({ path: "Note.md", bytes: null, origin: "external", event: "delete", observedMs: Date.now() - 4000 });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [saved.seq]);
+  journal.markNotified([saved.seq]);
+  journal.close();
+  fs.writeFileSync(path.join(config.vault, "Dest.md"), content);
+  await workerAppends(config, [{ path: "Dest.md", bytes: Buffer.from(content), origin: "external", event: "create", observedMs: Date.now() }]);
+  journal = openJournal(config);
+  try {
+    assert.deepEqual(journal.closedDisappearances(), [], "nothing was closed");
+    const [alert] = journal.openDisappearances().filter(f => f.seq === saved.seq);
+    assert.ok(alert, "the alert stays open");
+    assert.deepEqual([alert.identicalContentAt, alert.identicalContentProven], [["Dest.md"], false]);
+  } finally { journal.close(); }
+});
+
+// N6 (owner decision of 11/12): a deletion closes only by a person's explicit confirmation (the extension's alert view);
+// the closed alert keeps what was deleted, when it was confirmed and which version, and its bytes stay restorable.
+test("N6: an unconfirmed deletion stays an open loss; a confirmation closes it and keeps what, when and which version", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const kept = save(journal, "A note an agent created, then deleted by a person.\n");
+  const deletion = put(journal, null, { event: "delete" });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [kept.seq]);
+  const [opened] = journal.openDisappearances();
+  assert.equal(opened.confirmableDeletion, deletion.seq, "the alert offers the confirmation");
+  assert.deepEqual(journal.closedDisappearances(), [], "nothing closes on its own");
+  journal.confirmDeletion(deletion.seq);
+  assert.deepEqual(journal.openDisappearances().filter(f => f.seq === kept.seq), []);
+  const [closed] = journal.closedDisappearances();
+  assert.deepEqual([closed.path, closed.seq, closed.triggerSeq, closed.sha256, closed.resolution],
+    ["Note.md", kept.seq, deletion.seq, kept.sha256, "deletion-confirmed"]);
+  assert.ok(!Number.isNaN(Date.parse(closed.resolvedAt)));
+  assert.deepEqual(journal.restoreDisappearance(kept.seq, deletion.seq), Buffer.from("A note an agent created, then deleted by a person.\n"));
 });
 
 // NEON-1a (D5, history part): no closed alert disappears while no expiry rule is qualified.

@@ -770,6 +770,33 @@ try {
         await restorable(instance,loss,stoppedPlan);
       } finally { await instance.close(); }
     });
+    // N6 end to end: the identity R2 recorded for a committed creation (operation journal, stage_identity) is what the
+    // reconciliation looks for. A person's move to another note name is recorded as a move, never as a loss, and the note
+    // stays protected there; the alert after its deletion names the plan. The server clock runs 60 s ahead (clockFile).
+    if (wanted("r3-integration") && !viaTestModule && confirmsHere) await check("R3 actual MCP (N6): a committed creation a person moves is recorded as a move by its identity, and stays protected at its new name",async()=>{
+      const n6Root=path.join(scratch,"r3-n6");await mkdir(n6Root);
+      const n6={...settings,[rootKey]:n6Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};
+      const alerts=async instance=>(await call(instance,"obsidian_save_journal_alerts",{state:"open",limit:200})).body;
+      const lossesOf=(body,relative)=>{assert.ok(Array.isArray(body.losses),JSON.stringify(body));return body.losses.filter(l=>l.path===relative);};
+      const trigger=async(instance,label)=>{await freshReceipt();assert.ok((await plan(instance,`Allowed/N6-${label}.md`,key("n6-"+label),"Trigger.\n")).body.planRef);};
+      const instance=await server(n6);
+      try {
+        await freshReceipt();const id=key("n6-moved");const planned=(await plan(instance,"Allowed/N6-moved.md",id,"Filed by a person.\n")).body;
+        assert.equal((await apply(instance,planned,id)).body.outcome,"committed");
+        await mkdir(path.join(vault,"Allowed","Filed"),{recursive:true});
+        await rename(path.join(vault,"Allowed","N6-moved.md"),path.join(vault,"Allowed","Filed","N6 renamed.md"));
+        await trigger(instance,"next");
+        const read=await alerts(instance);
+        assert.deepEqual(read.serverReconciliation?.last?.relocated,
+          [{from:"Allowed/N6-moved.md",to:"Allowed/Filed/N6 renamed.md",changed:false,proof:"identity"}],JSON.stringify(read.serverReconciliation));
+        assert.deepEqual(lossesOf(read,"Allowed/N6-moved.md"),[],"a proven move is not a loss");
+        await unlink(path.join(vault,"Allowed","Filed","N6 renamed.md"));
+        await trigger(instance,"after");
+        const [loss]=lossesOf(await alerts(instance),"Allowed/Filed/N6 renamed.md");
+        assert.ok(loss,"the moved creation stays protected at its new name");
+        assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
+      } finally { await instance.close(); }
+    });
     // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through
     // OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (this repository's store), no test seam of the product. The write
     // worker stops just after its link (PRODUCTION preload), so the journal never confirms during the apply.

@@ -243,7 +243,15 @@ function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
         WHERE resolvedMs IS NOT NULL ORDER BY resolvedMs DESC, seq, triggerSeq`).all()
       : db.prepare(`SELECT seq, triggerSeq, report, notifiedAt FROM disappearances
         ${resolvable ? "WHERE resolvedMs IS NULL" : ""} ORDER BY seq, triggerSeq`).all();
-    return rows.map(row => ({ ...JSON.parse(row.report), seq: row.seq, triggerSeq: row.triggerSeq, notifiedAt: row.notifiedAt,
+    // N6: on an open loss, the same bytes found now under other names, marked unproven (as store.cjs shows them).
+    const same = which === "open" && hasTable("heads")
+      ? db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? ORDER BY path LIMIT 5") : null;
+    const withSameContent = report => {
+      if (!same || report.kind || !report.sha256 || !report.path) return report;
+      const paths = same.all(report.sha256, report.path).map(row => row.path);
+      return paths.length ? { ...report, identicalContentAt: paths, identicalContentProven: false } : report;
+    };
+    return rows.map(row => ({ ...withSameContent(JSON.parse(row.report)), seq: row.seq, triggerSeq: row.triggerSeq, notifiedAt: row.notifiedAt,
       ...handledAs(which, row) }));
   }
   // Refused captures (store.cjs refusalFinding), open until a person handles them, then kept as history.

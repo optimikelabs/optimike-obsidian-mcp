@@ -815,7 +815,16 @@ effect on the vault. The journal module is this repository's
   records in the journal what the paths of its creations (the plans it
   prepared there) hold now, then runs the journal's own loss check. A creation
   replaced, removed or renamed away since `committed` then opens a loss alert
-  that names its plan (`report.planId`) and path. `obsidian_save_journal_alerts`
+  that names its plan (`report.planId`) and path. One exception: a move of the
+  creation's own file to another note name in the vault is recorded as a move
+  (`serverReconciliation.last.relocated`, `proof: identity`) and the note stays
+  watched there, only when the server finds that file by the identity R2
+  recorded for it (device, inode and birth time) under exactly one note name
+  outside hidden folders, with one link, not written within the last 2 s and
+  unchanged while read. Equal content is never taken as that proof. A move into
+  `.trash/`, a rename a sync client applies as a deletion and a creation, a
+  creation whose record is older than 30 days, or a file system that keeps no
+  birth time opens the loss alert. `obsidian_save_journal_alerts`
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
   SHA-256. It writes the save journal only, never the vault, and runs only at
   server startup and at each `obsidian_note_create_plan` and

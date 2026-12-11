@@ -1,7 +1,7 @@
 // Comparator "journal": the Desktop save journal (plugins/optimike-save-journal) of one device.
 // Drives its store (store.cjs) with the witness events seen on that device's disk, mirrors the worker's
-// relocation calls (worker.cjs: liveRelocation at an external deletion, lateRelocation / pendingRelocation
-// afterwards, bytes read back from a synthetic vault), then reads its alerts and its retained bytes.
+// handling of held deletions (worker.cjs: released once ready; equal content never makes a move, N6), then reads
+// its alerts and its retained bytes.
 // Nothing here decides a verdict: the witness's `expect` does.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -56,26 +56,10 @@ export function runJournal(mod, witness, workRoot) {
     else writeFileSync(file, value, "utf8");
     if (value === null) disk.delete(name); else disk.set(name, value);
   }
-  function readDisk(name) {
-    const file = path.join(vault, name);
-    return existsSync(file) ? readFileSync(file) : null;
-  }
-  function settle(entry) {
-    // worker.cjs settleMove: the candidate's bytes are read back from disk and must match.
-    const late = entry && journal.lateRelocation?.(entry);
-    if (late) move(late.deletion, late);
-    // worker.cjs settleDeletions: a held deletion is settled once ready (Sync quiet, two minutes at most), then released.
-    for (const deletion of journal.pendingDeletions?.(clock) ?? []) {
-      move(deletion, journal.pendingRelocation(deletion));
-      journal.releaseDeletion(deletion.seq);
-    }
-  }
-  function move(deletion, candidate) {
-    if (!candidate) return;
-    const bytes = readDisk(candidate.destination);
-    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== (candidate.sha256 ?? deletion.sha256)) return;
-    journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path, bytes,
-      observedMs: clock, matchedRelocation: true, matchedDeletion: deletion, lateArrival: candidate.lateArrival });
+  // worker.cjs settleDeletions: a held deletion is released once ready (Sync quiet, two minutes at most). Equal content
+  // elsewhere never turns it into a move nor closes its alert (N6, owner decision of 11/12).
+  function settle() {
+    for (const deletion of journal.pendingDeletions?.(clock) ?? []) journal.releaseDeletion(deletion.seq);
   }
   const findings = [];
   const check = () => { for (const f of journal.checkDisappearances()) findings.push(f); };
@@ -99,12 +83,7 @@ export function runJournal(mod, witness, workRoot) {
       }
       putDisk(name, value);
       input.bytes = value === null ? null : Buffer.from(value, "utf8");
-      let entry;
-      const candidate = input.event === "delete" ? journal.liveRelocation?.(input) : null;
-      const bytes = candidate && readDisk(candidate.destination);
-      if (bytes && createHash("sha256").update(bytes).digest("hex") === candidate.sha256) {
-        entry = journal.append({ ...input, path: candidate.destination, fromPath: name, event: "rename", matchedRelocation: true, bytes });
-      } else entry = journal.append({ ...input, waitForRelocation: true });
+      const entry = journal.append({ ...input, waitForRelocation: true });
       if (input.origin === "editor-save" && value !== null) {
         if (!saves.has(event.write)) saves.set(event.write, []);
         saves.get(event.write).push(entry.seq);
