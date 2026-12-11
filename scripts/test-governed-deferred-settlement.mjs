@@ -545,6 +545,20 @@ try {
       "committed",
     );
   }
+  {
+    // a timer may fire up to 1 ms before the wall-clock deadline: blocking mode waits out the remainder
+    const f = fixture(),
+      p = await f.plan();
+    const sleeps = [];
+    f.adapter.options.sleep = async (ms) => {
+      sleeps.push(ms);
+      f.advance(Math.max(1, ms - 1));
+    };
+    const r = await f.adapter.apply(p.planRef, "test", "verified");
+    assert.equal(r.outcome, "committed");
+    assert.deepEqual(sleeps, [37250, 1]);
+    assert.equal(f.backend.replaceCalls, 1);
+  }
   console.log(
     "PASS deferred settlement: restart, polling, boundary, dates, drift, conflict, lost responses, recovery, blocking mode",
   );
