@@ -12,7 +12,6 @@ const DAY_MS = 86_400_000;
 const MAX_CLOSED_GAP_MS = 7 * DAY_MS;
 const MAX_ACTIVE_DRIFT_MS = 5 * 60_000;
 
-const RELOCATION_WINDOW_MS = 120_000;
 const LIVE_DELETION_WAIT_MS = 120_000;
 // How long after its preparation a plan neither confirmed nor abandoned holds back the checks it
 // could change. Past it the checks run without the plan: the wait only delays an alert.
@@ -105,6 +104,22 @@ const PREPARED_TABLE = `CREATE TABLE IF NOT EXISTS prepared_versions (planId TEX
   CREATE INDEX IF NOT EXISTS prepared_path_seq ON prepared_versions(path, afterSeq);
   CREATE TRIGGER IF NOT EXISTS schema5_new_plan BEFORE INSERT ON prepared_versions BEGIN SELECT ${WRITER_FUNCTION}(); END`;
 const DEVICE_NAME = "device-format-1.sqlite";
+// N6: a relocation matched by content (matched-relocation) or proven by file identity (identity-relocation).
+const RELOCATED = new Set(["matched-relocation", "identity-relocation"]);
+// N6: the first names, in order, of the notes that hold a content now: one more than an alert shows, so that the lost
+// note's own path can be left out of them.
+const SAME_CONTENT_SHOWN = 5;
+const SAME_CONTENT_QUERY = `SELECT path FROM heads WHERE sha256 = ? ORDER BY path LIMIT ${SAME_CONTENT_SHOWN + 1}`;
+// The names to show on an alert (its report), from `query(sha256)`, asked once per content.
+function sameContentNames(query) {
+  const asked = new Map();
+  return report => {
+    if (report.kind || !report.sha256 || !report.path) return [];
+    let names = asked.get(report.sha256);
+    if (!names) asked.set(report.sha256, names = query(report.sha256).map(row => row.path));
+    return names.filter(name => name !== report.path).slice(0, SAME_CONTENT_SHOWN);
+  };
+}
 const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
 const EARLIER_DEVICE = /^device(?:-format-\d+)?\.sqlite$/;
 // Synthetic identity of a notice about an earlier file: seq 0, triggerSeq EARLIER_ALERT - id.
@@ -873,9 +888,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     function trackSave(entry, ageMs, s = live) {
       const { seq, path: name, fromPath, origin, event, sha256, capturedMs, contentSource } = entry;
       if (fromPath) {
-        if (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation") {
+        if (origin === "editor-save" || isAttributedMove(entry) || RELOCATED.has(contentSource)) {
           s.movePins.run(name, fromPath);
-          const deletion = contentSource === "matched-relocation" && priorAtPath.get(fromPath, seq);
+          const deletion = RELOCATED.has(contentSource) && priorAtPath.get(fromPath, seq);
           if (deletion?.event === "delete") {
             s.reattachSave.run(name, fromPath, deletion.seq);
             s.markDeletion.run(capturedMs, ageMs, deletion.seq, seq);
@@ -977,7 +992,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
-    const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
+    // N6: equal content proves nothing about where a note went. It is shown on an open loss, never used to close,
+    // hold back or turn a deletion into a move (owner decision of 11/12).
+    const sameHeads = db.prepare(SAME_CONTENT_QUERY);
     const queueCheck = db.prepare("INSERT INTO disappearance_checks (seq, orderOnly, contentOnly) VALUES (?, ?, ?)");
     const queuePreimage = db.prepare("INSERT INTO overwritten_preimages VALUES (?, ?)");
     const readPreimage = db.prepare("SELECT sha256 FROM entries WHERE seq = ?");
@@ -992,11 +1009,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     const releaseDeletion = db.prepare("DELETE FROM live_deletions WHERE seq = ?");
     const pendingDeletions = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size, e.capturedMs, d.readyMs
       FROM live_deletions d JOIN entries e ON e.seq = d.seq WHERE d.readyMs <= ? ORDER BY d.readyMs, e.seq`);
-    const pendingWithHash = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size, e.capturedMs, d.readyMs
-      FROM entries e JOIN live_deletions d ON d.seq = e.seq WHERE e.sha256 = ? LIMIT 2`);
     const nextDeletion = db.prepare("SELECT MIN(readyMs) AS readyMs FROM live_deletions");
     const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
-      AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
+      AND contentSource IN ('matched-relocation', 'identity-relocation') ORDER BY seq DESC LIMIT 1`);
     const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite,
       p.preimageSeq, c.orderOnly, c.contentOnly
       FROM disappearance_checks c JOIN entries e ON e.seq = c.seq
@@ -1055,10 +1070,14 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       for (const planId of planIds) hold.run(trigger.seq, planId, trigger.orderOnly, trigger.contentOnly);
     }
     // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
+    // N6: a move proven by identity keeps its own origin and is marked identityMove: the judge reads it as a move of
+    // the same bytes (isAttributedMove), never as a save of its own. Only a relocation matched by content, which
+    // journals written before N6 may hold, is still read as an editor's rename.
     const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
-      sha256, previousSha256, localWrite, ${published ? publicationPlan : "NULL"} AS publication FROM entries e
-      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation'
+      sha256, previousSha256, localWrite, contentSource = 'identity-relocation' AS identityMove,
+      ${published ? publicationPlan : "NULL"} AS publication FROM entries e
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource IN ('matched-relocation', 'identity-relocation')
           ${published ? `OR ${publicationPlan} IS NOT NULL` : ""})
         AND unattestedEditor = 0 AND seq < ? AND (path = ? OR fromPath = ?)`);
     const unpublishedHistory = historyOf(false);
@@ -1066,8 +1085,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     let publishedPaths;
     let governedWrite;
     const localHistory = () => hasPrepared.get() ? (publishedHistory ??= historyOf(true)) : unpublishedHistory;
-    const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
-      WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
+    const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite,
+      contentSource = 'identity-relocation' AS identityMove FROM entries
+      WHERE (origin = 'editor-save' OR contentSource IN ('matched-relocation', 'identity-relocation') OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
       WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
@@ -1081,17 +1101,6 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       WHERE seq = ? AND (? IS NULL OR triggerSeq = ?) AND notifiedAt IS NULL`);
     const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
       WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL`);
-    const recentOpenLoss = `resolvedMs IS NULL AND (json_extract(report, '$.kind') IS NULL OR
-      json_extract(report, '$.kind') <> 'verification-impossible')
-      AND coalesce(notifiedAt, json_extract(report, '$.checkedAt')) BETWEEN ? AND ?`;
-    const recentAlertedDeletions = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size FROM entries e
-      WHERE e.sha256 = ? AND e.event = 'delete' AND e.origin = 'external' AND e.localWrite = 0
-      AND e.sha256 = e.previousSha256 AND e.path <> ?
-      AND NOT EXISTS (SELECT 1 FROM entries later WHERE later.path = e.path AND later.seq > e.seq)
-      AND EXISTS (SELECT 1 FROM disappearances d WHERE d.triggerSeq = e.seq AND ${recentOpenLoss})
-      LIMIT 2`);
-    const resolveRelocated = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
-      WHERE triggerSeq = ? AND ${recentOpenLoss}`);
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
       WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?)
         AND json_extract(d.report, '$.reasonCode') IS NOT 'preimage-unknown' LIMIT 1`);
@@ -2257,7 +2266,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         yield;
         try { restore(digest); } catch { /* restore recorded the lasting alert */ }
       }
-      return [...unannounced.all().map(row => withDeletion(JSON.parse(row.report))),
+      const sameContent = sameContentNote();
+      return [...unannounced.all().map(row => withDeletion(sameContent(JSON.parse(row.report)))),
         ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
         ...unrecordedAlerts().filter(alert => !alert.notifiedAt),
         ...earlierNotices.open().filter(notice => !notice.notifiedAt)];
@@ -2268,8 +2278,20 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value;
     }
 
+    // N6: the same bytes as a lost version, found now under other names, are shown on its open alert and marked
+    // unproven (identicalContentProven: false). They neither close the alert nor turn it into a move. One listing
+    // asks the heads once per content, whatever the number of alerts that share it.
+    function sameContentNote() {
+      const names = sameContentNames(digest => sameHeads.all(digest));
+      return report => {
+        const paths = names(report);
+        return paths.length ? { ...report, identicalContentAt: paths, identicalContentProven: false } : report;
+      };
+    }
+
     function openDisappearances() {
-      return [...opened.all().map(row => withDeletion({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt })),
+      const sameContent = sameContentNote();
+      return [...opened.all().map(row => withDeletion(sameContent({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt }))),
         ...refusals.all().map(refusalFinding), ...unrecordedAlerts(), ...earlierNotices.open()];
     }
 
@@ -2382,7 +2404,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       refreshPreparedShape();
       const paths = new Set();
       for (const row of watched.iterate()) {
-        if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
+        if (isAttributedMove(row) && !row.identityMove && !paths.has(row.fromPath)) continue;
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
       }
@@ -2409,11 +2431,48 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       return { sha256: digest, size };
     }
 
-    function reconcileRelocation(source, destination, bytes) {
-      if (!bytes || head.get(journalPath(destination)) || head.get(journalPath(source))?.sha256 !== sha256(bytes)) return false;
-      append({ path: destination, fromPath: source, origin: "external", event: "rename",
-        matchedRelocation: true, bytes, observedMs: now() });
-      return true;
+    // N6: where this journal places, now, the file each confirmed publication wrote: asked from the plan forward, never
+    // from a path back (a path is not a file: after a deletion, a departure or another file's arrival, the same path
+    // would still answer for a plan whose file is no longer there). From the publication's own entry, only a move
+    // proven by identity is followed. The first deletion, creation, arrival or other creation published at the place,
+    // or any other departure from it, ends it: the plan is then placed nowhere, and nothing is proven for it again.
+    function publishedFiles() {
+      refreshPreparedShape();
+      if (!hasPrepared.get()) return [];
+      // The first entry after `seq` that takes the file away from the place, and the first that puts another file
+      // there (each by its own index: entries_from_seq, entries_path_seq).
+      const departure = db.prepare(`SELECT seq, path, contentSource FROM entries WHERE fromPath = ? AND seq > ?
+        ORDER BY seq LIMIT 1`);
+      const arrival = db.prepare(`SELECT seq FROM entries WHERE path = ? AND seq > ? AND (event IN ('delete', 'create', 'rename')
+        OR seq IN (SELECT publishedSeq FROM prepared_versions WHERE baseSha256 IS NULL)) ORDER BY seq LIMIT 1`);
+      const places = [];
+      for (const plan of db.prepare(`SELECT p.planId, e.path, e.seq FROM prepared_versions p
+        JOIN entries e ON ${publicationMatch} ORDER BY e.seq, p.planId`).all()) {
+        let { path: place, seq } = plan;
+        for (;;) {
+          const left = departure.get(place, seq);
+          const taken = arrival.get(place, seq);
+          if (!left && !taken) break;
+          if (!left || (taken && taken.seq < left.seq) || left.contentSource !== "identity-relocation") { place = null; break; }
+          [place, seq] = [left.path, left.seq];
+        }
+        if (place !== null && isNote(place)) places.push({ planId: plan.planId, path: place });
+      }
+      return places;
+    }
+
+    // N6: a move proven by the caller from file identity (never from content). Records the rename with the kept head
+    // bytes, then, if the destination holds other bytes, a modification there, judged like any other change.
+    function relocateIdentified(source, destination, bytes) {
+      const digest = head.get(journalPath(source))?.sha256;
+      if (!digest || !bytes || head.get(journalPath(destination))) return null;
+      const kept = restore(digest);
+      if (!kept) return null;
+      append({ path: destination, fromPath: source, origin: "external", event: "rename", matchedRelocation: true,
+        identityRelocation: true, bytes: kept, observedMs: now() });
+      const changed = sha256(bytes) !== digest;
+      if (changed) append({ path: destination, origin: "external", event: "modify", bytes, observedMs: now() });
+      return { changed };
     }
 
     function reconcile(name, bytes) {
@@ -2421,57 +2480,6 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       if (expected === (bytes === null ? null : sha256(bytes))) return;
       append({ path: name, origin: "external", event: bytes === null ? "delete" : expected ? "modify" : "create",
         bytes, observedMs: now() });
-    }
-
-    function liveRelocation({ path: source, event, origin, observedMs, bytes, gapOnly, snapshotFailed }) {
-      if (event !== "delete" || origin !== "external" || gapOnly || snapshotFailed) return null;
-      const expected = reconciliationHead(source, true);
-      if (!expected || expected.size === undefined || (bytes != null && sha256(bytes) !== expected.sha256)) return null;
-      if (pendingWithHash.get(expected.sha256)) return null;
-      return relocationDestination(journalPath(source), expected, observedMs - RELOCATION_WINDOW_MS, observedMs);
-    }
-
-    function relocationDestination(source, expected, earliest, latest) {
-      const candidates = sameHeads.all(expected.sha256, source);
-      if (candidates.length !== 1) return null;
-      const destination = candidates[0].path;
-      const created = latestAtPath.get(destination);
-      if (created?.event !== "create" || created.origin !== "external" || created.localWrite ||
-          created.previousSha256 !== null || created.capturedMs < earliest || created.capturedMs > latest) return null;
-      return { destination, ...expected };
-    }
-
-    function lateRelocation(entry) {
-      if (entry?.event !== "create" || entry.origin !== "external" || entry.localWrite ||
-          entry.previousSha256 || pendingWithHash.get(entry.sha256) ||
-          latestAtPath.get(entry.path)?.seq !== entry.seq) return null;
-      const observedMs = Date.parse(entry.savedAt);
-      const since = new Date(observedMs - RELOCATION_WINDOW_MS).toISOString();
-      const candidates = recentAlertedDeletions.all(entry.sha256, entry.path, since, entry.savedAt);
-      if (candidates.length !== 1) return null;
-      const [deletion] = candidates;
-      if ((latestMoveAway.get(deletion.path)?.seq ?? 0) > deletion.seq) return null;
-      const candidate = relocationDestination(deletion.path, deletion, observedMs, observedMs);
-      return candidate && { ...candidate, deletion, lateArrival: { since, arrival: entry.savedAt } };
-    }
-
-    function canSettleDeletion(deletion) {
-      return !head.get(deletion.path) && latestAtPath.get(deletion.path)?.seq === deletion.seq &&
-        pendingWithHash.all(deletion.sha256).length === 1;
-    }
-
-    function pendingRelocation(deletion) {
-      if (!canSettleDeletion(deletion)) return null;
-      return relocationDestination(deletion.path, { sha256: deletion.sha256, size: deletion.size },
-        deletion.capturedMs, deletion.readyMs);
-    }
-
-    function reconcilePendingRelocation(deletion, destination, bytes) {
-      if (!bytes || !canSettleDeletion(deletion) || head.get(journalPath(destination)) ||
-          sameHeads.get(deletion.sha256, deletion.path) || sha256(bytes) !== deletion.sha256) return false;
-      append({ path: destination, fromPath: deletion.path, origin: "external", event: "rename", bytes,
-        observedMs: now(), matchedRelocation: true, matchedDeletion: deletion });
-      return true;
     }
 
     // A refused capture is an open alert with no saved bytes, kept until it is handled.
@@ -2928,7 +2936,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     function appendOnce(input) {
       refreshBudget();
       const { event: inputEvent, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly,
-        matchedRelocation, matchedDeletion, lateArrival, waitForRelocation } = input;
+        matchedRelocation, waitForRelocation } = input;
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
@@ -2970,7 +2978,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           const event = sameFile ? "modify" : inputEvent;
           const fromPath = sameFile ? null : source;
           const checkPreimage = input.preimageUnknown === true && (event === "modify" || event === "create");
-          const previous = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
+          const previous = head.get(fromPath ?? name)?.sha256 ?? null;
           const proof = input.preimageEvidence;
           const observedChange = skipIfSame && origin === "external" && !localWrite &&
             (event === "modify" || event === "create");
@@ -3007,7 +3015,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
-          let contentSource = matchedRelocation ? "matched-relocation" : event === "delete" ? "captured"
+          let contentSource = matchedRelocation ? (input.identityRelocation ? "identity-relocation" : "matched-relocation") : event === "delete" ? "captured"
             : firstPreimage ? "observed-before-first-write" : null;
           // Bytes already stored under this digest are checked, whatever the event. Bytes that fail
           // their SHA-256 are replaced by these, which were just hashed to that digest, and a lasting
@@ -3061,9 +3069,6 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
           }
           const scan = (origin === "external" && !localWrite) ||
             (origin === "editor-save" && latest?.origin === "editor-save" && latest.actorId !== actorId);
-          if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
-          if (lateArrival) resolveRelocated.run(now(), ageMs, "identical content found in " + name,
-            matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
           // A stable pre-read can be deduplicated against an external version
           // the watcher already captured. Use that live entry for the same check.
           const ownPreimage = input.preimageCaptureId && captured.get(input.preimageCaptureId);
@@ -3134,8 +3139,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
-      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
-      liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
+      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead,
+      publishedFiles, relocateIdentified,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
@@ -3147,10 +3152,6 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       forgetUnreadable: name => forgetUnreadable.run(name),
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
-      deletionForHash: hash => {
-        const matches = pendingWithHash.all(hash);
-        return matches.length === 1 ? matches[0] : null;
-      },
       nextDeletion: () => nextDeletion.get().readyMs,
       releaseDeletion: seq => releaseDeletion.run(seq),
       directory, close() {
@@ -3173,4 +3174,5 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
   }
 }
 
-module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, preparePortable, preparePortably };
+module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, preparePortable, preparePortably,
+  SAME_CONTENT_QUERY, sameContentNames };

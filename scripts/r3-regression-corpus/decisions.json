@@ -416,5 +416,13 @@
     "fr": "Vaut-elle confirmation ? Le correctif garde le comportement actuel : oui, la version part 30 jours après. Ma recommandation : oui, si c'est la personne qui a déclenché la suppression (preuve de geste, Q1). En revanche, une suppression faite par une extension dans Obsidian ne vaut pas confirmation.",
     "en": "Choice H: a deletion in Obsidian counts as confirmation (starting the 30-day window) only if triggered by the person (gesture proof, Q1); a deletion by an extension in Obsidian does not count as confirmation.",
     "source": "propriétaire du coffre (validation écrite du 04/12/2026 à 05:05 sur la fiche des règles R3)"
+  },
+  {
+    "id": "2026-12-11/identity-not-content",
+    "date": "2026-12-11",
+    "topic": "N6 — Déplacements, suppressions et égalité de contenu",
+    "fr": "Poursuis la qualification de #411 et les travaux R2. Privilégie la preuve d'identité pour les déplacements, une confirmation humaine explicite pour les suppressions, et corrige les clôtures fondées uniquement sur l'égalité du contenu. Ne masque jamais une incertitude ni une perte.",
+    "en": "A move is recognized only on proof of file identity, a deletion closes only on a person's explicit confirmation, and equal content alone never closes, holds back or masks an alert.",
+    "source": "propriétaire du coffre (décision écrite du 11/12/2026)"
   }
 ]

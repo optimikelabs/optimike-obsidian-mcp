@@ -262,26 +262,9 @@ export async function runPurge(mod, witness, workRoot) {
     else writeFileSync(file, value, "utf8");
     if (value === null) disk.delete(name); else disk.set(name, value);
   }
-  function readDisk(name) {
-    const file = path.join(vault, name);
-    return existsSync(file) ? readFileSync(file) : null;
-  }
-  let relocations = 0;
-  function move(deletion, candidate) {
-    if (!candidate) return;
-    const bytes = readDisk(candidate.destination);
-    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== (candidate.sha256 ?? deletion.sha256)) return;
-    call({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path, bytes,
-      observedMs: wallNow(), matchedRelocation: true, matchedDeletion: deletion, lateArrival: candidate.lateArrival },
-    { logicalId: `${witness.id}#relocation-${++relocations}`, at: clock - T0, by: "relocation" });
-  }
-  function settle(entry) {
-    const late = entry && journal.lateRelocation?.(entry);
-    if (late) move(late.deletion, late);
-    for (const deletion of journal.pendingDeletions?.(wallNow()) ?? []) {
-      move(deletion, journal.pendingRelocation(deletion));
-      journal.releaseDeletion(deletion.seq);
-    }
+  // worker.cjs settleDeletions (N6): a held deletion is released as it is, never matched by content.
+  function settle() {
+    for (const deletion of journal.pendingDeletions?.(wallNow()) ?? []) journal.releaseDeletion(deletion.seq);
   }
   let checksPaused = false;
   const check = () => { if (!checksPaused) journal.checkDisappearances(); };
@@ -323,11 +306,7 @@ export async function runPurge(mod, witness, workRoot) {
           let entry = null;
           let sent = null;
           try {
-            const candidate = input.event === "delete" ? journal.liveRelocation?.(input) : null;
-            const bytes = candidate && readDisk(candidate.destination);
-            if (bytes && createHash("sha256").update(bytes).digest("hex") === candidate.sha256) {
-              sent = { ...input, path: candidate.destination, fromPath: name, event: "rename", matchedRelocation: true, bytes };
-            } else sent = { ...input, waitForRelocation: true };
+            sent = { ...input, waitForRelocation: true };
             entry = call(sent, meta);
           } catch (err) {
             if (err?.code === "JOURNAL_CAPACITY" && event.expectCapacityRefusal) {

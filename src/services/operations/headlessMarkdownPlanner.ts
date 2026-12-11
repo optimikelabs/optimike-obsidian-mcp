@@ -26,7 +26,7 @@ import { markedTestVault } from "./headlessReplacePublication.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
-import { reconcileServerCreations, saveJournalOf } from "./publicationJournalTrial.js";
+import { reconcileServerCreations, registerCreationIdentity, saveJournalOf } from "./publicationJournalTrial.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -100,7 +100,16 @@ function frontmatter(content: string) {
 
 /** Read-only subset of the experimental filesystem backend. */
 export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBackend {
-  constructor(private readonly authority: FilesystemWriteAuthority) {}
+  constructor(private readonly authority: FilesystemWriteAuthority) {
+    // N6: the identity R2 recorded for a creation that it published (committed, or published then moved).
+    registerCreationIdentity(planId => {
+      try {
+        const row = new HeadlessOperationJournal(this.authority).transaction(tx =>
+          tx.creation(operationDigest({ headlessNoteCreate: planId, binding: this.authority.binding })));
+        return row && row.stageIdentity && (row.verdict === "committed" || row.verdict === "moved") ? row.stageIdentity : null;
+      } catch { return null; }
+    });
+  }
 
   private assertVault() {
     assertVaultBinding(this.authority.root, this.authority.binding);
