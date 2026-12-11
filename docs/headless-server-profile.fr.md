@@ -887,30 +887,16 @@ configurable.
   plans qu’il y a préparés), puis lance le contrôle de pertes du magasin. Une
   création remplacée, supprimée ou renommée ailleurs depuis `committed` ouvre
   alors une alerte de perte qui nomme son plan (`report.planId`) et son chemin.
-  Une exception : le déplacement du fichier même de la création vers un autre
-  nom de note du coffre est consigné comme un déplacement
-  (`serverReconciliation.last.relocated`, `proof: identity`) et la note reste
-  surveillée à son nouveau nom, seulement si le serveur retrouve ce fichier par
-  l’identité que R2 a enregistrée pour lui (périphérique, inode et date de
-  naissance) sous un seul nom de note hors des dossiers cachés, avec un seul
-  lien, non écrit dans les 2 dernières secondes et inchangé pendant sa lecture.
-  Un contenu identique ne tient jamais lieu de cette preuve. Un déplacement vers
-  `.trash/`, un renommage qu’un client de synchronisation applique comme une
-  suppression puis une création, une création dont l’enregistrement a plus de
-  30 jours ou un système de fichiers qui ne garde pas la date de naissance, ou
-  ne la garde qu’à la milliseconde, ouvre l’alerte de perte. Les déplacements
-  sont décidés une fois par passe, pour toutes les créations ensemble, à partir
-  de l’emplacement que le magasin donne à chaque création (suivi depuis sa
-  publication à travers les déplacements déjà prouvés), avant toute autre
-  inscription : l’ordre de lecture des chemins ne décide de rien. Dès qu’une
-  suppression, ou un autre fichier, est inscrit à cet emplacement, la création
-  n’a plus d’emplacement et aucun déplacement n’est plus prouvé pour elle. Un
-  nom que le magasin ne peut pas tenir, un fichier ou un dossier illisible, ou
-  toute erreur pendant la recherche d’un déplacement ne prouve rien et n’arrête
-  jamais la passe : le contrôle des pertes tourne toujours. Une limite
-  demeure : Node ne lit pas la génération d’inode ; sur un noyau qui date les
-  naissances au tic d’horloge, une création supprimée puis un autre fichier créé
-  dans le tic de sa naissance ne se distinguent pas.
+  Le déplacement du fichier même de la création, même un déplacement que son
+  identité de fichier pourrait prouver, n’est jamais consigné comme un
+  déplacement : l’alerte à son chemin s’ouvre, garde ses octets et reste
+  ouverte jusqu’à ce qu’une personne la traite (Confirmer la suppression,
+  Ignorer) ; aucune passe ne la ferme. Un contenu identique que le magasin
+  connaît ailleurs y est indiqué comme non prouvé (`identicalContentAt`,
+  `identicalContentProven: false`) et ne la ferme jamais. Le rapprochement lit
+  et inscrit un chemin surveillé à la fois et ne parcourt jamais le coffre ; un
+  chemin qui ne peut pas être inscrit n’arrête ni les autres ni le contrôle des
+  pertes.
   `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
   `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
   magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à

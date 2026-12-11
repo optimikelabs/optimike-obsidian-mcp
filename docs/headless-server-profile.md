@@ -815,27 +815,15 @@ effect on the vault. The journal module is this repository's
   records in the journal what the paths of its creations (the plans it
   prepared there) hold now, then runs the journal's own loss check. A creation
   replaced, removed or renamed away since `committed` then opens a loss alert
-  that names its plan (`report.planId`) and path. One exception: a move of the
-  creation's own file to another note name in the vault is recorded as a move
-  (`serverReconciliation.last.relocated`, `proof: identity`) and the note stays
-  watched there, only when the server finds that file by the identity R2
-  recorded for it (device, inode and birth time) under exactly one note name
-  outside hidden folders, with one link, not written within the last 2 s and
-  unchanged while read. Equal content is never taken as that proof. A move into
-  `.trash/`, a rename a sync client applies as a deletion and a creation, a
-  creation whose record is older than 30 days, or a file system that keeps no
-  birth time, or keeps it only to the millisecond, opens the loss alert. The
-  moves are decided once per run, for all creations together, from the place
-  the journal gives each creation (followed from its publication through the
-  moves already proven), before anything else is recorded: the order in which
-  paths are read decides nothing. Once a deletion, or another file, is recorded
-  at that place, the creation is placed nowhere and no move is proven for it
-  again. A name the journal cannot hold, a file or folder that cannot be read,
-  or any error while looking for a move proves nothing and never stops the run:
-  the loss check always runs. One limit remains: Node reads no inode
-  generation, so on a kernel that dates births at the clock tick, a creation
-  deleted and another file created within the tick of its birth cannot be told
-  apart. `obsidian_save_journal_alerts`
+  that names its plan (`report.planId`) and path. A move of the creation's own
+  file, even one its file identity could prove, is never recorded as a move:
+  the alert at the creation's path opens, keeps its bytes and stays open until
+  a person handles it (Confirm deletion, Ignore); no run closes it. Equal
+  content found elsewhere in the journal is shown on it, unproven
+  (`identicalContentAt`, `identicalContentProven: false`), and never closes
+  it. The reconciliation reads and records one watched path at a time and
+  never walks the vault; one path that cannot be recorded never stops the
+  others nor the loss check. `obsidian_save_journal_alerts`
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
   SHA-256. It writes the save journal only, never the vault, and runs only at
   server startup and at each `obsidian_note_create_plan` and

@@ -464,11 +464,12 @@ jobs:
       - name: Test the save journal collision regressions (alerts)
         if: runner.os == 'Linux'
         run: node scripts/r2-collision-regressions.mjs --mode=base --alerts --strict
-      # N6: the moves of a server creation proven by file identity, on synthetic vaults
-      # and journals, in this process (about 30 seconds). Linux only: the guarded read
-      # needs /proc/self/fd. The bind-mount case (I12) needs `unshare -r -m` and is
-      # listed as skipped here. Uses the build of the step above.
-      - name: Test the save journal identity moves
+      # N6: a moved server creation is never recorded as a move, not even one file
+      # identity could prove: its loss alert stays open until a person closes it. On
+      # synthetic vaults and journals, in this process (about 30 seconds). Linux only:
+      # the guarded read needs /proc/self/fd. The bind-mount case (I12) needs
+      # `unshare -r -m` and is listed as skipped here. Uses the build of the step above.
+      - name: Test the save journal moves (proof annotates, a person closes)
         if: runner.os == 'Linux'
         run: node scripts/test-save-journal-identity-moves.mjs
       # The note replacement without Obsidian (note-replace, off by default) on the real
