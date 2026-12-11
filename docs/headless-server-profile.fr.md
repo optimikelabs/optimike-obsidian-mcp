@@ -1285,13 +1285,13 @@ option.
   reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
   déconnexion HTTP arrête la recherche et conserve les lectures terminées
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
-  il est arrêté de force. Un worker qui n’a exécuté aucune recherche pendant
-  10 secondes s’arrête et libère ses caches, index retenus compris, même
-  pendant qu’une recherche tourne sur l’autre worker. Une recherche qui suit
-  10 secondes d’inactivité retokénise donc son périmètre : sur une copie de
-  coffre de 8 832 notes (Windows 11, recherche hybride sur tout le coffre), le
-  p95 était de 13,2 secondes avec 15 secondes entre deux recherches et de
-  4,6 secondes avec 5 secondes.
+  il est arrêté de force. Un worker inactif s’arrête et libère ses caches,
+  index retenus compris : le worker principal après 60 secondes sans
+  recherche, le worker de débordement après 10 secondes. Aucun worker ne
+  s’arrête pour inactivité pendant qu’une recherche tourne ; un worker dont le
+  délai expire pendant une recherche sur l’autre worker s’arrête dès
+  qu’aucune recherche ne tourne plus. Une recherche qui suit plus de
+  60 secondes d’inactivité retokénise donc son périmètre.
 
 ### Fraîcheur de `smart_semantic_search`
 

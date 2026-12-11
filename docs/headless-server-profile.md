@@ -1181,13 +1181,13 @@ setting.
   regex evaluation also need working memory. Excess requests receive
   `headless_search_busy`. A deadline, MCP cancellation or HTTP disconnect stops
   the scan and preserves completed reads for an immediate retry. A worker that
-  fails to stop within 1.5 seconds is terminated. A worker that has run no
-  search for 10 seconds stops and releases its caches, retained indexes
-  included, even while a search runs on the other worker. A search that
-  follows 10 seconds of inactivity therefore retokenizes its scope: on an
-  8,832-note vault copy (Windows 11, hybrid search over the whole vault), the
-  p95 was 13.2 seconds with 15 seconds between searches and 4.6 seconds with
-  5 seconds between searches.
+  fails to stop within 1.5 seconds is terminated. An idle worker stops and
+  releases its caches, retained indexes included: the primary worker after
+  60 seconds without a search, the overflow worker after 10 seconds. No
+  worker stops for inactivity while a search runs; a worker whose delay ends
+  during a search on the other worker stops once no search is running. A
+  search that follows more than 60 seconds of inactivity therefore
+  retokenizes its scope.
 
 ### Freshness of `smart_semantic_search`
 

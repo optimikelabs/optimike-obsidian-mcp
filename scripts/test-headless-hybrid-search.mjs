@@ -317,8 +317,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   const nativeTimeout = setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
     if (callback.name === "expireSemanticJob") expireJob = { callback, ms };
-    else if (ms === 10_000) expireLexical = callback;
-    if (ms === 60_000) expireIdle = callback;
+    else if (callback.name === "expireIdleSearchWorker") expireLexical = callback;
+    else if (ms === 60_000) expireIdle = callback;
     return nativeTimeout(callback, ms, ...args);
   });
   const advanceRetry = () => { clockOffset += 30_001; };

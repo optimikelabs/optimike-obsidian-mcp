@@ -1024,6 +1024,76 @@ test("the primary search worker keeps a corpus above 16 MiB warm while the overf
   }, { vaultPath: corpus, preload: tokenizeCounter, env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters } });
 });
 
+const workerClock = path.resolve("scripts/test-support/lexical-worker-clock.mjs");
+
+test("an idle primary worker stays warm for a minute, the overflow worker for ten seconds, and neither stops while a search runs", async () => {
+  const corpus = path.join(scratch, "worker-idle");
+  const counters = path.join(scratch, "worker-idle-counters");
+  const clockFile = path.join(scratch, "worker-idle-clock.txt");
+  await mkdir(counters, { recursive: true });
+  const notes = 20;
+  await writeIndexCorpus(corpus, ["Warm"], notes, 50);
+  await mkdir(path.join(corpus, "Held"), { recursive: true });
+  await writeFile(path.join(corpus, "Held", "Note.md"), "heldword\n", "utf8");
+  await withClient(async client => {
+    const control = readFileSync(clockFile, "utf8");
+    // The idle delays run on the fixture's virtual clock; the watchdog only fails a hung fixture.
+    const call = async (route, query = {}) => (await fetch(`${control}/${route}?${new URLSearchParams(query)}`,
+      { signal: AbortSignal.timeout(15_000) })).json();
+    const advance = async ms => (await call("advance", { ms })).workers;
+    const stopped = workers => workers.filter(worker => worker.stopRequested).map(worker => worker.thread);
+    const warm = { query: "budgetword", mode: "ranked", searchInPath: "Warm" };
+    const held = { query: "heldword", searchInPath: "Held" };
+    // Fields tokenized by each lexical worker thread during one search.
+    const tokenized = async args => {
+      const before = tokenizationsByThread(counters);
+      const result = await good(client, args);
+      const threads = new Map();
+      for (const [file, count] of tokenizationsByThread(counters)) {
+        const delta = count - (before.get(file) ?? 0);
+        if (delta) threads.set(Number(file.match(/-(\d+)\.txt$/u)[1]), delta);
+      }
+      return { result, threads };
+    };
+
+    const cold = await good(client, warm);
+    const [{ thread: primary }] = (await call("workers")).workers;
+    // The primary worker answers its search while the overflow worker still runs one.
+    const onPrimary = good(client, held);
+    await call("gated", { thread: primary });
+    const onOverflow = good(client, held);
+    // Both are awaited below; this only keeps a failed assertion from leaving them unhandled.
+    for (const pending of [onPrimary, onOverflow]) pending.catch(() => {});
+    const overflow = (await call("gated", { count: 2 })).threads.find(thread => thread !== primary);
+    await call("release", { thread: primary });
+    assert.equal((await onPrimary).totalFilesFound, 1);
+    assert.deepEqual(stopped(await advance(60_000)), [], "an idle worker stopped while a search was running");
+    // Its minute has passed: the primary worker leaves once no search runs.
+    await call("release", { thread: overflow });
+    assert.equal((await onOverflow).totalFilesFound, 1);
+    assert.deepEqual(stopped((await call("workers")).workers), [primary], "an expired worker outlived the last search");
+    await call("exit", { thread: primary });
+
+    const restarted = await tokenized(warm);
+    assert.equal(fingerprint(restarted.result), fingerprint(cold));
+    const [[next, fields]] = restarted.threads;
+    assert.ok(next !== primary && next !== overflow && fields === notes * 4, JSON.stringify([...restarted.threads]));
+    // Ten seconds later the overflow worker leaves; the primary worker stays warm for the rest of its minute.
+    assert.deepEqual(stopped(await advance(10_000)), [primary, overflow]);
+    await call("exit", { thread: overflow });
+    assert.deepEqual(stopped(await advance(49_999)), [primary, overflow]);
+    const kept = await tokenized(warm);
+    assert.equal(fingerprint(kept.result), fingerprint(cold));
+    assert.deepEqual([...kept.threads], [], "the primary worker lost its indexes within a minute");
+    assert.deepEqual(stopped(await advance(60_000)), [primary, overflow, next]);
+    await call("exit", { thread: next });
+  }, {
+    vaultPath: corpus,
+    preload: [tokenizeCounter, workerClock],
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
+});
+
 test("a ranked index above the budget evicts the least recently used indexes of other notes without changing results", async () => {
   // Each folder's estimated indexes fit the test budget alone, not together.
   const corpus = path.join(scratch, "index-eviction");
