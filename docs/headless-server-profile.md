@@ -803,6 +803,22 @@ effect on the vault. The journal module is this repository's
   prepares the copy under the vault lock, once it dated the bytes; if the
   journal's answer is uncertain, the worker abandons that copy and the
   creation is `rejected` the same way: nothing is written.
+- A refusal the journal's size limit or the free disk space explains ends by
+  itself once there is room. A refusal neither explains (class `error`)
+  suspends every agent write in the journal until a proof tied to the refused
+  plan ends it. The server keeps the exact bytes of its own plan the journal
+  refused this way (in its operation journal, up to 1 MiB each and the 4 most
+  recent), and before its next preparation, under the vault lock, runs the
+  journal's controlled recovery with them (proof `plan-bytes`): the cause is
+  lifted with no person and no write to the vault, and the refused plan stays
+  unpublished. If the server no longer has those bytes, or they differ, the
+  cause stays active and the recovery marks it unattested: only a person's
+  decision in the journal can lift it; the server never does. Causes of
+  refused captures keep their own proof (the exact version captured again).
+- `obsidian_save_journal_alerts` lists these causes in `refusalCauses`:
+  `active` (kind, class, `refusedAt`, plan or path, `humanDecisionNeeded`)
+  and the `history` of the 10 most recently lifted, with what lifted each one
+  (`liftedBy`, `proof`). The receipts of plan, apply and status do not change.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.

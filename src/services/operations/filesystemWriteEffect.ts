@@ -494,7 +494,8 @@ export async function executeFilesystemWrite(
       journal.transaction(tx => tx.recordDates(row.id, stamped,
         operationDigest([PUBLISHED_REPLACEMENT, plan.relativePath, plan.expectedBefore, stamped.sha256])));
     }
-    const copies = prepareReplacement(command.publication.journal, context.root, plan.relativePath, current.state.bytes, dated);
+    const copies = prepareReplacement(command.publication.journal, context.root, plan.relativePath, current.state.bytes, dated,
+      journal.refusedPreparations());
     crash("after_replace_prepare");
     publication = { exchange, journal: command.publication.journal, copies };
   }

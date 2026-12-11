@@ -874,6 +874,25 @@ configurable.
   prépare la copie sous le verrou du coffre, une fois les octets datés ; si la
   réponse du magasin est incertaine, le worker abandonne cette copie et la
   création est `rejected` de la même façon : rien n’est écrit.
+- Un refus qu’expliquent la limite de taille du magasin ou la place libre du
+  disque prend fin de lui-même quand la place revient. Un refus que ni l’une
+  ni l’autre n’explique (classe `error`) suspend toute écriture d’agent dans
+  le magasin jusqu’à une preuve liée au plan refusé. Le serveur garde les
+  octets exacts de son propre plan ainsi refusé (dans son journal
+  d’opérations, 1 Mio au plus chacun, les 4 plus récents), et avant sa
+  préparation suivante, sous le verrou du coffre, lance avec eux la reprise
+  contrôlée du magasin (preuve `plan-bytes`) : la cause est levée sans
+  personne et sans écriture dans le coffre, et le plan refusé reste non
+  publié. Si le serveur n’a plus ces octets, ou s’ils diffèrent, la cause
+  reste active et la reprise la marque non attestée : seule une décision
+  d’une personne dans le magasin peut la lever ; le serveur ne le fait jamais.
+  Les causes de captures refusées gardent leur propre preuve (la version
+  exacte capturée de nouveau).
+- `obsidian_save_journal_alerts` liste ces causes dans `refusalCauses` :
+  `active` (genre, classe, `refusedAt`, plan ou chemin,
+  `humanDecisionNeeded`) et l’`history` des 10 dernières levées, avec ce qui
+  a levé chacune (`liftedBy`, `proof`). Les reçus de plan, d’application et
+  de statut ne changent pas.
 - Le serveur ne transmet aucun dossier synchronisé au magasin : celui-ci
   refuse un dossier dans le coffre, mais ne détecte pas les autres dossiers
   synchronisés. Ne placez pas le dossier dans un dossier synchronisé.
