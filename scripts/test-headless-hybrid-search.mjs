@@ -304,6 +304,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let lexicalStarts = 0;
   let semanticPosts = 0;
   let semanticMode;
+  let semanticHeapMb;
   let active;
   let lexicalWorker;
   let outcome;
@@ -347,6 +348,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
         return;
       }
       semanticStarts++;
+      semanticHeapMb = options?.resourceLimits?.maxOldGenerationSizeMb;
       if (semanticMode === "start-failure") throw new Error("Injected worker startup failure");
       // The gates can delay a real vector read or model a stopped worker.
       super([
@@ -505,6 +507,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(cold.totalFilesFound, 0);
     assert.equal(embeds, 0);
     assert.equal(semanticStarts, 1);
+    assert.equal(semanticHeapMb, 256, "the default heap budget is unchanged");
     const coldJob = outcome;
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
     assert.equal(semanticPosts, 1, "A loading worker must not queue a second query");
@@ -636,6 +639,26 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       expireIdle();
       await exited;
     };
+
+    // Both settings are read when a worker starts. After they change, the first worker started gets the configured
+    // heap, and the raised row cap admits the generation above 60,000 rows to loading. A copy under its own id is
+    // used, since the refusal above is remembered for the oversized generation itself.
+    await cp(oversized, path.join(root, "generations", "oversized-raised"), { recursive: true });
+    await rewriteManifest("oversized-raised", value => ({ ...value, generation: "oversized-raised" }));
+    Object.assign(process.env, { SMART_ENV_GENERATION_MAX_ROWS: "88000", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" });
+    try {
+      await stopIdle();
+      await activate("oversized-raised");
+      const loadsBefore = Atomics.load(loads, 0);
+      const raised = await settled(decisionScope);
+      assert.equal(semanticHeapMb, 640, "the configured heap budget reaches the first worker started");
+      assert.equal(Atomics.load(loads, 0), loadsBefore + 1, "the raised row cap admits the generation to loading");
+      assert.doesNotMatch(raised.hybridSearch.reason ?? "", /memory budget/);
+    } finally {
+      delete process.env.SMART_ENV_GENERATION_MAX_ROWS;
+      delete process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB;
+    }
+    await stopIdle();
 
     const lowCoverage = JSON.parse(await readFile(path.join(root, "generations", "low-coverage", "generation.json"), "utf8"));
     await activate("low-coverage");

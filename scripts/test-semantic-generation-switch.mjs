@@ -258,10 +258,29 @@ test("budget settings keep their defaults, accept bounded integers and refuse an
   assert.equal(fitsSemanticGenerationBudget(generation(88_001, 384), { maxRows: 88_000 }), false);
   assert.equal(fitsSemanticGenerationBudget(generation(50_000, 1024), { maxRows: 88_000 }), false, "160 MiB of vectors");
   assert.equal(fitsSemanticGenerationBudget(generation(10, 384, 48n * 1024n * 1024n + 1n), { maxRows: 88_000 }), false, "48 MiB of metadata");
+  assert.equal(fitsSemanticGenerationBudget(generation(10, 4096), { maxRows: 88_000 }), true);
+  assert.equal(fitsSemanticGenerationBudget(generation(10, 4097), { maxRows: 88_000 }), false, "4,096 dimensions");
 
-  // Startup validates both settings and names the setting and its bounds, never the refused value.
+  // The worker and the acquisition pass no limit: the guard reads the raised cap from the settings themselves.
+  const raised = { SMART_ENV_GENERATION_MAX_ROWS: "88000", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" };
+  const saved = Object.fromEntries(Object.keys(raised).map(name => [name, process.env[name]]));
+  Object.assign(process.env, raised);
+  try {
+    assert.equal(fitsSemanticGenerationBudget(generation(60_001, 384)), true, "the configured row cap is raised");
+    assert.equal(fitsSemanticGenerationBudget(generation(88_000, 384)), true);
+    assert.equal(fitsSemanticGenerationBudget(generation(88_001, 384)), false);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+
+  // Startup validates both settings and names the setting and its bounds, never the refused value. The headless
+  // settings make the budget the only issue, whichever test ran before.
   const loadConfig = settings => promisify(execFile)(process.execPath, ["--input-type=module", "--eval",
-    'await import("./dist/config/index.js");'], { env: { ...process.env, ...settings } });
+    'await import("./dist/config/index.js");'], { env: { ...process.env, OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+    OBSIDIAN_VAULT: os.tmpdir(), ...settings } });
   await loadConfig({ SMART_ENV_GENERATION_MAX_ROWS: "88000", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" });
   await assert.rejects(loadConfig({ SMART_ENV_GENERATION_MAX_ROWS: "120000" }), error =>
     /semantic_budget_invalid: SMART_ENV_GENERATION_MAX_ROWS must be an integer from 1 to 88000\./u.test(error.stderr) &&
