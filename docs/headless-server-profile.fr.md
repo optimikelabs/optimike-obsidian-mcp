@@ -1270,9 +1270,18 @@ option.
   l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
   contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
   seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
-  jusqu’à 128 Mio de Markdown (taille sur disque) et 16 Mio estimés d’index
-  réutilisables pour la recherche classée. Les recherches en cours et les
-  regex utilisent aussi de la mémoire de travail. Les demandes excédentaires
+  jusqu’à 128 Mio de Markdown (taille sur disque). Le worker principal, celui
+  qu’une recherche prend dès qu’il est libre, garde un budget estimé de
+  256 Mio d’index réutilisables pour la recherche classée. Le worker de
+  débordement, utilisé seulement quand deux recherches se chevauchent, en
+  garde 16 Mio : des recherches simultanées ne doublent donc pas les index
+  retenus. Quand un index n’entre pas dans le budget, le worker libère d’abord
+  les index des notes les moins récemment utilisées hors de la recherche en
+  cours et garde leur texte. Une recherche n’évince jamais les index de ses
+  propres notes : un périmètre plus grand que le budget réutilise la partie
+  déjà en cache et retokénise le reste. Les résultats ne dépendent pas du
+  cache. Les recherches en cours et les regex utilisent aussi de la mémoire
+  de travail. Les demandes excédentaires
   reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
   déconnexion HTTP arrête la recherche et conserve les lectures terminées
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,

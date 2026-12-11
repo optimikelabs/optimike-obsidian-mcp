@@ -1169,8 +1169,15 @@ setting.
   snippets are capped at 256 Ki characters. A search has a 30-second deadline
   and regex evaluation has a separate one-second budget across batches of up
   to 4 Mi UTF-16 code units, or one whole note if larger. Two searches can run
-  concurrently. Each worker caches up to 128 MiB of Markdown file bytes plus
-  a 16 MiB estimated budget for reusable ranked indexes. Active scans and
+  concurrently. Each worker caches up to 128 MiB of Markdown file bytes. The
+  primary worker, which a search takes whenever it is free, keeps a 256 MiB
+  estimated budget for reusable ranked indexes. The overflow worker, used only
+  while two searches overlap, keeps 16 MiB, so overlapping searches do not
+  double the retained indexes. When an index does not fit, the worker first
+  releases the indexes of the least recently used notes outside the running
+  search and keeps their text. A search never evicts the indexes of its own
+  notes: a scope above the budget reuses the part already cached and
+  retokenizes the rest. Results do not depend on the cache. Active scans and
   regex evaluation also need working memory. Excess requests receive
   `headless_search_busy`. A deadline, MCP cancellation or HTTP disconnect stops
   the scan and preserves completed reads for an immediate retry. A worker that

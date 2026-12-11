@@ -11,15 +11,25 @@ import { semanticGenerationBudget } from "./semanticGenerationBudget.js";
 import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError } from "./headlessSearchQuery.js";
 import type { Fallback } from "./headlessHybridSearch.js";
 import type { SemanticFailure, SemanticJob, SemanticWorkerMessage } from "./headlessHybridSearchWorker.js";
-import type { SearchJob, SearchReply } from "./headlessVaultSearchWorker.js";
+import type { SearchJob, SearchReply, SearchWorkerData } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
 
 const SEARCH_TIMEOUT_MS = 30_000;
 const SEARCH_STOP_GRACE_MS = 1_500;
 const SEARCH_IDLE_MS = 10_000;
-const slots: Array<{ worker?: Worker; busy: boolean; idle?: NodeJS.Timeout }> =
-  [{ busy: false }, { busy: false }];
+// Estimated budget for the reusable ranked indexes of the primary worker, the
+// one a search takes whenever it is free. On a 9,000-note vault the estimated
+// indexes total about 240 MiB (about 160 MiB of V8 heap): a 16 MiB budget
+// retokenized most of the corpus on each query. The overflow worker only runs
+// while two searches overlap and keeps the former 16 MiB budget, so overlap
+// does not double the retained indexes.
+const PRIMARY_INDEX_BUDGET_BYTES = 256 * 1024 * 1024;
+const OVERFLOW_INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
+const slots: Array<{ worker?: Worker; busy: boolean; idle?: NodeJS.Timeout; indexBudgetBytes: number }> = [
+  { busy: false, indexBudgetBytes: PRIMARY_INDEX_BUDGET_BYTES },
+  { busy: false, indexBudgetBytes: OVERFLOW_INDEX_BUDGET_BYTES },
+];
 
 // One independently retained generation for both lexical slots. A busy
 // semantic worker never queues extra work behind an in-flight load or encoder.
@@ -178,6 +188,7 @@ export async function searchHeadless(
     if (!worker) {
       worker = new Worker(new URL("./headlessVaultSearchWorker.js", import.meta.url), {
         resourceLimits: { maxOldGenerationSizeMb: 640 },
+        workerData: { indexBudgetBytes: slot.indexBudgetBytes } satisfies SearchWorkerData,
       });
       const created = worker;
       // Keep worker failures contained even between requests.

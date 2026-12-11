@@ -83,7 +83,7 @@ async function withClient(run, { mode = "headless-readonly", enabled = true, cac
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [...(preload ? ["--import", pathToFileURL(preload).href] : []), "dist/index.js"],
+      args: [...[preload ?? []].flat().flatMap(file => ["--import", pathToFileURL(file).href]), "dist/index.js"],
       env: {
         ...environment,
         ...env,
@@ -959,34 +959,134 @@ test("hybrid ranking is absent from all five tool profiles without a positive se
   }
 });
 
-test("warm ranked searches reuse every cached lexical index of a corpus above the former 16 MiB budget", async () => {
-  // About 28 MiB of estimated indexes: the former budget kept a little more
-  // than half of them and retokenized the rest on every ranked search.
+const tokenizeCounter = path.resolve("scripts/test-support/lexical-tokenize-counter.mjs");
+const indexBudgetHook = path.resolve("scripts/test-support/lexical-index-budget.mjs");
+
+// Notes of `words` unique terms, with "budgetword" repeated so scores differ.
+async function writeIndexCorpus(root, folders, notes, words) {
+  for (const folder of folders) {
+    await mkdir(path.join(root, folder), { recursive: true });
+    for (let note = 0; note < notes; note++) {
+      const terms = Array.from({ length: words }, (_, word) => `${folder}${note}w${word}`);
+      const text = `${"budgetword ".repeat(1 + note % 4)}${note % 3 ? "sharedword " : ""}${terms.join(" ")}\n`;
+      await writeFile(path.join(root, folder, `Note ${note}.md`), text, "utf8");
+    }
+  }
+}
+
+// Lexical tokenizations per server thread, counted by the preloaded counter.
+function tokenizationsByThread(counters) {
+  return new Map(readdirSync(counters).map(file => [file, Number(readFileSync(path.join(counters, file), "utf8"))]));
+}
+
+function tokenizedSince(counters, before) {
+  let total = 0;
+  for (const [file, count] of tokenizationsByThread(counters)) total += count - (before.get(file) ?? 0);
+  return total;
+}
+
+function fingerprint(payload) {
+  return JSON.stringify([payload.totalFilesFound, payload.totalMatchesFound,
+    payload.results.map(hit => [hit.path, hit.score, hit.matchCount])]);
+}
+
+test("the primary search worker keeps a corpus above 16 MiB warm while the overflow worker keeps 16 MiB", async () => {
+  // About 28 MiB of estimated indexes: the 16 MiB overflow budget keeps a
+  // little more than half of them and retokenizes the rest on every search.
   const corpus = path.join(scratch, "index-budget");
   const counters = path.join(scratch, "index-budget-counters");
   await mkdir(counters, { recursive: true });
   const notes = 160;
-  for (let note = 0; note < notes; note++) {
-    const words = Array.from({ length: 2200 }, (_, word) => `n${note}w${word}`);
-    await mkdir(path.join(corpus, "Budget"), { recursive: true });
-    await writeFile(path.join(corpus, "Budget", `Note ${note}.md`), `budgetword ${words.join(" ")}\n`, "utf8");
-  }
-  const tokenizations = () => readdirSync(counters)
-    .reduce((total, file) => total + Number(readFileSync(path.join(counters, file), "utf8")), 0);
+  await writeIndexCorpus(corpus, ["Budget"], notes, 2200);
   await withClient(async client => {
     const args = { query: "budgetword", mode: "ranked", pageSize: 5 };
     const first = await good(client, args);
     assert.equal(first.totalFilesFound, notes);
-    const afterFirst = tokenizations();
     // Each note has four indexed fields; every one is tokenized once.
-    assert.equal(afterFirst, notes * 4);
-    const second = await good(client, args);
-    assert.deepEqual(second.results.map(hit => [hit.path, hit.score, hit.matchCount]),
-      first.results.map(hit => [hit.path, hit.score, hit.matchCount]));
-    assert.equal(tokenizations() - afterFirst, 0, "a warm ranked search retokenized cached notes");
+    assert.equal(tokenizedSince(counters, new Map()), notes * 4);
+    let before = tokenizationsByThread(counters);
+    assert.equal(fingerprint(await good(client, args)), fingerprint(first));
+    assert.equal(tokenizedSince(counters, before), 0, "a warm ranked search retokenized cached notes");
+
+    // Overlapping searches take both workers: the overflow worker starts cold,
+    // then retokenizes what its smaller budget could not keep.
+    for (let round = 0; round < 2; round++) {
+      before = tokenizationsByThread(counters);
+      const pair = await Promise.all([good(client, args), good(client, args)]);
+      for (const result of pair) assert.equal(fingerprint(result), fingerprint(first));
+      const deltas = [...tokenizationsByThread(counters)]
+        .map(([file, count]) => count - (before.get(file) ?? 0)).sort((a, b) => a - b);
+      assert.equal(deltas.length, 2, "two overlapping searches did not use two workers");
+      assert.equal(deltas[0], 0, "the primary worker retokenized cached notes");
+      if (round === 0) assert.equal(deltas[1], notes * 4);
+      else assert.ok(deltas[1] > 0 && deltas[1] < notes * 4, `overflow worker retokenized ${deltas[1]} fields`);
+    }
+  }, { vaultPath: corpus, preload: tokenizeCounter, env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters } });
+});
+
+test("a ranked index above the budget evicts the least recently used indexes of other notes without changing results", async () => {
+  // Each folder's estimated indexes fit the test budget alone, not together.
+  const corpus = path.join(scratch, "index-eviction");
+  const counters = path.join(scratch, "index-eviction-counters");
+  await mkdir(counters, { recursive: true });
+  const notes = 40;
+  await writeIndexCorpus(corpus, ["Alpha", "Beta"], notes, 300);
+  const queries = [
+    { query: "budgetword sharedword", mode: "ranked", pageSize: 100, searchInPath: "Alpha" },
+    { query: "budgetword sharedword", mode: "ranked", pageSize: 100, searchInPath: "Beta" },
+    { query: "budgetword sharedword", mode: "ranked", pageSize: 100 },
+  ];
+  // Reference: a worker that caches no index ranks every note from scratch.
+  const expected = await withClient(async client => {
+    const prints = [];
+    for (const args of queries) prints.push(fingerprint(await good(client, args)));
+    return prints;
+  }, { vaultPath: corpus, preload: indexBudgetHook, env: { LEXICAL_INDEX_BUDGET_TEST_BYTES: "0" } });
+  await withClient(async client => {
+    const [alpha, beta, global] = queries;
+    const run = async (args, retokenized, message) => {
+      const before = tokenizationsByThread(counters);
+      const result = await good(client, args);
+      assert.equal(fingerprint(result), expected[queries.indexOf(args)], JSON.stringify(args));
+      const count = tokenizedSince(counters, before);
+      if (retokenized !== undefined) assert.equal(count, retokenized, message);
+      return count;
+    };
+    await run(alpha, notes * 4);
+    await run(beta, notes * 4);
+    await run(beta, 0, "the indexes of the previous folder stayed pinned");
+    await run(alpha);
+    await run(alpha, 0, "a folder was not reused after its first read");
+
+    // A scope above the budget keeps its cached part instead of cycling.
+    await run(global);
+    const warm = await run(global);
+    assert.ok(warm > 0 && warm < notes * 8, `a warm global search retokenized ${warm} fields`);
+    assert.equal(await run(global), warm);
+
+    // An edited note loses its cached index; only that note is retokenized.
+    await run(beta);
+    await run(beta, 0);
+    const original = (await good(client, beta)).results.find(hit => hit.path === "Beta/Note 1.md");
+    const edited = path.join(corpus, "Beta", "Note 1.md");
+    const text = await readFile(edited, "utf8");
+    await writeFile(edited, text.replace("sharedword", "editedword"), "utf8");
+    await utimes(edited, new Date("2025-03-01"), new Date("2025-03-01"));
+    const before = tokenizationsByThread(counters);
+    const changed = await good(client, { ...beta, query: "editedword" });
+    assert.deepEqual(changed.results.map(hit => hit.path), ["Beta/Note 1.md"]);
+    assert.equal(tokenizedSince(counters, before), 4);
+    const shared = (await good(client, beta)).results.find(hit => hit.path === "Beta/Note 1.md");
+    assert.ok(shared.matchCount < original.matchCount, JSON.stringify([shared, original]));
+
+    // Overlapping searches rank exactly as sequential ones.
+    await writeFile(edited, text, "utf8");
+    await utimes(edited, new Date("2025-04-01"), new Date("2025-04-01"));
+    const pair = await Promise.all([good(client, global), good(client, alpha)]);
+    assert.deepEqual(pair.map(fingerprint), [expected[2], expected[0]]);
   }, {
     vaultPath: corpus,
-    preload: path.resolve("scripts/test-support/lexical-tokenize-counter.mjs"),
-    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters },
+    preload: [tokenizeCounter, indexBudgetHook],
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_INDEX_BUDGET_TEST_BYTES: String(1536 * 1024) },
   });
 });
