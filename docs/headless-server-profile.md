@@ -1127,7 +1127,14 @@ setting.
 - `mode: "ranked"` uses BM25F on text, filenames (without extension), YAML
   aliases and Markdown headings. It folds case and accents and applies light
   stemming. It refuses regex, case-sensitive matching and queries with only
-  stop words or single letters. Equal scores sort by path. A match count
+  stop words or single letters. It accepts sentence punctuation that Obsidian's
+  query language does not interpret, `, . ; ! ? …` and the quotation marks
+  `« » “ ” ‘ ’`, with ordinary or no-break spaces, and ranks such a question
+  like the same words without punctuation. A query made only of punctuation
+  returns `headless_search_no_indexable_terms`. Other symbols, such as `#`,
+  `*`, `&`, `|` or `@`, stay refused, and an operator next to punctuation, as
+  in `“-word”` or `word OR?`, is still an operator. Hybrid ranking sends the
+  query unchanged to the semantic encoder. Equal scores sort by path. A match count
   includes indexed metadata terms, so a hit may have fewer snippets than matches.
 - Obsidian query operators, quoted phrases and slash-delimited regex are
   refused. The literal parser also refuses punctuation in strings such as

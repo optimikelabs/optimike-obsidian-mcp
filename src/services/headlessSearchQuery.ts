@@ -12,6 +12,13 @@ type SearchReason = "ranked_unavailable" | "fresh_read_unavailable" | "invalid_i
   "regex_timeout" | "regex_failed" | "scan_timeout" | "scope_unavailable" | "scope_ambiguous" |
   "scope_unreadable_note" | "snapshot_changed" | "snapshot_unavailable" | "busy" | "cancelled";
 
+// Refuse the operator, boolean, phrase, negation, property, grouping and
+// slash-delimited regex forms of Obsidian's query language.
+const nativeSyntax = /[:()[\]"\\/]|(?:^|\s)-|(?:^|\s)(?:AND|OR|NOT)(?=\s|$)/u;
+// Ranked mode also accepts sentence punctuation that Obsidian's query language
+// does not interpret and that the tokenizer drops. \s already covers no-break spaces.
+const sentencePunctuation = /[,.;!?…«»“”‘]/gu;
+
 export function headlessSearchError(code: BaseErrorCode, reason: SearchReason): McpError {
   return new McpError(code, "The local filesystem search could not be completed.", {
     reasonCode: "headless_search_" + reason,
@@ -30,16 +37,14 @@ export function queryPlan(params: ObsidianGlobalSearchInput) {
   if (params.mode === "ranked" && (params.useRegex || params.caseSensitive)) {
     throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
   }
-  if (!params.useRegex) {
-    // Refuse the operator, boolean, phrase, negation, property, grouping and
-    // slash-delimited regex forms of Obsidian's query language.
-    const nativeSyntax = /[:()[\]"\\/]|(?:^|\s)-|(?:^|\s)(?:AND|OR|NOT)(?=\s|$)/u;
-    if (nativeSyntax.test(params.query)) {
-      throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "unsupported_query");
-    }
+  if (!params.useRegex && nativeSyntax.test(params.query)) {
+    throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "unsupported_query");
   }
   if (params.mode === "ranked") {
-    if (!/^[\p{L}\p{M}\p{N}\s’'-]+$/u.test(params.query)) {
+    // Sentence punctuation stands for a space here, so an operator cannot hide
+    // behind it ("“-word”", "word OR?") and every other symbol stays refused.
+    const words = params.query.replace(sentencePunctuation, " ");
+    if (nativeSyntax.test(words) || !/^[\p{L}\p{M}\p{N}\s’'-]+$/u.test(words)) {
       throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "unsupported_query");
     }
     const terms = queryTerms(params.query);
