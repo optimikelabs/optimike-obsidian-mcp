@@ -27,7 +27,13 @@ type AlertReader = {
   restoreAlert(identity: Identity): { sha256: string; bytes: Uint8Array | null } | null;
   close(): void;
 };
-type ReaderModule = { openAlertReader(directory: string, options?: { file?: string }): AlertReader };
+type Cause = { id: number; kind: string; path: string | null; sha256: string | null; size: number; planId: string | null;
+  refusedAt: string; count: number; attestation: string | null; attestedAt?: string; active: boolean; liftedAt?: string;
+  liftedBy?: string; proof?: string; resolution?: string | null };
+type ReaderModule = {
+  openAlertReader(directory: string, options?: { file?: string }): AlertReader;
+  openReader?(directory: string, options?: { file?: string }): { causes?(): Iterable<Cause>; close(): void };
+};
 
 export class SaveJournalAlertsError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
@@ -36,6 +42,8 @@ export class SaveJournalAlertsError extends Error {
 export const SAVE_JOURNAL_ALERTS_MAX_LIMIT = 200;
 export const SAVE_JOURNAL_ALERTS_DEFAULT_LIMIT = 50;
 const MAX_RESTORED_BYTES = 8 * 1024 * 1024;
+/** Lifted refusal causes shown as history, most recent first. */
+export const SAVE_JOURNAL_REFUSAL_HISTORY = 10;
 const CURSOR_VERSION = 1;
 const SECTIONS = {
   open: ["publications-open", "losses-open"],
@@ -175,6 +183,36 @@ function projectLoss(loss: Loss, open: boolean): Record<string, unknown> {
   };
 }
 
+/** The causes that suspend agent writes in this journal (refusal_causes): a storage error neither the journal's limit nor
+ * the disk explains, kept with the identity of what was refused until a proof tied to it, or a person's decision, ends it.
+ * Read-only, from the reader module's causes(); absent (undefined) with a reader that cannot list them. */
+function refusalCausesOf(module: ReaderModule, directory: string, file: string): Record<string, unknown> | undefined {
+  if (typeof module.openReader !== "function") return undefined;
+  let reader: ReturnType<NonNullable<ReaderModule["openReader"]>>;
+  try { reader = module.openReader(directory, { file }); } catch { return undefined; }
+  try {
+    if (typeof reader.causes !== "function") return undefined;
+    const all = [...reader.causes()];
+    const view = (cause: Cause) => ({
+      id: cause.id, kind: cause.kind, class: "error", refusedAt: cause.refusedAt, count: cause.count,
+      ...(cause.planId ? { planId: cause.planId } : {}), ...(cause.path ? { path: cause.path } : {}),
+      ...(cause.sha256 ? { sha256: cause.sha256, size: cause.size } : {}),
+      attestation: cause.attestation ?? "not-tried", ...(cause.attestedAt ? { attestedAt: cause.attestedAt } : {}),
+      ...(cause.active
+        ? { humanDecisionNeeded: cause.attestation === "unattested" }
+        : { liftedAt: cause.liftedAt, liftedBy: cause.liftedBy, proof: cause.proof, ...(cause.resolution ? { resolution: cause.resolution } : {}) }),
+    });
+    const lifted = all.filter(cause => !cause.active).sort((a, b) => Date.parse(b.liftedAt ?? "") - Date.parse(a.liftedAt ?? "") || b.id - a.id);
+    return {
+      active: all.filter(cause => cause.active).map(view),
+      history: lifted.slice(0, SAVE_JOURNAL_REFUSAL_HISTORY).map(view),
+      historyTotal: lifted.length,
+      note: "While a cause is active the journal refuses every new agent write (save_journal_prepare_refused). A preparation's cause is lifted by the journal's controlled recovery when its server still has the exact refused bytes (proof plan-bytes), tried before its next preparation; humanDecisionNeeded: the recovery could not attest it, and only a person's decision in the journal ends it. Read-only: nothing here lifts a cause.",
+    };
+  } catch { return undefined; }
+  finally { try { reader.close(); } catch { /* read-only */ } }
+}
+
 /** One read of the journal, through a fresh read-only connection closed before returning. */
 export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request: SaveJournalAlertsRequest): Record<string, unknown> {
   if (request.includeBytes && !request.alertId) {
@@ -250,6 +288,7 @@ export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request
     const remaining = sections.flatMap((section, index) => lists[section]
       .filter(item => !position || index > position.k || (index === position.k && after(item.key, position.a))));
     const page = remaining.slice(0, request.limit);
+    const causes = refusalCausesOf(module, directory, file);
     const last = page.at(-1);
     const nextCursor = remaining.length > page.length && last
       ? encodeCursor({ v: CURSOR_VERSION, s: request.state, j: journal, k: sections.indexOf(last.section as never), a: last.key })
@@ -261,6 +300,7 @@ export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request
       publicationsToVerify: page.filter(item => item.section.startsWith("publications-")).map(item => item.value),
       losses: page.filter(item => item.section.startsWith("losses-")).map(item => item.value),
       nextCursor,
+      ...(causes ? { refusalCauses: causes } : {}),
     };
   } finally {
     reader.close();

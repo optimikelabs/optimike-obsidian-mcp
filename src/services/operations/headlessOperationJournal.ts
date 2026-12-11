@@ -5,11 +5,16 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { filesystemJournalPath, type FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
 import { headlessRelocationHistoryTriggers, headlessWriteHistorySchema } from "./headlessWriteHistory.js";
 import type { StampedDates } from "./filesystemDatePolicy.js";
+import type { RefusedPreparations } from "./headlessReplacePublication.js";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const DIGEST = /^[a-f0-9]{64}$/u;
 export const MAX_RECOVERY_NOTE_BYTES = 2 * 1024 * 1024;
+/** The bytes this server keeps of its own preparations the save journal refused for an error (refusedPreparations): each
+ * at most this size, and at most this many, the most recent kept. A plan left out has its cause decided by a person. */
+const MAX_REFUSED_PLAN_BYTES = 1024 * 1024;
+const MAX_REFUSED_PLANS = 4;
 export type BeforeWrite = { id: string; relativePath: string; stageName: string; before: Uint8Array; after: Uint8Array; mode: number };
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
@@ -144,6 +149,17 @@ export class HeadlessOperationJournal {
     return prepare();
   }
 
+  /** The bytes of this server's preparations the save journal refused for an error, read and kept each in its own
+   * transaction (outside any other one of this journal). */
+  refusedPreparations(): RefusedPreparations {
+    return {
+      keep: (planId, sha256, bytes) => this.transaction(tx => tx.keepRefusedPlan(planId, sha256, bytes)),
+      bytes: planId => this.transaction(tx => tx.refusedPlan(planId)),
+      planIds: () => this.transaction(tx => tx.refusedPlanIds()),
+      forget: planIds => this.transaction(tx => tx.forgetRefusedPlans(planIds)),
+    };
+  }
+
   transaction<R>(work: (tx: HeadlessJournalTransaction) => R, withRecovery = false): R {
     try {
       return this.runTransaction(work, withRecovery);
@@ -271,6 +287,9 @@ export class HeadlessOperationJournal {
         );
         CREATE TABLE IF NOT EXISTS headless_file_staged (id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS headless_applied_dates (id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS headless_refused_preparations (
+          plan_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes BLOB NOT NULL, refused_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS headless_file_epochs (id TEXT PRIMARY KEY, epoch INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS headless_file_revision (
           id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
@@ -429,6 +448,28 @@ class HeadlessJournalTransaction {
     this.db.prepare("INSERT INTO recovery.before_write VALUES (?, ?, ?, ?, ?, ?)")
       .run(row.id, image.relativePath, image.stageName, image.before, image.after, image.mode);
     return reserved;
+  }
+
+  keepRefusedPlan(planId: string, sha256: string, bytes: Uint8Array): void {
+    if (!DIGEST.test(sha256) || bytes.byteLength > MAX_REFUSED_PLAN_BYTES) return;
+    this.db.prepare("INSERT OR REPLACE INTO headless_refused_preparations VALUES (?, ?, ?, ?)")
+      .run(planId, sha256, bytes, new Date().toISOString());
+    this.db.prepare(`DELETE FROM headless_refused_preparations WHERE plan_id NOT IN (SELECT plan_id FROM headless_refused_preparations
+      ORDER BY refused_at DESC, rowid DESC LIMIT ?)`).run(MAX_REFUSED_PLANS);
+  }
+
+  refusedPlan(planId: string): { sha256: string; bytes: Uint8Array } | undefined {
+    const row = this.db.prepare("SELECT sha256, bytes FROM headless_refused_preparations WHERE plan_id = ?").get(planId);
+    return row ? { sha256: row.sha256 as string, bytes: row.bytes as Uint8Array } : undefined;
+  }
+
+  refusedPlanIds(): string[] {
+    return this.db.prepare("SELECT plan_id FROM headless_refused_preparations").all().map(row => row.plan_id as string);
+  }
+
+  forgetRefusedPlans(planIds: string[]): void {
+    const forget = this.db.prepare("DELETE FROM headless_refused_preparations WHERE plan_id = ?");
+    for (const planId of planIds) forget.run(planId);
   }
 
   creation(id: string): NoteCreation | undefined {
