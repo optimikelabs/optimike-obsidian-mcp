@@ -211,7 +211,7 @@
     "snapshot:vault": "node scripts/snapshot-vault.mjs",
     "check:vault-exclusions": "node scripts/check-vault-exclusion-policy.mjs",
     "test:shadow-parity": "node --test scripts/test-shadow-parity.mjs",
-    "test:runtime": "npm run build && npm run test:operon-startup-order-offline && npm run smoke:headless-readonly && npm run smoke:hybrid-unavailable && npm run smoke:hybrid-api-available && npm run smoke:headless-guarded && npm run smoke:headless-filesystem && npm run smoke:headless-status && npm run test:local-rest-api-compat",
+    "test:runtime": "npm run build && npm run test:operon-startup-order-offline && npm run smoke:headless-readonly && npm run smoke:hybrid-unavailable && npm run smoke:hybrid-api-available && npm run smoke:headless-guarded && npm run smoke:headless-filesystem && node scripts/test-hidden-path-write-guard.mjs && npm run smoke:headless-status && npm run test:local-rest-api-compat",
     "test:semantic-index-producer": "node --test scripts/test-semantic-index-producer.mjs scripts/test-semantic-encoder-guard.mjs scripts/test-semantic-generation-switch.mjs",
     "audit:production": "npm audit --omit=dev --audit-level=high",
     "verify:code": "npm run audit:production && npm run build",

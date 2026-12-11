@@ -17,6 +17,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
+import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 
 export type VaultFileReadResult = {
   path: string;
@@ -185,6 +186,22 @@ export class VaultFileService {
     assertNoFoldedSibling(path.basename(absolutePath), siblings);
   }
 
+  /**
+   * Every write of this service serves an agent-facing direct tool: none may
+   * reach a hidden folder (`.obsidian/`, `.trash/`…), even through a link or a
+   * short name. Reads stay open (Operon configuration, date policy).
+   */
+  private async assertVisibleWriteTarget(absolutePath: string): Promise<void> {
+    assertVisibleVaultWritePath(path.relative(this.vaultRoot, absolutePath));
+    const real = await realpath(absolutePath).catch(() =>
+      realpath(path.dirname(absolutePath)).catch(() => undefined));
+    if (!real) return;
+    const relative = path.relative(await realpath(this.vaultRoot), real);
+    // An escape keeps its own refusal from the real-path checks below.
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return;
+    assertVisibleVaultWritePath(relative);
+  }
+
   private async assertRealPathInsideVault(
     absolutePath: string,
     context: RequestContext,
@@ -302,6 +319,7 @@ export class VaultFileService {
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
     const absolutePath = this.resolveVaultPath(filePath, context);
+    await this.assertVisibleWriteTarget(absolutePath);
     await this.assertNewFileName(filePath, absolutePath);
     await this.assertParentRealPathInsideVault(absolutePath, context);
     await mkdir(path.dirname(absolutePath), { recursive: true });
@@ -585,6 +603,8 @@ export class VaultFileService {
     this.assertWritePreconditions(previous, preconditions, context);
     const sourceAbsolutePath = this.resolveVaultPath(sourcePath, context);
     const targetAbsolutePath = this.resolveVaultPath(targetPath, context);
+    await this.assertVisibleWriteTarget(sourceAbsolutePath);
+    await this.assertVisibleWriteTarget(targetAbsolutePath);
     await this.assertRealPathInsideVault(sourceAbsolutePath, context);
     await this.assertNewFileName(targetPath, targetAbsolutePath);
     await mkdir(path.dirname(targetAbsolutePath), { recursive: true });
@@ -623,6 +643,7 @@ export class VaultFileService {
     const current = await this.read(filePath, context);
     this.assertWritePreconditions(current, preconditions, context);
     const absolutePath = this.resolveVaultPath(filePath, context);
+    await this.assertVisibleWriteTarget(absolutePath);
     await this.assertRealPathInsideVault(absolutePath, context);
     await rm(absolutePath, { force: false });
     return current;

@@ -400,6 +400,23 @@ try {
   }
 
   {
+    // A hidden folder (.obsidian/, .trash/…) is not a note: refused before any read or write.
+    const { backend, adapter } = fixture("hidden-path");
+    backend.path = ".obsidian/x.md";
+    await assert.rejects(
+      adapter.plan({ path: backend.path, nextContent: "after", idempotencyKey: "hidden-path" }),
+      (error) => {
+        assert.ok(error instanceof McpError);
+        assert.equal(error.code, BaseErrorCode.FORBIDDEN);
+        assert.equal(error.details?.reasonCode, "hidden_path_write_refused");
+        return true;
+      },
+    );
+    assert.equal(backend.content, "before");
+    assert.equal(backend.replaceCalls, 0);
+  }
+
+  {
     const { backend, adapter } = fixture("commit-replay");
     const planned = await adapter.plan({
       path: backend.path,

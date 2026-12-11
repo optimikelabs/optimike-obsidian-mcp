@@ -183,6 +183,10 @@ par défaut.
   dédié.
 - Conserver `MCP_WRITE_MODE=readonly` tant que les écritures voulues ne sont pas
   comprises.
+- Les outils d’écriture directe et le remplacement gouverné refusent tout
+  chemin caché du coffre (un segment qui commence par `.`, comme `.obsidian/`,
+  `.trash/` ou `.git/`) avec `hidden_path_write_refused`, avant tout effet sur
+  le disque ou via Local REST.
 - Le remplacement gouverné d’une note complète n’est exposé qu’avec un service
   Obsidian REST live partagé. Le planning est refusé en `readonly` ; apply et
   recover revalident la politique d’écriture courante avant tout effet possible.

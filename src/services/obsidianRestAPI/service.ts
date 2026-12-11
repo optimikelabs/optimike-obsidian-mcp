@@ -39,6 +39,7 @@ import * as searchMethods from "./methods/searchMethods.js";
 import * as vaultMethods from "./methods/vaultMethods.js";
 import { requestLogMetadata } from "./requestLogMetadata.js";
 import { encodeVaultPath } from "../../utils/obsidian/obsidianApiUtils.js";
+import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
 import {
   ApiStatusResponse, // Import PatchOptions type
   AtomicWriteCasRequest,
@@ -198,6 +199,15 @@ export class ObsidianRestApiService {
       ...context,
       operation: `ObsidianAPI_${operationName}`,
     };
+    // Only the direct write tools write through `/vault/`: refuse a hidden
+    // target as Local REST would resolve it ("..", percent-encoding).
+    const method = String(requestConfig.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && typeof requestConfig.url === "string") {
+      const { pathname } = new URL(requestConfig.url, "http://127.0.0.1");
+      if (pathname.startsWith("/vault/")) {
+        assertVisibleVaultWritePath(pathname.slice("/vault/".length).split("/").map(decodeURIComponent).join("/"));
+      }
+    }
     logger.debug("Making Obsidian API request.", {
       ...operationContext,
       ...requestLogMetadata(requestConfig),
