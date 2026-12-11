@@ -1341,8 +1341,26 @@ s’exécute en parallèle du balayage lexical. Si l’index charge encore à la
 du balayage, la recherche renvoie les résultats lexicaux avec `slow` ou le dernier
 motif d’échec connu. La vérification
 de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms. Le chargement accepte au
-plus 160 Mio de vecteurs, 48 Mio de métadonnées et 60 000 lignes de vecteurs
-(jusqu’à 4 096 dimensions). Une génération invalide reste refusée jusqu’à ce que
+plus 160 Mio de vecteurs, 48 Mio de métadonnées, 4 096 dimensions et 60 000
+lignes de vecteurs, et le worker de recherche hybride tourne avec une limite de
+tas (ancienne génération) de 256 Mio. `SMART_ENV_GENERATION_MAX_ROWS` (entier
+de 1 à 88 000) change la limite de lignes et
+`OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB` (entier de 256 à 1 024) la limite de
+tas ; les limites en octets et en dimensions ne changent pas. Une limite de
+lignes au-dessus de 60 000 exige un tas d’au moins 640 Mio. Une valeur ou une
+combinaison invalide arrête le serveur au démarrage avec
+`semantic_budget_invalid`, qui nomme le réglage et ses bornes, jamais la valeur.
+Une génération qui dépasse une limite renvoie les résultats lexicaux avec
+`semanticStatus: "unavailable"` et le motif
+`The external semantic generation exceeds the hybrid search memory budget.`
+Elle reste refusée jusqu’à ce que son identité change. Avec l’encodeur local
+e5-small et un tas de 640 Mio, sous Windows et dans un conteneur Linux, des
+générations de 73 000 et 88 000 lignes ont
+été servies à froid, à chaud et après un changement de génération ; le tas du
+worker est resté sous 340 Mio. Les vecteurs vivent hors du tas V8 et la mémoire
+native de l’encodeur n’y est pas comptée : dimensionner l’hôte ou le conteneur
+sur la mémoire résidente du processus, de 1,3 à 1,5 Gio pour le processus entier
+dans cette mesure (recherche lexicale comprise), pas sur le réglage du tas. Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de

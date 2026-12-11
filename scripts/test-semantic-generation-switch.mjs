@@ -8,12 +8,16 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
 import workerThreads from "node:worker_threads";
 import { sealGeneration, sourceLine, vectorFiles } from "./semantic-index/generation.mjs";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { semanticVaultBinding } from "../dist/services/semanticVaultBinding.js";
 import { smartModelFingerprint, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { readBitNetHealthProfile } from "../dist/services/semanticEncoderProfile.js";
+import { fitsSemanticGenerationBudget } from "../dist/services/externalSemanticGeneration.js";
+import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../dist/services/semanticGenerationBudget.js";
 
 const sha256 = content => createHash("sha256").update(content).digest("hex");
 
@@ -96,7 +100,8 @@ test("a new generation is observed and loaded only in a worker that has not used
         "const setTimer = globalThis.setTimeout;",
         "globalThis.setTimeout = (callback, ms, ...args) => setTimer(callback, ms === 150 ? 2 ** 31 - 1 : ms, ...args);",
       ]).concat("import(url);").join("\n"), { ...options, eval: true, workerData: { url: url.href, flags } });
-      if (semantic) semanticWorkers.push(Object.assign(this, { exited: once(this, "exit"), jobs: 0 }));
+      if (semantic) semanticWorkers.push(Object.assign(this, { exited: once(this, "exit"), jobs: 0,
+        heapMb: options?.resourceLimits?.maxOldGenerationSizeMb }));
       this.semantic = semantic;
     }
 
@@ -161,6 +166,7 @@ test("a new generation is observed and loaded only in a worker that has not used
 
     assert.equal(Atomics.load(flags, 0), 0, "no worker observes or loads a generation after using its query encoder");
     assert.equal(semanticWorkers.length, 2, "a fresh worker loads the new generation");
+    assert.deepEqual(semanticWorkers.map(worker => worker.heapMb), [256, 256], "the default heap budget is unchanged");
     await semanticWorkers[0].exited; // the worker that used its query encoder stops
 
     // Same manifest, newer vector file: only the cache key changes, so the check before the index load hands the job on.
@@ -208,8 +214,79 @@ test("a new generation is observed and loaded only in a worker that has not used
     assert.equal(Atomics.load(flags, 0), 0, "no worker observes or loads a generation after using its query encoder");
     assert.equal(semanticWorkers.length, fresh + 1, "one fresh worker per switch");
     await semanticWorkers[3].exited;
+
+    // Both budget settings are read when a worker starts: the next fresh worker gets the configured heap and refuses a
+    // generation above the configured row cap with the memory-budget reason, while the search still answers lexically.
+    Object.assign(process.env, { OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "320", SMART_ENV_GENERATION_MAX_ROWS: "3" });
+    t.after(() => { delete process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB; delete process.env.SMART_ENV_GENERATION_MAX_ROWS; });
+    await activateGeneration(pointer, "two");
+    const capped = await search();
+    assert.equal(semanticWorkers.at(-1).heapMb, 320, "the configured heap budget reaches the fresh worker");
+    assert.equal(capped.hybridSearch.mode, "lexical", JSON.stringify(capped.hybridSearch));
+    assert.equal(capped.hybridSearch.semanticStatus, "unavailable");
+    assert.equal(capped.hybridSearch.reason, "The external semantic generation exceeds the hybrid search memory budget.");
+    assert.equal(capped.report.failure.reason, capped.hybridSearch.reason, "the refusal is remembered for its generation");
   } finally {
     server.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("budget settings keep their defaults, accept bounded integers and refuse anything else", async () => {
+  assert.deepEqual(semanticGenerationBudget({}), { maxRows: 60_000, heapMb: 256 });
+  assert.deepEqual(semanticGenerationBudget({ SMART_ENV_GENERATION_MAX_ROWS: "88000", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" }),
+    { maxRows: 88_000, heapMb: 640 });
+  for (const [setting, value] of [["SMART_ENV_GENERATION_MAX_ROWS", "88001"], ["SMART_ENV_GENERATION_MAX_ROWS", "0"],
+    ["SMART_ENV_GENERATION_MAX_ROWS", "1e5"], ["SMART_ENV_GENERATION_MAX_ROWS", ""], ["OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB", "255"],
+    ["OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB", "1025"], ["OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB", " 640"],
+    ["OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB", "640.5"]]) {
+    assert.throws(() => semanticGenerationBudget({ [setting]: value }),
+      error => error instanceof SemanticGenerationBudgetError && error.setting === setting, `${setting}=${value}`);
+  }
+  // A row limit above the default needs the heap it was qualified with, not the default heap.
+  assert.throws(() => semanticGenerationBudget({ SMART_ENV_GENERATION_MAX_ROWS: "60001", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "639" }),
+    error => error.setting === "OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB");
+  assert.deepEqual(semanticGenerationBudget({ SMART_ENV_GENERATION_MAX_ROWS: "60001", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" }),
+    { maxRows: 60_001, heapMb: 640 });
+
+  // A raised row cap never lifts the byte limits on vectors and metadata.
+  const generation = (rows, dimensions, metadataBytes = 0n) => ({ metadataBytes, manifest: { model: { dimensions },
+    vectors: { notes: { count: 1 }, sections: { count: rows - 1 } } } });
+  assert.equal(fitsSemanticGenerationBudget(generation(60_000, 384)), true);
+  assert.equal(fitsSemanticGenerationBudget(generation(60_001, 384)), false, "the default row cap is unchanged");
+  assert.equal(fitsSemanticGenerationBudget(generation(88_000, 384), { maxRows: 88_000 }), true);
+  assert.equal(fitsSemanticGenerationBudget(generation(88_001, 384), { maxRows: 88_000 }), false);
+  assert.equal(fitsSemanticGenerationBudget(generation(50_000, 1024), { maxRows: 88_000 }), false, "160 MiB of vectors");
+  assert.equal(fitsSemanticGenerationBudget(generation(10, 384, 48n * 1024n * 1024n + 1n), { maxRows: 88_000 }), false, "48 MiB of metadata");
+  assert.equal(fitsSemanticGenerationBudget(generation(10, 4096), { maxRows: 88_000 }), true);
+  assert.equal(fitsSemanticGenerationBudget(generation(10, 4097), { maxRows: 88_000 }), false, "4,096 dimensions");
+
+  // The worker and the acquisition pass no limit: the guard reads the raised cap from the settings themselves.
+  const raised = { SMART_ENV_GENERATION_MAX_ROWS: "88000", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" };
+  const saved = Object.fromEntries(Object.keys(raised).map(name => [name, process.env[name]]));
+  Object.assign(process.env, raised);
+  try {
+    assert.equal(fitsSemanticGenerationBudget(generation(60_001, 384)), true, "the configured row cap is raised");
+    assert.equal(fitsSemanticGenerationBudget(generation(88_000, 384)), true);
+    assert.equal(fitsSemanticGenerationBudget(generation(88_001, 384)), false);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+
+  // Startup validates both settings and names the setting and its bounds, never the refused value. The headless
+  // settings make the budget the only issue, whichever test ran before.
+  const loadConfig = settings => promisify(execFile)(process.execPath, ["--input-type=module", "--eval",
+    'await import("./dist/config/index.js");'], { env: { ...process.env, OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+    OBSIDIAN_VAULT: os.tmpdir(), ...settings } });
+  await loadConfig({ SMART_ENV_GENERATION_MAX_ROWS: "88000", OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "640" });
+  await assert.rejects(loadConfig({ SMART_ENV_GENERATION_MAX_ROWS: "120000" }), error =>
+    /semantic_budget_invalid: SMART_ENV_GENERATION_MAX_ROWS must be an integer from 1 to 88000\./u.test(error.stderr) &&
+    !error.stderr.includes("120000"));
+  await assert.rejects(loadConfig({ OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: "64" }), error =>
+    /semantic_budget_invalid: OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB must be an integer from 256 to 1024\./u.test(error.stderr));
+  await assert.rejects(loadConfig({ SMART_ENV_GENERATION_MAX_ROWS: "88000" }), error =>
+    /semantic_budget_invalid: OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB must be at least 640 when SMART_ENV_GENERATION_MAX_ROWS exceeds 60000\./u.test(error.stderr));
 });

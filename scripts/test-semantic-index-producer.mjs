@@ -1745,6 +1745,17 @@ test("acquisition admits zero declared sections and rechecks age and note covera
     { reasonCode: "semantic_coverage_insufficient" });
 });
 
+test("acquisition reads the configured row cap before loading a generation", async t => {
+  const f = await acquisitionFixture(t, { notes: 2 });
+  const rows = f.manifest.vectors.notes.count + f.manifest.vectors.sections.count;
+  assert.ok(rows >= 2, "a cap of one row less is a valid setting");
+  const reader = searchWorker(t);
+  await assert.rejects(reader.acquire({ maxRows: rows - 1 }), invalidPublication);
+  const admitted = await reader.acquire({ maxRows: rows });
+  assert.equal(admitted.id, f.id);
+  assert.equal(admitted.loads, 1, "the refused generation was never loaded");
+});
+
 test("atomic rotation coalesces cold B, preserves leased A and refuses a third active generation", { timeout: 30_000 }, async t => {
   const f = await acquisitionFixture(t);
   await f.put("Second.md", note("Another synthetic note."));

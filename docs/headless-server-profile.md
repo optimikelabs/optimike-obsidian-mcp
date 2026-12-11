@@ -1237,7 +1237,24 @@ alongside the lexical scan. If the index is still loading when the scan
 finishes, search returns lexical results with `slow` or the last known failure.
 The readiness check and query encoder have up to 150 ms of additional grace.
 The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
-and 60,000 vector rows (up to 4,096 dimensions).
+4,096 dimensions and 60,000 vector rows, and the hybrid search worker runs with
+a 256 MiB old-generation heap limit. `SMART_ENV_GENERATION_MAX_ROWS` (an integer
+from 1 to 88,000) changes the row limit and
+`OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB` (an integer from 256 to 1,024) the
+heap limit; the byte and dimension limits do not change. A row limit above
+60,000 requires a heap of at least 640 MiB. An invalid value or combination
+stops the server at startup with `semantic_budget_invalid`, which names the
+setting and its bounds, never the value. A generation over a limit returns
+lexical results with `semanticStatus: "unavailable"` and the reason
+`The external semantic generation exceeds the hybrid search memory budget.`
+It stays refused until its identity changes.
+With the local e5-small query encoder and a 640 MiB heap, on Windows and in a
+Linux container, generations of 73,000
+and 88,000 rows were served cold, warm and after a generation change; the
+worker heap stayed below 340 MiB. Vectors live outside the V8 heap and the
+encoder's native memory is not counted in it: size the host or container from
+the process resident memory, 1.3 to 1.5 GiB for the whole process in that
+measurement (lexical search included), not from the heap setting.
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker

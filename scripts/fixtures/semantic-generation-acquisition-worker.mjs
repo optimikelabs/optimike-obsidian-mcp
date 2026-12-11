@@ -32,9 +32,10 @@ const store = new SemanticGenerationAcquisition(async generation => {
   return readProducedSemanticSnapshot(generation);
 });
 
-parentPort.on("message", async ({ port, hold, checkImmutable, now, nowAfterUse, requireFresh, readError, minCoverage, announce }) => {
+parentPort.on("message", async ({ port, hold, checkImmutable, now, nowAfterUse, requireFresh, readError, minCoverage, maxRows, announce }) => {
   if (now !== undefined) Date.now = () => now;
   if (minCoverage !== undefined) process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = String(minCoverage);
+  if (maxRows !== undefined) process.env.SMART_ENV_GENERATION_MAX_ROWS = String(maxRows);
   const readFile = fs.readFile;
   if (readError) {
     fs.readFile = async (file, ...args) => {

@@ -3,6 +3,7 @@ import { createReadStream, promises as fs, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { z } from "zod/v3";
 import { readGenerationEncoderProfile, type SemanticEncoderProfile } from "./semanticEncoderProfile.js";
+import { semanticGenerationBudget } from "./semanticGenerationBudget.js";
 import { SemanticGenerationError, type SemanticCoverage } from "./semanticGenerationError.js";
 import { semanticVaultBinding } from "./semanticVaultBinding.js";
 import { readSmartEnvV3, smartBlockVectorFile, smartModelFingerprint } from "./smartEnvV3.js";
@@ -59,10 +60,11 @@ export type ExternalSemanticGeneration = {
   manifest: z.infer<typeof manifestSchema> & { encoderProfile?: SemanticEncoderProfile | null };
 };
 
-export function fitsSemanticGenerationBudget({ manifest, metadataBytes }: ExternalSemanticGeneration): boolean {
+export function fitsSemanticGenerationBudget({ manifest, metadataBytes }: ExternalSemanticGeneration,
+  { maxRows } = semanticGenerationBudget()): boolean {
   const { model, vectors } = manifest;
   const rows = vectors.notes.count + vectors.sections.count;
-  return rows <= 60_000 && model.dimensions <= 4096 &&
+  return rows <= maxRows && model.dimensions <= 4096 &&
     rows * model.dimensions * 4 <= 160 * 1024 * 1024 && metadataBytes <= 48n * 1024n * 1024n;
 }
 

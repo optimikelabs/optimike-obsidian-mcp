@@ -10,6 +10,7 @@ import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
+import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
 
 /** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
 function splitPathPrefixes(raw = "") {
@@ -371,8 +372,18 @@ const EnvSchema = z
     OBSIDIAN_VAULT: z.string().optional(),
     OBSIDIAN_SYNC_HEARTBEAT_FILE: z.string().optional(),
     OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: z.string().optional(),
+    // Read by the hybrid search supervisor and worker; validated here so an
+    // invalid value stops startup instead of surfacing at the first search.
+    SMART_ENV_GENERATION_MAX_ROWS: z.string().optional(),
+    OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: z.string().optional(),
   })
   .superRefine((env, ctx) => {
+    try {
+      semanticGenerationBudget(env);
+    } catch (error) {
+      if (!(error instanceof SemanticGenerationBudgetError)) throw error;
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [error.setting], message: error.message });
+    }
     if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" &&
         env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(value => value.trim()) &&
         !env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.every(prefix => prefix.split("/").every(part =>
@@ -499,6 +510,11 @@ if (!parsedEnv.success) {
   console.error("❌ Invalid environment configuration.");
   if (parsedEnv.error.issues.some(issue => issue.path[0] === "OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES")) {
     console.error("headless_publish_prefix_invalid: configure visible vault-relative agent directories.");
+  }
+  // Budget messages name the setting and its bounds, never the rejected value.
+  for (const issue of parsedEnv.error.issues) {
+    if (issue.path[0] === "SMART_ENV_GENERATION_MAX_ROWS" || issue.path[0] === "OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB")
+      console.error("semantic_budget_invalid: " + issue.message);
   }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,

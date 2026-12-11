@@ -381,7 +381,10 @@ The manifest must record a valid build time, vault binding and coverage.
 `SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT` sets the minimum share of candidate
 notes indexed (greater than 0 and at most 100, default `90`). Candidates include
 notes skipped by encoding or size restrictions after the inventory exclusions.
-The reader checks that the coverage counts match the vector counts. An
+The reader checks that the coverage counts match the vector counts.
+`SMART_ENV_GENERATION_MAX_ROWS` caps the vector rows a reader admits (default
+`60000`); see the [headless server profile](headless-server-profile.md) for its
+bounds and the matching worker heap setting. An
 unchanged service inventory can keep its existing generation until it ages out.
 Run an explicit build to refresh its publication time.
 Without the pointer setting, the resolver returns no generation and reads no
