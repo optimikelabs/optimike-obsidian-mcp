@@ -1,7 +1,7 @@
 const { DatabaseSync } = require("node:sqlite");
 const { readdirSync, lstatSync } = require("node:fs");
 const { join, basename, dirname } = require("node:path");
-const { DB_NAME, DEVICE_NAME, preparePortably } = require("./store.cjs");
+const { DB_NAME, DEVICE_NAME, preparePortably, SAME_CONTENT_QUERY, sameContentNames } = require("./store.cjs");
 const { verifiedBytes } = require("./disappearance.cjs");
 const { notePath, noteKey } = require("./paths.cjs");
 
@@ -244,11 +244,11 @@ function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
       : db.prepare(`SELECT seq, triggerSeq, report, notifiedAt FROM disappearances
         ${resolvable ? "WHERE resolvedMs IS NULL" : ""} ORDER BY seq, triggerSeq`).all();
     // N6: on an open loss, the same bytes found now under other names, marked unproven (as store.cjs shows them).
-    const same = which === "open" && hasTable("heads")
-      ? db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? ORDER BY path LIMIT 5") : null;
+    // The heads are asked once per content, whatever the number of alerts that share it.
+    const same = which === "open" && hasTable("heads") ? db.prepare(SAME_CONTENT_QUERY) : null;
+    const names = sameContentNames(digest => same.all(digest));
     const withSameContent = report => {
-      if (!same || report.kind || !report.sha256 || !report.path) return report;
-      const paths = same.all(report.sha256, report.path).map(row => row.path);
+      const paths = same ? names(report) : [];
       return paths.length ? { ...report, identicalContentAt: paths, identicalContentProven: false } : report;
     };
     return rows.map(row => ({ ...withSameContent(JSON.parse(row.report)), seq: row.seq, triggerSeq: row.triggerSeq, notifiedAt: row.notifiedAt,

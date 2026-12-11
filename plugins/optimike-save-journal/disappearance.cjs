@@ -441,9 +441,12 @@ function excerpt(bytes = EMPTY) {
   return bytes.toString("utf8", 0, length).trimEnd() + (length < bytes.length ? "…" : "");
 }
 
+// A move that only changes the path of the same bytes: the local actor's own rename, or (N6) a move a server proved
+// by file identity (identityMove). It protects nothing by itself: the earlier saves and publications of its source
+// follow it to its destination, where they are judged like those of a note that never moved.
 function isAttributedMove(entry, includeEditor = false) {
-  return (entry.localWrite || (includeEditor && entry.origin === "editor-save")) && entry.event === "rename" && entry.fromPath &&
-    entry.sha256 && entry.sha256 === entry.previousSha256;
+  return (entry.localWrite || entry.identityMove || (includeEditor && entry.origin === "editor-save")) &&
+    entry.event === "rename" && entry.fromPath && entry.sha256 && entry.sha256 === entry.previousSha256;
 }
 
 function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory, orderOnly, contentOnly, managed = managedFields() } = {}) {
@@ -621,11 +624,9 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     // (owner decision 8b of 04/12). Its deleted bytes stay recoverable.
     if (entry.event === "delete") continue;
     if (entry.event === "rename") {
-      // N6: a move proven by file identity is not a copy, so a new file at its source takes nothing from it.
-      if (hash === entry.sha256 && hash && (!from || entry.identityMove)) continue;
-      // N6: after a move proven by identity, a file at its source is another file: it never stands for these bytes.
-      if (beforeHeads && ((priorFrom && !entry.identityMove) || !prior)) continue;
-      if (beforeHeads && (!from || entry.identityMove) && hash) {
+      if (hash === entry.sha256 && hash && !from) continue;
+      if (beforeHeads && (priorFrom || !prior)) continue;
+      if (beforeHeads && !from && hash) {
         const { before, after, depleted, old, current, beforePartial, afterPartial } = context(entry.path);
         if (!depleted.size) continue;
         saved = bytes(entry.sha256);

@@ -897,8 +897,20 @@ configurable.
   Un contenu identique ne tient jamais lieu de cette preuve. Un déplacement vers
   `.trash/`, un renommage qu’un client de synchronisation applique comme une
   suppression puis une création, une création dont l’enregistrement a plus de
-  30 jours ou un système de fichiers qui ne garde pas la date de naissance
-  ouvre l’alerte de perte.
+  30 jours ou un système de fichiers qui ne garde pas la date de naissance, ou
+  ne la garde qu’à la milliseconde, ouvre l’alerte de perte. Les déplacements
+  sont décidés une fois par passe, pour toutes les créations ensemble, à partir
+  de l’emplacement que le magasin donne à chaque création (suivi depuis sa
+  publication à travers les déplacements déjà prouvés), avant toute autre
+  inscription : l’ordre de lecture des chemins ne décide de rien. Dès qu’une
+  suppression, ou un autre fichier, est inscrit à cet emplacement, la création
+  n’a plus d’emplacement et aucun déplacement n’est plus prouvé pour elle. Un
+  nom que le magasin ne peut pas tenir, un fichier ou un dossier illisible, ou
+  toute erreur pendant la recherche d’un déplacement ne prouve rien et n’arrête
+  jamais la passe : le contrôle des pertes tourne toujours. Une limite
+  demeure : Node ne lit pas la génération d’inode ; sur un noyau qui date les
+  naissances au tic d’horloge, une création supprimée puis un autre fichier créé
+  dans le tic de sa naissance ne se distinguent pas.
   `obsidian_save_journal_alerts` la liste et rend ses octets (`alertId`,
   `includeBytes`) avec le SHA-256 du plan. Le rapprochement n’écrit que le
   magasin, jamais le coffre, et ne tourne qu’au démarrage du serveur et à

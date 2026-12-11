@@ -106,6 +106,20 @@ const PREPARED_TABLE = `CREATE TABLE IF NOT EXISTS prepared_versions (planId TEX
 const DEVICE_NAME = "device-format-1.sqlite";
 // N6: a relocation matched by content (matched-relocation) or proven by file identity (identity-relocation).
 const RELOCATED = new Set(["matched-relocation", "identity-relocation"]);
+// N6: the first names, in order, of the notes that hold a content now: one more than an alert shows, so that the lost
+// note's own path can be left out of them.
+const SAME_CONTENT_SHOWN = 5;
+const SAME_CONTENT_QUERY = `SELECT path FROM heads WHERE sha256 = ? ORDER BY path LIMIT ${SAME_CONTENT_SHOWN + 1}`;
+// The names to show on an alert (its report), from `query(sha256)`, asked once per content.
+function sameContentNames(query) {
+  const asked = new Map();
+  return report => {
+    if (report.kind || !report.sha256 || !report.path) return [];
+    let names = asked.get(report.sha256);
+    if (!names) asked.set(report.sha256, names = query(report.sha256).map(row => row.path));
+    return names.filter(name => name !== report.path).slice(0, SAME_CONTENT_SHOWN);
+  };
+}
 const EARLIER_JOURNAL = /^journal(?:-format-\d+)?\.sqlite$/;
 const EARLIER_DEVICE = /^device(?:-format-\d+)?\.sqlite$/;
 // Synthetic identity of a notice about an earlier file: seq 0, triggerSeq EARLIER_ALERT - id.
@@ -980,7 +994,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     // N6: equal content proves nothing about where a note went. It is shown on an open loss, never used to close,
     // hold back or turn a deletion into a move (owner decision of 11/12).
-    const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? ORDER BY path LIMIT 5");
+    const sameHeads = db.prepare(SAME_CONTENT_QUERY);
     const queueCheck = db.prepare("INSERT INTO disappearance_checks (seq, orderOnly, contentOnly) VALUES (?, ?, ?)");
     const queuePreimage = db.prepare("INSERT INTO overwritten_preimages VALUES (?, ?)");
     const readPreimage = db.prepare("SELECT sha256 FROM entries WHERE seq = ?");
@@ -1056,8 +1070,11 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       for (const planId of planIds) hold.run(trigger.seq, planId, trigger.orderOnly, trigger.contentOnly);
     }
     // prepared_versions exists only once a plan was prepared: until then, no entry is a publication.
+    // N6: a move proven by identity keeps its own origin and is marked identityMove: the judge reads it as a move of
+    // the same bytes (isAttributedMove), never as a save of its own. Only a relocation matched by content, which
+    // journals written before N6 may hold, is still read as an editor's rename.
     const historyOf = published => db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
-      CASE WHEN contentSource IN ('matched-relocation', 'identity-relocation') THEN 'editor-save' ELSE origin END AS origin,
+      CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
       sha256, previousSha256, localWrite, contentSource = 'identity-relocation' AS identityMove,
       ${published ? publicationPlan : "NULL"} AS publication FROM entries e
       WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource IN ('matched-relocation', 'identity-relocation')
@@ -1068,7 +1085,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     let publishedPaths;
     let governedWrite;
     const localHistory = () => hasPrepared.get() ? (publishedHistory ??= historyOf(true)) : unpublishedHistory;
-    const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
+    const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite,
+      contentSource = 'identity-relocation' AS identityMove FROM entries
       WHERE (origin = 'editor-save' OR contentSource IN ('matched-relocation', 'identity-relocation') OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
@@ -2133,9 +2151,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
             for (const name of names) {
               track(name);
               for (const entry of localHistory().iterate(trigger.seq, name, name)) {
-                // N6: a move proven by identity keeps naming the plan whose publication it carries.
-                histories.set(entry.seq, entry.identityMove && !entry.publication
-                  ? { ...entry, publication: planBefore(entry.fromPath, entry.seq) } : entry);
+                histories.set(entry.seq, entry);
                 names.add(entry.path);
                 if (isAttributedMove(entry, trigger.contentOnly)) names.add(entry.fromPath);
               }
@@ -2250,7 +2266,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         yield;
         try { restore(digest); } catch { /* restore recorded the lasting alert */ }
       }
-      return [...unannounced.all().map(row => withDeletion(JSON.parse(row.report))),
+      const sameContent = sameContentNote();
+      return [...unannounced.all().map(row => withDeletion(sameContent(JSON.parse(row.report)))),
         ...refusals.all().filter(row => !row.notifiedAt).map(refusalFinding),
         ...unrecordedAlerts().filter(alert => !alert.notifiedAt),
         ...earlierNotices.open().filter(notice => !notice.notifiedAt)];
@@ -2262,15 +2279,19 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     // N6: the same bytes as a lost version, found now under other names, are shown on its open alert and marked
-    // unproven (identicalContentProven: false). They neither close the alert nor turn it into a move.
-    function withSameContent(report) {
-      if (report.kind || !report.sha256 || !report.path) return report;
-      const paths = sameHeads.all(report.sha256, report.path).map(row => row.path);
-      return paths.length ? { ...report, identicalContentAt: paths, identicalContentProven: false } : report;
+    // unproven (identicalContentProven: false). They neither close the alert nor turn it into a move. One listing
+    // asks the heads once per content, whatever the number of alerts that share it.
+    function sameContentNote() {
+      const names = sameContentNames(digest => sameHeads.all(digest));
+      return report => {
+        const paths = names(report);
+        return paths.length ? { ...report, identicalContentAt: paths, identicalContentProven: false } : report;
+      };
     }
 
     function openDisappearances() {
-      return [...opened.all().map(row => withDeletion(withSameContent({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt }))),
+      const sameContent = sameContentNote();
+      return [...opened.all().map(row => withDeletion(sameContent({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt }))),
         ...refusals.all().map(refusalFinding), ...unrecordedAlerts(), ...earlierNotices.open()];
     }
 
@@ -2383,7 +2404,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       refreshPreparedShape();
       const paths = new Set();
       for (const row of watched.iterate()) {
-        if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
+        if (isAttributedMove(row) && !row.identityMove && !paths.has(row.fromPath)) continue;
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
       }
@@ -2410,22 +2431,34 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       return { sha256: digest, size };
     }
 
-    // N6: the plan whose publication a watched name descends from, following this journal's own renames back, each
-    // hop bounded by the rename's seq (a path reused by a later plan never answers for an earlier move).
-    function publicationPlanOf(name) {
-      return planBefore(journalPath(name), Number.MAX_SAFE_INTEGER);
-    }
-    function planBefore(current, bound) {
-      if (!hasPrepared.get()) return null;
-      for (let hops = 0; hops < 64; hops++) {
-        const plan = db.prepare(`SELECT planId, publishedSeq FROM prepared_versions WHERE path = ? AND publishedSeq IS NOT NULL
-          AND publishedSeq < ? ORDER BY publishedSeq DESC LIMIT 1`).get(current, bound);
-        const move = db.prepare(`SELECT seq, fromPath FROM entries WHERE path = ? AND event = 'rename' AND fromPath IS NOT NULL
-          AND seq < ? ORDER BY seq DESC LIMIT 1`).get(current, bound);
-        if (!move || (plan && plan.publishedSeq > move.seq)) return plan?.planId ?? null;
-        current = move.fromPath; bound = move.seq;
+    // N6: where this journal places, now, the file each confirmed publication wrote: asked from the plan forward, never
+    // from a path back (a path is not a file: after a deletion, a departure or another file's arrival, the same path
+    // would still answer for a plan whose file is no longer there). From the publication's own entry, only a move
+    // proven by identity is followed. The first deletion, creation, arrival or other creation published at the place,
+    // or any other departure from it, ends it: the plan is then placed nowhere, and nothing is proven for it again.
+    function publishedFiles() {
+      refreshPreparedShape();
+      if (!hasPrepared.get()) return [];
+      // The first entry after `seq` that takes the file away from the place, and the first that puts another file
+      // there (each by its own index: entries_from_seq, entries_path_seq).
+      const departure = db.prepare(`SELECT seq, path, contentSource FROM entries WHERE fromPath = ? AND seq > ?
+        ORDER BY seq LIMIT 1`);
+      const arrival = db.prepare(`SELECT seq FROM entries WHERE path = ? AND seq > ? AND (event IN ('delete', 'create', 'rename')
+        OR seq IN (SELECT publishedSeq FROM prepared_versions WHERE baseSha256 IS NULL)) ORDER BY seq LIMIT 1`);
+      const places = [];
+      for (const plan of db.prepare(`SELECT p.planId, e.path, e.seq FROM prepared_versions p
+        JOIN entries e ON ${publicationMatch} ORDER BY e.seq, p.planId`).all()) {
+        let { path: place, seq } = plan;
+        for (;;) {
+          const left = departure.get(place, seq);
+          const taken = arrival.get(place, seq);
+          if (!left && !taken) break;
+          if (!left || (taken && taken.seq < left.seq) || left.contentSource !== "identity-relocation") { place = null; break; }
+          [place, seq] = [left.path, left.seq];
+        }
+        if (place !== null && isNote(place)) places.push({ planId: plan.planId, path: place });
       }
-      return null;
+      return places;
     }
 
     // N6: a move proven by the caller from file identity (never from content). Records the rename with the kept head
@@ -3107,7 +3140,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
 
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead,
-      publicationPlanOf, relocateIdentified,
+      publishedFiles, relocateIdentified,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
@@ -3141,4 +3174,5 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
   }
 }
 
-module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, preparePortable, preparePortably };
+module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, preparePortable, preparePortably,
+  SAME_CONTENT_QUERY, sameContentNames };

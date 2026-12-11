@@ -824,7 +824,18 @@ effect on the vault. The journal module is this repository's
   unchanged while read. Equal content is never taken as that proof. A move into
   `.trash/`, a rename a sync client applies as a deletion and a creation, a
   creation whose record is older than 30 days, or a file system that keeps no
-  birth time opens the loss alert. `obsidian_save_journal_alerts`
+  birth time, or keeps it only to the millisecond, opens the loss alert. The
+  moves are decided once per run, for all creations together, from the place
+  the journal gives each creation (followed from its publication through the
+  moves already proven), before anything else is recorded: the order in which
+  paths are read decides nothing. Once a deletion, or another file, is recorded
+  at that place, the creation is placed nowhere and no move is proven for it
+  again. A name the journal cannot hold, a file or folder that cannot be read,
+  or any error while looking for a move proves nothing and never stops the run:
+  the loss check always runs. One limit remains: Node reads no inode
+  generation, so on a kernel that dates births at the clock tick, a creation
+  deleted and another file created within the tick of its birth cannot be told
+  apart. `obsidian_save_journal_alerts`
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
   SHA-256. It writes the save journal only, never the vault, and runs only at
   server startup and at each `obsidian_note_create_plan` and
