@@ -177,6 +177,9 @@ by default.
 - Test `headless-guarded` and `headless-filesystem` on a copied or dedicated
   vault before production use.
 - Keep `MCP_WRITE_MODE=readonly` unless the intended writes are understood.
+- Direct write tools and governed replacement refuse any hidden vault path
+  (a segment starting with `.`, such as `.obsidian/`, `.trash/` or `.git/`)
+  with `hidden_path_write_refused`, before any filesystem or Local REST effect.
 - Governed whole-note replacement is exposed only with a shared live Obsidian
   REST service. Planning is rejected in `readonly`; apply and recover recheck
   the current write policy before any possible effect.

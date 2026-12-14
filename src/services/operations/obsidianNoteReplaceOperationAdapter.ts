@@ -15,6 +15,7 @@ import type {
   AtomicWriteStatusResponse,
 } from "../obsidianRestAPI/types.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
 import { NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED, supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
@@ -672,6 +673,7 @@ function validateInput(
   ) {
     throw new Error(`path must identify a ${profile.targetLabel}.`);
   }
+  assertVisibleVaultWritePath(input.path);
   if (!input.idempotencyKey.trim()) {
     throw new Error("idempotencyKey is required.");
   }
@@ -1560,12 +1562,18 @@ export class ObsidianNoteReplaceOperationAdapter
         "Modified-time settlement observation was not started after the CAS attempt.",
       );
     }
-    if (remainingMs <= 0) return;
     const sleep =
       this.options.sleep ??
       ((milliseconds: number) =>
         new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
-    await sleep(remainingMs);
+    // A timer may fire slightly before the wall-clock deadline: sleep out any remainder.
+    for (
+      let remaining = remainingMs;
+      remaining > 0;
+      remaining = this.modifiedTimeSettlementObservationRemainingMs(plan)
+    ) {
+      await sleep(remaining);
+    }
   }
 
   private modifiedTimeSettlementObservationRemainingMs(

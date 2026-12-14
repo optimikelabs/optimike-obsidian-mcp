@@ -19,6 +19,7 @@ import type {
 } from "./operations/obsidianNoteReplaceJournal.js";
 import type { RestBaseAtomicWriteBackend } from "./operations/restBaseAtomicWriteBackend.js";
 import { assertWriteAllowed } from "./writePolicy.js";
+import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 import { BaseEngineCheckSchema, type BaseEngineCheck } from "./basesEngineContract.js";
 import { checkBaseFormulasBeforeSealing, type BaseEngine } from "./baseFormulaEngineCheck.js";
 
@@ -159,6 +160,7 @@ export class GovernedBaseConfigRuntime {
     const canonical = intent(input.path, input.operations);
     const durableKey = internalKey(key);
     assertPolicy("plan", input.path, canonical.operations.length);
+    assertVisibleVaultWritePath(input.path);
     const existing = this.journal.getByIdempotencyKey(durableKey);
     if (existing) {
       projection(existing, key, canonical.digest);

@@ -319,6 +319,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_markdown_plan_forbidden",
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
+  "hidden_path_write_refused",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -861,6 +862,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The filesystem link index was written by a newer server version that shares this cache. Update or restart this server; it will not rewrite that index.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
+  if (reasonCode === "hidden_path_write_refused")
+    return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")

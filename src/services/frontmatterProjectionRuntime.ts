@@ -13,6 +13,7 @@ import {
   type OperationReceipt,
 } from "./operations/contract.js";
 import { assertWriteAllowed } from "./writePolicy.js";
+import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 import { DatePreparationPlanFailure, frontmatterAssessment } from "./obsidianFrontmatterFormat.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import {
@@ -275,6 +276,7 @@ export class GovernedFrontmatterRuntime {
       batchCount: operations.length,
       frontmatterKeys: operations.map((operation) => operation.key),
     });
+    assertVisibleVaultWritePath(input.path);
     const existing = this.noteRuntime.findPlanByIdempotencyKey(internalKey);
     if (existing) {
       storedProjection(existing, publicKey, intentDigest);
