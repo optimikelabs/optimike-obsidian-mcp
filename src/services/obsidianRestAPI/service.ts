@@ -200,10 +200,19 @@ export class ObsidianRestApiService {
       operation: `ObsidianAPI_${operationName}`,
     };
     // Only the direct write tools write through `/vault/`: refuse a hidden
-    // target as Local REST would resolve it ("..", percent-encoding).
+    // target as Local REST would resolve it ("..", percent-encoding), or any
+    // traversal that escapes `/vault/`.
     const method = String(requestConfig.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "HEAD" && typeof requestConfig.url === "string") {
-      const { pathname } = new URL(requestConfig.url, "http://127.0.0.1");
+      const rawUrl = requestConfig.url;
+      const { pathname } = new URL(rawUrl, "http://127.0.0.1");
+      if (/^\/vault(?:[/?\\#]|$)/u.test(rawUrl) && !pathname.startsWith("/vault/")) {
+        throw new McpError(
+          BaseErrorCode.FORBIDDEN,
+          "Direct write tools refuse vault paths that traverse outside '/vault/'.",
+          { reasonCode: "hidden_path_write_refused" },
+        );
+      }
       if (pathname.startsWith("/vault/")) {
         assertVisibleVaultWritePath(pathname.slice("/vault/".length).split("/").map(decodeURIComponent).join("/"));
       }

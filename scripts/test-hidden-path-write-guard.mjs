@@ -4,20 +4,36 @@
 // intact, and against Local REST no write request leaves the server. Internal
 // writers (shared cache, journals, Bridges) do not use these tools.
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
+import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
+import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 
 const MAIN_JS = ".obsidian/plugins/x/main.js";
 const DATA_JSON = ".obsidian/plugins/x/data.json";
 const VISIBLE = "Notes/Visible.md";
 const REFUSAL = "hidden_path_write_refused";
 const sha1 = (content) => createHash("sha1").update(content).digest("hex");
+
+function detectWindowsShortName(root, entryName) {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const out = execFileSync("cmd.exe", ["/c", "dir", "/x", "/a", root], { encoding: "utf8" });
+    const escaped = entryName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const match = out.match(new RegExp(`([A-Z0-9~_!-]+)\\s+${escaped}\\r?$`, "m"));
+    return match?.[1] && !match[1].startsWith(".") ? match[1] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function createVault() {
   const root = await mkdtemp(path.join(os.tmpdir(), "optimike-hidden-guard-"));
@@ -101,16 +117,40 @@ await scenario("headless-filesystem direct tools leave hidden files intact", asy
     const before = await snapshot(root);
     const mainHash = sha1(before.main.toString("utf8"));
     const dataHash = sha1(before.data.toString("utf8"));
+    const visibleBefore = await readFile(path.join(root, VISIBLE), "utf8");
+    const visibleHash = sha1(visibleBefore);
+    // Junction/symlink pointing to `.obsidian` plus a Windows 8.3 short name (when enabled).
+    await symlink(
+      path.join(root, ".obsidian"),
+      path.join(root, "visibleLink"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const shortObsidian = detectWindowsShortName(root, ".obsidian");
+    const forbiddenNewPaths = [
+      path.join(root, ".obsidian", "newSub", "evil.md"),
+      path.join(root, ".obsidian", "newSub2", "moved.md"),
+      path.join(root, ".obsidian", "plugins", "evilPlugin", "main.js"),
+      path.join(root, ".obsidian", "plugins", "evilPlugin2", "main.js"),
+    ];
     // Each attempt starts from the original bytes, so a miss cannot mask the next one.
     const reset = async () => {
       await rm(path.join(root, "Notes", "main.js"), { force: true });
+      await rm(path.join(root, ".obsidian", "newSub"), { recursive: true, force: true });
+      await rm(path.join(root, ".obsidian", "newSub2"), { recursive: true, force: true });
+      await rm(path.join(root, ".obsidian", "plugins", "evilPlugin"), { recursive: true, force: true });
+      await rm(path.join(root, ".obsidian", "plugins", "evilPlugin2"), { recursive: true, force: true });
       await writeFile(path.join(root, MAIN_JS), before.main);
       await writeFile(path.join(root, DATA_JSON), before.data);
+      await writeFile(path.join(root, VISIBLE), visibleBefore, "utf8");
     };
     let effects = 0;
     const observe = async () => {
       const now = await snapshot(root);
+      const anyCreated = await Promise.all(
+        forbiddenNewPaths.map((p) => stat(p).then(() => true, () => false)),
+      );
       if (!now.main.equals(before.main) || !now.data.equals(before.data) ||
+          anyCreated.some(Boolean) ||
           await stat(path.join(root, "Notes", "main.js")).then(() => true, () => false)) effects += 1;
       await reset();
     };
@@ -121,6 +161,14 @@ await scenario("headless-filesystem direct tools leave hidden files intact", asy
       ["obsidian_manage_tags", { filePath: MAIN_JS, operation: "add", tags: ["t"], expectedHash: mainHash }],
       ["obsidian_delete_note", { filePath: DATA_JSON, expectedHash: dataHash }],
       ["obsidian_move_note", { sourcePath: MAIN_JS, targetPath: "Notes/main.js", expectedHash: mainHash }],
+      // Symlink/junction + non-existent nested subdirectory (write and move).
+      ["obsidian_update_note", { targetType: "filePath", targetIdentifier: "visibleLink/newSub/evil.md", modificationType: "wholeFile", wholeFileMode: "append", content: "evil" }],
+      ["obsidian_move_note", { sourcePath: VISIBLE, targetPath: "visibleLink/newSub2/moved.md", expectedHash: visibleHash }],
+      // Windows 8.3 short name + non-existent nested subdirectory (when 8.3 names exist on volume).
+      ...(shortObsidian ? [
+        ["obsidian_update_note", { targetType: "filePath", targetIdentifier: `${shortObsidian}/plugins/evilPlugin/main.js`, modificationType: "wholeFile", wholeFileMode: "append", content: "module.exports = class Evil {};" }],
+        ["obsidian_move_note", { sourcePath: VISIBLE, targetPath: `${shortObsidian}/plugins/evilPlugin2/main.js`, expectedHash: visibleHash }],
+      ] : []),
     ];
     const missed = await missedRefusals(client, attempts, observe);
     await observe();
@@ -150,19 +198,22 @@ await scenario("live direct tools send no Local REST write for a hidden path", a
       response.end(JSON.stringify({ service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "test", self: "test" } }));
       return;
     }
+    if (!["GET", "HEAD"].includes(request.method ?? "")) {
+      const recordedTarget = url.pathname.startsWith("/vault/")
+        ? url.pathname.slice("/vault/".length).split("/").map(decodeURIComponent).join("/")
+        : url.pathname;
+      writes.push(`${request.method} ${recordedTarget}`);
+      request.resume();
+      response.statusCode = url.pathname.startsWith("/vault/") ? 204 : 404;
+      response.end();
+      return;
+    }
     if (!url.pathname.startsWith("/vault/")) {
       response.statusCode = 404;
       response.end("not found");
       return;
     }
     const relative = url.pathname.slice("/vault/".length).split("/").map(decodeURIComponent).join("/");
-    if (!["GET", "HEAD"].includes(request.method ?? "")) {
-      writes.push(`${request.method} ${relative}`);
-      request.resume();
-      response.statusCode = 204;
-      response.end();
-      return;
-    }
     const absolute = path.join(root, relative);
     try {
       if (relative === "" || relative.endsWith("/")) {
@@ -216,8 +267,11 @@ await scenario("live direct tools send no Local REST write for a hidden path", a
       ["obsidian_manage_frontmatter", { filePath: MAIN_JS, operation: "set", key: "k", value: "v" }],
       ["obsidian_manage_tags", { filePath: MAIN_JS, operation: "add", tags: ["t"] }],
       ["obsidian_delete_note", { filePath: DATA_JSON }],
-      // A traversal that Local REST resolves into the hidden folder.
+      // A traversal that Local REST resolves into the hidden folder or above `/vault/`.
       ["obsidian_delete_note", { filePath: "Notes/../.obsidian/plugins/x/data.json" }],
+      ["obsidian_delete_note", { filePath: "Notes/../../.obsidian/plugins/x/data.json" }],
+      ["obsidian_update_note", { targetType: "filePath", targetIdentifier: "Notes/../../.obsidian/plugins/x/main.js", modificationType: "wholeFile", wholeFileMode: "append", content: "\n//x" }],
+      ["obsidian_update_note", { targetType: "filePath", targetIdentifier: "Notes/../../active/", modificationType: "wholeFile", wholeFileMode: "append", content: "\n//x" }],
     ];
     const missed = await missedRefusals(client, attempts);
     assert.deepEqual({ missed, writes }, { missed: [], writes: [] },
@@ -234,6 +288,84 @@ await scenario("live direct tools send no Local REST write for a hidden path", a
     await client.close();
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+await scenario("governed plan runtimes refuse hidden paths before backend read or date preparation", async () => {
+  const restoreApiKey = hermeticApiKey("fixture-api-key");
+  const { config } = await import("../dist/config/index.js");
+  const { ObsidianNoteReplaceOperationAdapter } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
+  const { GovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
+  const { GovernedFrontmatterRuntime } = await import("../dist/services/frontmatterProjectionRuntime.js");
+  const { GovernedTextPatchRuntime } = await import("../dist/services/textPatchProjectionRuntime.js");
+  const { GovernedBaseConfigRuntime } = await import("../dist/services/baseConfigProjectionRuntime.js");
+  const { GovernedBaseFormulaRuntime } = await import("../dist/services/baseFormulaProjectionRuntime.js");
+  const { GovernedCanvasRuntime } = await import("../dist/services/canvasProjectionRuntime.js");
+  restoreApiKey();
+
+  const jRoot = await mkdtemp(path.join(os.tmpdir(), "optimike-hidden-gov-"));
+  const journal = new ObsidianNoteReplaceJournal(path.join(jRoot, "journal.sqlite"));
+  const prevWriteMode = config.mcpWriteMode;
+  config.mcpWriteMode = "full";
+  let statusCalls = 0;
+  let readCalls = 0;
+  let prepareDateCalls = 0;
+  const backend = {
+    withContext: (_ctx, fn) => fn(),
+    status: async () => {
+      statusCalls += 1;
+      throw new Error("status should not be called for a hidden path");
+    },
+    read: async () => {
+      readCalls += 1;
+      throw new Error("read should not be called for a hidden path");
+    },
+    prepareForPlan: async () => {
+      prepareDateCalls += 1;
+      throw new Error("prepareForPlan should not be called for a hidden path");
+    },
+    replace: async () => {
+      throw new Error("replace should not be called for a hidden path");
+    },
+  };
+  const adapter = new ObsidianNoteReplaceOperationAdapter(backend, journal);
+  const noteRuntime = new GovernedNoteReplaceRuntime(backend, journal, adapter, 5_000);
+  const frontmatterRuntime = new GovernedFrontmatterRuntime(noteRuntime);
+  const textPatchRuntime = new GovernedTextPatchRuntime(noteRuntime);
+  const baseConfigRuntime = new GovernedBaseConfigRuntime(backend, journal);
+  const baseFormulaRuntime = new GovernedBaseFormulaRuntime(backend, journal, adapter, 5_000);
+  const canvasRuntime = new GovernedCanvasRuntime(backend, journal, adapter, 5_000);
+  try {
+    const cases = [
+      ["note_replace_plan", () => noteRuntime.planPublicDirect({ path: ".trash/x.md", nextContent: "---\ntitle: test\n---\nbody\n", idempotencyKey: "gov-hidden-replace" })],
+      ["frontmatter_patch_plan", () => frontmatterRuntime.plan({ path: "Notes/.hidden/x.md", operations: [{ op: "set", key: "title", value: "x" }], idempotencyKey: "gov-hidden-fm" })],
+      ["text_patch_plan", () => textPatchRuntime.plan({ path: ".trash/x.md", operations: [{ op: "replace_literal", search: "a", replacement: "b" }], idempotencyKey: "gov-hidden-tp" })],
+      ["base_config_patch_plan", () => baseConfigRuntime.plan({ path: "Notes/.hidden/x.base", operations: [{ op: "set_formula", name: "f", expression: "1" }], idempotencyKey: "gov-hidden-bc" })],
+      ["base_formula_patch_plan", () => baseFormulaRuntime.plan({ path: ".trash/x.base", operations: [{ op: "set_formula", name: "f", expression: "1" }], idempotencyKey: "gov-hidden-bf" })],
+      ["canvas_patch_plan", () => canvasRuntime.plan({ path: ".trash/x.canvas", operations: [{ op: "add_text_node", id: "n1", text: "x", x: 0, y: 0, width: 100, height: 100 }], idempotencyKey: "gov-hidden-cv" })],
+    ];
+    for (const [label, run] of cases) {
+      statusCalls = 0;
+      readCalls = 0;
+      prepareDateCalls = 0;
+      await assert.rejects(run, (error) => {
+        assert.ok(error instanceof McpError, `${label}: expected McpError, got ${error}`);
+        assert.equal(error.code, BaseErrorCode.FORBIDDEN, `${label}: expected FORBIDDEN`);
+        assert.equal(error.details?.reasonCode, REFUSAL, `${label}: expected ${REFUSAL}`);
+        return true;
+      });
+      assert.deepEqual(
+        { label, statusCalls, readCalls, prepareDateCalls },
+        { label, statusCalls: 0, readCalls: 0, prepareDateCalls: 0 },
+      );
+    }
+  } finally {
+    config.mcpWriteMode = prevWriteMode;
+    noteRuntime.close();
+    baseFormulaRuntime.close();
+    canvasRuntime.close();
+    journal.close();
+    await rm(jRoot, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 

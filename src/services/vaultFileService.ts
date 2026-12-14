@@ -193,9 +193,14 @@ export class VaultFileService {
    */
   private async assertVisibleWriteTarget(absolutePath: string): Promise<void> {
     assertVisibleVaultWritePath(path.relative(this.vaultRoot, absolutePath));
-    const real = await realpath(absolutePath).catch(() =>
-      realpath(path.dirname(absolutePath)).catch(() => undefined));
-    if (!real) return;
+    let real: string | undefined;
+    for (let current = absolutePath; ; ) {
+      real = await realpath(current).catch(() => undefined);
+      if (real) break;
+      const parent = path.dirname(current);
+      if (parent === current) return;
+      current = parent;
+    }
     const relative = path.relative(await realpath(this.vaultRoot), real);
     // An escape keeps its own refusal from the real-path checks below.
     if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return;
@@ -324,6 +329,7 @@ export class VaultFileService {
     await this.assertParentRealPathInsideVault(absolutePath, context);
     await mkdir(path.dirname(absolutePath), { recursive: true });
     await this.assertRealPathInsideVault(path.dirname(absolutePath), context);
+    await this.assertVisibleWriteTarget(path.dirname(absolutePath));
     const tempPath = `${absolutePath}.${process.pid}.${Date.now()}.tmp`;
     try {
       await writeFile(tempPath, content, "utf8");
@@ -607,11 +613,13 @@ export class VaultFileService {
     await this.assertVisibleWriteTarget(targetAbsolutePath);
     await this.assertRealPathInsideVault(sourceAbsolutePath, context);
     await this.assertNewFileName(targetPath, targetAbsolutePath);
+    await this.assertParentRealPathInsideVault(targetAbsolutePath, context);
     await mkdir(path.dirname(targetAbsolutePath), { recursive: true });
     await this.assertRealPathInsideVault(
       path.dirname(targetAbsolutePath),
       context,
     );
+    await this.assertVisibleWriteTarget(path.dirname(targetAbsolutePath));
 
     if (!overwrite) {
       try {
