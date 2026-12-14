@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,9 +13,13 @@ const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const DIGEST = /^[a-f0-9]{64}$/u;
 export const MAX_RECOVERY_NOTE_BYTES = 2 * 1024 * 1024;
 /** The bytes this server keeps of its own preparations the save journal refused for an error (refusedPreparations): each
- * at most this size, and at most this many, the most recent kept. A plan left out has its cause decided by a person. */
+ * at most this size, and at most this many. The plans already kept stay: their causes are still active, and evicting one
+ * would leave it unattested. A plan refused while they fill every place, or while keeping it would leave the journal less
+ * than REFUSED_PLAN_HEADROOM_BYTES free for its operations, is not kept: its cause is decided by a person. A copy is
+ * forgotten once its cause is no longer active, or after the retention like the settled operations. */
 const MAX_REFUSED_PLAN_BYTES = 1024 * 1024;
 const MAX_REFUSED_PLANS = 4;
+const REFUSED_PLAN_HEADROOM_BYTES = 1024 * 1024;
 export type BeforeWrite = { id: string; relativePath: string; stageName: string; before: Uint8Array; after: Uint8Array; mode: number };
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
@@ -356,6 +361,9 @@ class HeadlessJournalTransaction {
       DELETE FROM headless_write_history WHERE family='relocation' AND operation_id IN (SELECT id FROM expired_operation_ids);
       DROP TABLE expired_operation_ids;
     `);
+    // A refused plan's copy past the retention: its cause, if still active, is then decided by a person. Recent copies stay.
+    this.db.prepare("DELETE FROM headless_refused_preparations WHERE refused_at < ?")
+      .run(new Date(now - RETENTION_MS).toISOString());
   }
 
   read(value: string, byKey = false): HeadlessRow | undefined {
@@ -450,17 +458,30 @@ class HeadlessJournalTransaction {
     return reserved;
   }
 
-  keepRefusedPlan(planId: string, sha256: string, bytes: Uint8Array): void {
-    if (!DIGEST.test(sha256) || bytes.byteLength > MAX_REFUSED_PLAN_BYTES) return;
-    this.db.prepare("INSERT OR REPLACE INTO headless_refused_preparations VALUES (?, ?, ?, ?)")
+  /** Keeps a refused plan's exact bytes when there is a place and room for them, never by evicting another plan's copy
+   * (its cause is still active). Checked before the insert, so the journal never grows past what it keeps. */
+  keepRefusedPlan(planId: string, sha256: string, bytes: Uint8Array): boolean {
+    if (!(bytes instanceof Uint8Array) || !DIGEST.test(sha256) || bytes.byteLength > MAX_REFUSED_PLAN_BYTES
+      || createHash("sha256").update(bytes).digest("hex") !== sha256) return false;
+    const kept = this.db.prepare("SELECT 1 FROM headless_refused_preparations WHERE plan_id = ?").get(planId);
+    if (!kept && Number(this.db.prepare("SELECT count(*) AS n FROM headless_refused_preparations").get()?.n) >= MAX_REFUSED_PLANS) return false;
+    const pageSize = Number(this.db.prepare("PRAGMA page_size").get()?.page_size);
+    const free = (Number(this.db.prepare("PRAGMA max_page_count").get()?.max_page_count)
+      - Number(this.db.prepare("PRAGMA page_count").get()?.page_count)
+      + Number(this.db.prepare("PRAGMA freelist_count").get()?.freelist_count)) * pageSize;
+    // The row's overflow pages (pageSize - 4 bytes each) and a page for its cell and index entry.
+    const needed = (Math.ceil(bytes.byteLength / (pageSize - 4)) + 2) * pageSize;
+    if (free - needed < REFUSED_PLAN_HEADROOM_BYTES) return false;
+    if (kept) this.db.prepare("DELETE FROM headless_refused_preparations WHERE plan_id = ?").run(planId);
+    this.db.prepare("INSERT INTO headless_refused_preparations VALUES (?, ?, ?, ?)")
       .run(planId, sha256, bytes, new Date().toISOString());
-    this.db.prepare(`DELETE FROM headless_refused_preparations WHERE plan_id NOT IN (SELECT plan_id FROM headless_refused_preparations
-      ORDER BY refused_at DESC, rowid DESC LIMIT ?)`).run(MAX_REFUSED_PLANS);
+    return true;
   }
 
-  refusedPlan(planId: string): { sha256: string; bytes: Uint8Array } | undefined {
+  /** The kept copy as stored: a row altered outside this server may hold any SQLite type, checked by its reader. */
+  refusedPlan(planId: string): { sha256: unknown; bytes: unknown } | undefined {
     const row = this.db.prepare("SELECT sha256, bytes FROM headless_refused_preparations WHERE plan_id = ?").get(planId);
-    return row ? { sha256: row.sha256 as string, bytes: row.bytes as Uint8Array } : undefined;
+    return row ? { sha256: row.sha256, bytes: row.bytes } : undefined;
   }
 
   refusedPlanIds(): string[] {

@@ -28,8 +28,10 @@ export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
 /** Where this server keeps the bytes of its own preparations the save journal refused for an error neither its limit nor
  * the disk explains (its operation journal): the proof the journal's controlled recovery needs to lift that cause. */
 export type RefusedPreparations = {
-  keep(planId: string, sha256: string, bytes: Uint8Array): void;
-  bytes(planId: string): { sha256: string; bytes: Uint8Array } | undefined;
+  /** False when these bytes were not kept (no room left, or not a valid plan copy): that cause is then left to a person. */
+  keep(planId: string, sha256: string, bytes: Uint8Array): boolean;
+  /** The kept copy as stored, unchecked: the bytes may be of any SQLite type when the row was altered. */
+  bytes(planId: string): { sha256: unknown; bytes: unknown } | undefined;
   planIds(): string[];
   forget(planIds: string[]): void;
 };
@@ -70,7 +72,7 @@ function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | un
       try {
         journal.recoverRefusals({
           readNote: () => { throw new Error("This server attests only its own preparations"); },
-          planBytes: planId => { const plan = kept.bytes(planId); return plan ? Buffer.from(plan.bytes) : null; },
+          planBytes: planId => attestedPlanBytes(kept, planId),
         });
       } catch (error) {
         if ((error as { code?: unknown })?.code !== "RECOVERY_INCOMPLETE") throw error;
@@ -80,6 +82,18 @@ function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | un
     const done = kept.planIds().filter(planId => !active.has(planId));
     if (done.length) kept.forget(done);
   } catch { /* nothing is lifted: the saturation check refuses while a cause remains */ }
+}
+/** The bytes this server can attest for a refused plan: a BLOB whose SHA-256 is the one it recorded with it. Anything
+ * else (no copy, a copy it cannot read, bytes stored as TEXT, INTEGER or NULL, a digest that is not theirs) is null, so the
+ * recovery marks that cause unattested and a person decides on it; it never throws, so the cause is never left waiting
+ * for bytes, and never lifted on bytes this server cannot vouch for. The journal still compares them with the cause. */
+function attestedPlanBytes(kept: RefusedPreparations, planId: string): Buffer | null {
+  try {
+    const plan = kept.bytes(planId);
+    if (!plan || !(plan.bytes instanceof Uint8Array) || typeof plan.sha256 !== "string") return null;
+    const bytes = Buffer.from(plan.bytes);
+    return sha(bytes) === plan.sha256 ? bytes : null;
+  } catch { return null; }
 }
 /** A preparation refused for an error (neither the limit nor the disk: shortOf null) keeps its cause until the proof of
  * these exact bytes: this server keeps them. A refusal it cannot keep leaves the cause to a person. */

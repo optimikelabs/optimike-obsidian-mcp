@@ -193,12 +193,15 @@ function refusalCausesOf(module: ReaderModule, directory: string, file: string):
   try {
     if (typeof reader.causes !== "function") return undefined;
     const all = [...reader.causes()];
+    // The recovery's attestation describes an active cause, and a cause a person lifted on it. A cause lifted later by its
+    // proof (plan-bytes, exact-version) keeps the journal's earlier 'unattested' row: shown, it would contradict the proof.
+    const attested = (cause: Cause) => cause.active || cause.liftedBy === "person";
     const view = (cause: Cause) => ({
       id: cause.id, kind: cause.kind, class: "error", refusedAt: cause.refusedAt, count: cause.count,
       ...(cause.planId ? { planId: cause.planId } : {}), ...(cause.path ? { path: cause.path } : {}),
       ...(cause.sha256 ? { sha256: cause.sha256, size: cause.size } : {}),
-      ...(cause.attestation ? { attestation: cause.attestation } : cause.active ? { attestation: "not-tried" } : {}),
-      ...(cause.attestedAt ? { attestedAt: cause.attestedAt } : {}),
+      ...(attested(cause) ? { attestation: cause.attestation ?? "not-tried" } : {}),
+      ...(attested(cause) && cause.attestedAt ? { attestedAt: cause.attestedAt } : {}),
       ...(cause.active
         ? { humanDecisionNeeded: cause.attestation === "unattested" }
         : { liftedAt: cause.liftedAt, liftedBy: cause.liftedBy, proof: cause.proof, ...(cause.resolution ? { resolution: cause.resolution } : {}) }),
