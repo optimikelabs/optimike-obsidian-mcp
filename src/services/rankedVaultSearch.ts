@@ -6,7 +6,9 @@ const stopWords = new Set((
   "an and are as at be by can do does for from had has have how i in is it its of on or our that the their them these they this to was were what when where which who will with you your"
 ).split(" "));
 
+const nonAscii = /[^\x00-\x7f]/;
 function fold(word: string): string {
+  if (!nonAscii.test(word)) return word.toLowerCase();
   return word.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replaceAll("œ", "oe").replaceAll("æ", "ae");
 }
 
@@ -124,6 +126,55 @@ const weights = [1, 3, 3, 2];
 const lengthNormalization = [0.75, 0.3, 0.3, 0.5];
 const saturation = 1.2;
 
+// Postings of the terms already queried on one array of indexes. A caller that
+// passes the same array again (and never mutates it), as a warm search worker
+// does, ranks those terms without scanning every index. Each posting is computed
+// with the same expressions, in the same order, as a scan: scores are identical.
+// The WeakMap entry lives exactly as long as the caller keeps that array, and the
+// postings of an array are bounded by MAX_CACHED_TERMS.
+type Posting = { ids: number[]; counts: number[]; frequencies: number[] };
+type Corpus = { count: number; averages: number[]; postings: Map<string, Posting> };
+const corpora = new WeakMap<LexicalIndex[], Corpus>();
+const MAX_CACHED_TERMS = 64;
+
+function corpusOf(indexes: LexicalIndex[], count: number): Corpus {
+  let corpus = corpora.get(indexes);
+  if (!corpus || corpus.count !== count) {
+    const averages = weights.map((_, field) =>
+      indexes.reduce((total, index) => total + index[field]!.length, 0) / count || 1);
+    corpus = { count, averages, postings: new Map() };
+    corpora.set(indexes, corpus);
+  }
+  return corpus;
+}
+
+function postingOf(corpus: Corpus, indexes: LexicalIndex[], term: string): Posting {
+  let posting = corpus.postings.get(term);
+  if (posting) return posting;
+  posting = { ids: [], counts: [], frequencies: [] };
+  const { averages } = corpus;
+  for (let id = 0; id < indexes.length; id++) {
+    const index = indexes[id]!;
+    let count = 0;
+    let frequency = 0;
+    for (let field = 0; field < index.length; field++) {
+      const { length, frequencies: terms } = index[field]!;
+      const raw = terms.get(term);
+      if (raw === undefined) continue;
+      const b = lengthNormalization[field]!;
+      count += raw;
+      frequency += raw * weights[field]! / (1 - b + b * length / averages[field]!);
+    }
+    if (!count) continue;
+    posting.ids.push(id);
+    posting.counts.push(count);
+    posting.frequencies.push(frequency);
+  }
+  if (corpus.postings.size >= MAX_CACHED_TERMS) corpus.postings.delete(corpus.postings.keys().next().value!);
+  corpus.postings.set(term, posting);
+  return posting;
+}
+
 export function rankLexical<T extends { path: string }>(
   documents: T[],
   indexes: LexicalIndex[],
@@ -132,34 +183,26 @@ export function rankLexical<T extends { path: string }>(
 ): LexicalHit<T>[] {
   const count = documents.length;
   if (!count) return [];
-  const averages = weights.map((_, field) =>
-    indexes.reduce((total, index) => total + index[field]!.length, 0) / count || 1);
+  const corpus = corpusOf(indexes, count);
   const scores = new Float64Array(count);
   const matchCounts = new Uint32Array(count);
-  const frequencies = new Float64Array(count);
+  const hitIds: number[] = [];
   for (const term of query) {
     checkStop?.();
-    const touched: number[] = [];
-    for (const [id, index] of indexes.entries()) {
-      for (const [field, { length, frequencies: terms }] of index.entries()) {
-        const raw = terms.get(term);
-        if (raw === undefined) continue;
-        if (!frequencies[id]) touched.push(id);
-        const b = lengthNormalization[field]!;
-        matchCounts[id]! += raw;
-        frequencies[id]! += raw * weights[field]! / (1 - b + b * length / averages[field]!);
-      }
-    }
-    const idf = Math.log1p((count - touched.length + 0.5) / (touched.length + 0.5));
-    for (const id of touched) {
-      const frequency = frequencies[id]!;
+    const { ids, counts, frequencies } = postingOf(corpus, indexes, term);
+    const idf = Math.log1p((count - ids.length + 0.5) / (ids.length + 0.5));
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      if (!matchCounts[id]) hitIds.push(id);
+      matchCounts[id]! += counts[i]!;
+      const frequency = frequencies[i]!;
       scores[id]! += idf * (saturation + 1) * frequency / (saturation + frequency);
-      frequencies[id] = 0;
     }
   }
-  const hits: LexicalHit<T>[] = [];
-  for (const [id, doc] of documents.entries()) {
-    if (matchCounts[id]) hits.push({ document: doc, matchCount: matchCounts[id]!, score: scores[id]! });
+  const hits: LexicalHit<T>[] = new Array(hitIds.length);
+  for (let i = 0; i < hitIds.length; i++) {
+    const id = hitIds[i]!;
+    hits[i] = { document: documents[id]!, matchCount: matchCounts[id]!, score: scores[id]! };
   }
   return hits.sort((a, b) => b.score - a.score || comparePaths(a.document.path, b.document.path));
 }

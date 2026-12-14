@@ -37,6 +37,7 @@ type SearchSlot = {
   expired?: boolean;
   indexBudgetBytes: number;
   idleMs: number;
+  knownGenerationKey?: string;
 };
 const slots: SearchSlot[] = [
   { busy: false, indexBudgetBytes: PRIMARY_INDEX_BUDGET_BYTES, idleMs: PRIMARY_IDLE_MS },
@@ -170,7 +171,7 @@ function dispatchSemanticJob(slot: SemanticSlot, work: SemanticJob) {
   setSemanticDeadline(slot, SEMANTIC_PREPARE_MS, "The semantic search worker timed out preparing the index.");
 }
 
-function startSemanticSearch(query: string, scope: string): { semanticPort?: MessagePort; semanticFallback?: Fallback } {
+function startSemanticSearch(query: string, scope: string, knownGenerationKey?: string): { semanticPort?: MessagePort; semanticFallback?: Fallback } {
   const unavailable = () => semanticFailure && {
     semanticFallback: semanticFailure.fallback ??
       { mode: "lexical", semanticStatus: "unavailable", reason: semanticFailure.reason } as const,
@@ -187,7 +188,7 @@ function startSemanticSearch(query: string, scope: string): { semanticPort?: Mes
   if (slot.deadline) return unavailable() ?? {};
 
   const { port1, port2 } = new MessageChannel();
-  const work: SemanticJob = { query, scope, port: port2, rejected: rejectedGenerationKey };
+  const work: SemanticJob = { query, scope, port: port2, rejected: rejectedGenerationKey, knownGenerationKey };
   try {
     dispatchSemanticJob(slot, work);
     return { semanticPort: port1, ...unavailable() };
@@ -236,15 +237,19 @@ export async function searchHeadless(
       // Keep worker failures contained even between requests.
       created.on("error", () => {});
       created.once("exit", () => {
-        if (slot.worker === created) slot.worker = undefined;
+        if (slot.worker === created) {
+          slot.worker = undefined;
+          slot.knownGenerationKey = undefined;
+        }
       });
       slot.worker = worker;
+      slot.knownGenerationKey = undefined;
     }
     worker.ref();
     const hybrid = !!(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true");
     const job: SearchJob = {
       vault, scope, params, dates, plan, scanStartedAt: Date.now(),
-      ...(hybrid && { hybrid: true, ...startSemanticSearch(params.query, normalizeVaultPathIdentity(scope)) }),
+      ...(hybrid && { hybrid: true, ...startSemanticSearch(params.query, normalizeVaultPathIdentity(scope), slot.knownGenerationKey) }),
       excludePatterns: config.obsidianVaultExcludePatterns,
       stop: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     };
@@ -254,12 +259,14 @@ export async function searchHeadless(
       reply = await runJob(worker, job, signal);
     } catch (error) {
       slot.worker = undefined;
+      slot.knownGenerationKey = undefined;
       await worker.terminate();
       throw error;
     } finally {
       worker.unref();
     }
     if ("error" in reply) throw new McpError(reply.error.code, reply.error.message, reply.error.details);
+    if (reply.semanticGenerationKey) slot.knownGenerationKey = reply.semanticGenerationKey;
     return { ...reply.response, headlessRead: directVaultFreshness(await sync, reply.cachedRead) };
   } finally {
     // A cooperative stop can keep the validated prefix for an immediate retry.

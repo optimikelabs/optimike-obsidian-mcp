@@ -9,14 +9,22 @@ import {
   fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration, semanticGenerationChanged,
   type SemanticGenerationObservation,
 } from "./externalSemanticGeneration.js";
-import { coverageRefusal, fallback, type Fallback, type SemanticInput, type SemanticReply } from "./headlessHybridSearch.js";
+import { coverageRefusal, fallback, type CompactSemanticInput, type Fallback, type SemanticReply, type SemanticStaticMeta } from "./headlessHybridSearch.js";
 import { validQueryVector } from "./semanticSearchHealth.js";
 
-export type SemanticJob = { query: string; scope: string; port: MessagePort; rejected?: string };
+export type SemanticJob = { query: string; scope: string; port: MessagePort; rejected?: string; knownGenerationKey?: string };
 export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true; fallback?: Fallback };
 export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure } | { restart: SemanticJob };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
-let loaded: { generation: SemanticGenerationObservation; index: Index; norms: Float64Array } | undefined;
+type LoadedGeneration = {
+  generation: SemanticGenerationObservation;
+  index: Index;
+  dims: number;
+  noteVectors: Float32Array[];
+  norms: Float64Array;
+  staticMeta: SemanticStaticMeta;
+};
+let loaded: LoadedGeneration | undefined;
 let observed: SemanticGenerationObservation | undefined;
 // A query encoder, once used, stays resident in this heap. Reading another
 // generation's manifest or index next to it can exceed the heap limit and
@@ -30,13 +38,78 @@ function norm(vector: ArrayLike<number>): number {
   return Math.sqrt(sum);
 }
 
-function cosine(query: readonly number[], queryNorm: number, vector: ArrayLike<number>, offset: number, norm: number) {
+function cosine(query: readonly number[], queryNorm: number, vector: Float32Array, offset: number, n: number) {
   let dot = 0;
-  for (let i = 0; i < query.length; i++) dot += query[i]! * vector[offset + i]!;
-  return norm ? dot / (queryNorm * norm) : 0;
+  const len = query.length;
+  for (let i = 0; i < len; i++) dot += query[i]! * vector[offset + i]!;
+  return n ? dot / (queryNorm * n) : 0;
 }
 
-async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<SemanticInput | SemanticFailure | typeof restart> {
+function buildLoadedGeneration(generation: SemanticGenerationObservation, index: Index): LoadedGeneration {
+  const { blocks, sourceProofs } = index;
+  const dims = blocks.dimensions;
+  const nNotes = index.notes.length;
+  // The compact reader already returns views of one packed buffer: keep them, never copy.
+  const noteVectors = new Array<Float32Array>(nNotes);
+  const norms = new Float64Array(nNotes);
+  const notePaths = new Array<string>(nNotes);
+  const noteReadHashes = new Array<string | undefined>(nNotes);
+  const noteSha256s = new Array<string | undefined>(nNotes);
+  const noteImported = new Uint8Array(nNotes);
+  const noteIndexByPath = new Map<string, number>();
+
+  for (let row = 0; row < nNotes; row++) {
+    const item = index.notes[row]!;
+    noteVectors[row] = item.vec instanceof Float32Array ? item.vec : Float32Array.from(item.vec);
+    norms[row] = norm(item.vec);
+    notePaths[row] = item.notePath;
+    noteReadHashes[row] = item.readHash;
+    const proof = sourceProofs?.get(item.notePath);
+    noteSha256s[row] = proof?.sha256;
+    noteImported[row] = proof?.note.provenance === "sc-hash32" ? 1 : 0;
+    noteIndexByPath.set(item.notePath, row);
+  }
+
+  const nSecs = blocks.refs.length;
+  const secNoteIdx = new Uint32Array(nSecs);
+  const secLineStarts = new Uint32Array(nSecs);
+  const secLineEnds = new Uint32Array(nSecs);
+  const secReadHashes = new Array<string>(nSecs);
+  const secImported = new Uint8Array(nSecs);
+  for (let row = 0; row < nSecs; row++) {
+    const ref = blocks.refs[row]!;
+    const idx = noteIndexByPath.get(ref.notePath);
+    secNoteIdx[row] = idx === undefined ? 0xffffffff : idx;
+    // Lines are validated safe integers from 1. A value beyond 32 bits cannot
+    // match any note line, so it saturates instead of wrapping into a valid one.
+    secLineStarts[row] = Math.min(ref.lineStart, 0xffffffff);
+    secLineEnds[row] = Math.min(ref.lineEnd, 0xffffffff);
+    secReadHashes[row] = ref.readHash;
+    secImported[row] = sourceProofs?.get(ref.notePath)?.blocks[ref.blockKey]?.provenance === "sc-hash32" ? 1 : 0;
+  }
+
+  return {
+    generation,
+    index,
+    dims,
+    noteVectors,
+    norms,
+    staticMeta: {
+      cacheKey: generation.cacheKey,
+      notePaths,
+      noteReadHashes,
+      noteSha256s,
+      noteImported,
+      secNoteIdx,
+      secLineStarts,
+      secLineEnds,
+      secReadHashes,
+      secImported,
+    },
+  };
+}
+
+async function prepare({ query, scope, port, rejected, knownGenerationKey }: SemanticJob): Promise<CompactSemanticInput | SemanticFailure | typeof restart> {
   const env = process.env;
   if ((env.ENABLE_QUERY_EMBEDDING ?? "true").toLowerCase() !== "true")
     return { reason: "Semantic query embedding is disabled.", retry: true };
@@ -66,8 +139,7 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
       if (encoderUsed) return restart;
       port.postMessage("loading");
       const index = await readExternalSemanticGeneration(generation);
-      loaded = { generation: observed,
-        index, norms: Float64Array.from(index.notes, item => norm(item.vec)) };
+      loaded = buildLoadedGeneration(observed, index);
     }
   } catch (error) {
     loaded = undefined;
@@ -89,29 +161,40 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
     })).embed(query) : await (await sealedQueryEncoder(sealed, model.model_key))(query);
     if (!validQueryVector(vector, model.dimensions))
       return { reason: "The query embedding is incompatible with the external generation.", retry: true };
-    const { index, norms } = loaded;
-    const { blocks, sourceProofs } = index;
+    const { index, dims, noteVectors, norms, staticMeta } = loaded;
+    const { blocks } = index;
     const queryNorm = norm(vector);
-    const notes: SemanticInput["notes"] = [];
-    const sections: SemanticInput["sections"] = [];
-    for (const [row, item] of index.notes.entries()) {
-      if (scope && !item.notePath.startsWith(scope + "/")) continue;
-      const proof = sourceProofs?.get(item.notePath);
-      notes.push({
-        path: item.notePath, readHash: item.readHash, sha256: proof?.sha256,
-        imported: proof?.note.provenance === "sc-hash32",
-        score: cosine(vector, queryNorm, item.vec, 0, norms[row]!),
-      });
+    const nNotes = staticMeta.notePaths.length;
+    const noteScores = new Float64Array(nNotes);
+    const scopePrefix = scope ? scope + "/" : "";
+    for (let row = 0; row < nNotes; row++) {
+      if (scopePrefix && !staticMeta.notePaths[row]!.startsWith(scopePrefix)) {
+        noteScores[row] = Number.NaN;
+        continue;
+      }
+      noteScores[row] = cosine(vector, queryNorm, noteVectors[row]!, 0, norms[row]!);
     }
-    for (const [row, ref] of blocks.refs.entries()) {
-      if (scope && !ref.notePath.startsWith(scope + "/")) continue;
-      sections.push({
-        path: ref.notePath, lineStart: ref.lineStart, lineEnd: ref.lineEnd, readHash: ref.readHash,
-        imported: sourceProofs?.get(ref.notePath)?.blocks[ref.blockKey]?.provenance === "sc-hash32",
-        score: cosine(vector, queryNorm, blocks.vectors, row * blocks.dimensions, blocks.norms[row]!),
-      });
+    const nSecs = blocks.refs.length;
+    const sectionScores = new Float64Array(nSecs);
+    const secNoteIdx = staticMeta.secNoteIdx;
+    const blockVectors = blocks.vectors;
+    const blockNorms = blocks.norms;
+    for (let row = 0; row < nSecs; row++) {
+      const ni = secNoteIdx[row]!;
+      if (ni === 0xffffffff || (scopePrefix && Number.isNaN(noteScores[ni]!))) {
+        sectionScores[row] = Number.NaN;
+        continue;
+      }
+      sectionScores[row] = cosine(vector, queryNorm, blockVectors, row * dims, blockNorms[row]!);
     }
-    return { generation: loaded.generation, notes, sections };
+    const needMeta = knownGenerationKey !== loaded.generation.cacheKey;
+    return {
+      generation: loaded.generation,
+      scope,
+      ...(needMeta && { meta: staticMeta }),
+      noteScores,
+      sectionScores,
+    };
   } catch (error) {
     return { reason: error instanceof SemanticQueryEncoderError
       ? `The semantic query encoder was refused (${error.reasonCode}${
@@ -154,7 +237,11 @@ parentPort!.on("message", async (job: SemanticJob) => {
     // The lexical request may already have closed its port. The supervisor
     // needs the outcome even after the caller received its lexical fallback.
     parentPort!.postMessage({ failure } satisfies SemanticWorkerMessage);
-    port.postMessage(("reason" in outcome ? outcome.fallback ?? fallback("unavailable", outcome.reason) : outcome) satisfies SemanticReply);
+    if ("reason" in outcome) {
+      port.postMessage((outcome.fallback ?? fallback("unavailable", outcome.reason)) satisfies SemanticReply);
+    } else {
+      port.postMessage(outcome satisfies SemanticReply, [outcome.noteScores.buffer, outcome.sectionScores.buffer]);
+    }
   } finally {
     port.close();
   }

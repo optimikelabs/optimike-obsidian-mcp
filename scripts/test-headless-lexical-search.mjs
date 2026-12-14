@@ -345,6 +345,96 @@ test("ranked search reads sentence punctuation as spaces and still refuses every
   }
 }));
 
+// BM25F as it was written before the postings: one scan of every index per query term.
+function referenceRank(documents, indexes, query) {
+  const weights = [1, 3, 3, 2];
+  const lengthNormalization = [0.75, 0.3, 0.3, 0.5];
+  const count = documents.length;
+  if (!count) return [];
+  const averages = weights.map((_, field) => indexes.reduce((total, index) => total + index[field].length, 0) / count || 1);
+  const scores = new Float64Array(count);
+  const matchCounts = new Uint32Array(count);
+  const frequencies = new Float64Array(count);
+  for (const term of query) {
+    const touched = [];
+    for (const [id, index] of indexes.entries()) {
+      for (const [field, { length, frequencies: terms }] of index.entries()) {
+        const raw = terms.get(term);
+        if (raw === undefined) continue;
+        if (!frequencies[id]) touched.push(id);
+        const b = lengthNormalization[field];
+        matchCounts[id] += raw;
+        frequencies[id] += raw * weights[field] / (1 - b + b * length / averages[field]);
+      }
+    }
+    const idf = Math.log1p((count - touched.length + 0.5) / (touched.length + 0.5));
+    for (const id of touched) {
+      scores[id] += idf * 2.2 * frequencies[id] / (1.2 + frequencies[id]);
+      frequencies[id] = 0;
+    }
+  }
+  const hits = [];
+  for (const [id, document] of documents.entries()) {
+    if (matchCounts[id]) hits.push({ document, matchCount: matchCounts[id], score: scores[id] });
+  }
+  return hits.sort((a, b) => b.score - a.score || (a.document.path < b.document.path ? -1 : a.document.path > b.document.path ? 1 : 0));
+}
+
+test("ranked postings score bit for bit like the per-term scan, ties and sentence punctuation included", async () => {
+  const { indexLexicalNote, queryTerms, rankLexical } = await import("../dist/services/rankedVaultSearch.js");
+  let seed = 306;
+  const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+  const words = ["Éclair", "éclair", "ECLAIR", "École", "ecole", "context", "Context", "neutral", "cœur", "Cafés",
+    "bateaux", "ships", "phrase", "common", "漢字", "πορτοκάλι", "l’éclair", "d'école", "x"];
+  const sentence = () => Array.from({ length: 2 + Math.floor(random() * 12) }, () => words[Math.floor(random() * words.length)]).join(" ");
+  const documents = [];
+  for (let i = 0; i < 300; i++) {
+    const body = Array.from({ length: 1 + Math.floor(random() * 5) }, sentence).join(".\n") + ` mot${i % 97}`;
+    const content = random() < 0.3
+      ? `---\naliases: [${sentence()}]\n---\n# ${sentence()}\n${body}\n## ${sentence()}\n${body}`
+      : `# ${sentence()}\n${body}`;
+    documents.push({ path: `Rank/${String(i).padStart(3, "0")}.md`, content });
+    // Identical notes under other names: equal scores, ordered by path.
+    if (i % 25 === 0) documents.push({ path: `Rank/${String(i).padStart(3, "0")}-copy.md`, content });
+  }
+  const indexes = documents.map(doc => indexLexicalNote(doc.content, doc.path));
+  const queries = ["éclair context", "Éclair, context?", "« Éclair » ; “context”… ‘éclair’ ! .",
+    "Éclair, context ?", "ECOLE coeur bateaux", "l’éclair d'école", "common phrase phrase", "漢字 πορτοκάλι", "absent"];
+  for (const query of queries) {
+    const terms = queryTerms(query);
+    const expected = referenceRank(documents, indexes, terms).map(hit => [hit.document.path, hit.matchCount, hit.score]);
+    const ranked = () => rankLexical(documents, indexes, terms).map(hit => [hit.document.path, hit.matchCount, hit.score]);
+    // deepEqual compares numbers with Object.is: every score is the same double.
+    assert.deepEqual(ranked(), expected, query);
+    assert.deepEqual(ranked(), expected, query + " (cached postings)");
+  }
+  // Sentence punctuation (#417) yields the same terms as the bare words.
+  assert.deepEqual(queryTerms("Éclair, context?"), queryTerms("éclair context"));
+  assert.deepEqual(queryTerms("« Common, phrase ? »"), queryTerms("common phrase"));
+  // ASCII words fold without Unicode normalization to the same terms.
+  assert.deepEqual(queryTerms("ECOLE Ships CONTEXT"), queryTerms("école ships context"));
+  const ties = rankLexical(documents, indexes, queryTerms("éclair"));
+  assert.ok(ties.some((hit, i) => i && hit.score === ties[i - 1].score), "the corpus has equal scores");
+
+  // More distinct terms than the bounded postings cache: evicted terms are scanned again, identically.
+  const many = [...new Set(indexes.flatMap(index => index.flatMap(field => [...field.frequencies.keys()])))].slice(0, 90);
+  for (const round of [0, 1]) {
+    for (const term of many) {
+      const one = new Set([term]);
+      assert.deepEqual(rankLexical(documents, indexes, one).map(hit => [hit.document.path, hit.matchCount, hit.score]),
+        referenceRank(documents, indexes, one).map(hit => [hit.document.path, hit.matchCount, hit.score]), `${term} (round ${round})`);
+    }
+  }
+  assert.ok(many.length > 64, "the sequence exceeds the cached terms");
+
+  // Postings belong to one array: another array, even with one index replaced, is ranked from its own indexes.
+  const replaced = indexes.slice();
+  replaced[0] = indexLexicalNote("éclair éclair éclair", documents[0].path);
+  const terms = queryTerms("éclair");
+  assert.deepEqual(rankLexical(documents, replaced, terms).map(hit => [hit.document.path, hit.score]),
+    referenceRank(documents, replaced, terms).map(hit => [hit.document.path, hit.score]));
+});
+
 test("filesystem source is reported on both hits and empty results", () => withClient(async client => {
   for (const query of ["sourceword", "nohitkeyword"]) {
     const response = await good(client, { query, freshRead: true });
@@ -636,6 +726,64 @@ test("a change after reading aborts the result instead of returning stale text",
       await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
       assert.equal((await good(client, { ...args, query: "updated" })).totalFilesFound, 1);
     }, { preload, env: { SEARCH_CHANGE_FIXTURE: file } });
+  }));
+
+test("a warm detailed search renders cached text, then verifies it or falls back to a fresh scan", () =>
+  withScope("DetailedWarm", async directory => {
+    const file = path.join(directory, "Note.md");
+    await writeFile(file, "needle earlier text\n" + "filler ".repeat(40));
+    for (let i = 0; i < 16; i++) await writeFile(path.join(directory, `Big ${i}.md`), "bigword ".repeat(600));
+    const counts = path.join(scratch, "detailed-warm-lstat.txt");
+    // Counts the observations of Note.md in each request and edits it during the fourth.
+    const preload = await preloadScript("detailed-warm", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, parentPort } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let request = 0;
+        let observed = 0;
+        parentPort.on("message", () => { request++; observed = 0; });
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (entry === process.env.SEARCH_CHANGE_FIXTURE) {
+            if (request === 4 && observed === 0) {
+              fs.writeFileSync(entry, "needle updated text\\n");
+              fs.utimesSync(entry, new Date("2021-01-01"), new Date("2021-01-01"));
+            }
+            fs.writeFileSync(process.env.SEARCH_COUNT_FIXTURE, String(++observed));
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    const observations = async () => Number(await readFile(counts, "utf8").catch(() => "0"));
+    await withClient(async client => {
+      const args = { query: "needle", searchInPath: "DetailedWarm", responseMode: "detailed", maxMatchesPerFile: 1 };
+      const cold = await good(client, args);
+      assert.equal(cold.headlessRead.freshness, "local-disk");
+      assert.match(cold.results[0].matches[0].context, /earlier/);
+      // Warm: no metadata pass before matching, only the postflight confirmation of the cached version.
+      await writeFile(counts, "0");
+      const warm = await good(client, args);
+      assert.equal(warm.headlessRead.freshness, "cached");
+      assert.deepEqual(warm.results, cold.results);
+      assert.equal(await observations(), 1, "a warm detailed search took a metadata pass before matching");
+      // Snippets above the budget on the optimistic pass (no observation yet): the error is not
+      // returned from cached versions; a fresh scan observes the notes again and refuses.
+      await writeFile(counts, "0");
+      await refused(client, { ...args, query: "bigword", maxMatchesPerFile: 20, contextLength: 1000 },
+        "VALIDATION_ERROR", "headless_search_budget");
+      assert.equal(await observations(), 1, "the budget refusal did not come from a fresh scan");
+      // The note changes after the cached text was matched: the postflight sees it and the fresh scan answers.
+      await writeFile(counts, "0");
+      const changed = await good(client, args);
+      assert.equal(changed.results.length, 1);
+      assert.match(changed.results[0].matches[0].context, /updated/);
+      assert.doesNotMatch(JSON.stringify(changed.results), /earlier/);
+      assert.ok(await observations() >= 3, "the changed note was observed again by a fresh scan");
+    }, { preload, env: { SEARCH_CHANGE_FIXTURE: file, SEARCH_COUNT_FIXTURE: counts } });
   }));
 
 test("a new note during a warm search invalidates the directory inventory", () =>
