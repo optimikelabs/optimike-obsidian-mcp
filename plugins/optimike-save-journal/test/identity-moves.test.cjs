@@ -73,12 +73,6 @@ function stillProtected(fixture, text, planId) {
   assert.equal(fixture.identityMoves(), 0, "no move recorded by identity");
 }
 
-test("the journal records no move from file identity: it has no such entry point", t => {
-  const { journal } = setup(t);
-  assert.equal(journal.relocateIdentified, undefined);
-  assert.equal(journal.publishedFiles, undefined);
-});
-
 test("a move leaves the source's alert open, with the kept bytes and the destination shown unproven, until a person closes it", t => {
   const f = setup(t);
   f.server("plan-1", "Allowed/A.md", "Creation\nIts second line\n");

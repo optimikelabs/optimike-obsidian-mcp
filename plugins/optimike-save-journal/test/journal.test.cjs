@@ -4927,16 +4927,31 @@ test("NEON-5-control: with healthy bytes, the same ambiguous vault rejects the r
 async function workerAppends(config, inputs) {
   const worker = new Worker(path.join(__dirname, "../worker.cjs"), { workerData: { ...config, reconcile: false, maintenance: false } });
   const seen = [];
-  const waiters = [];
-  worker.on("message", message => { seen.push(message); for (const wake of waiters.splice(0)) wake(); });
-  const next = async predicate => {
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      const found = seen.find(predicate);
-      if (found) return found;
-      if (Date.now() > deadline) throw new Error("worker timeout");
-      await new Promise(resolve => { waiters.push(resolve); setTimeout(resolve, 200); });
+  const waiters = new Set();
+  const settleWaiter = (waiter, action, value) => {
+    if (!waiters.delete(waiter)) return;
+    clearTimeout(waiter.timer);
+    action(value);
+  };
+  worker.on("message", message => {
+    seen.push(message);
+    for (const waiter of [...waiters]) {
+      if (waiter.predicate(message)) settleWaiter(waiter, waiter.resolve, message);
     }
+  });
+  const failPending = error => {
+    for (const waiter of [...waiters]) settleWaiter(waiter, waiter.reject, error);
+  };
+  worker.on("error", failPending);
+  worker.on("exit", code => failPending(new Error(`worker exited (${code})`)));
+  const next = predicate => {
+    const found = seen.find(predicate);
+    if (found) return Promise.resolve(found);
+    return new Promise((resolve, reject) => {
+      const waiter = { predicate, resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => settleWaiter(waiter, reject, new Error("worker timeout")), 10_000);
+      waiters.add(waiter);
+    });
   };
   try {
     await next(message => message.type === "ready");
@@ -4946,7 +4961,10 @@ async function workerAppends(config, inputs) {
       receipts.push(await next(message => message.type === "receipt" && message.id === index + 1));
     }
     return receipts;
-  } finally { await worker.terminate(); }
+  } finally {
+    failPending(new Error("worker terminated"));
+    await worker.terminate();
+  }
 }
 
 test("N6: a deletion with the same bytes just created elsewhere stays a deletion; its alert shows them, unproven", async t => {
