@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -264,6 +264,26 @@ test("R7: a preparation in another journal of the same vault keeps the proof of 
   assert.equal(lifted.liftedBy, "proof", "the copy kept for A lifts A's cause");
   assert.equal(lifted.proof, "plan-bytes");
   assert.deepEqual(s.rows(), [], "the copy is forgotten once A shows its cause lifted by these bytes");
+
+  // Cloned store variant: store B is copied verbatim from closed store A (authority included), so B holds
+  // the exact same active refusal cause for plan-1 and the same digest. Lifting in B must never forget A's copy.
+  const cloned = setup(t);
+  cloned.refuse("plan-1", "b".repeat(50_000));
+  const rootA = path.join(path.dirname(cloned.authority.root), "save-journal");
+  const rootB = path.join(path.dirname(cloned.authority.root), "save-journal-clone");
+  cpSync(rootA, rootB, { recursive: true });
+  cloned.create("plan-2", "# In cloned journal B\n", { root: rootB });
+  assert.deepEqual(cloned.rows().map(row => row.plan_id), ["plan-1"],
+    "cloned store B lifting the same plan and digest never forgets the copy kept for origin store A");
+  const [stillActiveInA] = cloned.causes();
+  assert.equal(stillActiveInA.planId, "plan-1", "A's cause is still active");
+  assert.notEqual(stillActiveInA.attestation, "unattested", "A's cause stays attestable");
+  cloned.create("plan-3", "# Back in origin journal A\n");
+  const [liftedInA] = cloned.causes(true);
+  assert.equal(liftedInA.planId, "plan-1");
+  assert.equal(liftedInA.liftedBy, "proof", "origin store A lifts its own cause with its kept copy");
+  assert.equal(liftedInA.proof, "plan-bytes");
+  assert.deepEqual(cloned.rows(), [], "the copy is forgotten only once origin store A shows its cause lifted");
 });
 
 // The text of a forgotten copy, searched in the raw bytes of the operation journal's SQLite file.
@@ -289,8 +309,8 @@ test("R8: a forgotten copy's text no longer stays in the SQLite file, after its 
   expired.operations.transaction(tx => tx.refusedPlanIds());
   const bytes = Buffer.from(MARKER.repeat(2_000));
   // Inserted as it would have been kept 31 days ago (an insert leaves nothing behind it).
-  expired.sql("INSERT INTO headless_refused_preparations VALUES (?, ?, ?, ?)", "plan-old", sha(bytes), bytes,
-    new Date(Date.now() - 31 * 86_400_000).toISOString());
+  expired.sql("INSERT INTO headless_refused_preparations (plan_id, sha256, bytes, refused_at) VALUES (?, ?, ?, ?)",
+    "plan-old", sha(bytes), bytes, new Date(Date.now() - 31 * 86_400_000).toISOString());
   assert.equal(textLeft(expired), true);
   assert.deepEqual(expired.kept.planIds(), [], "past the retention, it is forgotten at the next transaction");
   assert.equal(textLeft(expired), false, "expired: its text is overwritten in the file");

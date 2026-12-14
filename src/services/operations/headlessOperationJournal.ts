@@ -158,7 +158,7 @@ export class HeadlessOperationJournal {
    * transaction (outside any other one of this journal). */
   refusedPreparations(): RefusedPreparations {
     return {
-      keep: (planId, sha256, bytes) => this.transaction(tx => tx.keepRefusedPlan(planId, sha256, bytes)),
+      keep: (planId, sha256, bytes, journalKey) => this.transaction(tx => tx.keepRefusedPlan(planId, sha256, bytes, journalKey)),
       bytes: planId => this.transaction(tx => tx.refusedPlan(planId)),
       planIds: () => this.transaction(tx => tx.refusedPlanIds()),
       forget: planIds => this.transaction(tx => tx.forgetRefusedPlans(planIds)),
@@ -295,7 +295,8 @@ export class HeadlessOperationJournal {
         CREATE TABLE IF NOT EXISTS headless_file_staged (id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS headless_applied_dates (id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS headless_refused_preparations (
-          plan_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes BLOB NOT NULL, refused_at TEXT NOT NULL
+          plan_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes BLOB NOT NULL, refused_at TEXT NOT NULL,
+          journal_key TEXT
         );
         CREATE TABLE IF NOT EXISTS headless_file_epochs (id TEXT PRIMARY KEY, epoch INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS headless_file_revision (
@@ -315,6 +316,10 @@ export class HeadlessOperationJournal {
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
         `);
+        const refusedColumns = db.prepare("PRAGMA table_info(headless_refused_preparations)").all() as { name: string }[];
+        if (!refusedColumns.some(column => column.name === "journal_key")) {
+          db.exec("ALTER TABLE headless_refused_preparations ADD COLUMN journal_key TEXT");
+        }
         if (withRecovery) db.exec(`
           CREATE TABLE IF NOT EXISTS recovery.before_write (
             id TEXT PRIMARY KEY, relativePath TEXT NOT NULL, stageName TEXT NOT NULL,
@@ -462,8 +467,9 @@ class HeadlessJournalTransaction {
 
   /** Keeps a refused plan's exact bytes when there is a place and room for them, never by evicting another plan's copy
    * (its cause is still active). Checked before the insert, so the journal never grows past what it keeps. */
-  keepRefusedPlan(planId: string, sha256: string, bytes: Uint8Array): boolean {
+  keepRefusedPlan(planId: string, sha256: string, bytes: Uint8Array, journalKey?: string): boolean {
     if (!(bytes instanceof Uint8Array) || !DIGEST.test(sha256) || bytes.byteLength > MAX_REFUSED_PLAN_BYTES
+      || (journalKey !== undefined && !DIGEST.test(journalKey))
       || createHash("sha256").update(bytes).digest("hex") !== sha256) return false;
     const kept = this.db.prepare("SELECT 1 FROM headless_refused_preparations WHERE plan_id = ?").get(planId);
     if (!kept && Number(this.db.prepare("SELECT count(*) AS n FROM headless_refused_preparations").get()?.n) >= MAX_REFUSED_PLANS) return false;
@@ -475,15 +481,15 @@ class HeadlessJournalTransaction {
     const needed = (Math.ceil(bytes.byteLength / (pageSize - 4)) + 2) * pageSize;
     if (free - needed < REFUSED_PLAN_HEADROOM_BYTES) return false;
     if (kept) this.db.prepare("DELETE FROM headless_refused_preparations WHERE plan_id = ?").run(planId);
-    this.db.prepare("INSERT INTO headless_refused_preparations VALUES (?, ?, ?, ?)")
-      .run(planId, sha256, bytes, new Date().toISOString());
+    this.db.prepare("INSERT INTO headless_refused_preparations (plan_id, sha256, bytes, refused_at, journal_key) VALUES (?, ?, ?, ?, ?)")
+      .run(planId, sha256, bytes, new Date().toISOString(), journalKey ?? null);
     return true;
   }
 
   /** The kept copy as stored: a row altered outside this server may hold any SQLite type, checked by its reader. */
-  refusedPlan(planId: string): { sha256: unknown; bytes: unknown } | undefined {
-    const row = this.db.prepare("SELECT sha256, bytes FROM headless_refused_preparations WHERE plan_id = ?").get(planId);
-    return row ? { sha256: row.sha256, bytes: row.bytes } : undefined;
+  refusedPlan(planId: string): { sha256: unknown; bytes: unknown; journalKey: unknown } | undefined {
+    const row = this.db.prepare("SELECT sha256, bytes, journal_key FROM headless_refused_preparations WHERE plan_id = ?").get(planId);
+    return row ? { sha256: row.sha256, bytes: row.bytes, journalKey: row.journal_key } : undefined;
   }
 
   refusedPlanIds(): string[] {

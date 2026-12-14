@@ -1521,10 +1521,11 @@ inaccessible est conservée. Si l'état privé bloque encore la reprise, l'erreu
 indique le fichier concerné et la correction à apporter.
 
 Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
-après 30 jours et conserve les réservations en attente. Il ne contient aucun
-texte de note, sauf les octets d’un plan que le magasin a refusé pour une
-erreur, gardés jusqu’à ce que ce magasin montre sa cause levée, ou 30 jours
-au plus (voir la création de notes sans Obsidian). Il exclut aussi les
+à la première transaction validée après 30 jours et conserve les réservations
+en attente. Il ne contient aucun texte de note, sauf les octets d’un plan que
+le magasin a refusé pour une erreur, gardés jusqu’à ce que ce magasin montre sa
+cause levée, ou purgés à la première transaction validée après 30 jours (voir la
+création de notes sans Obsidian). Il exclut aussi les
 chemins, sauf le chemin relatif de chaque note créée sans Obsidian, dont le
 statut a besoin pour régler cette création. Les lignes qu’il supprime ou
 purge sont écrasées dans le fichier SQLite (`secure_delete`) ; le fichier de

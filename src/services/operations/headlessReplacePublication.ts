@@ -4,7 +4,7 @@
  * and both copies are read back. Any failure is a refusal: no receipt, no effect. The journal module and its
  * contract (store.cjs, reader.cjs) are used as they are. */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -19,6 +19,8 @@ type Journal = {
   capacityStatus(): { saturated: boolean };
   refusalCauses?(options?: { history?: boolean }): { kind: string; planId: string | null; sha256?: string | null; liftedAt?: string }[];
   recoverRefusals?(options: { readNote(name: string): Buffer | null; planBytes(planId: string): Buffer | null }): unknown;
+  generation?: number;
+  generationStatus?(): { generation?: unknown; journal?: unknown; installedAt?: unknown };
   directory: string;
   close(): void;
 };
@@ -29,9 +31,9 @@ export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
  * the disk explains (its operation journal): the proof the journal's controlled recovery needs to lift that cause. */
 export type RefusedPreparations = {
   /** False when these bytes were not kept (no room left, or not a valid plan copy): that cause is then left to a person. */
-  keep(planId: string, sha256: string, bytes: Uint8Array): boolean;
+  keep(planId: string, sha256: string, bytes: Uint8Array, journalKey?: string): boolean;
   /** The kept copy as stored, unchecked: the bytes may be of any SQLite type when the row was altered. */
-  bytes(planId: string): { sha256: unknown; bytes: unknown } | undefined;
+  bytes(planId: string): { sha256: unknown; bytes: unknown; journalKey?: unknown } | undefined;
   planIds(): string[];
   forget(planIds: string[]): void;
 };
@@ -65,6 +67,21 @@ function refused(cause: string) {
  * is found unattested: a person decides on it (never this server). Capture causes keep their own proof (the exact
  * version captured again): this server reads no note here. The saturation check that follows refuses as before while any
  * cause remains. */
+/** Stable digest binding a kept refused-plan copy to the save journal store that refused it (canonical journal
+ * directory + store generation/identity). A cloned store at another root, or another store identity, produces a
+ * different key and can never forget a copy kept for the first store. Returns undefined on doubt (never forget). */
+function journalIdentity(journal: Journal): string | undefined {
+  if (typeof journal.directory !== "string" || !journal.directory) return undefined;
+  let canonical: string;
+  try { canonical = realpathSync.native(journal.directory); } catch { return undefined; }
+  let status: { generation?: unknown; journal?: unknown; installedAt?: unknown } | undefined;
+  try { status = journal.generationStatus?.(); } catch { status = undefined; }
+  const gen = status?.generation ?? journal.generation ?? "";
+  const storeId = status?.journal ?? "";
+  const installedAt = status?.installedAt ?? "";
+  return sha(Buffer.from(`save-journal-refused-plan\0${canonical}\0${String(gen)}\0${String(storeId)}\0${String(installedAt)}`, "utf8"));
+}
+
 function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | undefined) {
   if (!kept || typeof journal.refusalCauses !== "function" || typeof journal.recoverRefusals !== "function") return;
   try {
@@ -78,13 +95,17 @@ function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | un
         if ((error as { code?: unknown })?.code !== "RECOVERY_INCOMPLETE") throw error;
       }
     }
-    // A copy is forgotten only on a positive proof, in this journal, that its cause was lifted: a lifted preparation cause of
-    // that plan and these bytes, and none of that plan still active. Another journal of the same vault (the server's copies
-    // are kept per vault) shows no cause of that plan: its absence there proves nothing, and the copy stays for its journal.
+    // A copy is forgotten only when THIS store's canonical identity matches the store that refused it, and THIS
+    // journal shows a positive proof that the cause of that plan and those bytes was lifted with none still active.
+    // On doubt (missing or mismatched journalKey, or another store/clone), the copy stays for its origin store.
+    const currentKey = journalIdentity(journal);
+    if (typeof currentKey !== "string") return;
     const causes = journal.refusalCauses({ history: true }).filter(cause => cause.kind === "preparation");
     const done = kept.planIds().filter(planId => {
-      const digest = kept.bytes(planId)?.sha256;
-      return typeof digest === "string" && !causes.some(cause => cause.planId === planId && !cause.liftedAt)
+      const stored = kept.bytes(planId);
+      const digest = stored?.sha256;
+      return typeof digest === "string" && stored?.journalKey === currentKey
+        && !causes.some(cause => cause.planId === planId && !cause.liftedAt)
         && causes.some(cause => cause.planId === planId && cause.sha256 === digest && Boolean(cause.liftedAt));
     });
     if (done.length) kept.forget(done);
@@ -104,10 +125,10 @@ function attestedPlanBytes(kept: RefusedPreparations, planId: string): Buffer | 
 }
 /** A preparation refused for an error (neither the limit nor the disk: shortOf null) keeps its cause until the proof of
  * these exact bytes: this server keeps them. A refusal it cannot keep leaves the cause to a person. */
-function keepRefused(kept: RefusedPreparations | undefined, planId: string, bytes: Uint8Array, error: unknown) {
+function keepRefused(kept: RefusedPreparations | undefined, journal: Journal, planId: string, bytes: Uint8Array, error: unknown) {
   const refusal = error as { code?: unknown; shortOf?: unknown; receiptKept?: unknown } | undefined;
   if (!kept || refusal?.code !== "JOURNAL_CAPACITY" || refusal.receiptKept || !("shortOf" in refusal) || refusal.shortOf !== null) return;
-  try { kept.keep(planId, sha(bytes), bytes); } catch { /* the cause stays active; a person decides on it */ }
+  try { kept.keep(planId, sha(bytes), bytes, journalIdentity(journal)); } catch { /* the cause stays active; a person decides on it */ }
 }
 
 function open(publication: ReplacePublication, vault: string) {
@@ -130,7 +151,7 @@ export function prepareReplacement(publication: ReplacePublication, vault: strin
     journal.reconcile(relativePath, Buffer.from(before));
     try {
       journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(after), sha256: afterSha256, baseSha256 });
-    } catch (error) { keepRefused(kept, publication.planId, after, error); throw error; }
+    } catch (error) { keepRefused(kept, journal, publication.planId, after, error); throw error; }
     if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
     const reader = opened.reader().openReader(journal.directory);
     try {
@@ -157,7 +178,7 @@ export function prepareCreation(publication: ReplacePublication, vault: string, 
     if (journal.capacityStatus().saturated) throw refused("JOURNAL_SATURATED");
     try {
       journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(bytes), sha256: sha(bytes), baseSha256: null });
-    } catch (error) { keepRefused(kept, publication.planId, bytes, error); throw error; }
+    } catch (error) { keepRefused(kept, journal, publication.planId, bytes, error); throw error; }
     if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
   } catch (error) {
     try { journal.abandonPublication({ planId: publication.planId }); } catch { /* none was kept */ }

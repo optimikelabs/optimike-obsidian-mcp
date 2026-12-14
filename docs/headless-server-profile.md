@@ -1405,10 +1405,11 @@ discard time in the metadata journal, and retries preparation once. A locked or
 temporarily inaccessible database is preserved. If the private state still
 blocks recovery, the error names the affected file and the action to take.
 
-The 8 MiB metadata journal purges terminal records after 30 days and retains
-pending reservations. It holds no note body, except the bytes of a plan the
-save journal refused for an error, kept until that journal shows its cause
-lifted or for 30 days at most (see creating new notes without Obsidian). It
+The 8 MiB metadata journal purges terminal records on the first committed
+transaction after 30 days and retains pending reservations. It holds no note
+body, except the bytes of a plan the save journal refused for an error, kept
+until that journal shows its cause lifted or until purged on the first
+committed transaction after 30 days (see creating new notes without Obsidian). It
 excludes paths too, except the vault-relative path of each note created
 without Obsidian, which status needs to settle that creation. Rows it deletes
 or purges are overwritten in the SQLite file (`secure_delete`); a rollback
