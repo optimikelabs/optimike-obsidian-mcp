@@ -1560,12 +1560,18 @@ export class ObsidianNoteReplaceOperationAdapter
         "Modified-time settlement observation was not started after the CAS attempt.",
       );
     }
-    if (remainingMs <= 0) return;
     const sleep =
       this.options.sleep ??
       ((milliseconds: number) =>
         new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
-    await sleep(remainingMs);
+    // A timer may fire slightly before the wall-clock deadline: sleep out any remainder.
+    for (
+      let remaining = remainingMs;
+      remaining > 0;
+      remaining = this.modifiedTimeSettlementObservationRemainingMs(plan)
+    ) {
+      await sleep(remaining);
+    }
   }
 
   private modifiedTimeSettlementObservationRemainingMs(
