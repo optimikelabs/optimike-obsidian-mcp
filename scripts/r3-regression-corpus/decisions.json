@@ -422,7 +422,7 @@
     "date": "2026-12-11",
     "topic": "N6 — Déplacements, suppressions et égalité de contenu",
     "fr": "Poursuis la qualification de #411 et les travaux R2. Privilégie la preuve d'identité pour les déplacements, une confirmation humaine explicite pour les suppressions, et corrige les clôtures fondées uniquement sur l'égalité du contenu. Ne masque jamais une incertitude ni une perte.",
-    "en": "A move is recognized only on proof of file identity, a deletion closes only on a person's explicit confirmation, and equal content alone never closes, holds back or masks an alert.",
+    "en": "Proof annotates, a person closes: no move is recorded from equal content or from file identity, a deletion closes only on a person's explicit confirmation, and equal content found elsewhere is shown on the open alert as unproven (identicalContentProven: false), never closing, holding back or masking it.",
     "source": "propriétaire du coffre (décision écrite du 11/12/2026)"
   }
 ]
