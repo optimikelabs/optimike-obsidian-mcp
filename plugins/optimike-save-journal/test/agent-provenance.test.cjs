@@ -331,3 +331,27 @@ test("while suspended, the agent gate blocks outsideConfig traversals, root/fold
   await fsCall('return adapter.write(".obsidian/plugins/obsidian-local-rest-api/data.json", "{}");');
   assert.deepEqual(fsWrites, [".obsidian/plugins/obsidian-local-rest-api/data.json"]);
 });
+
+test("open agent gate skips path resolution and adapter.files scan when not suspended", async t => {
+  let fullPathCalls = 0;
+  let filesScanned = false;
+  const filesProxy = new Proxy({}, {
+    ownKeys() { filesScanned = true; return []; },
+    get() { filesScanned = true; return undefined; },
+  });
+  const calls = [];
+  const adapter = {
+    files: filesProxy,
+    getBasePath: () => os.tmpdir(),
+    getFullPath: name => { fullPathCalls++; return path.join(os.tmpdir(), name); },
+    rename: async (from, to) => { calls.push(["rename", from, to]); },
+    remove: async name => { calls.push(["remove", name]); },
+  };
+  const gate = installAgentGate({ configDir: ".obsidian", adapter }, undefined, { suspended: () => null });
+  t.after(() => gate.uninstall());
+  await adapter.rename("Media/photo.png", "Media/photo-2.png");
+  await adapter.remove("Media/photo-2.png");
+  assert.equal(fullPathCalls, 0);
+  assert.equal(filesScanned, false);
+  assert.deepEqual(calls, [["rename", "Media/photo.png", "Media/photo-2.png"], ["remove", "Media/photo-2.png"]]);
+});

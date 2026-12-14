@@ -1060,14 +1060,16 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
   function layer(entry, original) {
     const hook = function agentWriteGate(file, ...args) {
       if (!enabled) return original.call(this, file, ...args);
+      const reason = suspended();
+      if (!reason) return original.call(this, file, ...args);
       const method = entry.method;
       const targets = [nameOf(file), typeof args[0] === "string" && /rename|copy/i.test(method) ? args[0] : undefined];
-      if (targets.some(target => guarded(target, method))) {
-        const reason = suspended();
-        const agent = reason && agentCaller(hook, agents);
+      const blockedTarget = targets.find(target => guarded(target, method));
+      if (blockedTarget !== undefined) {
+        const agent = agentCaller(hook, agents);
         if (agent) {
           const error = agentWriteError(reason, agent);
-          try { onRefused({ agent, method, path: targets.find(target => guarded(target, method)), reason }); } catch { /* the refusal stands */ }
+          try { onRefused({ agent, method, path: blockedTarget, reason }); } catch { /* the refusal stands */ }
           return Promise.reject(error);
         }
       }
