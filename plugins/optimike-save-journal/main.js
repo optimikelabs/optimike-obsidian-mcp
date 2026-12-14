@@ -92,6 +92,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         suspended: () => this.agentWriteSuspension(),
         onRefused: refusal => this.agentWriteRefused(refusal),
         journalPlugin: this.manifest.id,
+        journalDir: this.manifest.dir,
       }) ?? null;
       this.queueLimit = MAX_CAPTURE_BYTES;
 

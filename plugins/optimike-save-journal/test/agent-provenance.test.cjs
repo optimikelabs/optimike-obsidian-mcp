@@ -217,3 +217,117 @@ test("while agent writes are suspended, agents cannot change the journal's plugi
   ]);
   assert.equal(refused.length, protectedWrites.length + 1);
 });
+
+test("while suspended, the agent gate blocks outsideConfig traversals, root/folder rmdir spellings, NFC variants, custom journalDir, and NTFS junctions", async t => {
+  const reason = "the save journal is full: a capture or a check could not be recorded";
+  const restApi = "plugin:obsidian-local-rest-api";
+  const isSuspended = error => error.code === AGENT_WRITES_SUSPENDED && error.message.includes(reason);
+
+  // 1. Traversals out of configDir, root rmdir, unnormalized folder spellings.
+  const writes = [];
+  const record = op => async (name, ...args) => { writes.push([op, name, typeof args[0] === "string" ? args[0] : undefined]); };
+  const adapter = {
+    files: {
+      ".obsidian": { type: "folder" },
+      ".obsidian/plugins": { type: "folder" },
+      "Notes": { type: "folder" },
+    },
+    write: record("write"), writeBinary: record("writeBinary"), append: record("append"),
+    process: record("process"), rename: record("rename"), remove: record("remove"), rmdir: record("rmdir"),
+    trashLocal: record("trashLocal"), trashSystem: record("trashSystem"), copy: record("copy"),
+  };
+  const vault = { configDir: ".obsidian", adapter };
+  const gate = installAgentGate(vault, undefined, { suspended: () => reason });
+  t.after(() => gate.uninstall());
+  const call = source => from(restApi, "adapter", source)(adapter);
+
+  const bypassAttempts = [
+    'return adapter.write(".obsidian/../Precious.md", "wiped");',
+    'return adapter.write(".obsidian/plugins/optimike-save-journal/../../../Precious.md", "wiped");',
+    'return adapter.write(".obsidian/../../outside.js", "wiped");',
+    'return adapter.rmdir("", true);',
+    'return adapter.rmdir(".", true);',
+    'return adapter.rmdir(".obsidian/..", true);',
+    'return adapter.rmdir("Notes/", true);',
+    'return adapter.rmdir("./Notes", true);',
+    'return adapter.rmdir("NOTES", true);',
+  ];
+  for (const source of bypassAttempts) await assert.rejects(call(source), isSuspended, source);
+  assert.deepEqual(writes, [], "no traversal or rmdir bypass reached disk");
+
+  // 2. NFC vs NFD configDir, nested configDir ancestor, and explicit manifest.dir (journalDir).
+  const nfcWrites = [];
+  const nfcAdapter = {
+    files: {},
+    write: async name => { nfcWrites.push(name); },
+    rmdir: async name => { nfcWrites.push(name); },
+  };
+  const nfcGate = installAgentGate(
+    { configDir: "cfg/.é", adapter: nfcAdapter },
+    undefined,
+    { suspended: () => reason, journalPlugin: "optimike-save-journal", journalDir: "cfg/.é/plugins/custom-journal-dir" },
+  );
+  t.after(() => nfcGate.uninstall());
+  await assert.rejects(
+    from(restApi, "adapter", 'return adapter.write("cfg/.e\\u0301/plugins/custom-journal-dir/main.js", "x");')(nfcAdapter),
+    isSuspended,
+  );
+  await assert.rejects(
+    from(restApi, "adapter", 'return adapter.rmdir("cfg", true);')(nfcAdapter),
+    isSuspended,
+  );
+  assert.deepEqual(nfcWrites, []);
+
+  // 3. Real filesystem NTFS junction / symlink to the journal folder and to notes.
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(parent, "save-journal-junction-"));
+  t.after(() => {
+    const real = fs.realpathSync.native(dir);
+    if (/^save-journal-junction-[A-Za-z0-9]+$/.test(path.relative(parent, real))) fs.rmSync(real, { recursive: true, force: true });
+  });
+  const root = path.join(dir, "vault");
+  const journalFolder = path.join(root, ".obsidian", "plugins", "optimike-save-journal");
+  const notesFolder = path.join(root, "Notes");
+  fs.mkdirSync(journalFolder, { recursive: true });
+  fs.mkdirSync(notesFolder, { recursive: true });
+  fs.mkdirSync(path.join(root, ".obsidian", "plugins", "obsidian-local-rest-api"), { recursive: true });
+  fs.writeFileSync(path.join(journalFolder, "main.js"), "/* original */", "utf8");
+  fs.writeFileSync(path.join(notesFolder, "Precious.md"), "precious", "utf8");
+
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  fs.symlinkSync(journalFolder, path.join(root, ".obsidian", "plugins", "link-j"), linkType);
+  fs.symlinkSync(notesFolder, path.join(root, ".obsidian", "plugins", "link-notes"), linkType);
+
+  const fsWrites = [];
+  const fsAdapter = {
+    files: {},
+    getBasePath: () => root,
+    getFullPath: name => path.join(root, name),
+    write: async (name, data) => {
+      fsWrites.push(name);
+      const target = path.join(root, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, data, "utf8");
+    },
+    rmdir: async name => { fsWrites.push("rmdir:" + name); },
+  };
+  const fsGate = installAgentGate({ configDir: ".obsidian", adapter: fsAdapter }, undefined, { suspended: () => reason });
+  t.after(() => fsGate.uninstall());
+  const fsCall = source => from(restApi, "adapter", source)(fsAdapter);
+
+  for (const source of [
+    'return adapter.write(".obsidian/plugins/link-j/main.js", "/* tampered */");',
+    'return adapter.write(".obsidian/plugins/link-j/newSub/tampered.js", "/* tampered */");',
+    'return adapter.rmdir(".obsidian/plugins/link-j", true);',
+    'return adapter.write(".obsidian/plugins/link-notes/Precious.md", "wiped");',
+  ]) {
+    await assert.rejects(fsCall(source), isSuspended, source);
+  }
+  assert.equal(fs.readFileSync(path.join(journalFolder, "main.js"), "utf8"), "/* original */");
+  assert.equal(fs.readFileSync(path.join(notesFolder, "Precious.md"), "utf8"), "precious");
+  assert.deepEqual(fsWrites, []);
+
+  // Control: Local REST API still writes its own settings on the real-FS adapter.
+  await fsCall('return adapter.write(".obsidian/plugins/obsidian-local-rest-api/data.json", "{}");');
+  assert.deepEqual(fsWrites, [".obsidian/plugins/obsidian-local-rest-api/data.json"]);
+});

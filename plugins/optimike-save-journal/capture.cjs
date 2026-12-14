@@ -1,4 +1,5 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
+const fs = require("node:fs");
 const { open, realpath, stat } = require("node:fs/promises");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
@@ -954,10 +955,31 @@ function agentCaller(hook, agents) {
   return null;
 }
 
-// A vault-relative path compared as the disk sees it: one separator, no dot segment, any case.
-function configKey(name) {
-  return path.posix.normalize(name.replace(/\\/g, "/")).replace(/^(?:\.\/|\/)+|\/+$/g, "").toLowerCase();
+// A vault-relative path compared as the disk sees it: NFC, one separator, no dot segment, any case.
+function normalizedRelative(name) {
+  const normalized = path.posix.normalize(name.normalize("NFC").replace(/\\/g, "/")).replace(/^(?:\.\/|\/)+|\/+$/g, "");
+  return normalized === "." ? "" : normalized;
 }
+function configKey(name) {
+  return normalizedRelative(name).toLowerCase();
+}
+
+function resolveExisting(fullPath) {
+  const tail = [];
+  for (let current = path.resolve(fullPath); ; ) {
+    try {
+      const real = fs.realpathSync.native(current);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+const FOLDER_METHODS = new Set(["rmdir", "rename", "remove", "trashLocal", "trashSystem", "copy"]);
 
 function agentWriteError(reason, agent) {
   return Object.assign(new Error("Save journal suspended agent writes: " + reason +
@@ -970,22 +992,64 @@ function agentWriteError(reason, agent) {
 // The configuration folder stays open to agents (the Local REST API writes its own settings there), except
 // what keeps the journal running: its own plugin folder, the list of enabled plugins, and the folders above them.
 function installAgentGate(vault, fileManager, { suspended, onRefused = () => {}, agentPlugins = AGENT_PLUGINS,
-  journalPlugin = "optimike-save-journal" } = {}) {
+  journalPlugin = "optimike-save-journal", journalDir: explicitJournalDir } = {}) {
   const adapter = vault?.adapter;
   if (!adapter || typeof suspended !== "function") return null;
   const agents = new Set(agentPlugins);
   const configDir = typeof vault.configDir === "string" && vault.configDir ? vault.configDir : null;
-  const outsideConfig = name => !configDir || (name !== configDir && !name.startsWith(configDir + "/"));
-  const config = configDir && configKey(configDir);
-  const journalDir = config && config + "/plugins/" + configKey(journalPlugin);
-  const journalFiles = name => {
-    if (!config) return false;
-    const key = configKey(name);
-    return key === config || key === config + "/plugins" || key === config + "/community-plugins.json" ||
-      key === journalDir || key.startsWith(journalDir + "/");
+  const basePath = typeof adapter.getBasePath === "function"
+    ? adapter.getBasePath()
+    : typeof adapter.getFullPath === "function" ? adapter.getFullPath("") : null;
+  const realBase = (() => {
+    if (typeof basePath !== "string" || !basePath) return null;
+    try { return fs.realpathSync.native(basePath); } catch { return null; }
+  })();
+  const physicalKey = name => {
+    if (!realBase) return null;
+    const full = typeof adapter.getFullPath === "function" ? adapter.getFullPath(name) : path.join(realBase, name);
+    const resolved = resolveExisting(full);
+    if (!resolved) return null;
+    const relative = path.relative(realBase, resolved);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return null;
+    return configKey(relative);
   };
-  const guarded = name => typeof name === "string" && ((outsideConfig(name) &&
-    (isNote(name) || adapter.files?.[name]?.type === "folder")) || journalFiles(name));
+  const keysFor = name => {
+    const lexical = configKey(name);
+    const physical = physicalKey(name);
+    return physical !== null && physical !== lexical ? [lexical, physical] : [lexical];
+  };
+  const config = configDir && configKey(configDir);
+  const journalDir = typeof explicitJournalDir === "string" && explicitJournalDir
+    ? configKey(explicitJournalDir)
+    : config && config + "/plugins/" + configKey(journalPlugin);
+  const outsideConfig = key => !config || (key !== config && !key.startsWith(config + "/"));
+  const journalFiles = key => {
+    if (!config && !journalDir) return false;
+    if (key === "" || key === ".." || key.startsWith("../")) return true;
+    if (config && (key === config || key === config + "/community-plugins.json" || config.startsWith(key + "/"))) return true;
+    if (journalDir && (key === journalDir || key.startsWith(journalDir + "/") || journalDir.startsWith(key + "/"))) return true;
+    return false;
+  };
+  const isFolderTarget = (name, key, method) => {
+    if (method === "rmdir") return true;
+    const raw = normalizedRelative(name);
+    if (adapter.files?.[name]?.type === "folder" || adapter.files?.[raw]?.type === "folder") return true;
+    if (!FOLDER_METHODS.has(method)) return false;
+    if (realBase) {
+      try {
+        const full = typeof adapter.getFullPath === "function" ? adapter.getFullPath(name) : path.join(realBase, name);
+        if (fs.statSync(full).isDirectory()) return true;
+      } catch { /* missing or inaccessible */ }
+    }
+    if (adapter.files && typeof adapter.files === "object") {
+      for (const [entry, info] of Object.entries(adapter.files)) {
+        if (info?.type === "folder" && configKey(entry) === key) return true;
+      }
+    }
+    return false;
+  };
+  const guarded = (name, method) => typeof name === "string" && keysFor(name).some(key =>
+    (outsideConfig(key) && (isNote(key) || isFolderTarget(name, key, method))) || journalFiles(key));
   const nameOf = file => typeof file === "string" ? file : file?.path;
 
   const hooks = [];
@@ -998,12 +1062,12 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
       if (!enabled) return original.call(this, file, ...args);
       const method = entry.method;
       const targets = [nameOf(file), typeof args[0] === "string" && /rename|copy/i.test(method) ? args[0] : undefined];
-      if (targets.some(guarded)) {
+      if (targets.some(target => guarded(target, method))) {
         const reason = suspended();
         const agent = reason && agentCaller(hook, agents);
         if (agent) {
           const error = agentWriteError(reason, agent);
-          try { onRefused({ agent, method, path: targets.find(guarded), reason }); } catch { /* the refusal stands */ }
+          try { onRefused({ agent, method, path: targets.find(target => guarded(target, method)), reason }); } catch { /* the refusal stands */ }
           return Promise.reject(error);
         }
       }
