@@ -2778,12 +2778,19 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
                 clock.observe();
                 settleRefusal();
                 if (keepCopy(cause.sha256, bytes) === "failed") throw integrityError(cause.sha256);
+              });
+              // Read the kept copy back before lifting the refusal, in the same transaction as the lift and
+              // only if the cause is still the one examined: a lift that became durable implies a verified copy,
+              // even when the return of the COMMIT is lost.
+              transaction(db, () => {
+                clock.observe();
+                verifiedBytes(storedBlob.get(cause.sha256)?.bytes, cause.sha256);
                 if (cause.id !== null) {
-                  db.prepare(`UPDATE refusal_causes SET liftedMs = ?, liftedBy = 'proof', proof = 'plan-bytes'
-                    WHERE id = ? AND liftedMs IS NULL`).run(at, cause.id);
+                  const lifting = db.prepare("UPDATE refusal_causes SET liftedMs = ?, liftedBy = 'proof', proof = 'plan-bytes' WHERE id = ? AND liftedMs IS NULL AND kind = 'preparation' AND planId = ? AND sha256 = ? AND count = ? AND refusedMs = ?")
+                    .run(at, cause.id, cause.planId, cause.sha256, cause.count, cause.refusedMs);
+                  if (lifting.changes !== 1) throw new Error("Refusal changed while verifying the copy");
                 }
               });
-              verifiedBytes(storedBlob.get(cause.sha256)?.bytes, cause.sha256);
             } catch (error) {
               if (error.errcode === 13) { outcome(cause, "refused", { reason: error.message }); continue; }
               failed(cause, error);

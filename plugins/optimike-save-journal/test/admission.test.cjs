@@ -630,6 +630,33 @@ test("W4: an unexplained refusal of a preparation ends only by the recovery of t
   assert.equal(history.proof, "plan-bytes");
 });
 
+test("W5: a lift by proof becomes durable only with the kept copy read back intact in the same transaction", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = { ...plan(s, "plan-k", "k".repeat(60_000)), path: "K.md" };
+  const restore = failNextTransaction();
+  try { assert.throws(() => journal.preparePublication(request), { code: "JOURNAL_CAPACITY" }); }
+  finally { restore(); }
+  s.put(journal, "b".repeat(70_000), { path: "B.md", origin: "editor-save" });
+  journal = s.reopen();
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  // A write that does not keep the bytes it was given: the copy of the plan is altered as it is inserted.
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+  try {
+    db.exec(`CREATE TRIGGER alter_copy AFTER INSERT ON blobs WHEN NEW.sha256 = '${request.sha256}'
+      BEGIN UPDATE blobs SET bytes = zeroblob(length(NEW.bytes)) WHERE sha256 = NEW.sha256; END`);
+  } finally { db.close(); }
+  rebaseline();
+  assert.throws(() => journal.recoverRefusals({ planBytes: planId => planId === "plan-k" ? request.bytes : null }),
+    /could not be recorded/, "an altered copy attests nothing and the pass says so");
+  rebaseline();
+  journal = s.reopen();
+  const [cause] = journal.refusalCauses({ history: true });
+  assert.equal(cause.planId, "plan-k");
+  assert.equal(cause.liftedAt, undefined, "no durable lift by proof without a verified copy, even after a restart");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "the refusal stays active");
+});
+
 test("W6: an exact replay of a kept plan is accepted while the journal is saturated; a new plan is not", t => {
   const s = setup(t);
   let journal = s.open();
