@@ -17,12 +17,22 @@ type Journal = {
   preparedStatus(planId: string): { copy: string; abandonedAt?: string; publishedSeq?: number } | null;
   abandonPublication(request: { planId: string }): unknown;
   capacityStatus(): { saturated: boolean };
+  refusalCauses?(): { kind: string; planId: string | null }[];
+  recoverRefusals?(options: { readNote(name: string): Buffer | null; planBytes(planId: string): Buffer | null }): unknown;
   directory: string;
   close(): void;
 };
 type Reader = { restore(hash: string): Buffer; close(): void };
 
 export const SAVE_JOURNAL_PREPARE_REFUSED = "save_journal_prepare_refused";
+/** Where this server keeps the bytes of its own preparations the save journal refused for an error neither its limit nor
+ * the disk explains (its operation journal): the proof the journal's controlled recovery needs to lift that cause. */
+export type RefusedPreparations = {
+  keep(planId: string, sha256: string, bytes: Uint8Array): void;
+  bytes(planId: string): { sha256: string; bytes: Uint8Array } | undefined;
+  planIds(): string[];
+  forget(planIds: string[]): void;
+};
 /** The marker of a test vault, at its root. It holds that vault's own identity (path, device, inode, birth time), so a
  * copy in another vault does not match: replacements are published only where it matches. */
 export const TEST_VAULT_MARKER = ".optimike-headless-test-vault";
@@ -47,6 +57,38 @@ function refused(cause: string) {
     { reasonCode: SAVE_JOURNAL_PREPARE_REFUSED, cause, mutationMayHaveApplied: false, retryable: false });
 }
 
+/** Before a preparation, under the vault lock: the save journal's own controlled recovery (recoverRefusals) of the
+ * 'error' causes of preparations, given the exact bytes this server kept of its refused plans (proof plan-bytes). It writes
+ * only the journal, never the vault. A plan whose bytes this server no longer has, or whose bytes differ, stays active and
+ * is found unattested: a person decides on it (never this server). Capture causes keep their own proof (the exact
+ * version captured again): this server reads no note here. The saturation check that follows refuses as before while any
+ * cause remains. */
+function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | undefined) {
+  if (!kept || typeof journal.refusalCauses !== "function" || typeof journal.recoverRefusals !== "function") return;
+  try {
+    if (journal.refusalCauses().some(cause => cause.kind === "preparation")) {
+      try {
+        journal.recoverRefusals({
+          readNote: () => { throw new Error("This server attests only its own preparations"); },
+          planBytes: planId => { const plan = kept.bytes(planId); return plan ? Buffer.from(plan.bytes) : null; },
+        });
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== "RECOVERY_INCOMPLETE") throw error;
+      }
+    }
+    const active = new Set(journal.refusalCauses().filter(cause => cause.kind === "preparation").map(cause => cause.planId));
+    const done = kept.planIds().filter(planId => !active.has(planId));
+    if (done.length) kept.forget(done);
+  } catch { /* nothing is lifted: the saturation check refuses while a cause remains */ }
+}
+/** A preparation refused for an error (neither the limit nor the disk: shortOf null) keeps its cause until the proof of
+ * these exact bytes: this server keeps them. A refusal it cannot keep leaves the cause to a person. */
+function keepRefused(kept: RefusedPreparations | undefined, planId: string, bytes: Uint8Array, error: unknown) {
+  const refusal = error as { code?: unknown; shortOf?: unknown; receiptKept?: unknown } | undefined;
+  if (!kept || refusal?.code !== "JOURNAL_CAPACITY" || refusal.receiptKept || !("shortOf" in refusal) || refusal.shortOf !== null) return;
+  try { kept.keep(planId, sha(bytes), bytes); } catch { /* the cause stays active; a person decides on it */ }
+}
+
 function open(publication: ReplacePublication, vault: string) {
   const require = createRequire(import.meta.url);
   const store = require(publication.journalModule) as { openJournal(config: { root: string; vault: string; syncRoots: string[] }): Journal };
@@ -56,15 +98,18 @@ function open(publication: ReplacePublication, vault: string) {
 
 /** Capture the base, prepare the replacing bytes on it, read both copies back. Throws a refusal otherwise. */
 export function prepareReplacement(publication: ReplacePublication, vault: string, relativePath: string,
-  before: Uint8Array, after: Uint8Array): SealedCopies {
+  before: Uint8Array, after: Uint8Array, kept?: RefusedPreparations): SealedCopies {
   let opened: ReturnType<typeof open>;
   try { opened = open(publication, vault); } catch (error) { throw refused(causeOf(error)); }
   const { journal } = opened;
   try {
     const baseSha256 = sha(before), afterSha256 = sha(after);
+    recoverOwnPreparations(journal, kept);
     if (journal.capacityStatus().saturated && !journal.preparedStatus(publication.planId)) throw refused("JOURNAL_SATURATED");
     journal.reconcile(relativePath, Buffer.from(before));
-    journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(after), sha256: afterSha256, baseSha256 });
+    try {
+      journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(after), sha256: afterSha256, baseSha256 });
+    } catch (error) { keepRefused(kept, publication.planId, after, error); throw error; }
     if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
     const reader = opened.reader().openReader(journal.directory);
     try {
@@ -81,13 +126,17 @@ export function prepareReplacement(publication: ReplacePublication, vault: strin
 
 /** Prepare the dated bytes of a creation (no base), under the vault lock, before any effect. A refusal, or an answer
  * that leaves the copy uncertain (it is then abandoned, so the plan can never publish it), throws before any effect. */
-export function prepareCreation(publication: ReplacePublication, vault: string, relativePath: string, bytes: Uint8Array) {
+export function prepareCreation(publication: ReplacePublication, vault: string, relativePath: string, bytes: Uint8Array,
+  kept?: RefusedPreparations) {
   let opened: ReturnType<typeof open>;
   try { opened = open(publication, vault); } catch (error) { throw refused(causeOf(error)); }
   const { journal } = opened;
   try {
+    recoverOwnPreparations(journal, kept);
     if (journal.capacityStatus().saturated) throw refused("JOURNAL_SATURATED");
-    journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(bytes), sha256: sha(bytes), baseSha256: null });
+    try {
+      journal.preparePublication({ planId: publication.planId, path: relativePath, bytes: Buffer.from(bytes), sha256: sha(bytes), baseSha256: null });
+    } catch (error) { keepRefused(kept, publication.planId, bytes, error); throw error; }
     if (journal.preparedStatus(publication.planId)?.copy !== "intact") throw refused("PREPARED_COPY_FAILED");
   } catch (error) {
     try { journal.abandonPublication({ planId: publication.planId }); } catch { /* none was kept */ }
