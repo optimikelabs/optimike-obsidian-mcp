@@ -146,7 +146,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
       entry && matches(entry));
     const saved = receipt("durable", entry => entry.origin === "editor-save" && entry.path === source);
     await leaf.view.save();
-    await saved;
+    const { entry: { seq } } = await saved;
     const deleted = receipt("durable", entry => entry.event === "delete" && entry.path === source);
     await app.vault.delete(file, true);
     await deleted;
@@ -156,21 +156,22 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     await created;
     await journalFixture.advance(5_000);
     // Both Vault events are durable. Submit the real quiet cutoff directly
-    // so the benchmark does not depend on the worker poll phase.
+    // so the benchmark does not depend on the worker poll phase, and await
+    // the disappearance-notified receipt for the saved sequence instead of polling SQLite.
     const cutoffMs = plugin.syncQuietCutoff();
     if (cutoffMs === null) throw new Error("Sync was not quiet");
+    const notified = journalFixture.event(plugin.receipts, "disappearance-notified", detail =>
+      detail.sequences.includes(seq));
     plugin.send({ type: "sync-quiet", cutoffMs });
+    await notified;
   }, { source, destination, id });
   // N6: equal bytes elsewhere never make a move. The released deletion is a loss, which the worker's check records
-  // in the journal; it is read there, as a person's list of alerts reads it.
+  // in the journal; it is read there once after the notification receipt arrives.
   const lossesAt = name => {
     const reader = readerModule.openReader(state.directory);
     try { return [...reader.disappearances({ path: name })]; } finally { reader.close(); }
   };
-  let lost = lossesAt(source);
-  for (const deadline = performance.now() + 60_000; !lost.length && performance.now() < deadline; lost = lossesAt(source)) {
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
+  const lost = lossesAt(source);
   const moveMs = Math.round(performance.now() - moveStart);
   mark("verify the protected notes after a 45-day clock advance");
   await evaluate(async id => {
