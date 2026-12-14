@@ -1223,7 +1223,17 @@ option.
   extension, aux alias YAML et aux titres Markdown. Il normalise la casse et les
   accents et rapproche certains pluriels. Ce mode refuse les regex, la casse
   stricte et les requêtes composées uniquement de mots vides ou de lettres
-  isolées. À score égal, le chemin départage les résultats. Le nombre de
+  isolées. Il accepte la ponctuation de phrase que le langage de recherche
+  d’Obsidian n’interprète pas, `, . ; ! ? …` et les guillemets `« » “ ” ‘ ’`,
+  avec des espaces ordinaires ou insécables, et classe une telle question comme
+  les mêmes mots sans ponctuation. Une requête faite seulement de ponctuation
+  renvoie `headless_search_no_indexable_terms`. Les autres symboles, comme `#`,
+  `*`, `&`, `|` ou `@`, restent refusés, et un opérateur accolé à une
+  ponctuation, comme dans `“-mot”`, `mot OR?` ou `‘NOT’`, reste un opérateur.
+  Une apostrophe à l’intérieur d’un mot, comme dans `l’éclair`, en fait
+  partie ; en bord de mot, `’` et `'` sont des guillemets. Le
+  classement hybride transmet la requête inchangée à l’encodeur sémantique.
+  À score égal, le chemin départage les résultats. Le nombre de
   correspondances inclut les métadonnées indexées et peut dépasser le nombre
   d’extraits.
 - Les opérateurs Obsidian, les expressions entre guillemets et les regex entre

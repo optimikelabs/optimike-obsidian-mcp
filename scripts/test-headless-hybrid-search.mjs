@@ -287,8 +287,12 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let beforeReply;
   let mode = "ok";
   let embeds = 0;
-  const encoder = createServer(async (_req, res) => {
+  let encoded;
+  const encoder = createServer(async (req, res) => {
     embeds++;
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    encoded = JSON.parse(body).input;
     const action = beforeReply;
     beforeReply = undefined;
     await action?.();
@@ -537,6 +541,12 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(ranked.hybridSearch.lexicalTotal, 130);
     assert.equal(ranked.hybridSearch.lexicalTruncated, true);
     assert.deepEqual(order(ranked), referenceOrder(order(lexicalOnly), [...docs, ...changed]));
+    // Sentence punctuation is accepted, ranks like the bare words and reaches the encoder unchanged.
+    const sentence = "« Common, phrase ? »";
+    const punctuated = await settled({ query: sentence });
+    assert.equal(punctuated.hybridSearch.semanticStatus, "ready");
+    assert.equal(encoded, sentence);
+    assert.deepEqual(punctuated.results, ranked.results);
     const moreLexical = await lexical({ query: "common phrase", page: 2 });
     assert.equal(moreLexical.results.length, 30);
     assert.equal(moreLexical.totalFilesFound, 130);
