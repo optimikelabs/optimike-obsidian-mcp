@@ -2778,12 +2778,23 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
                 clock.observe();
                 settleRefusal();
                 if (keepCopy(cause.sha256, bytes) === "failed") throw integrityError(cause.sha256);
+              });
+              // Read the kept copy back before lifting the refusal, in the same transaction as the lift and
+              // only if the cause is still the one examined: a lift that became durable implies a verified copy,
+              // even when the return of the COMMIT is lost. A copy that is no longer there (removed between the two
+              // transactions) or no longer stored as bytes attests nothing: the cause and its refusal stay.
+              transaction(db, () => {
+                clock.observe();
+                const kept = storedBlob.get(cause.sha256)?.bytes;
+                if (!(kept instanceof Uint8Array) || verifiedBytes(kept, cause.sha256) == null) {
+                  throw new Error("The kept copy of the refused plan is no longer stored as bytes");
+                }
                 if (cause.id !== null) {
-                  db.prepare(`UPDATE refusal_causes SET liftedMs = ?, liftedBy = 'proof', proof = 'plan-bytes'
-                    WHERE id = ? AND liftedMs IS NULL`).run(at, cause.id);
+                  const lifting = db.prepare("UPDATE refusal_causes SET liftedMs = ?, liftedBy = 'proof', proof = 'plan-bytes' WHERE id = ? AND liftedMs IS NULL AND kind = 'preparation' AND planId = ? AND sha256 = ? AND count = ? AND refusedMs = ? AND path IS ? AND size IS ?")
+                    .run(at, cause.id, cause.planId, cause.sha256, cause.count, cause.refusedMs, cause.path ?? null, cause.size ?? null);
+                  if (lifting.changes !== 1) throw new Error("Refusal changed while verifying the copy");
                 }
               });
-              verifiedBytes(storedBlob.get(cause.sha256)?.bytes, cause.sha256);
             } catch (error) {
               if (error.errcode === 13) { outcome(cause, "refused", { reason: error.message }); continue; }
               failed(cause, error);
@@ -3153,7 +3164,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       },
       nextDeletion: () => nextDeletion.get().readyMs,
       releaseDeletion: seq => releaseDeletion.run(seq),
-      directory, close() {
+      journalId, directory, close() {
         try { sampleClock(); }
         finally { try { db.close(); } finally { device.close(); } }
       } };
