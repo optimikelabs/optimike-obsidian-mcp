@@ -87,13 +87,14 @@ async function generation(root, vaultBinding, id, indexed, { legacy = false, imp
   return directory;
 }
 
-// Reference order from #246: three truncated lists, reciprocal rank sum and top_k.
+// Reference order: two truncated lists, one vote per signal family (lexical, and the dense
+// list ranked by the better of note and best section), reciprocal rank sum and top_k.
 // This fixture uses strictly ordered cosine scores except for a deliberate path tie.
 function referenceOrder(lexical, indexed) {
   const by = score => indexed.toSorted((a, b) => score(b) - score(a) || (a.path < b.path ? -1 : 1))
     .map(doc => doc.path);
   const ranks = new Map();
-  for (const list of [lexical, by(doc => doc.noteScore), by(doc => Math.max(...doc.sectionScores))]) {
+  for (const list of [lexical, by(doc => Math.max(doc.noteScore, ...doc.sectionScores))]) {
     list.slice(0, 100).forEach((name, i) => ranks.set(name, (ranks.get(name) ?? 0) + 1 / (21 + i)));
   }
   return [...ranks].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, 100).map(([name]) => name);
@@ -271,6 +272,91 @@ test("coverage report states real coverage, the effective threshold and every un
     assert.equal(error.coverage.minCoveragePercent, 95);
     return true;
   });
+});
+
+// Pure fusion fixtures: each note has an optional lexical rank, a note-vector score and section scores.
+function fusionInput(notes, builtAt = new Date().toISOString()) {
+  const documents = notes.map(({ path }) => ({ path, content: "# " + path + "\nBody.\n" }));
+  const lexical = notes.filter(note => note.lexicalRank !== undefined)
+    .toSorted((a, b) => a.lexicalRank - b.lexicalRank)
+    .map(note => ({ document: documents.find(doc => doc.path === note.path), matchCount: 1, score: 1 }));
+  const dense = notes.filter(note => note.noteScore !== undefined);
+  const semantic = {
+    generation: { id: "g-fusion", manifest: { builtAt,
+      coverage: { indexedNotes: dense.length, indexedSections: 0, candidateNotes: notes.length } } },
+    notes: dense.map(note => ({ path: note.path,
+      sha256: sha256(documents.find(doc => doc.path === note.path).content), score: note.noteScore })),
+    sections: dense.flatMap(note => (note.sectionScores ?? []).map(score => ({ path: note.path, lineStart: 1, lineEnd: 1,
+      readHash: smartTextHash("# " + note.path), score }))),
+  };
+  return { documents, lexical, semantic };
+}
+const fused = (fuseHybrid, { documents, lexical, semantic }) =>
+  fuseHybrid(documents, lexical, semantic, () => {}).hits.map(hit => hit.document.path);
+
+test("a note first in lexical and absent from the dense list stays in the top five", async () => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  // Five notes found only by meaning, ranked alike by their note vector and their best section,
+  // against the lexical winner that has no vector. Two dense views must not outvote the lexical one.
+  const input = fusionInput([
+    { path: "Lexical/Exact.md", lexicalRank: 0 },
+    ...[0.62, 0.61, 0.6, 0.59, 0.58].map((score, i) => ({ path: "Dense/Average-" + i + ".md",
+      noteScore: score, sectionScores: [score - 0.01] })),
+  ]);
+  const order = fused(fuseHybrid, input);
+  assert.ok(order.indexOf("Lexical/Exact.md") < 5, "lexical winner at " + order.indexOf("Lexical/Exact.md"));
+  // Equal fused score with the first dense note: the path decides, as before.
+  assert.deepEqual(order.slice(0, 2), ["Dense/Average-0.md", "Lexical/Exact.md"]);
+});
+
+test("without lexical results the order is the dense order, best of note and section", async () => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  const input = fusionInput([
+    { path: "A.md", noteScore: 0.95, sectionScores: [0] },
+    { path: "B.md", noteScore: 0, sectionScores: [0.94] },
+    { path: "C.md", noteScore: 0.9, sectionScores: [0.9] },
+    { path: "D.md", noteScore: 0.89, sectionScores: [0.89, 0.1] },
+  ]);
+  const { hits, provenance } = fuseHybrid(input.documents, [], input.semantic, () => {});
+  assert.deepEqual(hits.map(hit => hit.document.path), ["A.md", "B.md", "C.md", "D.md"]);
+  // One dense vote each: 1 / (20 + rank + 1). A note agreeing with itself is not counted twice.
+  assert.deepEqual(hits.map(hit => hit.score), [1 / 21, 1 / 22, 1 / 23, 1 / 24]);
+  assert.deepEqual(hits.map(hit => hit.matchCount), [0, 0, 0, 0]);
+  assert.equal(provenance.mode, "hybrid");
+  assert.equal(provenance.lexicalTotal, 0);
+  assert.equal(provenance.lexicalTruncated, false);
+});
+
+test("fusion ties are broken by path and the order does not depend on input order", async () => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  const notes = [
+    { path: "b/Same.md", noteScore: 0.7 },
+    { path: "a/Same.md", noteScore: 0.7 },
+    { path: "c/Lexical.md", lexicalRank: 0 },
+    { path: "d/Both.md", lexicalRank: 1, noteScore: 0.5, sectionScores: [0.2] },
+  ];
+  const expected = fused(fuseHybrid, fusionInput(notes));
+  // a/Same and b/Same tie on the dense score: path order. a/Same and c/Lexical tie on the fused score: path order.
+  assert.deepEqual(expected, ["d/Both.md", "a/Same.md", "c/Lexical.md", "b/Same.md"]);
+  for (const permutation of [notes.toReversed(), [notes[2], notes[0], notes[3], notes[1]]]) {
+    const input = fusionInput(permutation);
+    input.semantic.notes.reverse();
+    input.semantic.sections.reverse();
+    input.documents.reverse();
+    assert.deepEqual(fused(fuseHybrid, input), expected);
+  }
+});
+
+test("an empty or stale dense list keeps the lexical fallback unchanged", async () => {
+  const { fuseHybrid } = await import("../dist/services/headlessHybridSearch.js");
+  const input = fusionInput([{ path: "One.md", lexicalRank: 0 }, { path: "Two.md", lexicalRank: 1 }]);
+  const empty = fuseHybrid(input.documents, input.lexical, input.semantic, () => {});
+  assert.equal(empty.hits, input.lexical, "the lexical hits are returned as they are");
+  assert.equal(empty.provenance.semanticStatus, "empty");
+  const stale = { ...input.semantic, notes: [{ path: "One.md", sha256: sha256("other text"), score: 1 }] };
+  const refused = fuseHybrid(input.documents, input.lexical, stale, () => {});
+  assert.equal(refused.hits, input.lexical);
+  assert.equal(refused.provenance.semanticStatus, "stale");
 });
 
 test("headless hybrid ranking, generation validation and lexical fallback", { timeout: 90_000 }, async t => {

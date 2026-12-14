@@ -98,7 +98,7 @@ function observedSha256(document: Document): string {
   return digest;
 }
 
-// #246: distinct note and best-section lists and reciprocal rank fusion.
+// #246: reciprocal rank fusion of the lexical list and one dense list (best of note and section).
 // A fixed top_k keeps the order and total stable across pagination requests.
 export function fuseHybrid<T extends Document>(
   documents: T[], lexical: Hit<T>[], semantic: SemanticInput, checkStop: () => void,
@@ -148,13 +148,14 @@ export function fuseHybrid<T extends Document>(
       : fallback("empty", "The semantic generation has no candidates in the search scope."),
   };
 
+  // One vote per signal family. The note line and its best section are two views of the same
+  // dense signal: a note ranks by the better of the two, so dense agreement no longer outvotes lexical.
   const scores = new Map<string, number>();
   const add = (path: string, rank: number) => scores.set(path, (scores.get(path) ?? 0) + 1 / (20 + rank + 1));
   lexical.slice(0, CANDIDATE_DEPTH).forEach(({ document }, rank) => add(document.path, rank));
-  for (const list of [noteScores, sectionScores]) {
-    [...list].sort(([a, x], [b, y]) => y - x || comparePaths(a, b)).slice(0, CANDIDATE_DEPTH)
-      .forEach(([path], rank) => add(path, rank));
-  }
+  [...noteScores].map(([path, score]) => [path, Math.max(score, sectionScores.get(path) ?? -Infinity)] as const)
+    .sort(([a, x], [b, y]) => y - x || comparePaths(a, b)).slice(0, CANDIDATE_DEPTH)
+    .forEach(([path], rank) => add(path, rank));
   const lexicalByPath = new Map(lexical.map(hit => [hit.document.path, hit]));
   const hits = [...scores].sort(([a, x], [b, y]) => y - x || comparePaths(a, b)).slice(0, TOP_K)
     .map(([path, score]) => ({
