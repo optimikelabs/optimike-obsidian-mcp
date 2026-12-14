@@ -219,7 +219,9 @@ export class HeadlessOperationJournal {
     try {
       // EXTRA, not FULL: in rollback-journal mode only EXTRA syncs the directory after the rollback journal is deleted, the
       // step that commits. The "staged" mark must survive a power loss that follows the exchange it announces.
-      db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = EXTRA;");
+      // secure_delete: what this journal deletes or purges (a refused plan's copy once forgotten, terminal records past the
+      // retention) is overwritten in the file, not only unlinked from its tables. Set on every connection, before any write.
+      db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = EXTRA; PRAGMA main.secure_delete = ON;");
       const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size);
       const maximumPages = Math.floor(MAX_JOURNAL_BYTES / pageSize);
       if (Number(db.prepare("PRAGMA page_count").get()?.page_count) > maximumPages) throw journalFull();

@@ -17,7 +17,7 @@ type Journal = {
   preparedStatus(planId: string): { copy: string; abandonedAt?: string; publishedSeq?: number } | null;
   abandonPublication(request: { planId: string }): unknown;
   capacityStatus(): { saturated: boolean };
-  refusalCauses?(): { kind: string; planId: string | null }[];
+  refusalCauses?(options?: { history?: boolean }): { kind: string; planId: string | null; sha256?: string | null; liftedAt?: string }[];
   recoverRefusals?(options: { readNote(name: string): Buffer | null; planBytes(planId: string): Buffer | null }): unknown;
   directory: string;
   close(): void;
@@ -78,8 +78,15 @@ function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | un
         if ((error as { code?: unknown })?.code !== "RECOVERY_INCOMPLETE") throw error;
       }
     }
-    const active = new Set(journal.refusalCauses().filter(cause => cause.kind === "preparation").map(cause => cause.planId));
-    const done = kept.planIds().filter(planId => !active.has(planId));
+    // A copy is forgotten only on a positive proof, in this journal, that its cause was lifted: a lifted preparation cause of
+    // that plan and these bytes, and none of that plan still active. Another journal of the same vault (the server's copies
+    // are kept per vault) shows no cause of that plan: its absence there proves nothing, and the copy stays for its journal.
+    const causes = journal.refusalCauses({ history: true }).filter(cause => cause.kind === "preparation");
+    const done = kept.planIds().filter(planId => {
+      const digest = kept.bytes(planId)?.sha256;
+      return typeof digest === "string" && !causes.some(cause => cause.planId === planId && !cause.liftedAt)
+        && causes.some(cause => cause.planId === planId && cause.sha256 === digest && Boolean(cause.liftedAt));
+    });
     if (done.length) kept.forget(done);
   } catch { /* nothing is lifted: the saturation check refuses while a cause remains */ }
 }

@@ -44,6 +44,9 @@ export const SAVE_JOURNAL_ALERTS_DEFAULT_LIMIT = 50;
 const MAX_RESTORED_BYTES = 8 * 1024 * 1024;
 /** Lifted refusal causes shown as history, most recent first. */
 export const SAVE_JOURNAL_REFUSAL_HISTORY = 10;
+/** The resolutions a person's lift records through the journal's own interface. Any other value (written by another client,
+ * or altered in the journal) is shown as "other", never as written: it may hold a path or any text. */
+const REFUSAL_RESOLUTIONS = new Set(["accepted-unattested"]);
 const CURSOR_VERSION = 1;
 const SECTIONS = {
   open: ["publications-open", "losses-open"],
@@ -204,14 +207,14 @@ function refusalCausesOf(module: ReaderModule, directory: string, file: string):
       ...(attested(cause) && cause.attestedAt ? { attestedAt: cause.attestedAt } : {}),
       ...(cause.active
         ? { humanDecisionNeeded: cause.attestation === "unattested" }
-        : { liftedAt: cause.liftedAt, liftedBy: cause.liftedBy, proof: cause.proof, ...(cause.resolution ? { resolution: cause.resolution } : {}) }),
+        : { liftedAt: cause.liftedAt, liftedBy: cause.liftedBy, proof: cause.proof, ...(cause.resolution ? { resolution: REFUSAL_RESOLUTIONS.has(cause.resolution) ? cause.resolution : "other" } : {}) }),
     });
     const lifted = all.filter(cause => !cause.active).sort((a, b) => Date.parse(b.liftedAt ?? "") - Date.parse(a.liftedAt ?? "") || b.id - a.id);
     return {
       active: all.filter(cause => cause.active).map(view),
       history: lifted.slice(0, SAVE_JOURNAL_REFUSAL_HISTORY).map(view),
       historyTotal: lifted.length,
-      note: "While a cause is active the journal refuses every new agent write (save_journal_prepare_refused). A preparation's cause is lifted by the journal's controlled recovery when its server still has the exact refused bytes (proof plan-bytes), tried before its next preparation; humanDecisionNeeded: the recovery could not attest it, and only a person's decision in the journal ends it. Read-only: nothing here lifts a cause.",
+      note: "While a cause is active the journal refuses every new agent write (save_journal_prepare_refused). A preparation's cause is lifted by the journal's controlled recovery when its server still has the exact refused bytes (proof plan-bytes), tried before its next preparation; humanDecisionNeeded: the recovery could not attest it so far; a person's decision in the journal ends it, unless a later recovery, before a next preparation, finds the exact refused bytes again (proof plan-bytes). Read-only: nothing here lifts a cause.",
     };
   } catch { return undefined; }
   finally { try { reader.close(); } catch { /* read-only */ } }

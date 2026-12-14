@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,11 @@ import { fileURLToPath } from "node:url";
 //   R4 four full places and a fifth plan: no eviction of the first, no growth past the journal, room left for operations
 //   R5 prune(now) forgets the copies past the retention and keeps the recent ones intact
 //   R6 a cause found unattested, then lifted by its proof, no longer shows an attestation; a person's lift still does
+//   R7 a refusal in journal A, a preparation in journal B of the same vault, then back to A: A's proof is kept and lifts it
+//   R8 once a copy is forgotten (its cause lifted, or past the retention), its text is no longer in the SQLite file
+//   R9 a person's resolution that is not a known code never shows as written in the history
+//   R10 the journal's copy removed, or the cause's path or size changed, between the copy and the lift: nothing lifted, the
+//       server's copy kept; once that stops, the next preparation lifts the cause with it
 process.env.NODE_ENV = "test";
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const plugin = path.join(repository, "plugins", "optimike-save-journal");
@@ -25,7 +30,7 @@ const { HeadlessOperationJournal } = await import("../dist/services/operations/h
 const { prepareCreation, SAVE_JOURNAL_PREPARE_REFUSED } = await import("../dist/services/operations/headlessReplacePublication.js");
 const { readSaveJournalAlerts } = await import("../dist/services/saveJournalAlerts.js");
 const require = createRequire(import.meta.url);
-const { openJournal } = require(path.join(plugin, "store.cjs"));
+const { openJournal, DB_NAME } = require(path.join(plugin, "store.cjs"));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const MiB = 1024 * 1024;
 
@@ -34,8 +39,10 @@ function setup(t) {
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const vault = path.join(scratch, "vault");
   const saveRoot = path.join(scratch, "save-journal");
+  // Another save journal of the same vault (another journal root, as another configuration would give).
+  const otherRoot = path.join(scratch, "save-journal-b");
   const state = path.join(scratch, "state");
-  for (const directory of [vault, saveRoot, state]) mkdirSync(directory);
+  for (const directory of [vault, saveRoot, otherRoot, state]) mkdirSync(directory);
   const authority = { root: vault, journal: path.join(state, "journal.sqlite"), binding: "test-binding" };
   const operations = new HeadlessOperationJournal(authority);
   const kept = operations.refusedPreparations();
@@ -66,14 +73,17 @@ module.exports = { ...real, openJournal(config) {
   } });
 } };`);
   writeFileSync(path.join(wrapper, "reader.cjs"), `module.exports = require(${JSON.stringify(path.join(plugin, "reader.cjs"))});`);
-  const publication = planId => ({ planId, journalRoot: saveRoot, journalModule: path.join(wrapper, "store.cjs") });
-  const create = (planId, content, { fail = false } = {}) => {
+  const publication = (planId, root = saveRoot) => ({ planId, journalRoot: root, journalModule: path.join(wrapper, "store.cjs") });
+  const create = (planId, content, { fail = false, root = saveRoot } = {}) => {
     globalThis.__failNextPreparation = fail;
-    try { return prepareCreation(publication(planId), vault, `${planId}.md`, Buffer.from(content), kept); }
+    try { return prepareCreation(publication(planId, root), vault, `${planId}.md`, Buffer.from(content), kept); }
     finally { globalThis.__failNextPreparation = false; }
   };
-  const store = () => openJournal({ root: saveRoot, vault, syncRoots: [] });
-  const causes = (history = false) => { const journal = store(); try { return journal.refusalCauses({ history }); } finally { journal.close(); } };
+  const store = (root = saveRoot) => openJournal({ root, vault, syncRoots: [] });
+  const causes = (history = false, root = saveRoot) => {
+    const journal = store(root);
+    try { return journal.refusalCauses({ history }); } finally { journal.close(); }
+  };
   const alerts = () => {
     const journal = store();
     const directory = journal.directory;
@@ -97,7 +107,7 @@ module.exports = { ...real, openJournal(config) {
     assert.ok(rows().some(row => row.plan_id === planId), "the server keeps the refused plan's bytes");
     assert.ok(causes().some(cause => cause.kind === "preparation" && cause.planId === planId), "the cause is active");
   };
-  return { operations, kept, create, causes, alerts, sql, rows, refuse, authority };
+  return { operations, kept, create, causes, alerts, sql, rows, refuse, authority, store, otherRoot };
 }
 
 const refusal = error => error?.data?.reasonCode ?? error?.details?.reasonCode;
@@ -238,3 +248,93 @@ test("R6: a cause found unattested, then lifted by its proof, shows no attestati
   assert.equal(decided.liftedBy, "person");
   assert.equal(decided.attestation, "unattested", "a person's lift keeps what it was decided on");
 });
+
+test("R7: a preparation in another journal of the same vault keeps the proof of a refusal in the first one", t => {
+  const s = setup(t);
+  s.refuse("plan-1", "a".repeat(50_000));
+  s.create("plan-2", "# In journal B\n", { root: s.otherRoot });
+  assert.deepEqual(s.causes(false, s.otherRoot), [], "journal B has no cause of its own");
+  assert.deepEqual(s.rows().map(row => row.plan_id), ["plan-1"], "B's empty list does not forget the copy A still needs");
+  const [active] = s.causes();
+  assert.equal(active.planId, "plan-1", "A's cause is still active");
+  assert.notEqual(active.attestation, "unattested", "and still attestable");
+  s.create("plan-3", "# Back in journal A\n");
+  const [lifted] = s.causes(true);
+  assert.equal(lifted.planId, "plan-1");
+  assert.equal(lifted.liftedBy, "proof", "the copy kept for A lifts A's cause");
+  assert.equal(lifted.proof, "plan-bytes");
+  assert.deepEqual(s.rows(), [], "the copy is forgotten once A shows its cause lifted by these bytes");
+});
+
+// The text of a forgotten copy, searched in the raw bytes of the operation journal's SQLite file.
+const MARKER = "R8-synthetic-note-text-";
+function textLeft(s) {
+  assert.equal(existsSync(s.authority.journal + "-journal"), false, "no rollback journal left beside the file");
+  return readFileSync(s.authority.journal).includes(Buffer.from(MARKER));
+}
+test("R8: a forgotten copy's text no longer stays in the SQLite file, after its lift or past the retention", t => {
+  const lift = setup(t);
+  lift.refuse("plan-1", MARKER.repeat(2_000));
+  assert.equal(textLeft(lift), true, "the kept copy is in the file while its cause is active");
+  lift.create("plan-2", "# Next\n");
+  assert.deepEqual(lift.rows(), []);
+  assert.equal(textLeft(lift), false, "lifted: its text is overwritten, not only unlinked");
+
+  const small = setup(t);
+  small.refuse("plan-1", MARKER + "short");
+  small.create("plan-2", "# Next\n");
+  assert.equal(textLeft(small), false, "a copy small enough to stay in its page is overwritten too");
+
+  const expired = setup(t);
+  expired.operations.transaction(tx => tx.refusedPlanIds());
+  const bytes = Buffer.from(MARKER.repeat(2_000));
+  // Inserted as it would have been kept 31 days ago (an insert leaves nothing behind it).
+  expired.sql("INSERT INTO headless_refused_preparations VALUES (?, ?, ?, ?)", "plan-old", sha(bytes), bytes,
+    new Date(Date.now() - 31 * 86_400_000).toISOString());
+  assert.equal(textLeft(expired), true);
+  assert.deepEqual(expired.kept.planIds(), [], "past the retention, it is forgotten at the next transaction");
+  assert.equal(textLeft(expired), false, "expired: its text is overwritten in the file");
+});
+
+test("R9: a person's resolution that is not a known code never shows as written", t => {
+  const s = setup(t);
+  s.refuse("plan-1", "a".repeat(50_000));
+  s.sql("DELETE FROM headless_refused_preparations");
+  refusedAgain(s, "plan-2");
+  const written = path.join(os.tmpdir(), "private", "R9-resolution.md");
+  const journal = s.store();
+  try { journal.resolveRefusalCause(journal.refusalCauses()[0].id, written); } finally { journal.close(); }
+  const [decided] = s.alerts().history;
+  assert.equal(decided.liftedBy, "person");
+  assert.equal(decided.resolution, "other", "an unknown resolution is shown as other");
+  assert.ok(!JSON.stringify(s.alerts()).includes("R9-resolution"), "the written value appears nowhere in the view");
+});
+
+for (const [name, body] of [
+  ["the journal's copy is removed", "DELETE FROM blobs WHERE sha256 = NEW.sha256;"],
+  ["the cause's path changes", "UPDATE refusal_causes SET path = 'Other.md' WHERE planId = 'plan-1';"],
+  ["the cause's size changes", "UPDATE refusal_causes SET size = size + 1 WHERE planId = 'plan-1';"],
+]) {
+  test(`R10: when ${name} between the copy and the lift, nothing is lifted and the server keeps its copy`, t => {
+    const s = setup(t);
+    s.refuse("plan-1", "a".repeat(50_000));
+    const [row] = s.rows();
+    const journal = s.store();
+    const file = path.join(journal.directory, DB_NAME);
+    journal.close();
+    const exec = sql => { const db = new DatabaseSync(file); try { db.exec(sql); } finally { db.close(); } };
+    exec(`CREATE TRIGGER between_transactions AFTER INSERT ON blobs WHEN NEW.sha256 = '${row.sha256}' BEGIN ${body} END`);
+    refusedAgain(s, "plan-2");
+    const [active] = s.causes();
+    assert.equal(active.planId, "plan-1", "the cause stays active");
+    assert.equal(active.liftedAt, undefined, "never lifted by a proof that was not read back as examined");
+    assert.deepEqual(s.rows().map(item => item.plan_id), ["plan-1"], "the server keeps its copy");
+    exec("DROP TRIGGER between_transactions");
+    if (name.includes("path")) exec("UPDATE refusal_causes SET path = 'plan-1.md' WHERE planId = 'plan-1'");
+    if (name.includes("size")) exec("UPDATE refusal_causes SET size = size - 1 WHERE planId = 'plan-1'");
+    s.create("plan-3", "# Next\n");
+    const [lifted] = s.causes(true);
+    assert.equal(lifted.proof, "plan-bytes", "the copy the server kept still lifts it");
+    assert.deepEqual(s.rows(), []);
+  });
+}
