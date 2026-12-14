@@ -15,6 +15,7 @@ import type {
   AtomicWriteStatusResponse,
 } from "../obsidianRestAPI/types.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
 import { NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED, supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
@@ -672,6 +673,7 @@ function validateInput(
   ) {
     throw new Error(`path must identify a ${profile.targetLabel}.`);
   }
+  assertVisibleVaultWritePath(input.path);
   if (!input.idempotencyKey.trim()) {
     throw new Error("idempotencyKey is required.");
   }

@@ -24,6 +24,7 @@ import {
   type OperationReceipt,
 } from "./operations/contract.js";
 import { assertWriteAllowed, type WriteOperation } from "./writePolicy.js";
+import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 import { DatePreparationPlanFailure, frontmatterAssessment } from "./obsidianFrontmatterFormat.js";
 import type { ApplyConfirmationTarget } from "./applyConfirmation.js";
 
@@ -417,6 +418,7 @@ export class GovernedTextPatchRuntime {
     await this.noteRuntime.authorizeHeadlessPlan?.("text-patch", input.path);
     if (input.frontmatterOperations) await this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
     const path = markdownPath(input.path);
+    assertVisibleVaultWritePath(path);
     const publicKey = normalizedPublicKey(input.idempotencyKey);
     const internalKey = internalIdempotencyKey(publicKey);
     const proposal = this.noteRuntime.planningOnly && input.proposal !== undefined
