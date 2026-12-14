@@ -3164,7 +3164,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       },
       nextDeletion: () => nextDeletion.get().readyMs,
       releaseDeletion: seq => releaseDeletion.run(seq),
-      directory, close() {
+      journalId, directory, close() {
         try { sampleClock(); }
         finally { try { db.close(); } finally { device.close(); } }
       } };

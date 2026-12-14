@@ -21,6 +21,7 @@ type Journal = {
   recoverRefusals?(options: { readNote(name: string): Buffer | null; planBytes(planId: string): Buffer | null }): unknown;
   generation?: number;
   generationStatus?(): { generation?: unknown; journal?: unknown; installedAt?: unknown };
+  journalId?: string;
   directory: string;
   close(): void;
 };
@@ -68,18 +69,19 @@ function refused(cause: string) {
  * version captured again): this server reads no note here. The saturation check that follows refuses as before while any
  * cause remains. */
 /** Stable digest binding a kept refused-plan copy to the save journal store that refused it (canonical journal
- * directory + store generation/identity). A cloned store at another root, or another store identity, produces a
- * different key and can never forget a copy kept for the first store. Returns undefined on doubt (never forget). */
+ * directory + persistent store journalId UUID + generation). A cloned store at another root, or a different
+ * journalId substituted at the same path, produces a different key and can never forget a copy kept for the
+ * origin store. Returns undefined when directory or journalId is absent (keep on doubt; never forget). */
 function journalIdentity(journal: Journal): string | undefined {
   if (typeof journal.directory !== "string" || !journal.directory) return undefined;
+  if (typeof journal.journalId !== "string" || !journal.journalId) return undefined;
   let canonical: string;
   try { canonical = realpathSync.native(journal.directory); } catch { return undefined; }
   let status: { generation?: unknown; journal?: unknown; installedAt?: unknown } | undefined;
   try { status = journal.generationStatus?.(); } catch { status = undefined; }
   const gen = status?.generation ?? journal.generation ?? "";
-  const storeId = status?.journal ?? "";
-  const installedAt = status?.installedAt ?? "";
-  return sha(Buffer.from(`save-journal-refused-plan\0${canonical}\0${String(gen)}\0${String(storeId)}\0${String(installedAt)}`, "utf8"));
+  const storeFile = status?.journal ?? "";
+  return sha(Buffer.from(`save-journal-refused-plan\0${canonical}\0${journal.journalId}\0${String(gen)}\0${String(storeFile)}`, "utf8"));
 }
 
 function recoverOwnPreparations(journal: Journal, kept: RefusedPreparations | undefined) {

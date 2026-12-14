@@ -101,11 +101,11 @@ module.exports = { ...real, openJournal(config) {
     finally { db.close(); }
   };
   // A refused preparation: the server keeps its bytes, the journal keeps an active 'preparation' cause.
-  const refuse = (planId, content) => {
-    assert.throws(() => create(planId, content, { fail: true }), error => error?.data?.reasonCode === SAVE_JOURNAL_PREPARE_REFUSED
+  const refuse = (planId, content, root = saveRoot) => {
+    assert.throws(() => create(planId, content, { fail: true, root }), error => error?.data?.reasonCode === SAVE_JOURNAL_PREPARE_REFUSED
       || error?.details?.reasonCode === SAVE_JOURNAL_PREPARE_REFUSED || /refused to keep/u.test(error?.message));
     assert.ok(rows().some(row => row.plan_id === planId), "the server keeps the refused plan's bytes");
-    assert.ok(causes().some(cause => cause.kind === "preparation" && cause.planId === planId), "the cause is active");
+    assert.ok(causes(false, root).some(cause => cause.kind === "preparation" && cause.planId === planId), "the cause is active");
   };
   return { operations, kept, create, causes, alerts, sql, rows, refuse, authority, store, otherRoot };
 }
@@ -284,6 +284,30 @@ test("R7: a preparation in another journal of the same vault keeps the proof of 
   assert.equal(liftedInA.liftedBy, "proof", "origin store A lifts its own cause with its kept copy");
   assert.equal(liftedInA.proof, "plan-bytes");
   assert.deepEqual(cloned.rows(), [], "the copy is forgotten only once origin store A shows its cause lifted");
+
+  // Same-path distinct-UUID variant: store B (distinct journalId) lifts plan-1, then is substituted at A's exact
+  // path after A refused plan-1 with the same bytes; preparing in B at A's path must never forget A's copy.
+  const swapped = setup(t);
+  const sharedRoot = path.join(path.dirname(swapped.authority.root), "save-journal");
+  const backupA = path.join(path.dirname(swapped.authority.root), "save-journal-backup-a");
+  const stagedB = path.join(path.dirname(swapped.authority.root), "save-journal-staged-b");
+  mkdirSync(stagedB, { recursive: true });
+  const sameBody = "c".repeat(50_000);
+  swapped.refuse("plan-1", sameBody, stagedB);
+  swapped.create("plan-lift-b", "# Lift plan-1 in B\n", { root: stagedB });
+  assert.deepEqual(swapped.rows(), [], "B lifted its own refusal first");
+  swapped.refuse("plan-1", sameBody, sharedRoot);
+  assert.deepEqual(swapped.rows().map(row => row.plan_id), ["plan-1"]);
+  cpSync(sharedRoot, backupA, { recursive: true });
+  rmSync(sharedRoot, { recursive: true, force: true });
+  cpSync(stagedB, sharedRoot, { recursive: true });
+  swapped.create("plan-2", "# Distinct UUID store B at A's exact path\n", { root: sharedRoot });
+  assert.deepEqual(swapped.rows().map(row => row.plan_id), ["plan-1"],
+    "distinct journalId at the exact same path never forgets A's kept copy");
+  rmSync(sharedRoot, { recursive: true, force: true });
+  cpSync(backupA, sharedRoot, { recursive: true });
+  swapped.create("plan-3", "# Restore A and lift\n", { root: sharedRoot });
+  assert.deepEqual(swapped.rows(), [], "restored origin store A lifts its cause and then forgets the copy");
 });
 
 // The text of a forgotten copy, searched in the raw bytes of the operation journal's SQLite file.
