@@ -65,11 +65,38 @@ const observedHashes = new WeakMap<Document, string>();
 type NoteSectionHashes = {
   lineCount: number;
   hashes: Map<number, string>;
+  // Counted in cachedSectionHashes while the entry belongs to sectionHashesBySha.
+  counted: boolean;
 };
+// Line-range hashes are kept for the generation being fused only: its sections
+// are the only ranges a search verifies, and a new generation starts empty.
+// Within it, at most MAX_CACHED_SECTION_DOCS note texts keyed by SHA-256 and
+// MAX_CACHED_SECTION_HASHES ranges in all (about 8 MiB at most), and at most
+// MAX_CACHED_HASHES_PER_NOTE ranges for one observed 32-bit note. Past a bound
+// a range is hashed without being cached, so a large vault keeps a stable
+// cached part instead of evicting what the next search needs.
 const MAX_CACHED_SECTION_DOCS = 16_000;
+const MAX_CACHED_SECTION_HASHES = 131_072;
+const MAX_CACHED_HASHES_PER_NOTE = 4_096;
 const sectionHashesBySha = new Map<string, NoteSectionHashes>();
-const sectionHashesByDoc = new WeakMap<Document, NoteSectionHashes>();
+let sectionHashesByDoc = new WeakMap<Document, NoteSectionHashes>();
+let cachedSectionHashes = 0;
+let sectionHashGeneration: string | undefined;
 let cachedStaticMeta: SemanticStaticMeta | undefined;
+
+function keepSectionHashesFor(generationKey: string): void {
+  if (sectionHashGeneration === generationKey) return;
+  for (const entry of sectionHashesBySha.values()) entry.counted = false;
+  sectionHashesBySha.clear();
+  sectionHashesByDoc = new WeakMap();
+  cachedSectionHashes = 0;
+  sectionHashGeneration = generationKey;
+}
+
+// Cached note texts and line ranges keyed by SHA-256, for tests and diagnostics.
+export function sectionHashCacheStats(): { notes: number; ranges: number } {
+  return { notes: sectionHashesBySha.size, ranges: cachedSectionHashes };
+}
 
 export function copyObservedSha256(from: Document, to: Document): void {
   const digest = observedHashes.get(from);
@@ -87,17 +114,19 @@ export function getSectionCache(document: Document, docSha?: string): NoteSectio
     let entry = sectionHashesBySha.get(docSha);
     if (!entry) {
       if (sectionHashesBySha.size >= MAX_CACHED_SECTION_DOCS) {
-        const oldest = sectionHashesBySha.keys().next().value;
-        if (oldest !== undefined) sectionHashesBySha.delete(oldest);
+        const [oldestSha, oldest] = sectionHashesBySha.entries().next().value!;
+        sectionHashesBySha.delete(oldestSha);
+        cachedSectionHashes -= oldest.hashes.size;
+        oldest.counted = false;
       }
-      entry = { lineCount: -1, hashes: new Map() };
+      entry = { lineCount: -1, hashes: new Map(), counted: true };
       sectionHashesBySha.set(docSha, entry);
     }
     return entry;
   }
   let entry = sectionHashesByDoc.get(document);
   if (!entry) {
-    entry = { lineCount: -1, hashes: new Map() };
+    entry = { lineCount: -1, hashes: new Map(), counted: false };
     sectionHashesByDoc.set(document, entry);
   }
   return entry;
@@ -130,7 +159,11 @@ export function verifySectionHashWithEntry(
   }
   if (lineEnd > lines.length) return false;
   const actual = smartTextHash(lines.slice(lineStart - 1, lineEnd).join("\n"));
-  if (key !== undefined) entry.hashes.set(key, actual);
+  if (key !== undefined && entry.hashes.size < MAX_CACHED_HASHES_PER_NOTE &&
+      (!entry.counted || cachedSectionHashes < MAX_CACHED_SECTION_HASHES)) {
+    entry.hashes.set(key, actual);
+    if (entry.counted) cachedSectionHashes++;
+  }
   return actual === expectedReadHash;
 }
 
@@ -242,6 +275,7 @@ export function fuseHybrid<T extends Document>(
   let staleNotes = 0;
   let staleSections = 0;
   const linesByPath = new Map<string, string[]>();
+  keepSectionHashesFor(generation.cacheKey);
 
   if ("noteScores" in semantic) {
     if (semantic.meta) cachedStaticMeta = semantic.meta;

@@ -255,18 +255,22 @@ export async function searchHeadless(
     };
     let reply: SearchReply;
     const sync = readConfiguredHeadlessSync();
+    // The job may replace the worker's semantic metadata. Until its reply says
+    // which generation the worker holds, the slot claims none, so a later job
+    // carries the metadata again whatever happens to this one.
+    slot.knownGenerationKey = undefined;
     try {
       reply = await runJob(worker, job, signal);
     } catch (error) {
       slot.worker = undefined;
-      slot.knownGenerationKey = undefined;
       await worker.terminate();
       throw error;
     } finally {
       worker.unref();
     }
+    // Every reply, a refusal or a stopped search included, names it.
+    slot.knownGenerationKey = reply.semanticGenerationKey;
     if ("error" in reply) throw new McpError(reply.error.code, reply.error.message, reply.error.details);
-    if (reply.semanticGenerationKey) slot.knownGenerationKey = reply.semanticGenerationKey;
     return { ...reply.response, headlessRead: directVaultFreshness(await sync, reply.cachedRead) };
   } finally {
     // A cooperative stop can keep the validated prefix for an immediate retry.
@@ -292,7 +296,7 @@ function runJob(worker: Worker, job: SearchJob, signal?: AbortSignal): Promise<S
     const complete = (reply: SearchReply) => {
       cleanup();
       const reason = Atomics.load(job.stop, 0);
-      resolve(reason ? { error: searchStopError(reason) } : reply);
+      resolve(reason ? { error: searchStopError(reason), semanticGenerationKey: reply.semanticGenerationKey } : reply);
     };
     const fail = (error: McpError) => {
       cleanup();

@@ -51,9 +51,11 @@ export type SearchJob = {
 type SearchSuccess = {
   response: ObsidianGlobalSearchResponse;
   cachedRead?: CachedVaultObservation;
-  semanticGenerationKey?: string;
 };
-export type SearchReply = SearchSuccess | { error: ErrorResponse };
+// Every reply, an error included, names the generation whose semantic metadata
+// this worker holds when it replies: a fusion may have replaced it before a
+// later step failed.
+export type SearchReply = (SearchSuccess | { error: ErrorResponse }) & { semanticGenerationKey?: string };
 
 type Document = Awaited<ReturnType<HeadlessVaultReader["readObservedNote"]>> & { diskPath: string };
 
@@ -84,7 +86,8 @@ let cachedIndexBytes = 0;
 // so no evicted or request-local index outlives its search through this array.
 let lastRankedIndexes: { entries: string[]; indexes: LexicalIndex[] } | undefined;
 const releaseRankedIndexes = () => { lastRankedIndexes = undefined; };
-let copyShaHelper: ((from: { path: string; content: string }, to: { path: string; content: string }) => void) | undefined;
+// Loaded by the first hybrid search; it holds the semantic metadata of this worker.
+let hybridModule: HybridModule | undefined;
 // Entries of the running search. A note never loses its index to another note
 // of the same search, so a scope above the budget keeps its cached part warm
 // instead of cycling through the least recently used order on every search.
@@ -238,6 +241,8 @@ async function loadNote(
     try {
       snapshot = await reader.readObservedNote(file);
     } catch (error) {
+      // The stored note, and its index, already left the cache.
+      if (stored?.index) releaseRankedIndexes();
       if (error instanceof McpError) {
         if (error.details?.reasonCode === "headless_note_too_large") throw budgetExceeded();
         if (error.details?.reasonCode === "headless_entry_changed") throw snapshotChanged();
@@ -254,7 +259,7 @@ async function loadNote(
       // Give a previously indexed, byte-equivalent UTF-8 note its index back.
       ...(sameBytes && stored && { index: stored.index }),
     };
-    if (sameBytes && stored && copyShaHelper) copyShaHelper(stored.document, note.document);
+    if (sameBytes && stored && hybridModule) hybridModule.copyObservedSha256(stored.document, note.document);
     if (!sameBytes) releaseRankedIndexes();
     readInRequest.add(note);
   }
@@ -532,7 +537,6 @@ async function search(
       ...(hybridSearch && { hybridSearch }),
     }),
     cachedRead,
-    semanticGenerationKey: hybrid?.module.cachedSemanticMetaKey(),
   };
 }
 
@@ -541,8 +545,7 @@ parentPort!.on("message", async (job: SearchJob) => {
   let hybrid: HybridAttempt | undefined;
   try {
     if (job.hybrid) {
-      const module = await import("./headlessHybridSearch.js");
-      copyShaHelper = module.copyObservedSha256;
+      const module = hybridModule ??= await import("./headlessHybridSearch.js");
       hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort, job.semanticFallback) };
     }
     reply = await search(job, hybrid);
@@ -552,5 +555,5 @@ parentPort!.on("message", async (job: SearchJob) => {
   } finally {
     hybrid?.preparation.close();
   }
-  parentPort!.postMessage(reply);
+  parentPort!.postMessage({ ...reply, semanticGenerationKey: hybridModule?.cachedSemanticMetaKey() } satisfies SearchReply);
 });

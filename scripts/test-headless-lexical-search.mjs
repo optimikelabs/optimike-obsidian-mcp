@@ -1385,3 +1385,59 @@ test("a ranked index above the budget evicts the least recently used indexes of 
     env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_INDEX_BUDGET_TEST_BYTES: String(1536 * 1024) },
   });
 });
+
+test("an index whose note becomes unreadable is not retained by the ranked index array", async () => {
+  // #421: after a failed read the cache forgot 16 notes of 16,000 terms, but the
+  // index array of the last ranked search still pinned their indexes.
+  const corpus = path.join(scratch, "index-release");
+  const probes = path.join(scratch, "index-release-heap.txt");
+  const notes = 16;
+  await writeIndexCorpus(corpus, ["Pinned"], notes, 16_000);
+  await mkdir(path.join(corpus, "Elsewhere"), { recursive: true });
+  await writeFile(path.join(corpus, "Elsewhere", "Note.md"), "heldword\n", "utf8");
+  await utimes(path.join(corpus, "Elsewhere", "Note.md"), new Date("2025-04-01"), new Date("2025-04-01"));
+  // Heap of each search worker after a full GC, taken when the next job arrives.
+  const preload = await preloadScript("index-release-heap", `
+    import { appendFileSync } from "node:fs";
+    import v8 from "node:v8";
+    import vm from "node:vm";
+    import { isMainThread, parentPort, threadId, workerData } from "node:worker_threads";
+    if (!isMainThread && typeof workerData?.indexBudgetBytes === "number") {
+      v8.setFlagsFromString("--expose-gc");
+      const gc = vm.runInNewContext("gc");
+      parentPort.on("message", () => {
+        for (let i = 0; i < 4; i++) gc();
+        appendFileSync(process.env.INDEX_RELEASE_HEAP_FILE, threadId + " " + v8.getHeapStatistics().used_heap_size + "\\n");
+      });
+    }
+  `);
+  const heaps = async () => (await readFile(probes, "utf8")).trim().split("\n").map(line => line.split(" ").map(Number));
+  await withClient(async client => {
+    const ranked = { query: "budgetword", mode: "ranked", searchInPath: "Pinned", freshRead: true };
+    const exact = { query: "heldword", searchInPath: "Elsewhere" };
+    // The exact search is warm before the failure: its later runs read nothing new.
+    // A ranked search of that note runs the ranked code once before the baseline.
+    assert.equal((await good(client, exact)).totalFilesFound, 1);
+    assert.equal((await good(client, { ...exact, mode: "ranked" })).totalFilesFound, 1);
+    assert.equal((await good(client, ranked)).totalFilesFound, notes);
+    assert.equal((await good(client, ranked)).totalFilesFound, notes);
+    for (let note = 0; note < notes; note++) {
+      const file = path.join(corpus, "Pinned", `Note ${note}.md`);
+      await writeFile(file, Buffer.from([255, 254]));
+      await utimes(file, new Date("2025-05-01"), new Date("2025-05-01"));
+    }
+    await refused(client, ranked, "SERVICE_UNAVAILABLE", "headless_search_scope_unreadable_note");
+    // Warm exact searches elsewhere do not touch the ranked index array.
+    for (let i = 0; i < 3; i++) assert.equal((await good(client, exact)).totalFilesFound, 1);
+  }, { vaultPath: corpus, preload, env: { INDEX_RELEASE_HEAP_FILE: probes } });
+  const samples = await heaps();
+  assert.equal(new Set(samples.map(([thread]) => thread)).size, 1, "every search ran on the primary worker");
+  // Heaps when each job arrives: exact, ranked elsewhere, ranked, ranked, failed ranked, then three exact.
+  assert.equal(samples.length, 8);
+  const [, , before, , indexed, , , last] = samples.map(([, heap]) => heap);
+  const MiB = bytes => (bytes / 1024 / 1024).toFixed(2) + " MiB";
+  assert.ok(indexed - before > 12 * 1024 * 1024, "the indexes were not built: " + MiB(indexed - before));
+  // About 3.7 MiB stay after the first large read whatever the number of terms (4,000 to 32,000): not indexes.
+  assert.ok(last - before < Math.min(6 * 1024 * 1024, (indexed - before) / 3),
+    "the forgotten indexes are still retained: " + MiB(last - before) + " of " + MiB(indexed - before));
+});

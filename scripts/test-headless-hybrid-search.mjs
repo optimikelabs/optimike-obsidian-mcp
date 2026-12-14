@@ -9,6 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import v8 from "node:v8";
+import vm from "node:vm";
 import workerThreads from "node:worker_threads";
 import { sealGeneration, sourceLine, vectorFiles } from "./semantic-index/generation.mjs";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
@@ -532,6 +534,74 @@ test("section hashes are cached per note text, never across versions", async () 
   assert.notEqual(getSectionCache(first, sha256(text)), entry);
 });
 
+test("section hashes are kept for one generation and bounded in total", async () => {
+  const { fuseHybrid, getSectionCache, sectionHashCacheStats, verifySectionHashWithEntry } =
+    await import("../dist/services/headlessHybridSearch.js");
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const heapUsed = () => {
+    for (let i = 0; i < 4; i++) gc();
+    return v8.getHeapStatistics().used_heap_size;
+  };
+  const generationOf = (key, notes, sections) => ({ id: key, cacheKey: key, manifest: { builtAt: new Date().toISOString(),
+    coverage: { indexedNotes: notes.length, indexedSections: sections.length, candidateNotes: notes.length } } });
+  // Unchanged note texts, each generation with other line ranges: 48 ranges per note and per generation.
+  const ranges = 48;
+  const generations = 16;
+  const corpus = count => {
+    const documents = Array.from({ length: count }, (_, i) => ({ path: "Mem/n-" + String(i).padStart(4, "0") + ".md",
+      content: Array.from({ length: ranges + generations }, (_, line) => "line " + line + " of note " + i).join("\n") }));
+    const notes = documents.map((doc, i) => ({ path: doc.path, readHash: smartTextHash(doc.content),
+      sha256: sha256(doc.content), score: 1 - i / count }));
+    return { documents, notes };
+  };
+  const sectionsOf = (documents, g) => documents.flatMap(doc => {
+    const lines = doc.content.split("\n");
+    return Array.from({ length: ranges }, (_, r) => ({ path: doc.path, lineStart: r + 1, lineEnd: r + 1 + g,
+      readHash: smartTextHash(lines.slice(r, r + 1 + g).join("\n")), score: r / ranges }));
+  });
+  const fuse = (documents, notes, sections, key) => {
+    const generation = generationOf(key, notes, sections);
+    return fuseHybrid(documents, [], { generation, scope: "", ...compactOf(generation, { notes, sections }) }, () => {});
+  };
+
+  // #421: 1,000 notes over 16 generations used to keep 768,000 ranges (+45 MiB of heap after GC).
+  const { documents, notes } = corpus(1_000);
+  let sections = sectionsOf(documents, 0);
+  fuse(documents, notes, sections, "mem-0");
+  const afterFirst = heapUsed();
+  for (let g = 1; g < generations; g++) {
+    sections = sectionsOf(documents, g);
+    const result = fuse(documents, notes, sections, "mem-" + g);
+    if (g === generations - 1) {
+      assertSameFusion(result, referenceFusion(documents, [], { notes, sections }), documents, "the last generation");
+    }
+  }
+  sections = undefined;
+  const growth = heapUsed() - afterFirst;
+  assert.ok(growth < 4 * 1024 * 1024, "16 generations grew the heap by " + (growth / 1024 / 1024).toFixed(2) + " MiB");
+  assert.deepEqual(sectionHashCacheStats(), { notes: 1_000, ranges: 48_000 }, "only the current generation is kept");
+
+  // One generation above the total bound: the excess is verified without being cached, and still fused exactly.
+  const large = corpus(3_000);
+  const largeSections = sectionsOf(large.documents, 0);
+  for (const pass of ["cold", "warm"]) {
+    assertSameFusion(fuse(large.documents, large.notes, largeSections, "mem-large"),
+      referenceFusion(large.documents, [], { notes: large.notes, sections: largeSections }), large.documents, pass);
+    assert.deepEqual(sectionHashCacheStats(), { notes: 3_000, ranges: 131_072 }, pass);
+  }
+
+  // An observed 32-bit note keeps at most 4,096 ranges.
+  const text = Array.from({ length: 5_000 }, (_, line) => "line " + line).join("\n");
+  const imported = { path: "Mem/imported.md", content: text };
+  const entry = getSectionCache(imported);
+  const lines = text.split("\n");
+  for (let line = 1; line <= 5_000; line++) {
+    assert.equal(verifySectionHashWithEntry(imported, entry, line, line, smartTextHash(lines[line - 1]), new Map()), true);
+  }
+  assert.equal(entry.hashes.size, 4_096);
+});
+
 test("top-k selection equals a full sort truncated to k, ties included", async () => {
   const { topKFromMap } = await import("../dist/services/headlessHybridSearch.js");
   const random = seeded(100);
@@ -594,6 +664,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let expireJob;
   let expireIdle;
   let expireLexical;
+  // The deadline of each lexical search, in the order the searches started.
+  const lexicalDeadlines = [];
   let clockOffset = 0;
   const now = performance.now.bind(performance);
   t.mock.method(performance, "now", () => now() + clockOffset);
@@ -601,6 +673,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
     if (callback.name === "expireSemanticJob") expireJob = { callback, ms };
     else if (callback.name === "expireIdleSearchWorker") expireLexical = callback;
+    else if (ms === 30_000 && !callback.name) lexicalDeadlines.push(callback);
     else if (ms === 60_000) expireIdle = callback;
     return nativeTimeout(callback, ms, ...args);
   });
@@ -613,12 +686,26 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   // The 150 ms semantic grace runs in the lexical worker. The test owns it: it never expires unless grace[0] is 1,
   // then it expires at once. grace[1] counts the grace timers armed, to show that the interception still matches.
   const grace = new Int32Array(new SharedArrayBuffer(8));
+  // While replyGate[0] (primary slot) or replyGate[1] (overflow slot) is 1, that lexical worker stops before posting
+  // its reply and sets replyGate[2] or replyGate[3] until the test opens the gate again.
+  const replyGate = new Int32Array(new SharedArrayBuffer(16));
   workerThreads.Worker = class extends NativeWorker {
     constructor(url, options) {
       if (!url.href.endsWith("/headlessHybridSearchWorker.js")) {
         lexicalStarts++;
         super([
-          "const { workerData: { grace, url } } = require('node:worker_threads');",
+          "const { parentPort, workerData: { grace, replyGate, url, indexBudgetBytes } } = require('node:worker_threads');",
+          "const gate = indexBudgetBytes === 256 * 1024 * 1024 ? 0 : 1;",
+          "const post = parentPort.postMessage;",
+          "parentPort.postMessage = function (...args) {",
+          "  if (Atomics.load(replyGate, gate)) {",
+          "    Atomics.store(replyGate, gate + 2, 1);",
+          "    Atomics.notify(replyGate, gate + 2);",
+          "    Atomics.wait(replyGate, gate, 1);",
+          "    Atomics.store(replyGate, gate + 2, 0);",
+          "  }",
+          "  return post.apply(this, args);",
+          "};",
           "const setTimer = globalThis.setTimeout;",
           "globalThis.setTimeout = (callback, ms, ...args) => {",
           "  if (ms !== 150) return setTimer(callback, ms, ...args);",
@@ -626,7 +713,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
           "  return setTimer(callback, Atomics.load(grace, 0) ? 0 : 2 ** 31 - 1, ...args);",
           "};",
           "import(url);",
-        ].join("\n"), { ...options, eval: true, workerData: { ...options?.workerData, grace, url: url.href } });
+        ].join("\n"), { ...options, eval: true, workerData: { ...options?.workerData, grace, replyGate, url: url.href } });
         lexicalWorker = this;
         return;
       }
@@ -866,6 +953,101 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(partial.hybridSearch.staleNotes, 0);
     assert.match(partial.hybridSearch.reason, /cover/);
     await rm(path.join(vault, unindexed.path));
+
+    // #421: the supervisor must credit a lexical worker with the generation whose metadata it really holds. A
+    // worker that fused the metadata of B and then failed (a render refusal, or a search deadline that expires just
+    // before its reply is processed) holds B. Back on A, scores sent without metadata would be refused as stale.
+    // Each case runs on the primary and on the overflow slot; A is reloaded by the other slot, so the tested worker
+    // answers nothing between its failure and the final search.
+    const reachedGate = async gate => {
+      while (Atomics.load(replyGate, gate + 2) === 0) await Atomics.waitAsync(replyGate, gate + 2, 0).value;
+    };
+    const openGate = gate => {
+      Atomics.store(replyGate, gate, 0);
+      Atomics.notify(replyGate, gate);
+    };
+    // A lexical search held before its reply keeps the primary slot busy: the next searches take the overflow slot.
+    const holdPrimary = async () => {
+      Atomics.store(replyGate, 0, 1);
+      process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH = "false";
+      let holding;
+      try {
+        holding = run(decisionScope);
+      } finally {
+        process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH = "true";
+      }
+      holding.catch(() => {});
+      await reachedGate(0);
+      return async () => {
+        openGate(0);
+        assert.equal((await holding).hybridSearch, undefined);
+      };
+    };
+    const budgetNotes = Array.from({ length: 20 }, (_, i) => ({
+      path: "Budget/Big-" + String(i).padStart(2, "0") + ".md", content: "budgetword filler text. ".repeat(600) }));
+    const failAfterFusion = async (variant, gate) => {
+      const posts = semanticPosts;
+      if (variant === "render") {
+        for (const doc of budgetNotes) await put(doc);
+        try {
+          await assert.rejects(run({ query: "budgetword", searchInPath: "Budget", responseMode: "detailed",
+            maxMatchesPerFile: 20, contextLength: 1000 }), error => error.details?.reasonCode === "headless_search_budget");
+        } finally {
+          await rm(path.join(vault, "Budget"), { recursive: true, force: true });
+        }
+      } else {
+        const deadlines = lexicalDeadlines.length;
+        Atomics.store(replyGate, gate, 1);
+        const pending = run(decisionScope);
+        pending.catch(() => {});
+        await reachedGate(gate);
+        assert.equal(lexicalDeadlines.length, deadlines + 1);
+        // The fused reply is ready; the deadline expires before the supervisor receives it.
+        lexicalDeadlines.at(-1)();
+        openGate(gate);
+        await assert.rejects(pending, error => error.details?.reasonCode === "headless_search_scan_timeout");
+      }
+      assert.equal(semanticPosts, posts + 1, "the failed search received the scores of B");
+      assert.notEqual(jobKeys.at(-1), undefined, "the tested worker was credited with A");
+      await outcome;
+    };
+    for (const overflow of [false, true]) {
+      for (const variant of ["render", "timeout"]) {
+        const label = (overflow ? "overflow" : "primary") + " slot, " + variant;
+        let release = overflow ? await holdPrimary() : undefined;
+        try {
+          assert.equal((await settled()).hybridSearch.generationId, "first", label);
+          await activate("second");
+          // B is loaded by a search that answers lexically during the load: it fuses nothing.
+          const loadB = await search(decisionScope);
+          assert.equal(loadB.loaded, true, label);
+          assert.equal(loadB.result.hybridSearch.semanticStatus, "slow", label);
+          await failAfterFusion(variant, overflow ? 1 : 0);
+        } finally {
+          await release?.();
+          release = undefined;
+        }
+        await activate("first");
+        try {
+          // The other slot reloads A.
+          if (!overflow) release = await holdPrimary();
+          assert.equal((await search(decisionScope)).loaded, true, label);
+        } finally {
+          await release?.();
+          release = undefined;
+        }
+        try {
+          if (overflow) release = await holdPrimary();
+          const back = await settled();
+          assert.notEqual(back.hybridSearch.semanticStatus, "stale", label + ": the worker still holds B");
+          assert.equal(back.hybridSearch.generationId, "first", label);
+          assert.equal(back.results.length, 100, label);
+        } finally {
+          await release?.();
+          release = undefined;
+        }
+      }
+    }
 
     const lexicalOrder = await lexical({ query: "common phrase", searchInPath: "Notes" });
     const replaced = await changedDuringSearch(() => activate("second"), { query: "common phrase", searchInPath: "Notes" });
