@@ -48,8 +48,14 @@ export type SearchJob = {
   stop: Int32Array;
 };
 
-type SearchSuccess = { response: ObsidianGlobalSearchResponse; cachedRead?: CachedVaultObservation };
-export type SearchReply = SearchSuccess | { error: ErrorResponse };
+type SearchSuccess = {
+  response: ObsidianGlobalSearchResponse;
+  cachedRead?: CachedVaultObservation;
+};
+// Every reply, an error included, names the generation whose semantic metadata
+// this worker holds when it replies: a fusion may have replaced it before a
+// later step failed.
+export type SearchReply = (SearchSuccess | { error: ErrorResponse }) & { semanticGenerationKey?: string };
 
 type Document = Awaited<ReturnType<HeadlessVaultReader["readObservedNote"]>> & { diskPath: string };
 
@@ -74,6 +80,14 @@ type CachedNote = {
 const cache = new Map<string, CachedNote>();
 let cachedBytes = 0;
 let cachedIndexBytes = 0;
+// The index array of the last ranked search, kept only while every index in it
+// is a persistent, budget-accounted cache entry. Passing the same array again
+// lets rankLexical reuse its postings. Any change to a cached index releases it,
+// so no evicted or request-local index outlives its search through this array.
+let lastRankedIndexes: { entries: string[]; indexes: LexicalIndex[] } | undefined;
+const releaseRankedIndexes = () => { lastRankedIndexes = undefined; };
+// Loaded by the first hybrid search; it holds the semantic metadata of this worker.
+let hybridModule: HybridModule | undefined;
 // Entries of the running search. A note never loses its index to another note
 // of the same search, so a scope above the budget keeps its cached part warm
 // instead of cycling through the least recently used order on every search.
@@ -126,6 +140,7 @@ function reserveIndexBytes(bytes: number): boolean {
     cachedIndexBytes -= note.index.bytes;
     evictableIndexBytes -= note.index.bytes;
     delete note.index;
+    releaseRankedIndexes();
   }
   return cachedIndexBytes + bytes <= CACHE_MAX_INDEX_BYTES;
 }
@@ -226,6 +241,8 @@ async function loadNote(
     try {
       snapshot = await reader.readObservedNote(file);
     } catch (error) {
+      // The stored note, and its index, already left the cache.
+      if (stored?.index) releaseRankedIndexes();
       if (error instanceof McpError) {
         if (error.details?.reasonCode === "headless_note_too_large") throw budgetExceeded();
         if (error.details?.reasonCode === "headless_entry_changed") throw snapshotChanged();
@@ -234,28 +251,36 @@ async function loadNote(
       if (failure.code === BaseErrorCode.CONFLICT) throw failure;
       throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "scope_unreadable_note");
     }
+    const sameBytes = Boolean(stored && versionMatches && stored.document.content === snapshot.content);
     note = {
       version: file.version,
       readAt,
       document: { ...snapshot, diskPath: file.diskPath, path: normalizeVaultPathIdentity(file.diskPath) },
       // Give a previously indexed, byte-equivalent UTF-8 note its index back.
-      ...(versionMatches && stored.document.content === snapshot.content && { index: stored.index }),
+      ...(sameBytes && stored && { index: stored.index }),
     };
+    if (sameBytes && stored && hybridModule) hybridModule.copyObservedSha256(stored.document, note.document);
+    if (!sameBytes) releaseRankedIndexes();
     readInRequest.add(note);
   }
   cache.set(file.entry, note);
   cachedBytes += note.document.size;
-  if (note.index && !reserveIndexBytes(note.index.bytes)) delete note.index;
+  if (note.index && !reserveIndexBytes(note.index.bytes)) {
+    delete note.index;
+    releaseRankedIndexes();
+  }
   cachedIndexBytes += note.index?.bytes ?? 0;
   while (cachedBytes > CACHE_MAX_TEXT_BYTES || cache.size > MAX_ENTRIES) {
     const oldest = cache.keys().next().value!;
     forget(oldest, cache.get(oldest)!);
+    releaseRankedIndexes();
   }
   return { note, reusedAt };
 }
 
 function indexDocument(entry: string, note: CachedNote): LexicalIndex {
   if (note.index) return note.index.value;
+  releaseRankedIndexes();
   const value = indexLexicalNote(note.document.content, note.document.path);
   // Account for field maps, entries and UTF-16 keys. Request-local indexes
   // still cover every document even when the persistent index budget is full.
@@ -317,6 +342,17 @@ async function loadDocuments(
     observedAt: oldestCachedRead,
     maxCacheAgeSeconds: Math.ceil(maxCacheAgeMs / 1000),
   };
+  if (!ranked) return { documents, indexes, cachedRead };
+  // Nothing released the previous array during this request, so each of its
+  // indexes is still the cached index of the same entry, at the same position.
+  const previous = lastRankedIndexes;
+  if (previous && previous.entries.length === files.length &&
+      files.every((file, id) => previous.entries[id] === file.entry)) {
+    return { documents, indexes: previous.indexes, cachedRead };
+  }
+  lastRankedIndexes = documents.every((note, id) =>
+    cache.get(files[id]!.entry) === note && note.index?.value === indexes[id])
+    ? { entries: files.map(file => file.entry), indexes } : undefined;
   return { documents, indexes, cachedRead };
 }
 
@@ -381,7 +417,7 @@ async function search(
   // symlink cannot equate the old root with the new one on a warm search.
   const reader = new HeadlessVaultReader(vault, excludePatterns);
   const { directories, notes, usedCachedVersions } = await inventory(reader, scope,
-    useCachedVersions && !params.freshRead && !params.useRegex && params.responseMode === "compact", checkStop);
+    useCachedVersions && !params.freshRead && !params.useRegex, checkStop);
   const selected = notes.filter(({ version }) => {
     const mtime = Math.round(Number(version.mtimeNs) / 1e6);
     return !(dates.sinceDate && mtime < dates.sinceDate.getTime()) &&
@@ -449,7 +485,14 @@ async function search(
       };
     });
   }
-  let results = renderHits(attempt?.fusion.hits ?? lexicalHits);
+  let results: ReturnType<typeof renderHits>;
+  try {
+    results = renderHits(attempt?.fusion.hits ?? lexicalHits);
+  } catch (error) {
+    checkStop();
+    if (usedCachedVersions) return search(job, hybrid, false, readInRequest);
+    throw error;
+  }
   // Check all candidates, including date-filtered files, and check directories
   // last so that additions, removals and ambiguous renames invalidate the result.
   try {
@@ -502,7 +545,7 @@ parentPort!.on("message", async (job: SearchJob) => {
   let hybrid: HybridAttempt | undefined;
   try {
     if (job.hybrid) {
-      const module = await import("./headlessHybridSearch.js");
+      const module = hybridModule ??= await import("./headlessHybridSearch.js");
       hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort, job.semanticFallback) };
     }
     reply = await search(job, hybrid);
@@ -512,5 +555,5 @@ parentPort!.on("message", async (job: SearchJob) => {
   } finally {
     hybrid?.preparation.close();
   }
-  parentPort!.postMessage(reply);
+  parentPort!.postMessage({ ...reply, semanticGenerationKey: hybridModule?.cachedSemanticMetaKey() } satisfies SearchReply);
 });
