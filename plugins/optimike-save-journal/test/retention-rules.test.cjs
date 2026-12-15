@@ -190,19 +190,17 @@ test("a journal without deletion identity is kept as is, and the current journal
   } finally { reader.close(); journal.close(); }
 });
 
-test("a matched move carries the deleted note's versions to its destination, not older identities", awaitingRelease(t => {
+// Nothing records a matched move any more (N6), but a journal written before may hold one: its versions follow it.
+test("a matched move an earlier version recorded carries the note's versions to its destination, not older identities", awaitingRelease(t => {
   const { clock, open, advance } = clockedJournal(t);
   const journal = open();
   const reader = openReader(journal.directory);
   try {
     const older = write(journal, "Moved.md", "An older note at this path\n", { origin: "editor-save", event: "create", observedMs: clock.wall });
     write(journal, "Moved.md", null, { event: "delete", observedMs: clock.wall });
-    const text = "Saved, then moved by Sync\n";
+    const text = "Saved, then moved by a person\n";
     const saved = write(journal, "Moved.md", text, { origin: "editor-save", event: "create", observedMs: clock.wall });
-    const deletion = write(journal, "Moved.md", null, { event: "delete", waitForRelocation: true, observedMs: clock.wall });
-    const [pending] = journal.pendingDeletions();
-    assert.equal(pending.seq, deletion.seq);
-    assert.equal(journal.reconcilePendingRelocation(pending, "Destination.md", Buffer.from(text)), true);
+    write(journal, "Destination.md", text, { event: "rename", fromPath: "Moved.md", matchedRelocation: true, observedMs: clock.wall });
     // The editor displayed the moved bytes: its recorded base proves it saw them.
     const edited = write(journal, "Destination.md", "Edited after the move\n",
       { origin: "editor-save", editorBaseSha256: saved.sha256, observedMs: clock.wall });
@@ -213,7 +211,6 @@ test("a matched move carries the deleted note's versions to its destination, not
       journal.prune();
     }
     expectsRelease(() => assert.equal(kept(reader, saved), false, "replaced at its new path, then expired"));
-    assert.equal(kept(reader, deletion), false, "the matched deletion was a move");
     assert.ok(kept(reader, edited));
     assert.deepEqual(reader.restore(older.sha256), Buffer.from("An older note at this path\n"));
   } finally { reader.close(); journal.close(); }

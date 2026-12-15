@@ -70,6 +70,14 @@ last check and pointer replacement. Use a stable filesystem snapshot if a
 point-in-time source view is required, with a dedicated index root for that
 snapshot.
 
+A note whose vault-relative path and file SHA-256 match the active generation,
+built under the same `lockHash` and the same `producerVersion` (the package
+version, recorded in the manifest), keeps its note, section or window parts
+and its section refusals without being parsed or tokenized again. A generation
+without that field or from another version is not resumed this way, so the
+first run after a producer update parses every note, and `--rebuild` and
+bootstrap never resume a note.
+
 Before encoding, compare the active generation's paths with the new inventory.
 Before sealing, compare those paths with the notes that will actually publish.
 Refuse publication if more than 10% or more than 50 active paths would be lost.

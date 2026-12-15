@@ -754,7 +754,7 @@ async function create(context: FilesystemWriteWorkerContext, command: CreateComm
     command = { ...command, bytes: Buffer.from(dated.content, "utf8") };
   }
   if (command.saveJournal) {
-    prepareCreation(command.saveJournal, context.root, command.relativePath, command.bytes);
+    prepareCreation(command.saveJournal, context.root, command.relativePath, command.bytes, journalOf(context).refusedPreparations());
     if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_R3_CRASH === "after_prepare") process.kill(process.pid, "SIGKILL");
   }
   const after = sha256(command.bytes);

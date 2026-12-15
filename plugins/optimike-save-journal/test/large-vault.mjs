@@ -127,11 +127,11 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
   assert.equal(changed.result.read, 1);
   assert.ok(changed.p95Ms < baseline.p95Ms + 50, "renderer stays responsive during metadata checks");
 
-  mark("match a deletion-first Sync move without scanning the large vault");
+  mark("record a deletion-first Sync move as a loss without scanning the large vault");
   const source = "Large move old.md";
   const destination = "Large move new.md";
   const moveStart = performance.now();
-  const moved = await evaluate(async ({ source, destination, id }) => {
+  await evaluate(async ({ source, destination, id }) => {
     const sync = app.internalPlugins.plugins.sync.instance;
     sync.vault ??= app.vault;
     sync.localFiles ??= {};
@@ -146,7 +146,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
       entry && matches(entry));
     const saved = receipt("durable", entry => entry.origin === "editor-save" && entry.path === source);
     await leaf.view.save();
-    await saved;
+    const { entry: { seq } } = await saved;
     const deleted = receipt("durable", entry => entry.event === "delete" && entry.path === source);
     await app.vault.delete(file, true);
     await deleted;
@@ -154,15 +154,24 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
       { path: destination, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
     await created;
-    const relocated = receipt("relocation", entry => entry.path === destination && entry.fromPath === source);
     await journalFixture.advance(5_000);
     // Both Vault events are durable. Submit the real quiet cutoff directly
-    // so the benchmark does not depend on the worker poll phase.
+    // so the benchmark does not depend on the worker poll phase, and await
+    // the disappearance-notified receipt for the saved sequence instead of polling SQLite.
     const cutoffMs = plugin.syncQuietCutoff();
     if (cutoffMs === null) throw new Error("Sync was not quiet");
+    const notified = journalFixture.event(plugin.receipts, "disappearance-notified", detail =>
+      detail.sequences.includes(seq));
     plugin.send({ type: "sync-quiet", cutoffMs });
-    return (await relocated).entry;
+    await notified;
   }, { source, destination, id });
+  // N6: equal bytes elsewhere never make a move. The released deletion is a loss, which the worker's check records
+  // in the journal; it is read there once after the notification receipt arrives.
+  const lossesAt = name => {
+    const reader = readerModule.openReader(state.directory);
+    try { return [...reader.disappearances({ path: name })]; } finally { reader.close(); }
+  };
+  const lost = lossesAt(source);
   const moveMs = Math.round(performance.now() - moveStart);
   mark("verify the protected notes after a 45-day clock advance");
   await evaluate(async id => {
@@ -179,9 +188,9 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
       const digest = createHash("sha256").update(body(index)).digest("hex");
       assert.deepEqual(reader.restore(digest), Buffer.from(body(index)));
     }
-    assert.equal(moved.contentSource, "matched-relocation");
-    assert.ok([...reader.entries({ path: destination })].some(entry => entry.seq === moved.seq && entry.fromPath === source));
-    assert.deepEqual([...reader.disappearances({ path: source })], []);
+    assert.equal(lost.length, 1, "the deletion is a loss alert, whatever equal bytes Sync brought elsewhere");
+    assert.ok([...reader.entries({ path: destination })].every(entry => !entry.fromPath), "no rename is inferred from equal bytes");
+    assert.equal([...reader.disappearances({ path: source })].length, 1, "the alert is kept through the 45 days");
   } finally { reader.close(); }
   console.log(JSON.stringify({ count, journalBytes, retainedJournalBytes, baseline, cold, unchanged, changed, moveMs }));
 }, { expectedVersion, appAsar, withoutNode: true, offscreen: true, prepareVault, manualClock: true });

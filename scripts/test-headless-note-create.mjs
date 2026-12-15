@@ -770,6 +770,33 @@ try {
         await restorable(instance,loss,stoppedPlan);
       } finally { await instance.close(); }
     });
+    // N6 end to end, proof annotates and a person closes: a committed creation a person moves to another note name is not
+    // recorded as a move (no `relocated`): the loss alert at its path opens, names its plan, keeps its bytes, and stays
+    // open at the next reconciliations, whatever becomes of the moved file. The server clock runs 60 s ahead (clockFile).
+    if (wanted("r3-integration") && !viaTestModule && confirmsHere) await check("R3 actual MCP (N6): a committed creation a person moves leaves its loss alert open, named by its plan, until a person closes it",async()=>{
+      const n6Root=path.join(scratch,"r3-n6");await mkdir(n6Root);
+      const n6={...settings,[rootKey]:n6Root,NODE_OPTIONS:env().NODE_OPTIONS+" --import="+pathToFileURL(clockFile).href};
+      const alerts=async instance=>(await call(instance,"obsidian_save_journal_alerts",{state:"open",limit:200})).body;
+      const lossesOf=(body,relative)=>{assert.ok(Array.isArray(body.losses),JSON.stringify(body));return body.losses.filter(l=>l.path===relative);};
+      const trigger=async(instance,label)=>{await freshReceipt();assert.ok((await plan(instance,`Allowed/N6-${label}.md`,key("n6-"+label),"Trigger.\n")).body.planRef);};
+      const instance=await server(n6);
+      try {
+        await freshReceipt();const id=key("n6-moved");const planned=(await plan(instance,"Allowed/N6-moved.md",id,"Filed by a person.\n")).body;
+        assert.equal((await apply(instance,planned,id)).body.outcome,"committed");
+        await mkdir(path.join(vault,"Allowed","Filed"),{recursive:true});
+        await rename(path.join(vault,"Allowed","N6-moved.md"),path.join(vault,"Allowed","Filed","N6 renamed.md"));
+        await trigger(instance,"next");
+        const read=await alerts(instance);
+        assert.equal(read.serverReconciliation?.last?.done,true,JSON.stringify(read.serverReconciliation));
+        assert.equal(read.serverReconciliation?.last?.relocated,undefined,"no move is recorded");
+        const [loss]=lossesOf(read,"Allowed/N6-moved.md");
+        assert.ok(loss,"the move leaves the loss alert open at the creation's path");
+        assert.equal(loss.report?.planId,operationId(planned),JSON.stringify(loss));
+        await unlink(path.join(vault,"Allowed","Filed","N6 renamed.md"));
+        await trigger(instance,"after");
+        assert.equal(lossesOf(await alerts(instance),"Allowed/N6-moved.md").length,1,"still open: only a person closes it");
+      } finally { await instance.close(); }
+    });
     // M3 on A1's production path: NODE_ENV=production, the compiled server, the save journal reached only through
     // OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR (this repository's store), no test seam of the product. The write
     // worker stops just after its link (PRODUCTION preload), so the journal never confirms during the apply.

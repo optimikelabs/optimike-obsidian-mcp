@@ -803,6 +803,32 @@ effect on the vault. The journal module is this repository's
   prepares the copy under the vault lock, once it dated the bytes; if the
   journal's answer is uncertain, the worker abandons that copy and the
   creation is `rejected` the same way: nothing is written.
+- A refusal the journal's size limit or the free disk space explains ends by
+  itself once there is room. A refusal neither explains (class `error`)
+  suspends every agent write in the journal until a proof tied to the refused
+  plan ends it. The server keeps the exact bytes of its own plan the journal
+  refused this way (in its operation journal, up to 1 MiB each and 4 plans at
+  most, with at least 1 MiB of that journal left free for its operations; a
+  plan already kept is never dropped for a newer one, and a copy is forgotten
+  once the journal that refused it shows its cause lifted, or after 30 days;
+  another journal of the same vault never makes it forget a copy), and before its next
+  preparation, under the vault lock, runs the
+  journal's controlled recovery with them (proof `plan-bytes`): the cause is
+  lifted with no person and no write to the vault, and the refused plan stays
+  unpublished. If the server no longer has those bytes, or they differ, the
+  cause stays active and the recovery marks it unattested (a copy whose digest
+  is not the one recorded with it, or that is no longer stored as bytes, counts
+  as differing). The server never lifts it without that proof: a person's
+  decision in the journal lifts it, unless a later recovery, before a next
+  preparation, finds the exact refused bytes again. Causes of
+  refused captures keep their own proof (the exact version captured again).
+- `obsidian_save_journal_alerts` lists these causes in `refusalCauses`:
+  `active` (kind, class, `refusedAt`, plan or path, `humanDecisionNeeded`)
+  and the `history` of the 10 most recently lifted, with what lifted each one
+  (`liftedBy`, `proof`). A lifted cause shows its `attestation` only when a
+  person lifted it, and a person's `resolution` only as a known code
+  (`accepted-unattested`), any other value as `other`. The receipts of plan,
+  apply and status do not change.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.
@@ -815,7 +841,15 @@ effect on the vault. The journal module is this repository's
   records in the journal what the paths of its creations (the plans it
   prepared there) hold now, then runs the journal's own loss check. A creation
   replaced, removed or renamed away since `committed` then opens a loss alert
-  that names its plan (`report.planId`) and path. `obsidian_save_journal_alerts`
+  that names its plan (`report.planId`) and path. A move of the creation's own
+  file, even one its file identity could prove, is never recorded as a move:
+  the alert at the creation's path opens, keeps its bytes and stays open until
+  a person handles it (Confirm deletion, Ignore); no run closes it. Equal
+  content found elsewhere in the journal is shown on it, unproven
+  (`identicalContentAt`, `identicalContentProven: false`), and never closes
+  it. The reconciliation reads and records one watched path at a time and
+  never walks the vault; one path that cannot be recorded never stops the
+  others nor the loss check. `obsidian_save_journal_alerts`
   lists it, and gives back its bytes (`alertId`, `includeBytes`) with the plan's
   SHA-256. It writes the save journal only, never the vault, and runs only at
   server startup and at each `obsidian_note_create_plan` and
@@ -1402,10 +1436,16 @@ discard time in the metadata journal, and retries preparation once. A locked or
 temporarily inaccessible database is preserved. If the private state still
 blocks recovery, the error names the affected file and the action to take.
 
-The 8 MiB metadata journal purges terminal records after 30 days and retains
-pending reservations. It excludes note bodies. It excludes paths too, except
-the vault-relative path of each note created without Obsidian, which status
-needs to settle that creation. A separate local SQLite
+The 8 MiB metadata journal purges terminal records on the first committed
+transaction after 30 days and retains pending reservations. It holds no note
+body, except the bytes of a plan the save journal refused for an error, kept
+until that journal shows its cause lifted or until purged on the first
+committed transaction after 30 days (see creating new notes without Obsidian). It
+excludes paths too, except the vault-relative path of each note created
+without Obsidian, which status needs to settle that creation. Rows it deletes
+or purges are overwritten in the SQLite file (`secure_delete`); a rollback
+file SQLite deletes after each transaction, and the disk sectors it used, are
+not overwritten, nor what a version before this one deleted. A separate local SQLite
 file holds the pending vault-relative path and before/after images, capped at
 2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
 The reservation and images are committed before staging or replacing the note.
