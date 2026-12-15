@@ -58,15 +58,22 @@ const slots: SearchSlot[] = [
 let runningSearches = 0;
 // The search holding the overflow slot while it waits for the primary slot.
 let primaryWaiter: (() => void) | undefined;
-type SearchDeadline = { timer: NodeJS.Timeout; expired: boolean; onExpire?: () => void };
+// The timer stops a running scan. A blocked event loop can run it after a
+// reply or a wait that ended past the deadline, so the monotonic instant `at`
+// decides too: before a worker takes the search and when its reply arrives.
+type SearchDeadline = { timer: NodeJS.Timeout; at: number; expired: boolean; onExpire?: () => void };
 
 function startSearchDeadline(): SearchDeadline {
-  const deadline = { expired: false } as SearchDeadline;
+  const deadline = { expired: false, at: performance.now() + SEARCH_TIMEOUT_MS } as SearchDeadline;
   deadline.timer = setTimeout(function expireSearchDeadline() {
     deadline.expired = true;
     deadline.onExpire?.();
   }, SEARCH_TIMEOUT_MS);
   return deadline;
+}
+
+function searchDeadlinePassed(deadline: SearchDeadline): boolean {
+  return deadline.expired || performance.now() >= deadline.at;
 }
 
 // Gives a released primary slot to the waiting search, still busy, or frees it.
@@ -289,7 +296,7 @@ export async function searchHeadless(
       slot = primary;
     }
     if (signal?.aborted) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled");
-    if (deadline.expired) throw searchStopError(SearchStop.Timeout);
+    if (searchDeadlinePassed(deadline)) throw searchStopError(SearchStop.Timeout);
     used = true;
     slot.expired = false;
     clearTimeout(slot.idle);
@@ -364,6 +371,9 @@ function runJob(worker: Worker, job: SearchJob, deadline: SearchDeadline, signal
     };
     const complete = (reply: SearchReply) => {
       cleanup();
+      // A reply processed after the deadline is a timeout, even before the
+      // deadline timer runs; a stop already requested keeps its reason.
+      if (searchDeadlinePassed(deadline)) Atomics.compareExchange(job.stop, 0, SearchStop.Running, SearchStop.Timeout);
       const reason = Atomics.load(job.stop, 0);
       resolve(reason ? { error: searchStopError(reason), semanticGenerationKey: reply.semanticGenerationKey } : reply);
     };

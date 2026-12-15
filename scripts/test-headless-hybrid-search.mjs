@@ -962,8 +962,10 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     // #421: the supervisor must credit a lexical worker with the generation whose metadata it really holds. A
     // worker that fused the metadata of B and then failed (a render refusal, or a search deadline that expires just
     // before its reply is processed) holds B. Back on A, scores sent without metadata would be refused as stale.
-    // Each case runs on the primary and on the overflow slot; A is reloaded by the other slot, so the tested worker
-    // answers nothing between its failure and the final search.
+    // Each case runs on the primary and on the overflow slot. On the overflow slot, the primary slot reloads A, so the
+    // tested worker answers nothing between its failure and the final search. On the primary slot, any search held
+    // there answers and names B again: the tested worker reloads A itself, and the key its slot sends with that next
+    // hybrid request, before any other reply on the slot, must be B's, not A's, which the failed search was sent with.
     const reachedGate = async gate => {
       while (Atomics.load(replyGate, gate + 2) === 0) await Atomics.waitAsync(replyGate, gate + 2, 0).value;
     };
@@ -1015,11 +1017,13 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       assert.equal(semanticPosts, posts + 1, "the failed search received the scores of B");
       assert.notEqual(jobKeys.at(-1), undefined, "the tested worker was credited with A");
       await outcome;
+      return jobKeys.at(-1);
     };
     for (const overflow of [false, true]) {
       for (const variant of ["render", "timeout"]) {
         const label = (overflow ? "overflow" : "primary") + " slot, " + variant;
         let release = overflow ? await holdPrimary() : undefined;
+        let keyOfA;
         try {
           assert.equal((await settled()).hybridSearch.generationId, "first", label);
           await activate("second");
@@ -1027,19 +1031,21 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
           const loadB = await search(decisionScope);
           assert.equal(loadB.loaded, true, label);
           assert.equal(loadB.result.hybridSearch.semanticStatus, "slow", label);
-          await failAfterFusion(variant, overflow ? 1 : 0);
+          keyOfA = await failAfterFusion(variant, overflow ? 1 : 0);
         } finally {
           await release?.();
           release = undefined;
         }
         await activate("first");
-        try {
-          // The other slot reloads A.
-          if (!overflow) release = await holdPrimary();
-          assert.equal((await search(decisionScope)).loaded, true, label);
-        } finally {
-          await release?.();
-          release = undefined;
+        const keys = jobKeys.length;
+        assert.equal((await search(decisionScope)).loaded, true, label);
+        if (!overflow) {
+          // A job that must load another generation can be posted again to a fresh semantic worker, with the same key.
+          const sent = new Set(jobKeys.slice(keys));
+          assert.equal(sent.size, 1, label);
+          const [sentKey] = sent;
+          assert.notEqual(sentKey, keyOfA, label + ": the worker that fused B was still credited with A");
+          assert.notEqual(sentKey, undefined, label + ": the worker that fused B was credited with no generation");
         }
         try {
           if (overflow) release = await holdPrimary();

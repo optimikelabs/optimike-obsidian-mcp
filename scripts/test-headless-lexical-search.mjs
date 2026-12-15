@@ -1374,6 +1374,40 @@ test("a search waits for the busy primary worker 4 seconds when warm and 20 seco
   });
 });
 
+test("a reply or the end of a wait that a blocked event loop handles after the 30-second deadline is a timeout", async () => {
+  // Real clocks and timers: the deadline timer may run after a worker reply or a wait timer that were due during
+  // the pause. Both scenarios run at once, each in its own process.
+  const probe = async (name, pauseAt, pauseMs) => {
+    const dir = path.join(scratch, "deadline-pause-" + name);
+    await mkdir(path.join(dir, "vault"), { recursive: true });
+    await writeFile(path.join(dir, "vault", "One.md"), "heldword\n", "utf8");
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--import", pathToFileURL(path.resolve("scripts/test-support/search-deadline-pause.mjs")).href,
+      path.resolve("scripts/test-support/search-deadline-pause-probe.mjs"),
+    ], {
+      timeout: 120_000,
+      env: { ...process.env, OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_HEADLESS_SEARCH: "true",
+        OBSIDIAN_HEADLESS_HYBRID_SEARCH: "false", OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: "600",
+        OBSIDIAN_VAULT: path.join(dir, "vault"), MCP_WRITE_MODE: "readonly",
+        SEARCH_MODULE: pathToFileURL(path.resolve("dist/services/headlessVaultSearch.js")).href,
+        SEARCH_PAUSE_LOG: path.join(dir, "workers.log"), SEARCH_PAUSE_HOLD_MS: "30090",
+        SEARCH_PAUSE_AT: String(pauseAt), SEARCH_PAUSE_MS: String(pauseMs) },
+    });
+    return JSON.parse(stdout.trim().split("\n").at(-1));
+  };
+  // Both workers answer at 30.09 s, during a pause from 29.9 s; in the other run the 20-second wait for the cold
+  // primary worker ends during a pause from 19.9 s to 30.4 s.
+  const [reply, wait] = await Promise.all([probe("reply", 29_900, 450), probe("wait", 19_900, 10_500)]);
+  for (const [name, run] of [["reply", reply], ["wait", wait]]) {
+    assert.deepEqual(run.results.map(result => result.reason), ["headless_search_scan_timeout", "headless_search_scan_timeout"],
+      `${name}: a search answered after its deadline: ${JSON.stringify(run)}`);
+  }
+  assert.deepEqual(reply.workers.filter(step => step.event === "received").map(step => step.name).sort(), ["overflow", "primary"],
+    JSON.stringify(reply));
+  assert.deepEqual(wait.workers.filter(step => step.name === "overflow"), [],
+    `the overflow worker took a search after its deadline: ${JSON.stringify(wait)}`);
+});
+
 test("a search handed the primary worker, or cancelled while it waits, keeps the overflow worker's delay from its last search", async () => {
   const corpus = path.join(scratch, "overflow-reservation");
   const clockFile = path.join(scratch, "overflow-reservation-clock.txt");
