@@ -20,7 +20,7 @@ import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { describeArtifact, sourceFile, sourceLine } from "./semantic-index/generation.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
 import { inventory, lineWindows } from "./semantic-index/vault.mjs";
-import { pruneGenerations } from "./semantic-index/service.mjs";
+import { pruneGenerations, runIndexService } from "./semantic-index/service.mjs";
 
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
 const model = "fixture-model";
@@ -908,7 +908,7 @@ test("service recognizes a rename and requires a fresh single-use authorization 
   }, "--max-deletions", "0");
 });
 
-test("service reports reader_budget, keeps CURRENT and waits for an inventory change instead of rebuilding", async t => {
+test("service reports reader_budget, keeps CURRENT and publishes once an inventory change brings it back under budget", async t => {
   const env = {};
   const f = await fixture(t, env);
   await f.put("a.md", note("Alpha words"));
@@ -920,14 +920,6 @@ test("service reports reader_budget, keeps CURRENT and waits for an inventory ch
     const refused = await f.until(status => status.lastError === "reader_budget");
     assert.equal(refused.generation, first.generation);
     assert.equal(await f.current(), first.generation);
-    // While the inventory stays the same, no build starts again (each build reads the encoder health first), although
-    // the embedding backoff would have retried after one second.
-    const builds = () => f.httpRequests.filter(url => url === "/health").length;
-    const attempts = builds();
-    const seen = refused.observedAt;
-    await f.until(status => status.observedAt > seen + 2_500);
-    assert.equal(builds(), attempts);
-    assert.equal(await f.current(), first.generation);
     // Once the change that crossed the budget is undone, the service publishes again.
     await unlink(path.join(f.vault, "b.md"));
     await f.put("a.md", note("Alpha words, edited"));
@@ -936,24 +928,113 @@ test("service reports reader_budget, keeps CURRENT and waits for an inventory ch
   });
 });
 
+test("runIndexService suppresses retries past the backoff deadline while an over-budget inventory is unchanged", async t => {
+  const f = await fixture(t);
+  await f.put("a.md", note("Alpha words"));
+  const first = await f.run();
+  const active = { directory: f.generation(first.generation), manifest: await f.manifest(first.generation) };
+  await f.put("b.md", note("Beta words"));
+
+  let mono = 1_000;
+  let wall = 1_700_000_000_000;
+  let nextStep;
+  let stepReached;
+  const reached = () => new Promise(resolve => { stepReached = resolve; });
+  const clock = {
+    now: () => mono,
+    wallNow: () => wall,
+    wait: (_ms, signal) => new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason ?? Object.assign(Error("aborted"), { name: "AbortError" }));
+      const onAbort = () => reject(signal.reason ?? Object.assign(Error("aborted"), { name: "AbortError" }));
+      signal.addEventListener("abort", onAbort, { once: true });
+      nextStep = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      stepReached?.();
+    }),
+  };
+
+  let builds = 0;
+  const edited = note("Alpha words, edited");
+  const controller = new AbortController();
+  const scan = () => inventory(f.vault, [], () => false);
+  const build = async () => {
+    builds++;
+    if (builds === 1) throw Object.assign(Error("over reader budget"), { code: "READER_BUDGET" });
+    const latest = await scan();
+    return {
+      ...active,
+      manifest: {
+        ...active.manifest,
+        vaultBinding: latest.binding,
+        inventoryStamps: Object.fromEntries(latest.files),
+        inventoryHashes: { "a.md": hash(edited) },
+      },
+    };
+  };
+  let waitDone = reached();
+  const service = runIndexService({
+    index: f.index, vault: f.vault, active, scan, build, allowDeletions: async () => false,
+    pollMs: 50, debounceMs: 50, keep: 2, graceMs: 60_000, maxGenerations: 4, controller, clock,
+  });
+  try {
+    const step = async (advanceMs = 0) => {
+      await waitDone;
+      mono += advanceMs;
+      wall += advanceMs;
+      waitDone = reached();
+      nextStep();
+    };
+    // Iteration 1 observes b.md and starts debounce; iteration 2 starts build #1 past debounce.
+    await step(100);
+    await step(50);
+    // Iteration 3 processes the READER_BUDGET rejection and arms retryAt = mono + 1000.
+    // Iterations 4 and 5 run strictly past the retry deadline with unchanged inventory: no retry starts.
+    await step(5_000);
+    await step(5_000);
+    await waitDone;
+    assert.equal(builds, 1);
+    const blocked = JSON.parse(await readFile(path.join(f.index, "SERVICE.json"), "utf8"));
+    assert.equal(blocked.lastError, "reader_budget");
+    assert.equal(blocked.retryAt, null);
+    // Changing the inventory clears overBudgetInventory and launches build #2 past debounce.
+    await unlink(path.join(f.vault, "b.md"));
+    await f.put("a.md", edited);
+    await step(100);
+    await step(100);
+    await step(50);
+    await waitDone;
+    assert.equal(builds, 2);
+    const recovered = JSON.parse(await readFile(path.join(f.index, "SERVICE.json"), "utf8"));
+    assert.equal(recovered.lastError, null);
+    assert.equal(recovered.pendingChanges, 0);
+  } finally {
+    controller.abort();
+    await service;
+  }
+});
+
 test("service recovers when an edit observed during an over-budget build brings the vault back under the reader budget", async t => {
   const env = {};
   const f = await fixture(t, env);
   await f.put("a.md", note("Alpha words"));
   const first = await f.run();
   env.SMART_ENV_GENERATION_MAX_ROWS = String(first.notes + first.sections);
+  await f.put("b.md", note("Beta words"));
+  await f.put("c.md", note("Gamma words"));
+  let intercepted = false;
+  f.beforeEncode(async () => {
+    if (intercepted) return;
+    intercepted = true;
+    // The service starts with two pending additions (b.md and c.md). Replace them with one edited note and
+    // release the encoder only after SERVICE.json observes pendingChanges === 1.
+    await f.put("a.md", note("Alpha words, edited"));
+    await unlink(path.join(f.vault, "b.md"));
+    await unlink(path.join(f.vault, "c.md"));
+    await f.until(status => status.pendingChanges === 1);
+  });
   await f.withService(async () => {
-    await f.until(status => status.generation === first.generation && status.pendingChanges === 0);
-    let intercepted = false;
-    f.beforeEncode(async () => {
-      if (intercepted) return;
-      intercepted = true;
-      await f.put("a.md", note("Alpha words, edited"));
-      await unlink(path.join(f.vault, "b.md"));
-      const editedAt = Date.now();
-      await f.until(status => status.observedAt > editedAt + 250 && status.pendingChanges === 1);
-    });
-    await f.put("b.md", note("Beta words"));
     const refused = await f.until(status => status.lastError === "reader_budget");
     assert.equal(refused.generation, first.generation);
     assert.equal(await f.current(), first.generation);
