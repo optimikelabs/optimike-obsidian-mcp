@@ -1,7 +1,10 @@
 // Gives a test control of the lexical search workers of a server process.
-// Main thread: the idle expiry of each worker runs on a virtual clock that only
-// /advance moves, and each lexical worker's start, stop request and exit is
-// recorded. Worker threads: the first read of a note under LEXICAL_GATE_DIR
+// Main thread: the idle expiry of each lexical and semantic worker runs on a
+// virtual clock that only /advance moves; /virtual?names= sets which named
+// timers do (a search's wait for the primary worker or its deadline, for
+// example), and /timer waits until a named timer was armed or cleared a given
+// number of times. Each lexical worker's start, jobs, stop flag, stop request
+// and exit is recorded, as is each semantic worker's start and stop request. Worker threads: the first read of a note under LEXICAL_GATE_DIR
 // waits until the test releases that worker. A loopback HTTP endpoint, written
 // to LEXICAL_CLOCK_FILE before the server starts, serves both sides.
 import { once } from "node:events";
@@ -14,27 +17,54 @@ import workerThreads, { isMainThread, threadId } from "node:worker_threads";
 if (isMainThread && process.env.LEXICAL_CLOCK_FILE) {
   let now = 0;
   const timers = new Set();
+  let virtual = new Set(["expireIdleSearchWorker", "expireIdleSemanticWorker"]);
+  // Named timers armed and cleared before they ran, virtual or not.
+  const counts = new Map();
+  const countWaiters = [];
+  const count = (name, key) => {
+    const entry = counts.get(name) ?? { armed: 0, cleared: 0 };
+    entry[key]++;
+    counts.set(name, entry);
+    for (const waiter of countWaiters.splice(0)) if (!waiter()) countWaiters.push(waiter);
+  };
+  const pending = new Map();
   const nativeSetTimeout = globalThis.setTimeout;
   const nativeClearTimeout = globalThis.clearTimeout;
   globalThis.setTimeout = function (callback, ms, ...args) {
-    if (callback?.name !== "expireIdleSearchWorker") return nativeSetTimeout(callback, ms, ...args);
+    const name = callback?.name;
+    if (!name) return nativeSetTimeout(callback, ms, ...args);
+    count(name, "armed");
+    if (!virtual.has(name)) {
+      const handle = nativeSetTimeout(function () {
+        pending.delete(handle);
+        return callback.apply(this, arguments);
+      }, ms, ...args);
+      pending.set(handle, name);
+      return handle;
+    }
     const timer = { due: now + ms, run: () => callback(...args), unref: () => timer, ref: () => timer };
     timers.add(timer);
+    pending.set(timer, name);
     return timer;
   };
   globalThis.clearTimeout = function (timer) {
+    const name = pending.get(timer);
+    if (pending.delete(timer)) count(name, "cleared");
     if (!timers.delete(timer)) nativeClearTimeout(timer);
   };
 
   const workers = [];
+  const semantic = [];
+  const stops = new Map();
   const exitWaiters = new Map();
   const NativeWorker = workerThreads.Worker;
   workerThreads.Worker = class extends NativeWorker {
     constructor(url, options) {
       super(url, options);
-      if (!String(url).endsWith("/headlessVaultSearchWorker.js")) return;
-      const record = { thread: this.threadId, stopRequested: false, exited: false };
-      workers.push(record);
+      const lexical = String(url).endsWith("/headlessVaultSearchWorker.js");
+      if (!lexical && !String(url).endsWith("/headlessHybridSearchWorker.js")) return;
+      const record = { thread: this.threadId, stopRequested: false, exited: false, ...(lexical && { jobs: 0 }) };
+      (lexical ? workers : semantic).push(record);
       this.once("exit", () => {
         record.exited = true;
         for (const resolve of exitWaiters.get(record.thread) ?? []) resolve();
@@ -44,9 +74,23 @@ if (isMainThread && process.env.LEXICAL_CLOCK_FILE) {
         record.stopRequested = true;
         return terminate();
       };
+      if (!lexical) return;
+      const post = this.postMessage.bind(this);
+      this.postMessage = (job, ...args) => {
+        if (job?.stop instanceof Int32Array) {
+          record.jobs++;
+          stops.set(record.thread, job.stop);
+        }
+        return post(job, ...args);
+      };
     }
   };
   syncBuiltinESMExports();
+  // The stop flag of each worker's last job: 0 running, 1 cancelled, 2 deadline.
+  const state = () => ({
+    workers: workers.map(record => ({ ...record, stop: stops.has(record.thread) ? Atomics.load(stops.get(record.thread), 0) : undefined })),
+    semantic,
+  });
 
   const gates = new Map();
   const gateWaiters = [];
@@ -58,15 +102,33 @@ if (isMainThread && process.env.LEXICAL_CLOCK_FILE) {
       now += Number(url.searchParams.get("ms"));
       for (const timer of [...timers].sort((a, b) => a.due - b.due)) {
         if (timer.due > now || !timers.delete(timer)) continue;
+        pending.delete(timer);
         timer.run();
       }
-      return json(response, { workers });
+      return json(response, state());
     }
-    if (url.pathname === "/workers") return json(response, { workers });
+    if (url.pathname === "/workers") return json(response, state());
+    if (url.pathname === "/virtual") {
+      virtual = new Set(url.searchParams.get("names").split(",").filter(Boolean));
+      return json(response, {});
+    }
+    if (url.pathname === "/timer") {
+      // Answers once the named timer was armed and cleared at least as many times as asked.
+      const name = url.searchParams.get("name");
+      const ready = () => {
+        const entry = counts.get(name) ?? { armed: 0, cleared: 0 };
+        if (entry.armed < Number(url.searchParams.get("armed") ?? 0) ||
+            entry.cleared < Number(url.searchParams.get("cleared") ?? 0)) return false;
+        json(response, entry);
+        return true;
+      };
+      if (!ready()) countWaiters.push(ready);
+      return;
+    }
     if (url.pathname === "/exit") {
       const record = workers.find(worker => worker.thread === thread);
-      if (record?.exited) return json(response, { workers });
-      exitWaiters.set(thread, [...exitWaiters.get(thread) ?? [], () => json(response, { workers })]);
+      if (record?.exited) return json(response, state());
+      exitWaiters.set(thread, [...exitWaiters.get(thread) ?? [], () => json(response, state())]);
       return;
     }
     if (url.pathname === "/gate") {

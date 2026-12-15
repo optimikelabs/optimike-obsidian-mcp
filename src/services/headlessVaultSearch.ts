@@ -15,6 +15,7 @@ import type { SearchJob, SearchReply, SearchWorkerData } from "./headlessVaultSe
 
 export { headlessSearchError };
 
+// Counted from admission: a wait for the primary worker is part of it.
 const SEARCH_TIMEOUT_MS = 30_000;
 const SEARCH_STOP_GRACE_MS = 1_500;
 // Estimated budget for the reusable ranked indexes of the primary worker, the
@@ -25,15 +26,26 @@ const SEARCH_STOP_GRACE_MS = 1_500;
 // last search. The overflow worker only runs while two searches overlap: it
 // keeps the former 16 MiB budget and leaves after OVERFLOW_IDLE_MS, so overlap
 // does not double the retained indexes for long.
+// A search that finds the primary worker busy first waits for it: up to
+// PRIMARY_WAIT_MS behind a warm search, up to COLD_PRIMARY_WAIT_MS behind the
+// first search of a new worker, which the overflow worker could only repeat
+// cold. A cold overflow worker reads and tokenizes its whole scope next to the
+// primary one: on a Linux container with an 8,900-note vault, concurrent hybrid
+// searches then raised the container memory by several hundred MiB.
 const PRIMARY_INDEX_BUDGET_BYTES = 256 * 1024 * 1024;
 const OVERFLOW_INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
-const PRIMARY_IDLE_MS = 60_000;
+// 60 seconds unless OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS lengthens it.
+const PRIMARY_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const OVERFLOW_IDLE_MS = 10_000;
+const PRIMARY_WAIT_MS = 4_000;
+const COLD_PRIMARY_WAIT_MS = 20_000;
 type SearchSlot = {
   worker?: Worker;
   busy: boolean;
+  // The worker has not answered a search yet.
+  cold?: boolean;
   idle?: NodeJS.Timeout;
-  // The idle delay ran out while another search was running.
+  // The idle delay ran out while a search was running or held the slot.
   expired?: boolean;
   indexBudgetBytes: number;
   idleMs: number;
@@ -44,6 +56,50 @@ const slots: SearchSlot[] = [
   { busy: false, indexBudgetBytes: OVERFLOW_INDEX_BUDGET_BYTES, idleMs: OVERFLOW_IDLE_MS },
 ];
 let runningSearches = 0;
+// The search holding the overflow slot while it waits for the primary slot.
+let primaryWaiter: (() => void) | undefined;
+// The timer stops a running scan. A blocked event loop can run it after a
+// reply or a wait that ended past the deadline, so the monotonic instant `at`
+// decides too: before a worker takes the search and when its reply arrives.
+type SearchDeadline = { timer: NodeJS.Timeout; at: number; expired: boolean; onExpire?: () => void };
+
+function startSearchDeadline(): SearchDeadline {
+  const deadline = { expired: false, at: performance.now() + SEARCH_TIMEOUT_MS } as SearchDeadline;
+  deadline.timer = setTimeout(function expireSearchDeadline() {
+    deadline.expired = true;
+    deadline.onExpire?.();
+  }, SEARCH_TIMEOUT_MS);
+  return deadline;
+}
+
+function searchDeadlinePassed(deadline: SearchDeadline): boolean {
+  return deadline.expired || performance.now() >= deadline.at;
+}
+
+// Gives a released primary slot to the waiting search, still busy, or frees it.
+function releaseSlot(slot: SearchSlot) {
+  if (slot === slots[0] && primaryWaiter) primaryWaiter();
+  else slot.busy = false;
+}
+
+// Resolves true once the primary slot is handed over, false when the wait,
+// the search deadline or the caller ends it.
+function waitForPrimary(ms: number, deadline: SearchDeadline, signal?: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    const done = (handedOver: boolean) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      deadline.onExpire = undefined;
+      primaryWaiter = undefined;
+      resolve(handedOver);
+    };
+    const timer = setTimeout(function stopWaitingForPrimary() { done(false); }, ms);
+    const aborted = () => done(false);
+    signal?.addEventListener("abort", aborted, { once: true });
+    deadline.onExpire = aborted;
+    primaryWaiter = () => done(true);
+  });
+}
 
 // An idle worker gives its heap back, but never while a search runs: the
 // other worker may be busy long enough to outlast the idle delay, and the
@@ -52,15 +108,18 @@ function stopIdleWorker(slot: SearchSlot, worker: Worker) {
   slot.expired = false;
   // Hold the slot while exiting so a new worker cannot overlap this one.
   slot.busy = true;
-  worker.terminate().catch(() => {}).finally(() => { slot.busy = false; });
+  worker.terminate().catch(() => {}).finally(() => releaseSlot(slot));
 }
 
+// Armed when a search ends on the slot's worker. A slot only held by a search
+// waiting for the primary worker is not in use: its delay keeps running from
+// its last search and, if it ends meanwhile, the worker stops once released.
 function keepIdleWorker(slot: SearchSlot) {
   const idleWorker = slot.worker;
   if (!idleWorker) return;
   slot.idle = setTimeout(function expireIdleSearchWorker() {
-    if (slot.worker !== idleWorker || slot.busy) return;
-    if (runningSearches) slot.expired = true;
+    if (slot.worker !== idleWorker) return;
+    if (slot.busy || runningSearches) slot.expired = true;
     else stopIdleWorker(slot, idleWorker);
   }, slot.idleMs).unref();
 }
@@ -74,7 +133,7 @@ function stopExpiredWorkers() {
 
 // One independently retained generation for both lexical slots. A busy
 // semantic worker never queues extra work behind an in-flight load or encoder.
-const SEMANTIC_IDLE_MS = 60_000;
+const SEMANTIC_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const SEMANTIC_PREPARE_MS = 30_000;
 const SEMANTIC_ENCODE_MS = 10_000;
 const SEMANTIC_RETRY_MS = 30_000;
@@ -163,7 +222,7 @@ function createSemanticSlot(): SemanticSlot {
 
 function keepSemanticWorker(slot: SemanticSlot) {
   clearTimeout(slot.idle);
-  slot.idle = setTimeout(() => stopSemanticWorker(slot), SEMANTIC_IDLE_MS).unref();
+  slot.idle = setTimeout(function expireIdleSemanticWorker() { stopSemanticWorker(slot); }, SEMANTIC_IDLE_MS).unref();
 }
 
 function dispatchSemanticJob(slot: SemanticSlot, work: SemanticJob) {
@@ -220,13 +279,27 @@ export async function searchHeadless(
   }
   if (signal?.aborted) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled");
 
-  const slot = slots.find(candidate => !candidate.busy);
-  if (!slot) throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
+  const free = slots.find(candidate => !candidate.busy);
+  if (!free) throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
+  let slot: SearchSlot = free;
   slot.busy = true;
-  slot.expired = false;
-  clearTimeout(slot.idle);
   runningSearches++;
+  const deadline = startSearchDeadline();
+  // Whether the search ran on the slot's worker, which then stays warm from now on.
+  let used = false;
   try {
+    const primary = slots[0]!;
+    if (slot !== primary &&
+        await waitForPrimary(primary.cold ? COLD_PRIMARY_WAIT_MS : PRIMARY_WAIT_MS, deadline, signal)) {
+      // The overflow slot was only held for the wait: give it back unused.
+      slot.busy = false;
+      slot = primary;
+    }
+    if (signal?.aborted) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled");
+    if (searchDeadlinePassed(deadline)) throw searchStopError(SearchStop.Timeout);
+    used = true;
+    slot.expired = false;
+    clearTimeout(slot.idle);
     let worker = slot.worker;
     if (!worker) {
       worker = new Worker(new URL("./headlessVaultSearchWorker.js", import.meta.url), {
@@ -244,6 +317,7 @@ export async function searchHeadless(
       });
       slot.worker = worker;
       slot.knownGenerationKey = undefined;
+      slot.cold = true;
     }
     worker.ref();
     const hybrid = !!(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true");
@@ -260,7 +334,7 @@ export async function searchHeadless(
     // carries the metadata again whatever happens to this one.
     slot.knownGenerationKey = undefined;
     try {
-      reply = await runJob(worker, job, signal);
+      reply = await runJob(worker, job, deadline, signal);
     } catch (error) {
       slot.worker = undefined;
       await worker.terminate();
@@ -270,23 +344,25 @@ export async function searchHeadless(
     }
     // Every reply, a refusal or a stopped search included, names it.
     slot.knownGenerationKey = reply.semanticGenerationKey;
+    slot.cold = false;
     if ("error" in reply) throw new McpError(reply.error.code, reply.error.message, reply.error.details);
     return { ...reply.response, headlessRead: directVaultFreshness(await sync, reply.cachedRead) };
   } finally {
+    clearTimeout(deadline.timer);
     // A cooperative stop can keep the validated prefix for an immediate retry.
     // After an idle interval even a fully populated cache gives its heap back.
     runningSearches--;
-    keepIdleWorker(slot);
-    slot.busy = false;
+    if (used) keepIdleWorker(slot);
+    releaseSlot(slot);
     if (!runningSearches) stopExpiredWorkers();
   }
 }
 
-function runJob(worker: Worker, job: SearchJob, signal?: AbortSignal): Promise<SearchReply> {
+function runJob(worker: Worker, job: SearchJob, deadline: SearchDeadline, signal?: AbortSignal): Promise<SearchReply> {
   return new Promise((resolve, reject) => {
     let grace: NodeJS.Timeout | undefined;
     const cleanup = () => {
-      clearTimeout(timer);
+      deadline.onExpire = undefined;
       clearTimeout(grace);
       worker.off("message", complete);
       worker.off("error", failed);
@@ -295,6 +371,9 @@ function runJob(worker: Worker, job: SearchJob, signal?: AbortSignal): Promise<S
     };
     const complete = (reply: SearchReply) => {
       cleanup();
+      // A reply processed after the deadline is a timeout, even before the
+      // deadline timer runs; a stop already requested keeps its reason.
+      if (searchDeadlinePassed(deadline)) Atomics.compareExchange(job.stop, 0, SearchStop.Running, SearchStop.Timeout);
       const reason = Atomics.load(job.stop, 0);
       resolve(reason ? { error: searchStopError(reason), semanticGenerationKey: reply.semanticGenerationKey } : reply);
     };
@@ -308,7 +387,7 @@ function runJob(worker: Worker, job: SearchJob, signal?: AbortSignal): Promise<S
       grace = setTimeout(() => fail(searchStopError(reason)), SEARCH_STOP_GRACE_MS);
     };
     const cancelled = () => stop(SearchStop.Cancelled);
-    const timer = setTimeout(() => stop(SearchStop.Timeout), SEARCH_TIMEOUT_MS);
+    deadline.onExpire = () => stop(SearchStop.Timeout);
     worker.once("message", complete);
     worker.once("error", failed);
     worker.once("exit", failed);

@@ -1209,14 +1209,19 @@ setting.
   exact or ranked mode.
 - The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
   per scope and 16 MiB per note. The page limit is 500 results and detailed
-  snippets are capped at 256 Ki characters. A search has a 30-second deadline
-  and regex evaluation has a separate one-second budget across batches of up
+  snippets are capped at 256 Ki characters. A search has a 30-second deadline,
+  counted from its admission, and regex evaluation has a separate one-second budget across batches of up
   to 4 Mi UTF-16 code units, or one whole note if larger. Two searches can run
   concurrently. Each worker caches up to 128 MiB of Markdown file bytes. The
   primary worker, which a search takes whenever it is free, keeps a 256 MiB
   estimated budget for reusable ranked indexes. The overflow worker, used only
   while two searches overlap, keeps 16 MiB, so overlapping searches do not
-  double the retained indexes. When an index does not fit, the worker first
+  double the retained indexes. A search that finds the primary worker busy
+  first waits for it: up to 4 seconds behind a search of a warm worker, up to
+  20 seconds behind the first search of a new worker, which a cold overflow
+  worker could only repeat. Only then does it take the overflow worker, which
+  reads and tokenizes its whole scope next to the primary one. The wait counts
+  toward the 30-second deadline. When an index does not fit, the worker first
   releases the indexes of the least recently used notes outside the running
   search and keeps their text. A search never evicts the indexes of its own
   notes: a scope above the budget reuses the part already cached and
@@ -1226,10 +1231,16 @@ setting.
   the scan and preserves completed reads for an immediate retry. A worker that
   fails to stop within 1.5 seconds is terminated. An idle worker stops and
   releases its caches, retained indexes included: the primary worker after
-  60 seconds without a search, the overflow worker after 10 seconds. No
+  60 seconds without a search, the overflow worker after 10 seconds. A search
+  that held the overflow worker only while waiting, then took the primary
+  worker or was cancelled, does not restart that delay.
+  `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS` (an integer from 60 to 3,600, at
+  most four digits; unset keeps 60) lengthens the delay of the primary worker and of the hybrid
+  semantic worker; an invalid value stops startup with
+  `headless_search_idle_invalid`, without echoing the value. No
   worker stops for inactivity while a search runs; a worker whose delay ends
   during a search on the other worker stops once no search is running. A
-  search that follows more than 60 seconds of inactivity therefore
+  search that follows more than this delay of inactivity therefore
   retokenizes its scope.
 
 ### Freshness of `smart_semantic_search`
@@ -1287,7 +1298,8 @@ failures keep a generic reason. A still-loading generation or encoder
 ordinarily reports `slow`. Semantic evidence is checked against the observed Markdown,
 which may be cached as described by `headlessRead`. A generation change during
 the request discards its semantic results. A separate worker keeps one validated
-generation for up to 60 seconds of hybrid inactivity. Index loading runs
+generation for up to 60 seconds of hybrid inactivity, or
+`OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`. Index loading runs
 alongside the lexical scan. If the index is still loading when the scan
 finishes, search returns lexical results with `slow` or the last known failure.
 The readiness check and query encoder have up to 150 ms of additional grace.
@@ -1319,7 +1331,10 @@ and 2,002 MiB for two overlapping hybrid searches (Windows
 semantic worker can both retain memory during a minute of inactivity.
 An earlier run with a 10-second primary timeout and the same index budget
 estimated 226.7 MiB of retained lexical indexes after a warm search.
-Linux container memory remains unverified for the 60-second configuration.
+In a Linux container, only a synthetic vault (8,921 notes, 73,887-row
+generation) was measured, with the results given in the changelog. Real vaults
+and adversarial overlap, such as a slow primary search during a generation
+change that starts the overflow worker, remain unverified.
 
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and

@@ -376,6 +376,9 @@ const EnvSchema = z
     // invalid value stops startup instead of surfacing at the first search.
     SMART_ENV_GENERATION_MAX_ROWS: z.string().optional(),
     OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: z.string().optional(),
+    // Seconds a headless primary search worker and the hybrid semantic worker
+    // stay warm after their last search. Unset keeps 60; it can only lengthen it.
+    OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     try {
@@ -383,6 +386,11 @@ const EnvSchema = z
     } catch (error) {
       if (!(error instanceof SemanticGenerationBudgetError)) throw error;
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: [error.setting], message: error.message });
+    }
+    const idle = env.OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS;
+    if (idle !== undefined && !(/^[0-9]{1,4}$/u.test(idle) && Number(idle) >= 60 && Number(idle) <= 3600)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS"],
+        message: "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS must be an integer from 60 to 3600." });
     }
     if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" &&
         env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(value => value.trim()) &&
@@ -515,6 +523,8 @@ if (!parsedEnv.success) {
   for (const issue of parsedEnv.error.issues) {
     if (issue.path[0] === "SMART_ENV_GENERATION_MAX_ROWS" || issue.path[0] === "OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB")
       console.error("semantic_budget_invalid: " + issue.message);
+    if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
+      console.error("headless_search_idle_invalid: " + issue.message);
   }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
@@ -649,6 +659,7 @@ export const config = {
   obsidianCacheEventsEnabled: env.OBSIDIAN_CACHE_EVENTS_ENABLED,
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
   obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
+  obsidianHeadlessSearchIdleMs: Number(env.OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS ?? 60) * 1000,
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
   obsidianHeadlessBasesTarget: env.OBSIDIAN_HEADLESS_BASES_TARGET === "true",

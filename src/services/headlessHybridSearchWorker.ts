@@ -16,12 +16,15 @@ export type SemanticJob = { query: string; scope: string; port: MessagePort; rej
 export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true; fallback?: Fallback };
 export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure } | { restart: SemanticJob };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
+// Only what scoring reads stays resident: the validated proofs, note entries and
+// section references of the index are dropped once the compact metadata exists.
 type LoadedGeneration = {
   generation: SemanticGenerationObservation;
-  index: Index;
   dims: number;
   noteVectors: Float32Array[];
   norms: Float64Array;
+  sectionVectors: Index["blocks"]["vectors"];
+  sectionNorms: Index["blocks"]["norms"];
   staticMeta: SemanticStaticMeta;
 };
 let loaded: LoadedGeneration | undefined;
@@ -90,10 +93,11 @@ function buildLoadedGeneration(generation: SemanticGenerationObservation, index:
 
   return {
     generation,
-    index,
     dims,
     noteVectors,
     norms,
+    sectionVectors: blocks.vectors,
+    sectionNorms: blocks.norms,
     staticMeta: {
       cacheKey: generation.cacheKey,
       notePaths,
@@ -161,8 +165,7 @@ async function prepare({ query, scope, port, rejected, knownGenerationKey }: Sem
     })).embed(query) : await (await sealedQueryEncoder(sealed, model.model_key))(query);
     if (!validQueryVector(vector, model.dimensions))
       return { reason: "The query embedding is incompatible with the external generation.", retry: true };
-    const { index, dims, noteVectors, norms, staticMeta } = loaded;
-    const { blocks } = index;
+    const { dims, noteVectors, norms, sectionVectors, sectionNorms, staticMeta } = loaded;
     const queryNorm = norm(vector);
     const nNotes = staticMeta.notePaths.length;
     const noteScores = new Float64Array(nNotes);
@@ -174,18 +177,16 @@ async function prepare({ query, scope, port, rejected, knownGenerationKey }: Sem
       }
       noteScores[row] = cosine(vector, queryNorm, noteVectors[row]!, 0, norms[row]!);
     }
-    const nSecs = blocks.refs.length;
-    const sectionScores = new Float64Array(nSecs);
     const secNoteIdx = staticMeta.secNoteIdx;
-    const blockVectors = blocks.vectors;
-    const blockNorms = blocks.norms;
+    const nSecs = secNoteIdx.length;
+    const sectionScores = new Float64Array(nSecs);
     for (let row = 0; row < nSecs; row++) {
       const ni = secNoteIdx[row]!;
       if (ni === 0xffffffff || (scopePrefix && Number.isNaN(noteScores[ni]!))) {
         sectionScores[row] = Number.NaN;
         continue;
       }
-      sectionScores[row] = cosine(vector, queryNorm, blockVectors, row * dims, blockNorms[row]!);
+      sectionScores[row] = cosine(vector, queryNorm, sectionVectors, row * dims, sectionNorms[row]!);
     }
     const needMeta = knownGenerationKey !== loaded.generation.cacheKey;
     return {
