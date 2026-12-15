@@ -12,7 +12,7 @@ import { MessageChannel, Worker } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
-import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
+import { fitsSemanticGenerationBudget, readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
 import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { fuseHybrid } from "../dist/services/headlessHybridSearch.js";
 import { bitnetClient } from "./semantic-index/bitnet.mjs";
@@ -20,7 +20,7 @@ import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { describeArtifact, sourceFile, sourceLine } from "./semantic-index/generation.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
 import { inventory, lineWindows } from "./semantic-index/vault.mjs";
-import { pruneGenerations } from "./semantic-index/service.mjs";
+import { pruneGenerations, runIndexService } from "./semantic-index/service.mjs";
 
 const cli = fileURLToPath(new URL("./semantic-index-producer.mjs", import.meta.url));
 const model = "fixture-model";
@@ -908,6 +908,142 @@ test("service recognizes a rename and requires a fresh single-use authorization 
   }, "--max-deletions", "0");
 });
 
+test("service reports reader_budget, keeps CURRENT and publishes once an inventory change brings it back under budget", async t => {
+  const env = {};
+  const f = await fixture(t, env);
+  await f.put("a.md", note("Alpha words"));
+  const first = await f.run();
+  env.SMART_ENV_GENERATION_MAX_ROWS = String(first.notes + first.sections);
+  await f.withService(async () => {
+    await f.until(status => status.generation === first.generation && status.pendingChanges === 0);
+    await f.put("b.md", note("Beta words"));
+    const refused = await f.until(status => status.lastError === "reader_budget");
+    assert.equal(refused.generation, first.generation);
+    assert.equal(await f.current(), first.generation);
+    // Once the change that crossed the budget is undone, the service publishes again.
+    await unlink(path.join(f.vault, "b.md"));
+    await f.put("a.md", note("Alpha words, edited"));
+    const published = await f.until(status => status.generation !== first.generation && status.pendingChanges === 0);
+    assert.equal(published.lastError, null);
+  });
+});
+
+test("runIndexService suppresses retries past the backoff deadline while an over-budget inventory is unchanged", async t => {
+  const f = await fixture(t);
+  await f.put("a.md", note("Alpha words"));
+  const first = await f.run();
+  const active = { directory: f.generation(first.generation), manifest: await f.manifest(first.generation) };
+  await f.put("b.md", note("Beta words"));
+
+  let mono = 1_000;
+  let wall = 1_700_000_000_000;
+  let nextStep;
+  let stepReached;
+  const reached = () => new Promise(resolve => { stepReached = resolve; });
+  const clock = {
+    now: () => mono,
+    wallNow: () => wall,
+    wait: (_ms, signal) => new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason ?? Object.assign(Error("aborted"), { name: "AbortError" }));
+      const onAbort = () => reject(signal.reason ?? Object.assign(Error("aborted"), { name: "AbortError" }));
+      signal.addEventListener("abort", onAbort, { once: true });
+      nextStep = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      stepReached?.();
+    }),
+  };
+
+  let builds = 0;
+  const edited = note("Alpha words, edited");
+  const controller = new AbortController();
+  const scan = () => inventory(f.vault, [], () => false);
+  const build = async () => {
+    builds++;
+    if (builds === 1) throw Object.assign(Error("over reader budget"), { code: "READER_BUDGET" });
+    const latest = await scan();
+    return {
+      ...active,
+      manifest: {
+        ...active.manifest,
+        vaultBinding: latest.binding,
+        inventoryStamps: Object.fromEntries(latest.files),
+        inventoryHashes: { "a.md": hash(edited) },
+      },
+    };
+  };
+  let waitDone = reached();
+  const service = runIndexService({
+    index: f.index, vault: f.vault, active, scan, build, allowDeletions: async () => false,
+    pollMs: 50, debounceMs: 50, keep: 2, graceMs: 60_000, maxGenerations: 4, controller, clock,
+  });
+  try {
+    const step = async (advanceMs = 0) => {
+      await waitDone;
+      mono += advanceMs;
+      wall += advanceMs;
+      waitDone = reached();
+      nextStep();
+    };
+    // Iteration 1 observes b.md and starts debounce; iteration 2 starts build #1 past debounce.
+    await step(100);
+    await step(50);
+    // Iteration 3 processes the READER_BUDGET rejection and arms retryAt = mono + 1000.
+    // Iterations 4 and 5 run strictly past the retry deadline with unchanged inventory: no retry starts.
+    await step(5_000);
+    await step(5_000);
+    await waitDone;
+    assert.equal(builds, 1);
+    const blocked = JSON.parse(await readFile(path.join(f.index, "SERVICE.json"), "utf8"));
+    assert.equal(blocked.lastError, "reader_budget");
+    assert.equal(blocked.retryAt, null);
+    // Changing the inventory clears overBudgetInventory and launches build #2 past debounce.
+    await unlink(path.join(f.vault, "b.md"));
+    await f.put("a.md", edited);
+    await step(100);
+    await step(100);
+    await step(50);
+    await waitDone;
+    assert.equal(builds, 2);
+    const recovered = JSON.parse(await readFile(path.join(f.index, "SERVICE.json"), "utf8"));
+    assert.equal(recovered.lastError, null);
+    assert.equal(recovered.pendingChanges, 0);
+  } finally {
+    controller.abort();
+    await service;
+  }
+});
+
+test("service recovers when an edit observed during an over-budget build brings the vault back under the reader budget", async t => {
+  const env = {};
+  const f = await fixture(t, env);
+  await f.put("a.md", note("Alpha words"));
+  const first = await f.run();
+  env.SMART_ENV_GENERATION_MAX_ROWS = String(first.notes + first.sections);
+  await f.put("b.md", note("Beta words"));
+  await f.put("c.md", note("Gamma words"));
+  let intercepted = false;
+  f.beforeEncode(async () => {
+    if (intercepted) return;
+    intercepted = true;
+    // The service starts with two pending additions (b.md and c.md). Replace them with one edited note and
+    // release the encoder only after SERVICE.json observes pendingChanges === 1.
+    await f.put("a.md", note("Alpha words, edited"));
+    await unlink(path.join(f.vault, "b.md"));
+    await unlink(path.join(f.vault, "c.md"));
+    await f.until(status => status.pendingChanges === 1);
+  });
+  await f.withService(async () => {
+    const refused = await f.until(status => status.lastError === "reader_budget");
+    assert.equal(refused.generation, first.generation);
+    assert.equal(await f.current(), first.generation);
+    const published = await f.until(status => status.generation !== first.generation && status.pendingChanges === 0);
+    assert.equal(published.lastError, null);
+    assert.deepEqual((await f.load(published.generation)).notes.map(row => row.notePath), ["a.md"]);
+  });
+});
+
 test("first build sends exact note/block inputs and the Smart Env reader resolves vectors and line hashes", async t => {
   const f = await fixture(t);
   await mkdir(path.join(f.vault, "Folder"));
@@ -966,6 +1102,57 @@ test("removing the last note preserves CURRENT because the external reader rejec
   await f.fail(/requires at least one Markdown note/u);
   assert.equal(await f.current(), first.generation);
   assert.equal((await f.load(first.generation)).notes[0].notePath, "last.md");
+});
+
+test("a generation that would make a readable CURRENT exceed the reader budget is refused before CURRENT moves", async t => {
+  const env = {};
+  const f = await fixture(t, env);
+  isolateReaderEnv(t, f.vault);
+  await f.put("a.md", note("Alpha words"));
+  await f.put("b.md", note("Beta words"));
+  const rows = result => result.notes + result.sections;
+  // Without CURRENT nothing is readable yet, and a CURRENT already over the budget has nothing left to protect:
+  // both publish, whatever their size.
+  env.SMART_ENV_GENERATION_MAX_ROWS = "1";
+  const first = await f.run();
+  assert.ok(rows(first) > 1);
+  await f.put("b.md", note("Beta words, edited"));
+  const second = await f.run();
+  assert.equal(await f.current(), second.generation);
+
+  // Under a budget that CURRENT fits, a generation one note larger is sealed, checked against the reader's own
+  // limits and refused: CURRENT, its generation and its readers stay as they were, with no orphan generation.
+  env.SMART_ENV_GENERATION_MAX_ROWS = String(rows(second));
+  await f.put("c.md", note("Gamma words"));
+  const before = await readdir(path.join(f.index, "generations"));
+  const result = await f.start().result;
+  assert.equal(result.error?.code, 1);
+  const refused = new RegExp(`exceeds the reader memory budget \\((\\d+) vector rows for at most ${rows(second)}\\); ` +
+    "CURRENT was preserved\\. Raise SMART_ENV_GENERATION_MAX_ROWS for the reader and the producer", "u").exec(result.stderr);
+  assert.ok(refused, result.stderr);
+  const needed = Number(refused[1]);
+  assert.ok(needed > rows(second));
+  assert.ok(!result.stderr.includes(f.root));
+  assert.equal(await f.current(), second.generation);
+  assert.deepEqual(await readdir(path.join(f.index, "generations")), before);
+  assert.deepEqual((await readdir(f.index)).filter(name => /^\.(?:staging|CURRENT)-/u.test(name)), []);
+  process.env.SMART_ENV_QUERY_FINGERPRINT = (await f.manifest(second.generation)).fingerprint;
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  const readable = await resolveExternalSemanticGeneration();
+  assert.equal(readable.id, second.generation);
+  assert.ok(fitsSemanticGenerationBudget(readable, { maxRows: rows(second) }));
+  assert.deepEqual((await readExternalSemanticGeneration(readable)).notes.map(row => row.notePath).sort(), ["a.md", "b.md"]);
+
+  // An invalid budget is refused like the reader refuses it, before anything is encoded.
+  const requests = f.requests.length;
+  env.SMART_ENV_GENERATION_MAX_ROWS = "0";
+  await f.fail(/SMART_ENV_GENERATION_MAX_ROWS must be an integer from 1 to 88000\./u);
+  assert.equal(f.requests.length, requests);
+  // Within the budget, the same change publishes.
+  env.SMART_ENV_GENERATION_MAX_ROWS = String(needed);
+  const third = await f.run();
+  assert.equal(await f.current(), third.generation);
+  assert.equal(rows(third), needed);
 });
 
 test("renaming drops old references and encodes the new breadcrumb instead of reusing old vectors", async t => {
@@ -1878,9 +2065,175 @@ test("long-note windows start at line 1 and cover every nonblank line, or name t
     }
     lines.forEach((line, i) => assert.ok(!line.trim() || covered.has(i + 1) || overLength.includes(i + 1),
       `${name}: line ${i + 1} is neither in a window nor named in the refusal`));
-    // Only a line over the context refuses the note; the producer then lists it in skipped.
-    assert.deepEqual(overLength, name === "a frontmatter line over the context" ? [2] : [], name);
+    // A line over the context is split into windows of its own: no case refuses its note.
+    assert.deepEqual(overLength, [], name);
+    assertFragmentsCover(windows, lines, name);
+    // A note without a line over the context gets exactly the windows of the producer before the split (#397).
+    const legacy = await legacyLineWindows("Dir/Fm.md", raw, 80, tokens);
+    if (!legacy.overLength.length) assert.deepEqual({ windows, overLength }, legacy, name);
   }
+});
+
+// lineWindows as published before a line over the context was split: the reference for every note without one.
+async function legacyLineWindows(relative, raw, maxTokens, tokens) {
+  const lines = raw.split("\n");
+  const prefix = relative.split("/").join(" > ").replace(".md", "") + "\n";
+  const windows = [];
+  const overLength = [];
+  const fits = async (start, end) => await tokens(prefix + lines.slice(start, end).join("\n")) <= maxTokens;
+  for (let start = 0; start < lines.length;) {
+    if (!lines[start].trim()) {
+      start++;
+      continue;
+    }
+    if (!await fits(start, start + 1)) {
+      overLength.push(start + 1);
+      start++;
+      continue;
+    }
+    let end = start + 1;
+    while (end < lines.length && (lines[end].trim() ? await fits(start, end + 1) : true)) end++;
+    while (end > start + 1 && !lines[end - 1].trim()) end--;
+    const text = lines.slice(start, end).join("\n");
+    windows.push({ key: "#{w" + (windows.length + 1) + "}", range: [start + 1, end], text, input: prefix + text });
+    start = end;
+  }
+  return { windows, overLength };
+}
+
+// The windows of a split line all name that line, carry its whole text (what the reader hashes), and their inputs,
+// after the breadcrumb, are well-formed slices that rebuild the line exactly, in order.
+function assertFragmentsCover(windows, lines, name, prefix = "Dir > Fm\n") {
+  const byLine = new Map();
+  for (const window of windows) {
+    if (window.input === prefix + window.text) continue;
+    assert.equal(window.range[0], window.range[1], name);
+    assert.equal(window.text, lines[window.range[0] - 1], name);
+    assert.ok(window.input.startsWith(prefix), name);
+    if (!byLine.has(window.range[0])) byLine.set(window.range[0], []);
+    byLine.get(window.range[0]).push(window.input.slice(prefix.length));
+  }
+  for (const [line, fragments] of byLine) {
+    assert.ok(fragments.length >= 2, `${name}: line ${line}`);
+    assert.equal(fragments.join(""), lines[line - 1], `${name}: line ${line} is rebuilt by its windows`);
+    assert.ok(fragments.every(fragment => fragment.length && fragment.isWellFormed()), `${name}: line ${line} has a broken fragment`);
+  }
+  return byLine;
+}
+
+test("long-note windows split a line over the context at sentence, then word, then code point boundaries", async () => {
+  const words = input => 2 + (input.match(/\S+/gu) ?? []).length;
+  const units = async input => input.length;
+  // About 1 200 tokens of French prose with accents and punctuation, on one line between short lines.
+  const sentences = Array.from({ length: 80 }, (_, i) =>
+    `Phrase ${i} : l'été à Lyon, Zoé écrit « bonjour » ; puis elle repart, sûre d'elle${[".", " !", " ?", "…"][i % 4]}`);
+  const prose = sentences.join(" ");
+  const raw = "---\ntags: [a]\n---\n# Prose\n\nIntro line.\n" + prose + "\nAfter line.\n\nEnd.\n";
+  const lines = raw.split("\n");
+  assert.ok(words("Dir > Fm\n" + prose) > 1_100);
+  const first = await lineWindows("Dir/Fm.md", raw, 512, async input => words(input));
+  assert.deepEqual(first.overLength, []);
+  assert.deepEqual(first, await lineWindows("Dir/Fm.md", raw, 512, async input => words(input)), "deterministic");
+  const fragments = assertFragmentsCover(first.windows, lines, "prose").get(7);
+  assert.equal(fragments.length, 3);
+  assert.ok(first.windows.every(window => words(window.input) <= 512));
+  // Each cut ends a sentence; the windows of line 7 sit between the window that ends at line 6 and the one after it.
+  fragments.slice(0, -1).forEach(fragment => assert.match(fragment, /[.!?…] $/u));
+  assert.deepEqual(first.windows.map(window => window.range), [[1, 6], [7, 7], [7, 7], [7, 7], [8, 10]]);
+  assert.deepEqual(first.windows.map(window => window.key), ["#{w1}", "#{w2}", "#{w3}", "#{w4}", "#{w5}"]);
+
+  // Without a sentence end in the second half of the room, a word boundary; without one, a code point boundary.
+  const plain = "word ".repeat(1_500).trim();
+  const byWord = assertFragmentsCover((await lineWindows("Dir/Fm.md", plain, 512, async input => words(input))).windows,
+    [plain], "words").get(1);
+  assert.ok(byWord.slice(0, -1).every(fragment => fragment.endsWith("word ")));
+  const solid = "x".repeat(5_000);
+  const bySize = await lineWindows("Dir/Fm.md", solid, 512, units);
+  assert.deepEqual(bySize.windows.map(window => window.input.length), [...Array(9).fill(512), 9 + 5_000 - 9 * 503]);
+  assertFragmentsCover(bySize.windows, [solid], "no space");
+
+  // Room for 71 UTF-16 units after the breadcrumb: a naive cut would fall inside a surrogate pair, or before a
+  // combining mark, a variation selector or a zero-width joiner.
+  for (const [name, line] of Object.entries({
+    "surrogate pairs": "😀".repeat(500),
+    "joined emoji and marks": "e\u0301👩\u200d👩\u200d👧❤\ufe0f".repeat(60) + "é".repeat(71),
+    "one unit, then pairs": "a" + "𝔸".repeat(500),
+  })) {
+    const { windows, overLength } = await lineWindows("Dir/Fm.md", line, 80, units);
+    assert.deepEqual(overLength, [], name);
+    const pieces = assertFragmentsCover(windows, [line], name).get(1);
+    assert.ok(windows.every(window => window.input.length <= 80), name);
+    pieces.slice(1).forEach(piece => assert.doesNotMatch(piece, /^[\p{M}\u200d]/u, name));
+    pieces.slice(0, -1).forEach(piece => assert.doesNotMatch(piece, /\u200d$/u, name));
+  }
+
+  // A code point that alone exceeds the context, or a breadcrumb that fills it, cannot be split: the line refuses
+  // its note as before, named, after a bounded number of calls, and the lines around it are still windowed.
+  let calls = 0;
+  const heavy = async input => (calls++, input.length + 1_000 * (input.match(/\u331a/gu) ?? []).length);
+  const blocked = "Before.\n" + "x".repeat(100) + "\u331a" + "y".repeat(100) + "\nAfter.\n";
+  const refused = await lineWindows("Dir/Fm.md", blocked, 80, heavy);
+  assert.deepEqual(refused.overLength, [2]);
+  assert.deepEqual(refused.windows.map(window => window.range), [[1, 1], [3, 3]]);
+  assert.ok(calls < 100, `${calls} calls`);
+  assert.deepEqual((await lineWindows("Dir/Fm.md", "a\nbb\n", 9, units)).overLength, [1, 2]);
+  // A line that would need more than 16 windows (here 17 × 71 units) is refused whole: it is not prose, and its
+  // windows would cost encoder time and reader rows for little meaning.
+  assert.deepEqual((await lineWindows("Dir/Fm.md", "x".repeat(16 * 71), 80, units)).overLength, []);
+  assert.deepEqual((await lineWindows("Dir/Fm.md", "x".repeat(16 * 71 + 1), 80, units)), { windows: [], overLength: [1] });
+});
+
+test("long-note windows bound the split windows of a note, retry a line without the sentence preference, and refuse blank fragments", async () => {
+  const units = async input => input.length;
+  const words = async input => 2 + (input.match(/\S+/gu) ?? []).length;
+  // After the breadcrumb "Dir > Fm\n" (9 units), a context of 80 units leaves 71: this line needs exactly 16 windows.
+  const full = "x".repeat(16 * 71);
+  const four = Array(4).fill(full).join("\n");
+  let calls = 0;
+  const counted = async input => (calls++, input.length);
+  const accepted = await lineWindows("Dir/Fm.md", four, 80, counted);
+  const acceptedCalls = calls;
+  assert.deepEqual(accepted.overLength, []);
+  assert.equal(accepted.windows.length, 64);
+  // A note gets at most 64 windows from split lines: past them, one more split line refuses the note as before splitting
+  // existed, every line over the context named, and that line is not split (no tokenizer call beyond its own check).
+  calls = 0;
+  const five = await lineWindows("Dir/Fm.md", four + "\nshort\n" + full, 80, counted);
+  assert.deepEqual(five.overLength, [1, 2, 3, 4, 6]);
+  assert.ok(calls <= acceptedCalls + 3, `${calls} calls for ${acceptedCalls}`);
+  // The same holds when the last line alone would fit 16 windows but not the room the note has left (4 of 64).
+  const fifteen = "x".repeat(15 * 71);
+  const partial = await lineWindows("Dir/Fm.md", [fifteen, fifteen, fifteen, fifteen, "x".repeat(5 * 71)].join("\n"), 80, units);
+  assert.deepEqual(partial.overLength, [1, 2, 3, 4, 5]);
+  // Lines refused on their own are still the only ones named next to lines that split within the room.
+  const mixed = await lineWindows("Dir/Fm.md", [fifteen, "x".repeat(16 * 71 + 1)].join("\n"), 80, units);
+  assert.deepEqual(mixed.overLength, [2]);
+
+  // Seventeen sentences of 256 words: cut at sentence ends they would take 17 windows; without the sentence
+  // preference, 9 windows of at most 509 words fit, so the line is indexed instead of refusing its note.
+  const sentences = ("a ".repeat(255) + "a. ").repeat(17).trim();
+  const retried = await lineWindows("Dir/Fm.md", sentences, 512, words);
+  assert.deepEqual(retried.overLength, []);
+  const pieces = assertFragmentsCover(retried.windows, [sentences], "sentences").get(1);
+  assert.ok(pieces.length <= 16, `${pieces.length} windows`);
+  for (const window of retried.windows) assert.ok(await words(window.input) <= 512);
+
+  // A word or sentence start never detaches a combining mark or follows a zero-width joiner: here the longest
+  // fragment that fits ends right before the mark or the joiner, which a naive word or sentence cut would keep.
+  for (const [name, relative, line] of [
+    ["combining mark after spaces", "Y.md", "a ".repeat(509) + "    \u0301mot suite"],
+    ["joiner after a sentence", "W.md", "a ".repeat(508) + "a. " + "\u200dmot suite"],
+  ]) {
+    const { windows, overLength } = await lineWindows(relative, line, 512, words);
+    assert.deepEqual(overLength, [], name);
+    const parts = assertFragmentsCover(windows, [line], name, relative[0] + "\n").get(1);
+    parts.slice(1).forEach(part => assert.doesNotMatch(part, /^[\p{M}\u200d]/u, name));
+    parts.slice(0, -1).forEach(part => assert.doesNotMatch(part, /\u200d$/u, name));
+  }
+
+  // A fragment of blanks only would weigh in the note row like a window of words: its line refuses the note, named.
+  const blank = await lineWindows("Dir/Fm.md", "Before.\nabc" + " ".repeat(1_000) + "fin\nAfter.\n", 80, units);
+  assert.deepEqual(blank.overLength, [2]);
 });
 
 // The producer, its Transformers.js client and the sealed encoder run for real; only the external package
@@ -1940,8 +2293,9 @@ export const sealedTransformersModels = { ...sealed, ${JSON.stringify(e5)}: { ..
   return { modelDir, register: pathToFileURL(path.join(root, "register.mjs")).href, weightsSha256: hash("weights A") };
 }
 
-test("--long-note-windows publishes windows as sections and their normalized mean as the note row, and names a refused line", { timeout: 60_000 }, async t => {
+test("--long-note-windows publishes windows as sections and their normalized mean as the note row, splits a line over the context, and names a refused line", { timeout: 120_000 }, async t => {
   const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
   const install = await transformersPackageFixture(path.join(f.root, "install"));
   assert.match(install.register, /^file:\/\/\//u);
   const local = (...args) => promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", install.register,
@@ -1962,11 +2316,15 @@ test("--long-note-windows publishes windows as sections and their normalized mea
   // The window of line 3 alone (breadcrumb, then the line) is exactly 512 tokens in Edge.md, 513 in Over.md.
   await f.put("Edge.md", `# Edge\n\n${"edge ".repeat(509).trim()}\n`);
   await f.put("Over.md", `# Over\n\n${"over ".repeat(510).trim()}\n`);
+  // One paragraph of about 1 200 tokens of prose on a single line, with accents, punctuation and emoji.
+  const prose = Array.from({ length: 80 }, (_, i) => `Phrase ${i} : l'été à Lyon, Zoé écrit « bonjour » 😀 ; puis elle repart.`).join(" ");
+  await f.put("Prose.md", `---\ntags: [prose]\n---\n# Prose\n\n${sentence(5)}\n${prose}\n\n${sentence(6)}\n`);
   const refusals = (result, file) => result.skipped.filter(entry => entry.path === file).map(entry => [entry.reason, entry.lines]);
 
   const plain = await local();
+  // Without the option, a note over the context is refused whole, as before.
   assert.deepEqual(plain.skipped.map(entry => [entry.path, entry.reason, entry.lines]).sort(), ["Crash.md", "Edge.md", "Long.md", "Over.md",
-    "Wide.md"].map(file => [file, "document_too_long", undefined]));
+    "Prose.md", "Wide.md"].map(file => [file, "document_too_long", undefined]));
   // A generation built without the option is never resumed under it.
   await refuses(/Encoding profile changed/u, "--long-note-windows");
   const windowed = await local("--long-note-windows", "--rebuild");
@@ -1980,20 +2338,59 @@ test("--long-note-windows publishes windows as sections and their normalized mea
   assert.notEqual(lockHash({ ...after.chunking, longNotes: "over-context note: consecutive line windows within max_tokens as sections, " +
     "note row = L2-normalized mean of window rows" }), after.lockHash);
 
-  // A line over the context refuses its note, the line named first, with no orphan section row: a RangeError of the
-  // tokenizer counts as over the context, and the run still ends at 0 with the other notes published.
-  assert.deepEqual(refusals(windowed, "Wide.md"), [["document_too_long", [5, 5]], ["document_too_long", undefined]]);
+  // A line that cannot be split into at most 16 windows refuses its note, the line named first, with no orphan
+  // section row: a RangeError of the tokenizer counts as over the context, and the run still ends at 0 with the
+  // other notes published.
   assert.deepEqual(refusals(windowed, "Crash.md"), [["document_too_long", [5, 5]], ["document_too_long", undefined]]);
-  assert.deepEqual(refusals(windowed, "Over.md"), [["document_too_long", [3, 3]], ["document_too_long", undefined]]);
-  assert.equal(windowed.skipped.length, 6);
+  assert.equal(windowed.skipped.length, 2);
   const loaded = await f.load(windowed.generation);
-  assert.deepEqual(loaded.notes.map(row => row.notePath).sort(), ["Edge.md", "Long.md", "Short.md"]);
-  assert.ok(loaded.blocks.refs.every(ref => !["Wide.md", "Crash.md", "Over.md"].includes(ref.notePath)));
+  assert.deepEqual(loaded.notes.map(row => row.notePath).sort(), ["Edge.md", "Long.md", "Over.md", "Prose.md", "Short.md", "Wide.md"]);
+  assert.ok(loaded.blocks.refs.every(ref => ref.notePath !== "Crash.md"));
   assert.equal(loaded.blocks.refs.length, windowed.sections);
   assert.ok(loaded.blocks.refs.filter(ref => ref.notePath === "Short.md").every(ref => !ref.blockKey.startsWith("#{w")));
-  // A line of exactly the context fits its window.
-  assert.deepEqual(loaded.blocks.refs.filter(ref => ref.notePath === "Edge.md").map(ref => [ref.blockKey, ref.lineStart, ref.lineEnd]),
-    [["#{w1}", 1, 1], ["#{w2}", 3, 3]]);
+  const spans = file => loaded.blocks.refs.filter(ref => ref.notePath === file).map(ref => [ref.blockKey, ref.lineStart, ref.lineEnd]);
+  // A line of exactly the context fits its window; one token more and it is split in two windows of that line.
+  assert.deepEqual(spans("Edge.md"), [["#{w1}", 1, 1], ["#{w2}", 3, 3]]);
+  assert.deepEqual(spans("Over.md"), [["#{w1}", 1, 1], ["#{w2}", 3, 3], ["#{w3}", 3, 3]]);
+  assert.deepEqual(spans("Wide.md"), [["#{w1}", 1, 3], ["#{w2}", 5, 5], ["#{w3}", 5, 5], ["#{w4}", 7, 7]]);
+  assert.deepEqual(spans("Prose.md"), [["#{w1}", 1, 6], ["#{w2}", 7, 7], ["#{w3}", 7, 7], ["#{w4}", 7, 7], ["#{w5}", 9, 9]]);
+  // Every window of a split line carries the read hash of the whole line, the range the reader verifies.
+  const contents = new Map();
+  for (const file of ["Edge.md", "Long.md", "Over.md", "Prose.md", "Short.md", "Wide.md", "Crash.md"]) {
+    contents.set(file, await readFile(path.join(f.vault, file), "utf8"));
+  }
+  for (const ref of loaded.blocks.refs) {
+    assert.equal(ref.readHash, smartTextHash(contents.get(ref.notePath).split("\n").slice(ref.lineStart - 1, ref.lineEnd).join("\n")),
+      `${ref.notePath}${ref.blockKey}`);
+  }
+  // The hybrid reader verifies every note and section of the generation: none is stale, coverage counts the split notes
+  // (6 of 7 notes, Crash.md refused: the minimum is lowered for this fixture alone).
+  const { fingerprint } = after;
+  process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "80";
+  process.env.SMART_ENV_QUERY_FINGERPRINT = fingerprint;
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  const generation = await resolveExternalSemanticGeneration();
+  assert.equal(generation.id, windowed.generation);
+  const external = await readExternalSemanticGeneration(generation);
+  const documents = [...contents].filter(([file]) => file !== "Crash.md").map(([file, content]) => ({ path: file, content }));
+  const semantic = {
+    generation,
+    notes: external.notes.map((item, i) => ({ path: item.notePath, readHash: item.readHash,
+      sha256: external.sourceProofs.get(item.notePath).sha256, score: 1 - i / 100 })),
+    sections: external.blocks.refs.map((ref, i) => ({ path: ref.notePath, lineStart: ref.lineStart, lineEnd: ref.lineEnd,
+      readHash: ref.readHash, score: 1 - i / 1000 })),
+  };
+  const { provenance } = fuseHybrid(documents, [], semantic, () => {});
+  assert.equal(provenance.semanticStatus, "ready", provenance.reason);
+  assert.equal(provenance.staleNotes, 0);
+  assert.equal(provenance.coverage.indexedNotes, 6);
+  assert.equal(provenance.coverage.indexedSections, windowed.sections);
+  // An edited split line makes its windows stale, never silently fresh.
+  const edited = documents.map(document => document.path !== "Prose.md" ? document
+    : { ...document, content: document.content.replace("Phrase 40 :", "Phrase 40 edited :") });
+  const stale = fuseHybrid(edited, [], semantic, () => {}).provenance;
+  assert.equal(stale.semanticStatus, "partial");
+  assert.equal(stale.staleNotes, 1);
 
   // Windows become the sections of the long note, from line 1 with its frontmatter, with file line numbers.
   const rows = loaded.blocks.refs.map((ref, i) => ({ ...ref, vector: loaded.blocks.vectors.subarray(i * e5Dimensions, (i + 1) * e5Dimensions) }))
@@ -2162,6 +2559,115 @@ test("an unchanged long note is resumed without tokenizing it, and the generatio
   assert.equal(provenance.staleNotes, 0);
   assert.deepEqual(provenance.coverage, { indexedNotes: 40, candidateNotes: 40, indexedSections: resumedAgain.resumed.sections,
     coveragePercent: 100, minCoveragePercent: 90, defaultMinCoveragePercent: 90, excludedNotes: {}, unexplainedExcludedNotes: 0 });
+});
+
+// A generation published before lines over the context were split, under the same encoding profile: the note
+// with such a line has no source, its inventory stamp and hash, and a refusal for the line and one for the note.
+async function forgeRefusedByLine(index, vault, relative, line) {
+  const manifestFile = await activeManifestFile(index);
+  const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
+  assert.equal(manifest.sources[relative], undefined);
+  const scan = await inventory(vault, manifest.chunking.excludedPaths);
+  manifest.inventoryStamps[relative] = scan.files.get(relative);
+  manifest.inventoryHashes[relative] = hash(await readFile(path.join(vault, relative)));
+  manifest.skipped.push({ path: relative, reason: "document_too_long", lines: [line, line] }, { path: relative, reason: "document_too_long" });
+  manifest.coverage.candidateNotes++;
+  await writeFile(manifestFile, JSON.stringify(manifest) + "\n");
+}
+
+test("a note refused for one line over the context by an earlier generation is split and indexed, unchanged notes still resumed", { timeout: 180_000 }, async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  const install = await transformersPackageFixture(path.join(f.root, "install"));
+  const tokenLog = path.join(f.root, "tokens.log");
+  async function produce(index, ...args) {
+    await writeFile(tokenLog, "");
+    const result = await promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", install.register,
+      cli, "--enable", "--backend", "transformers", "--model-dir", install.modelDir, "--vault", f.vault, "--index", index, "--model", e5,
+      "--revision", e5Revision, "--model-sha256", install.weightsSha256, "--min-note-chars", "1", "--min-block-chars", "0",
+      "--long-note-windows", ...args],
+    { timeout: producerTimeout, env: { ...process.env, OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "", SEMANTIC_TEST_TOKEN_LOG: tokenLog } })
+      .then(({ stdout }) => JSON.parse(stdout), error => assert.fail(error.stderr));
+    const lines = (await readFile(tokenLog, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+    return { ...result, tokenized: new Set(lines.map(line => /^(?:passage: )?Notes > (\w+)/u.exec(line)[1])) };
+  }
+  await mkdir(path.join(f.vault, "Notes"));
+  const sentence = (i, word) => `Paragraph ${i} ` + `${word} `.repeat(38).trim();
+  const long = (name, size) => `---\ntags: [long]\n---\n# ${name}\n\n` +
+    Array.from({ length: size }, (_, i) => sentence(i, name)).join("\n\n") + "\n";
+  const short = name => `# ${name}\n\nShort #tag-${name} words.\n`;
+  for (let i = 0; i < 12; i++) await f.put(`Notes/n${String(i).padStart(2, "0")}.md`, i % 3 ? short("n" + i) : long("n" + i, 14 + i));
+  const base = await produce(f.index);
+  assert.equal(base.notes, 12);
+
+  // Line 7 of the paragraph note is about 1 200 tokens: the earlier producer refused the whole note for it.
+  const paragraph = Array.from({ length: 80 }, (_, i) => `Phrase ${i} : l'été à Lyon, Zoé écrit « bonjour » ; puis elle repart.`).join(" ");
+  await f.put("Notes/para.md", `---\ntags: [para]\n---\n# Para\n\n${sentence(1, "para")}\n${paragraph}\n\n${sentence(2, "para")}\n`);
+  await forgeRefusedByLine(f.index, f.vault, "Notes/para.md", 7);
+
+  // Only the refused note is tokenized; it is published as the fresh index publishes it, with no refusal left.
+  const healed = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(healed.resumed.tokenized, new Set(["para"]));
+  assert.equal(healed.resumed.notes, 13);
+  assert.deepEqual(healed.resumed.skipped, []);
+  const para = healed.state.manifest.sources["Notes/para.md"];
+  assert.deepEqual(Object.entries(para.blocks).map(([key, block]) => [key, block.lines]),
+    [["#{w1}", [1, 6]], ["#{w2}", [7, 7]], ["#{w3}", [7, 7]], ["#{w4}", [7, 7]], ["#{w5}", [9, 9]]]);
+  // Its windows and its note row are the only rows encoded: every other row is reused.
+  assert.equal(healed.resumed.encoded, 6);
+  assert.equal(healed.resumed.reused, base.notes + base.sections);
+
+  // From then on the split note is resumed like any other: nothing is tokenized or encoded again.
+  const again = await resumptionWitness(f.root, f.index, produce);
+  assert.deepEqual(again.resumed.tokenized, new Set());
+  assert.equal(again.resumed.encoded, 0);
+  assert.deepEqual(again.state.manifest.sources["Notes/para.md"], para);
+});
+
+test("a note recovered by splitting that would push a resumed generation over the reader budget leaves CURRENT readable", { timeout: 180_000 }, async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  const saved = process.env.SMART_ENV_GENERATION_MAX_ROWS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.SMART_ENV_GENERATION_MAX_ROWS;
+    else process.env.SMART_ENV_GENERATION_MAX_ROWS = saved;
+  });
+  delete process.env.SMART_ENV_GENERATION_MAX_ROWS;
+  const install = await transformersPackageFixture(path.join(f.root, "install"));
+  const produce = (...args) => promisify(execFile)(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", install.register,
+    cli, "--enable", "--backend", "transformers", "--model-dir", install.modelDir, "--vault", f.vault, "--index", f.index, "--model", e5,
+    "--revision", e5Revision, "--model-sha256", install.weightsSha256, "--min-note-chars", "1", "--min-block-chars", "0",
+    "--long-note-windows", ...args], { timeout: producerTimeout, env: { ...process.env, OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "" } });
+  await mkdir(path.join(f.vault, "Notes"));
+  const sentence = (i, word) => `Paragraph ${i} ` + `${word} `.repeat(38).trim();
+  for (let i = 0; i < 6; i++) await f.put(`Notes/n${i}.md`, `# n${i}\n\n${sentence(i, "n" + i)}\n`);
+  const base = JSON.parse((await produce()).stdout);
+  const rows = base.notes + base.sections;
+  // The earlier producer refused this note for its line 7 of about 1 200 tokens; split, it adds a note row and 5 windows.
+  const paragraph = Array.from({ length: 80 }, (_, i) => `Phrase ${i} : l'été à Lyon, Zoé écrit « bonjour » ; puis elle repart.`).join(" ");
+  await f.put("Notes/para.md", `---\ntags: [para]\n---\n# Para\n\n${sentence(1, "para")}\n${paragraph}\n\n${sentence(2, "para")}\n`);
+  await forgeRefusedByLine(f.index, f.vault, "Notes/para.md", 7);
+
+  // The resumed run recovers it, seals a generation of rows + 6 and refuses to publish it under a budget of rows + 5.
+  process.env.SMART_ENV_GENERATION_MAX_ROWS = String(rows + 5);
+  await assert.rejects(produce(), error => {
+    assert.match(error.stderr, new RegExp(`\\(${rows + 6} vector rows for at most ${rows + 5}\\); CURRENT was preserved`, "u"));
+    return true;
+  });
+  assert.equal((await readFile(path.join(f.index, "CURRENT"), "utf8")).trim(), base.generation);
+  assert.deepEqual(await readdir(path.join(f.index, "generations")), [base.generation]);
+  // The hybrid reader still admits CURRENT under that budget.
+  process.env.SMART_ENV_QUERY_FINGERPRINT = (await f.manifest(base.generation)).fingerprint;
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "80";
+  const generation = await resolveExternalSemanticGeneration();
+  assert.equal(generation.id, base.generation);
+  assert.ok(fitsSemanticGenerationBudget(generation));
+  // With room for its rows, the same run publishes it.
+  process.env.SMART_ENV_GENERATION_MAX_ROWS = String(rows + 6);
+  const healed = JSON.parse((await produce()).stdout);
+  assert.equal(healed.notes + healed.sections, rows + 6);
+  assert.deepEqual(healed.skipped, []);
 });
 
 test("a resumed note keeps its section refusals in place among four-item batches, next to notes refused at scan", { timeout: 120_000 }, async t => {

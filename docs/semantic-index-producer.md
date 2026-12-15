@@ -170,6 +170,11 @@ consumes a matching marker before allowing one build to exceed the limit. If tha
 build fails, a new authorization is required. `--allow-deletions` remains a
 one-shot option.
 
+When a build would take a readable generation over the reader budget (see
+[Publication and recovery](#publication-and-recovery)), the service reports
+`reader_budget`, keeps `CURRENT` and starts no new build until the inventory
+changes or the service restarts.
+
 `SERVICE.json` records an expiring inventory observation against the exact
 published generation and is refreshed during encoding. Its pending count
 reflects additions, content changes and removals in the latest poll.
@@ -209,6 +214,18 @@ service readers and a separately retained copy for readers fixed to a directory.
   Windows can reject replacement while another process holds the pointer open.
   Close that handle and rerun the producer. Readers should close the pointer as
   soon as they have copied the generation ID.
+- Before publishing, the producer checks the sealed generation against the
+  reader memory budget: `SMART_ENV_GENERATION_MAX_ROWS` and the worker heap
+  read from its own environment, with the reader's bounds and defaults
+  (60,000 rows), plus the fixed vector, metadata and dimension limits. Set the
+  same values for the producer as for the reader. An invalid value or
+  combination stops the producer before encoding. When `CURRENT` fits that
+  budget and the new generation does not, the run fails with `READER_BUDGET`,
+  names the count, the limit and the cause, and publishes nothing: `CURRENT`
+  and its generation stay readable, no note is truncated or dropped, no limit
+  is raised. Without `CURRENT`, or with a `CURRENT` already over the budget,
+  there is no readable generation to keep, and the run publishes. A kept
+  `CURRENT` still ages out under `SMART_ENV_GENERATION_MAX_AGE_SECONDS`.
 - A changed encoding profile requires an explicit `--rebuild`. The rebuild
   encodes every row and still checks the new model identity, source binding and
   source consistency. To index a different vault, use a different index root.
@@ -343,10 +360,34 @@ windows that each fit the context, with the breadcrumb counted. Windows start
 at line 1, frontmatter included, so they cover what the input of a shorter note
 covers, and keep the line numbers of the file.
 They become the sections of the note (`#{w1}`, `#{w2}`, and so on) and the note
-row is their mean, L2-normalized. A single line over the context cannot be
-split: the line is reported in `skipped` with its range, and the whole note is
-refused as `document_too_long`, with no section row. A frontmatter line over 512
-tokens refuses its note in the same visible way. The option enters the
+row is their mean, L2-normalized. A single line over the context, such as a
+long paragraph written on one line, is split into consecutive windows of that
+line alone: each cut falls at the last sentence end, else the last space, in
+the second half of the room left, else between two characters (never inside a
+surrogate pair; when it can be avoided, not before a combining mark, a
+variation selector or a skin tone, nor next to a zero-width joiner). Each of
+these windows names the line as its range
+(`lines: [n, n]`) and carries the read hash of the whole line, which the reader
+verifies; its input is one fragment, and the fragments rebuild the line
+exactly. When the sentence cuts would need more than 16 windows, the line is
+split again with each cut as late as the context allows, between two
+characters as above. A line that one character alone cannot fit, that would
+still need more than 16 windows (about 8,000 tokens: a very long transcript on
+one line, an embedded image, a minified block), or with a fragment of blanks
+only, is still reported in `skipped` with its range, and the whole note is
+refused as `document_too_long`, with no section row. The split lines of one
+note may add at most 64 windows: past them, the note is refused in the same
+way, every line over the context reported, as before splitting existed, so a
+note of many long lines cannot multiply its rows. `--min-block-chars` does not
+apply to windows, which replace the blocks of the note: the last window of a
+line can be short. A note without a line over the
+context gets the same windows, keys and rows as before splitting existed, so
+the `lockHash` did not change: an existing windowed generation is resumed, and
+the next run without `--rebuild` encodes only the notes earlier refused for a
+line (a service run starts only once a note changes). Those windows add rows:
+a run that would take a generation the reader admits over its row limit is
+refused before `CURRENT` moves (see [Publication and recovery](#publication-and-recovery)).
+The option enters the
 `lockHash` either way: a generation built without it is not resumed with it, nor
 one built with it resumed without it, and `--rebuild` is required. Rebuilt
 without the option, a generation refuses the windowed notes again, and they

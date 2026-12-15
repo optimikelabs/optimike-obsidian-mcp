@@ -176,6 +176,11 @@ retour à la ligne. Le service consomme ce fichier avant d’autoriser un seul
 calcul à dépasser le seuil. Si le calcul échoue, une nouvelle autorisation est
 nécessaire. `--allow-deletions` reste une option ponctuelle.
 
+Quand un calcul ferait dépasser le budget du lecteur à une génération lisible
+(voir [Publication et reprise](#publication-et-reprise)), le service renvoie
+`reader_budget`, conserve `CURRENT` et ne relance aucun calcul tant que
+l’inventaire ne change pas ou que le service n’a pas redémarré.
+
 `SERVICE.json` associe une observation à durée limitée à la génération publiée
 et reste actualisé pendant l’encodage. Le compteur reflète les ajouts,
 modifications de contenu et suppressions du dernier inventaire. Il peut être
@@ -222,6 +227,19 @@ qui ouvrent un dossier fixe.
   Windows peut refuser le remplacement pendant qu’un autre processus tient le
   pointeur ouvert. Fermer ce fichier puis relancer le producteur. Le lecteur
   doit refermer le pointeur dès qu’il a copié l’identifiant.
+- Avant de publier, le producteur confronte la génération scellée au budget
+  mémoire du lecteur : `SMART_ENV_GENERATION_MAX_ROWS` et le tas du worker lus
+  dans son propre environnement, avec les bornes et valeurs par défaut du
+  lecteur (60 000 lignes), plus les limites fixes de vecteurs, de métadonnées
+  et de dimensions. Donnez au producteur les mêmes valeurs qu’au lecteur. Une
+  valeur ou une combinaison invalide arrête le producteur avant tout encodage.
+  Quand `CURRENT` tient dans ce budget et que la nouvelle génération n’y tient
+  pas, le passage échoue avec `READER_BUDGET`, indique le compte, la limite et
+  la cause, et ne publie rien : `CURRENT` et sa génération restent lisibles,
+  aucune note n’est tronquée ni écartée, aucune limite n’est relevée. Sans
+  `CURRENT`, ou avec un `CURRENT` qui dépasse déjà le budget, il n’y a pas de
+  génération lisible à préserver, et le passage publie. Un `CURRENT` conservé
+  expire toujours selon `SMART_ENV_GENERATION_MAX_AGE_SECONDS`.
 - Un changement de profil d’encodage exige `--rebuild`. Cette option réencode
   tous les vecteurs et maintient les contrôles d’identité et de cohérence. Pour
   indexer un autre coffre, choisir un autre dossier d’index.
@@ -366,11 +384,38 @@ d’Ariane compris. Les fenêtres commencent à la ligne 1, frontmatter compris 
 elles couvrent ce que couvre l’entrée d’une note plus courte, et gardent les
 numéros de lignes du fichier. Elles deviennent les
 sections de la note (`#{w1}`, `#{w2}`, etc.) et la ligne de la note est leur
-moyenne, normalisée L2. Une ligne seule qui dépasse le contexte ne peut pas être
-coupée : elle est signalée dans `skipped` avec sa plage, et toute la note est
-refusée comme `document_too_long`, sans ligne de section. Une ligne de
-frontmatter de plus de 512 jetons fait refuser sa note de la même façon,
-visiblement. L’option entre dans le `lockHash` dans les deux sens : une
+moyenne, normalisée L2. Une ligne seule qui dépasse le contexte, comme un long
+paragraphe écrit sur une ligne, est découpée en fenêtres consécutives de cette
+seule ligne : chaque coupe tombe à la dernière fin de phrase, sinon au dernier
+espace, dans la seconde moitié de la place restante, sinon entre deux
+caractères (jamais au milieu d’une paire de substitution ; quand c’est
+évitable, ni devant un signe combinant, un sélecteur de variante ou une teinte
+de peau, ni à côté d’un liant sans chasse). Chacune de ces
+fenêtres a pour plage la ligne (`lines: [n, n]`) et porte le hash de lecture de
+la ligne entière, que le lecteur vérifie ; son entrée est un fragment, et les
+fragments reconstituent exactement la ligne. Quand les coupes en fin de phrase
+demanderaient plus de 16 fenêtres, la ligne est découpée de nouveau en coupant
+le plus tard possible, entre deux caractères comme ci-dessus. Une ligne qu’un
+seul caractère ne peut tenir, qui demanderait encore plus de 16 fenêtres
+(environ 8 000 jetons : une très longue transcription sur une ligne, une image
+intégrée, un bloc minifié), ou dont un fragment ne contiendrait que des blancs,
+est toujours signalée dans `skipped` avec sa plage, et toute la note est
+refusée comme `document_too_long`, sans ligne de section. Les lignes découpées
+d’une même note ajoutent au plus 64 fenêtres : au-delà, la note est refusée de
+la même façon, chaque ligne qui dépasse le contexte signalée, comme avant le
+découpage, pour qu’une note faite de nombreuses longues lignes ne multiplie
+pas ses lignes de vecteurs. `--min-block-chars` ne s’applique pas aux
+fenêtres, qui remplacent les blocs de la note : la dernière fenêtre d’une
+ligne peut être courte. Une note sans ligne qui dépasse le contexte garde les mêmes fenêtres,
+clés et lignes de vecteurs qu’avant le découpage : le `lockHash` ne change donc
+pas, une génération fenêtrée existante est reprise, et le passage suivant sans
+`--rebuild` n’encode que les notes refusées auparavant pour une ligne (un
+passage du service ne démarre qu’une fois une note modifiée). Ces fenêtres
+ajoutent des lignes de vecteurs : un passage qui ferait dépasser à une
+génération admise par le lecteur sa limite de lignes est refusé avant que
+`CURRENT` ne bouge (voir [Publication et reprise](#publication-et-reprise)).
+L’option entre
+dans le `lockHash` dans les deux sens : une
 génération construite sans elle n’est pas reprise avec elle, ni l’inverse, et
 `--rebuild` est exigé. Reconstruite sans l’option, une génération refuse de
 nouveau les notes fenêtrées, qui comptent alors dans les limites de suppression.

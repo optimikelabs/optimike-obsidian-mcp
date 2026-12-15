@@ -5,12 +5,14 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { modelFingerprint, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { transformersOverLength } from "../dist/services/semanticEncoderProfile.js";
+import { fitsSemanticGenerationBudget } from "../dist/services/externalSemanticGeneration.js";
+import { MAX_SEMANTIC_GENERATION_MAX_ROWS, semanticGenerationBudget } from "../dist/services/semanticGenerationBudget.js";
 import { bitnetClient, isSha256 } from "./semantic-index/bitnet.mjs";
 import { transformersClient } from "./semantic-index/transformers.mjs";
 import { defaultSampleLimit, maxSampleLimit, scanBootstrap, verifyBootstrap } from "./semantic-index/bootstrap.mjs";
 import { exclusionMatcher, readSmartEnvSelection } from "./semantic-index/smart-env-selection.mjs";
 import {
-  currentFile, jsonLine, readActiveGeneration, readManifest, readVector, sealGeneration, sourceFile,
+  currentFile, jsonLine, readActiveGeneration, readManifest, readVector, readerFootprint, sealGeneration, sourceFile,
   sourceLine, syncDirectory, validateGeneration, vectorFiles, writeSynced,
 } from "./semantic-index/generation.mjs";
 import { inventory, lineWindows, parserRevision, readSource, readSourceParts, resolveRoots, sha256, verifyIncludedSources, verifySources } from "./semantic-index/vault.mjs";
@@ -33,7 +35,12 @@ const help = `Usage: optimike-semantic-index --enable --vault DIR --index DIR --
 
        --long-note-windows (transformers only, off by default) encodes a note
        over the model context as consecutive line windows that each fit it:
-       the windows become its sections and their normalized mean its note row.
+       the windows become its sections and their normalized mean its note row;
+       a single line over the context is split into windows of that line.
+
+       Before publishing, a generation that would take a CURRENT the reader
+       admits over SMART_ENV_GENERATION_MAX_ROWS (read like the reader reads
+       it) is refused and CURRENT is kept.
 
        optimike-semantic-index service --enable <same options, except --rebuild and --allow-deletions>
        [--poll-ms 15000] [--debounce-ms 5000]
@@ -307,6 +314,29 @@ function countDeletions(missing, previousSources, addedHashes) {
   return deletions;
 }
 
+// The reader refuses a generation over its memory budget, and hybrid search falls back to lexical results. A
+// generation that would replace a CURRENT the reader admits by one it refuses is not published: CURRENT and its
+// generation stay as they are, nothing is truncated or dropped to fit, and no budget is raised. Without CURRENT, or
+// with a CURRENT already over the budget, there is no readable generation to keep, and the build publishes.
+async function guardReaderBudget(previous, staging, persisted, budget) {
+  if (!previous || !fitsSemanticGenerationBudget(await readerFootprint(previous.directory, previous.manifest), budget)) return;
+  const footprint = await readerFootprint(staging, persisted);
+  if (fitsSemanticGenerationBudget(footprint, budget)) return;
+  const { model: { dimensions }, vectors } = persisted;
+  const rows = vectors.notes.count + vectors.sections.count;
+  const causes = [
+    rows > budget.maxRows && `${rows} vector rows for at most ${budget.maxRows}`,
+    dimensions > 4096 && `${dimensions} dimensions for at most 4096`,
+    rows * dimensions * 4 > 160 * 1024 * 1024 && `${rows * dimensions * 4} vector bytes for at most ${160 * 1024 * 1024}`,
+    footprint.metadataBytes > 48n * 1024n * 1024n && `${footprint.metadataBytes} metadata bytes for at most ${48 * 1024 * 1024}`,
+  ].filter(Boolean);
+  const advice = rows > budget.maxRows && rows <= MAX_SEMANTIC_GENERATION_MAX_ROWS
+    ? "Raise SMART_ENV_GENERATION_MAX_ROWS for the reader and the producer, or index fewer notes"
+    : "Index fewer notes";
+  throw Object.assign(Error(`The generation exceeds the reader memory budget (${causes.join(", ")}); CURRENT was preserved. ${advice}`),
+    { code: "READER_BUDGET" });
+}
+
 async function build(options, vault, index, client, smartEnv, { service, signal, vectorCache }) {
   signal.throwIfAborted();
   const id = "g-" + randomUUID();
@@ -475,6 +505,7 @@ async function build(options, vault, index, client, smartEnv, { service, signal,
         throw Error("Persisted vectors do not match encoded rows");
       }
       await validateGeneration(staging, persisted);
+      await guardReaderBudget(previous, staging, persisted, options.readerBudget);
       for (const directory of directories) await syncDirectory(path.join(staging, directory));
       await syncDirectory(staging);
       await rename(staging, target);
@@ -604,6 +635,9 @@ async function main() {
     }
     options[key] = value;
   }
+  // The reader's own budget settings and validation (SMART_ENV_GENERATION_MAX_ROWS and the worker heap): an invalid
+  // value or combination is refused before anything is encoded.
+  options.readerBudget = semanticGenerationBudget();
   const controller = new AbortController();
   const client = local
     ? transformersClient(options["model-dir"], options.model, options.revision, options["model-sha256"])
@@ -654,6 +688,6 @@ async function main() {
 
 main().catch(error => {
   // Filesystem errors include local paths. Emit only their code.
-  console.error("Semantic index producer:", /^(EMBEDDING_|SOURCE_DRIFT$|DELETION_GUARD$)/u.test(error.code ?? "") ? error.message : error.code ?? error.message);
+  console.error("Semantic index producer:", /^(EMBEDDING_|SOURCE_DRIFT$|DELETION_GUARD$|READER_BUDGET$)/u.test(error.code ?? "") ? error.message : error.code ?? error.message);
   process.exitCode = 1;
 });

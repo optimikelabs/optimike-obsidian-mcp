@@ -61,6 +61,16 @@ function generationArtifacts(fingerprint) {
   return [sourceFile, settingsFile, modelFile, ...Object.values(vectorFiles(fingerprint))];
 }
 
+// What the reader weighs against its memory budget (fitsSemanticGenerationBudget): the manifest's vector counts and
+// dimensions, and the bytes of the manifest, settings, model registry and source metadata it reads.
+export async function readerFootprint(directory, manifest) {
+  let metadataBytes = 0n;
+  for (const file of [manifestFile, settingsFile, modelFile, sourceFile]) {
+    metadataBytes += BigInt((await lstat(path.join(directory, file))).size);
+  }
+  return { manifest, metadataBytes };
+}
+
 export async function sealGeneration(directory, manifest) {
   await writeSynced(path.join(directory, settingsFile),
     jsonLine({ embedding_models: { default_model_key: modelEntry(manifest.model) } }));

@@ -13,11 +13,12 @@
 // heap at the peak, and V8 grants a smaller heap on Linux than on Windows.
 // The byte limits on vectors and metadata stay fixed in code.
 export const DEFAULT_SEMANTIC_GENERATION_MAX_ROWS = 60_000;
+export const MAX_SEMANTIC_GENERATION_MAX_ROWS = 88_000;
 export const DEFAULT_HYBRID_SEARCH_HEAP_MB = 256;
 export const RAISED_ROWS_MIN_HEAP_MB = 640;
 
 const settings = {
-  SMART_ENV_GENERATION_MAX_ROWS: { min: 1, max: 88_000, unset: DEFAULT_SEMANTIC_GENERATION_MAX_ROWS },
+  SMART_ENV_GENERATION_MAX_ROWS: { min: 1, max: MAX_SEMANTIC_GENERATION_MAX_ROWS, unset: DEFAULT_SEMANTIC_GENERATION_MAX_ROWS },
   OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB: { min: 256, max: 1024, unset: DEFAULT_HYBRID_SEARCH_HEAP_MB },
 } as const;
 type Setting = keyof typeof settings;

@@ -191,14 +191,23 @@ const errorCodes = {
   EMBEDDING_BUSY: "embedding_busy",
   EMBEDDING_FAILED: "embedding_failed",
   DELETION_GUARD: "deletion_guard",
+  READER_BUDGET: "reader_budget",
   SOURCE_DRIFT: "source_drift",
   ENOENT: "source_drift",
 };
 
 export async function runIndexService({
   index, vault, active, scan, build, allowDeletions, pollMs, debounceMs, keep, graceMs, maxGenerations, controller,
+  clock = {
+    now: () => performance.now(),
+    wallNow: () => Date.now(),
+    wait: (ms, waitSignal) => delay(ms, undefined, { signal: waitSignal }),
+  },
 }) {
   const { signal } = controller;
+  const now = clock.now;
+  const wallNow = clock.wallNow;
+  const wait = clock.wait;
   let lastInventory;
   let firstPendingAt;
   let lastDrift = 0;
@@ -207,6 +216,8 @@ export async function runIndexService({
   let retryAt = 0;
   let lastError = null;
   let blockedInventory;
+  // Inventory whose generation the reader budget refused: the same notes would be refused again.
+  let overBudgetInventory;
   let running;
   let outcome;
   let lastPrune = -Infinity;
@@ -219,15 +230,16 @@ export async function runIndexService({
     lastError = code;
     if (code === "source_drift") {
       failures = 0;
-      lastDrift = performance.now();
+      lastDrift = now();
       retryAt = 0;
       return;
     }
     failures++;
-    retryAt = performance.now() + Math.min(Math.max(pollMs, 1000) * 2 ** Math.min(failures - 1, 10), 300_000);
+    retryAt = now() + Math.min(Math.max(pollMs, 1000) * 2 ** Math.min(failures - 1, 10), 300_000);
   };
   async function report(pendingChanges, observedAt, stopped = false) {
     try {
+      const current = now();
       await atomicJson(index, "SERVICE.json", {
         version: 1,
         generation: active?.manifest.generation ?? null,
@@ -236,7 +248,7 @@ export async function runIndexService({
         pendingChanges,
         lastError,
         maintenanceWarning: pruneWarning ?? (retirementsRebuilt ? "retirements_rebuilt" : null),
-        retryAt: retryAt > performance.now() ? Date.now() + Math.ceil(retryAt - performance.now()) : null,
+        retryAt: retryAt > current ? wallNow() + Math.ceil(retryAt - current) : null,
       });
       reportedFailure = false;
     } catch {
@@ -254,6 +266,7 @@ export async function runIndexService({
           retryAt = 0;
           lastError = null;
           blockedInventory = undefined;
+          overBudgetInventory = undefined;
           observations.clear();
           lastPrune = -Infinity;
           firstPendingAt = undefined;
@@ -261,17 +274,18 @@ export async function runIndexService({
           const code = errorCodes[outcome.error?.code] ?? "build_failed";
           fail(code);
           if (code === "deletion_guard") blockedInventory = outcome.inventory;
+          if (code === "reader_budget") overBudgetInventory = outcome.inventory;
         }
         outcome = undefined;
         running = undefined;
       }
       const pruneInterval = room && !pruneWarning ? Math.max(1000, Math.min(60_000, graceMs)) : Math.min(pollMs, graceMs);
-      if (!running && performance.now() - lastPrune >= pruneInterval) {
-        const result = await pruneGenerations(index, active?.manifest.generation ?? null, keep, graceMs, maxGenerations);
+      if (!running && now() - lastPrune >= pruneInterval) {
+        const result = await pruneGenerations(index, active?.manifest.generation ?? null, keep, graceMs, maxGenerations, wallNow());
         room = result.room;
         retirementsRebuilt ||= result.rebuilt;
         pruneWarning = result.warning;
-        lastPrune = performance.now();
+        lastPrune = now();
       }
       let snapshot;
       let pendingChanges = null;
@@ -286,18 +300,22 @@ export async function runIndexService({
         snapshot = undefined;
         fail(error.code === "SOURCE_DRIFT" || error.code === "ENOENT" ? "source_drift" : "scan_failed");
       }
-      const observedAt = Date.now();
+      const observedAt = wallNow();
       const inventory = snapshot?.files;
       const needsBuild = inventory && (pendingChanges !== 0 || active?.manifest.vaultBinding !== snapshot.binding);
-      if (needsBuild) firstPendingAt ??= performance.now();
+      if (needsBuild) firstPendingAt ??= now();
       else if (inventory) firstPendingAt = undefined;
       if (inventory && !isDeepStrictEqual(inventory, lastInventory)) {
-        changeAt = performance.now();
+        changeAt = now();
         lastInventory = inventory;
         if (blockedInventory && !isDeepStrictEqual(inventory, blockedInventory)) {
           blockedInventory = undefined;
           retryAt = 0;
         }
+      }
+      if (inventory && overBudgetInventory && !isDeepStrictEqual(inventory, overBudgetInventory)) {
+        overBudgetInventory = undefined;
+        retryAt = 0;
       }
       if (!running && pendingChanges === 0 && active?.manifest.vaultBinding === snapshot?.binding) {
         failures = 0;
@@ -308,13 +326,13 @@ export async function runIndexService({
       if (!running && room && needsBuild && !signal.aborted) {
         const authorized = blockedInventory && await allowDeletions(active);
         const debouncedAt = Math.min(changeAt + debounceMs, firstPendingAt + Math.max(pollMs, 2 * debounceMs));
-        if ((!blockedInventory || authorized) &&
-            performance.now() >= Math.max(authorized ? 0 : retryAt, lastDrift + debounceMs, debouncedAt)) {
+        if ((!blockedInventory || authorized) && !overBudgetInventory &&
+            now() >= Math.max(authorized ? 0 : retryAt, lastDrift + debounceMs, debouncedAt)) {
           running = build(signal).then(publication => { outcome = { publication }; },
             error => { outcome = { error, inventory }; });
         }
       }
-      await delay(pollMs, undefined, { signal }).catch(error => {
+      await wait(pollMs, signal).catch(error => {
         if (error.name !== "AbortError") throw error;
       });
     }
@@ -325,7 +343,7 @@ export async function runIndexService({
     if (running) await running;
     if (signal.aborted) {
       active = outcome?.publication ?? active;
-      await report(null, Date.now(), true);
+      await report(null, wallNow(), true);
     }
   }
 }
