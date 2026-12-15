@@ -196,6 +196,11 @@ export const noteInput = (relative, text) => breadcrumbs(relative) + ":\n" + tex
 // A line split into more windows is not prose (an embedded image, a minified block): it still refuses its note,
 // which bounds the tokenizer calls, the encoder time and the reader rows one line can cost.
 const maxLineWindows = 16;
+// Windows of split lines one note may hold. Past them, the note is refused as before splitting existed, so that one
+// note of many long lines cannot multiply its rows by up to 16 per line (the reader budget is still checked for the
+// whole generation before it is published).
+const maxNoteSplitWindows = 64;
+const tooMany = Symbol("too many windows");
 
 const isHigh = code => code >= 0xd800 && code <= 0xdbff;
 const isLow = code => code >= 0xdc00 && code <= 0xdfff;
@@ -216,15 +221,17 @@ const sentenceStart = (line, i) => {
 };
 
 // Fragments of one line, in order, that rebuild it exactly (`fragments.join("") === line`) and that each fit the
-// context after the breadcrumb, or null when a single code point cannot fit or the line needs more than
-// maxLineWindows fragments. Each fragment is the longest that fits, found by doubling then bisecting on code point
-// boundaries; its end then moves back to the last sentence start, else word start, in the second half of the
-// fragment, else to a boundary that splits no grapheme, when the shorter fragment still fits.
-async function splitLine(line, prefix, maxTokens, tokens) {
+// context after the breadcrumb; tooMany when the line needs more than `limit` fragments; null when a single code
+// point cannot fit or a fragment would hold only blanks. Each fragment is found by doubling then bisecting on code
+// point boundaries: it fits, and it is the longest that fits when the count grows with the length, which a tokenizer
+// does not guarantee. Its end then moves back, when the shorter fragment still fits, to the last sentence start,
+// else word start (`prefer`), in the second half of the fragment, else to a boundary that splits no grapheme; a
+// sentence or word start never detaches a combining mark nor follows a zero-width joiner.
+async function splitLine(line, prefix, maxTokens, tokens, limit, prefer) {
   const fits = async (start, end) => await tokens(prefix + line.slice(start, end)) <= maxTokens;
   const fragments = [];
   for (let start = 0; start < line.length;) {
-    if (fragments.length === maxLineWindows) return null;
+    if (fragments.length === limit) return tooMany;
     let fit = up(line, start + 1);
     if (!await fits(start, fit)) return null;
     let over = line.length + 1;
@@ -247,12 +254,14 @@ async function splitLine(line, prefix, maxTokens, tokens) {
     if (end < line.length) {
       const half = start + Math.ceil((fit - start) / 2);
       let cut = 0;
-      for (const boundary of [sentenceStart, wordStart]) {
-        for (let i = fit; !cut && i > half; i--) if (boundary(line, i)) cut = i;
+      for (const boundary of prefer ? [sentenceStart, wordStart] : []) {
+        for (let i = fit; !cut && i > half; i--) if (boundary(line, i) && !glued(line, i)) cut = i;
       }
       for (let i = fit; !cut && i > half; i = down(line, i - 1)) if (!glued(line, i)) cut = i;
       if (cut && cut < fit && await fits(start, cut)) end = cut;
     }
+    // Blanks alone would weigh in the note row like a window of words, with only the breadcrumb to say.
+    if (!line.slice(start, end).trim()) return null;
     fragments.push(line.slice(start, end));
     start = end;
   }
@@ -264,14 +273,21 @@ async function splitLine(line, prefix, maxTokens, tokens) {
 // truncated. A single line over the context is split into consecutive windows
 // of that line alone (splitLine): each names the line as its range and keeps
 // its whole text, the text the reader hashes, while its input carries one
-// fragment. A line that cannot be split is reported and refuses the note.
+// fragment. A line whose sentence cuts need more than 16 windows is split again
+// without preferring sentence or word ends. A line that cannot be split is
+// reported and refuses the note. When the split lines of a note would need more
+// than 64 windows, the note is refused with every line over the context
+// reported, as before splitting existed, and the lines after are not split.
 // A note with no line over the context gets the same windows as before splitting existed.
 // Windows start at line 1, frontmatter included, like a short note's input; ranges are file lines.
 export async function lineWindows(relative, raw, maxTokens, tokens) {
   const lines = raw.split("\n");
   const prefix = breadcrumbs(relative) + "\n";
   const windows = [];
-  const overLength = [];
+  const overContext = [];
+  const unsplit = [];
+  let room = maxNoteSplitWindows;
+  let full = false;
   const fits = async (start, end) => await tokens(prefix + lines.slice(start, end).join("\n")) <= maxTokens;
   for (let start = 0; start < lines.length;) {
     if (!lines[start].trim()) {
@@ -279,9 +295,16 @@ export async function lineWindows(relative, raw, maxTokens, tokens) {
       continue;
     }
     if (!await fits(start, start + 1)) {
-      const fragments = await splitLine(lines[start], prefix, maxTokens, tokens);
-      if (!fragments) overLength.push(start + 1);
-      for (const fragment of fragments ?? []) {
+      overContext.push(start + 1);
+      const limit = Math.min(maxLineWindows, room);
+      let fragments = tooMany;
+      for (const prefer of room ? [true, false] : []) {
+        if (fragments === tooMany) fragments = await splitLine(lines[start], prefix, maxTokens, tokens, limit, prefer);
+      }
+      if (!room || (fragments === tooMany && limit < maxLineWindows)) [full, room] = [true, 0];
+      else if (!Array.isArray(fragments)) unsplit.push(start + 1);
+      else room -= fragments.length;
+      for (const fragment of Array.isArray(fragments) ? fragments : []) {
         windows.push({ key: "#{w" + (windows.length + 1) + "}", range: [start + 1, start + 1], text: lines[start],
           input: prefix + fragment });
       }
@@ -295,7 +318,7 @@ export async function lineWindows(relative, raw, maxTokens, tokens) {
     windows.push({ key: "#{w" + (windows.length + 1) + "}", range: [start + 1, end], text, input: prefix + text });
     start = end;
   }
-  return { windows, overLength };
+  return { windows, overLength: full ? overContext : unsplit };
 }
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 

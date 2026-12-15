@@ -191,6 +191,7 @@ const errorCodes = {
   EMBEDDING_BUSY: "embedding_busy",
   EMBEDDING_FAILED: "embedding_failed",
   DELETION_GUARD: "deletion_guard",
+  READER_BUDGET: "reader_budget",
   SOURCE_DRIFT: "source_drift",
   ENOENT: "source_drift",
 };
@@ -207,6 +208,8 @@ export async function runIndexService({
   let retryAt = 0;
   let lastError = null;
   let blockedInventory;
+  // Inventory whose generation the reader budget refused: the same notes would be refused again.
+  let overBudgetInventory;
   let running;
   let outcome;
   let lastPrune = -Infinity;
@@ -254,6 +257,7 @@ export async function runIndexService({
           retryAt = 0;
           lastError = null;
           blockedInventory = undefined;
+          overBudgetInventory = undefined;
           observations.clear();
           lastPrune = -Infinity;
           firstPendingAt = undefined;
@@ -261,6 +265,7 @@ export async function runIndexService({
           const code = errorCodes[outcome.error?.code] ?? "build_failed";
           fail(code);
           if (code === "deletion_guard") blockedInventory = outcome.inventory;
+          if (code === "reader_budget") overBudgetInventory = outcome.inventory;
         }
         outcome = undefined;
         running = undefined;
@@ -298,6 +303,10 @@ export async function runIndexService({
           blockedInventory = undefined;
           retryAt = 0;
         }
+        if (overBudgetInventory && !isDeepStrictEqual(inventory, overBudgetInventory)) {
+          overBudgetInventory = undefined;
+          retryAt = 0;
+        }
       }
       if (!running && pendingChanges === 0 && active?.manifest.vaultBinding === snapshot?.binding) {
         failures = 0;
@@ -308,7 +317,7 @@ export async function runIndexService({
       if (!running && room && needsBuild && !signal.aborted) {
         const authorized = blockedInventory && await allowDeletions(active);
         const debouncedAt = Math.min(changeAt + debounceMs, firstPendingAt + Math.max(pollMs, 2 * debounceMs));
-        if ((!blockedInventory || authorized) &&
+        if ((!blockedInventory || authorized) && !overBudgetInventory &&
             performance.now() >= Math.max(authorized ? 0 : retryAt, lastDrift + debounceMs, debouncedAt)) {
           running = build(signal).then(publication => { outcome = { publication }; },
             error => { outcome = { error, inventory }; });
