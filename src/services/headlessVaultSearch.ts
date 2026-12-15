@@ -25,13 +25,24 @@ const SEARCH_STOP_GRACE_MS = 1_500;
 // last search. The overflow worker only runs while two searches overlap: it
 // keeps the former 16 MiB budget and leaves after OVERFLOW_IDLE_MS, so overlap
 // does not double the retained indexes for long.
+// A search that finds the primary worker busy first waits for it: up to
+// PRIMARY_WAIT_MS behind a warm search, up to COLD_PRIMARY_WAIT_MS behind the
+// first search of a new worker, which the overflow worker could only repeat
+// cold. A cold overflow worker reads and tokenizes its whole scope next to the
+// primary one: on a Linux container with an 8,900-note vault, concurrent hybrid
+// searches then raised the container memory by several hundred MiB.
 const PRIMARY_INDEX_BUDGET_BYTES = 256 * 1024 * 1024;
 const OVERFLOW_INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
-const PRIMARY_IDLE_MS = 60_000;
+// 60 seconds unless OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS lengthens it.
+const PRIMARY_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const OVERFLOW_IDLE_MS = 10_000;
+const PRIMARY_WAIT_MS = 4_000;
+const COLD_PRIMARY_WAIT_MS = 20_000;
 type SearchSlot = {
   worker?: Worker;
   busy: boolean;
+  // The worker has not answered a search yet.
+  cold?: boolean;
   idle?: NodeJS.Timeout;
   // The idle delay ran out while another search was running.
   expired?: boolean;
@@ -44,6 +55,30 @@ const slots: SearchSlot[] = [
   { busy: false, indexBudgetBytes: OVERFLOW_INDEX_BUDGET_BYTES, idleMs: OVERFLOW_IDLE_MS },
 ];
 let runningSearches = 0;
+// The search holding the overflow slot while it waits for the primary slot.
+let primaryWaiter: (() => void) | undefined;
+
+// Gives a released primary slot to the waiting search, still busy, or frees it.
+function releaseSlot(slot: SearchSlot) {
+  if (slot === slots[0] && primaryWaiter) primaryWaiter();
+  else slot.busy = false;
+}
+
+// Resolves true once the primary slot is handed over, false when the wait ends.
+function waitForPrimary(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    const done = (handedOver: boolean) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      primaryWaiter = undefined;
+      resolve(handedOver);
+    };
+    const timer = setTimeout(function stopWaitingForPrimary() { done(false); }, ms);
+    const aborted = () => done(false);
+    signal?.addEventListener("abort", aborted, { once: true });
+    primaryWaiter = () => done(true);
+  });
+}
 
 // An idle worker gives its heap back, but never while a search runs: the
 // other worker may be busy long enough to outlast the idle delay, and the
@@ -52,7 +87,7 @@ function stopIdleWorker(slot: SearchSlot, worker: Worker) {
   slot.expired = false;
   // Hold the slot while exiting so a new worker cannot overlap this one.
   slot.busy = true;
-  worker.terminate().catch(() => {}).finally(() => { slot.busy = false; });
+  worker.terminate().catch(() => {}).finally(() => releaseSlot(slot));
 }
 
 function keepIdleWorker(slot: SearchSlot) {
@@ -74,7 +109,7 @@ function stopExpiredWorkers() {
 
 // One independently retained generation for both lexical slots. A busy
 // semantic worker never queues extra work behind an in-flight load or encoder.
-const SEMANTIC_IDLE_MS = 60_000;
+const SEMANTIC_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const SEMANTIC_PREPARE_MS = 30_000;
 const SEMANTIC_ENCODE_MS = 10_000;
 const SEMANTIC_RETRY_MS = 30_000;
@@ -220,13 +255,24 @@ export async function searchHeadless(
   }
   if (signal?.aborted) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled");
 
-  const slot = slots.find(candidate => !candidate.busy);
-  if (!slot) throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
+  const free = slots.find(candidate => !candidate.busy);
+  if (!free) throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
+  let slot: SearchSlot = free;
   slot.busy = true;
   slot.expired = false;
   clearTimeout(slot.idle);
   runningSearches++;
   try {
+    const primary = slots[0]!;
+    if (slot !== primary && await waitForPrimary(primary.cold ? COLD_PRIMARY_WAIT_MS : PRIMARY_WAIT_MS, signal)) {
+      // The overflow slot was only held for the wait: give it back unused.
+      keepIdleWorker(slot);
+      slot.busy = false;
+      slot = primary;
+      slot.expired = false;
+      clearTimeout(slot.idle);
+    }
+    if (signal?.aborted) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled");
     let worker = slot.worker;
     if (!worker) {
       worker = new Worker(new URL("./headlessVaultSearchWorker.js", import.meta.url), {
@@ -244,6 +290,7 @@ export async function searchHeadless(
       });
       slot.worker = worker;
       slot.knownGenerationKey = undefined;
+      slot.cold = true;
     }
     worker.ref();
     const hybrid = !!(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true");
@@ -270,6 +317,7 @@ export async function searchHeadless(
     }
     // Every reply, a refusal or a stopped search included, names it.
     slot.knownGenerationKey = reply.semanticGenerationKey;
+    slot.cold = false;
     if ("error" in reply) throw new McpError(reply.error.code, reply.error.message, reply.error.details);
     return { ...reply.response, headlessRead: directVaultFreshness(await sync, reply.cachedRead) };
   } finally {
@@ -277,7 +325,7 @@ export async function searchHeadless(
     // After an idle interval even a fully populated cache gives its heap back.
     runningSearches--;
     keepIdleWorker(slot);
-    slot.busy = false;
+    releaseSlot(slot);
     if (!runningSearches) stopExpiredWorkers();
   }
 }

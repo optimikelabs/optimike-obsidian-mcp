@@ -1285,7 +1285,12 @@ option.
   256 Mio d’index réutilisables pour la recherche classée. Le worker de
   débordement, utilisé seulement quand deux recherches se chevauchent, en
   garde 16 Mio : des recherches simultanées ne doublent donc pas les index
-  retenus. Quand un index n’entre pas dans le budget, le worker libère d’abord
+  retenus. Une recherche qui trouve le worker principal occupé l’attend
+  d’abord : jusqu’à 4 secondes derrière une recherche d’un worker chaud,
+  jusqu’à 20 secondes derrière la première recherche d’un nouveau worker,
+  qu’un worker de débordement froid ne ferait que répéter. Elle ne prend
+  qu’ensuite le worker de débordement, qui lit et tokénise tout son périmètre
+  à côté du worker principal. Quand un index n’entre pas dans le budget, le worker libère d’abord
   les index des notes les moins récemment utilisées hors de la recherche en
   cours et garde leur texte. Une recherche n’évince jamais les index de ses
   propres notes : un périmètre plus grand que le budget réutilise la partie
@@ -1297,11 +1302,15 @@ option.
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
   il est arrêté de force. Un worker inactif s’arrête et libère ses caches,
   index retenus compris : le worker principal après 60 secondes sans
-  recherche, le worker de débordement après 10 secondes. Aucun worker ne
+  recherche, le worker de débordement après 10 secondes.
+  `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS` (entier de 60 à 3 600 ; non défini,
+  il reste à 60) allonge le délai du worker principal et du worker sémantique
+  hybride ; une valeur invalide arrête le démarrage avec
+  `headless_search_idle_invalid`, sans répéter la valeur. Aucun worker ne
   s’arrête pour inactivité pendant qu’une recherche tourne ; un worker dont le
   délai expire pendant une recherche sur l’autre worker s’arrête dès
-  qu’aucune recherche ne tourne plus. Une recherche qui suit plus de
-  60 secondes d’inactivité retokénise donc son périmètre.
+  qu’aucune recherche ne tourne plus. Une recherche qui suit une inactivité
+  plus longue que ce délai retokénise donc son périmètre.
 
 ### Fraîcheur de `smart_semantic_search`
 
@@ -1360,7 +1369,8 @@ gardent un motif générique. Un index ou un encodeur en chargement indique `slo
 Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
 du cache selon `headlessRead`. Si la génération change pendant la requête,
 ses résultats sémantiques sont écartés. Un worker séparé conserve une génération
-validée jusqu’à 60 secondes d’inactivité hybride. Le chargement de l’index
+validée jusqu’à 60 secondes d’inactivité hybride, ou
+`OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`. Le chargement de l’index
 s’exécute en parallèle du balayage lexical. Si l’index charge encore à la fin
 du balayage, la recherche renvoie les résultats lexicaux avec `slow` ou le dernier
 motif d’échec connu. La vérification
