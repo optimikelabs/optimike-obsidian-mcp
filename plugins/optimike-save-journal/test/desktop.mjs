@@ -8,7 +8,7 @@ import readerModule from "../reader.cjs";
 import storeModule from "../store.cjs";
 import pathsModule from "../paths.cjs";
 
-const { openReader } = readerModule;
+const { openReader, openAlertReader } = readerModule;
 const { vaultIdFor } = pathsModule;
 const [exe, expectedVersion, appAsar] = process.argv.slice(2);
 if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !== "win32") {
@@ -30,6 +30,14 @@ const id = "optimike-save-journal";
 const note = "Example.md";
 const hash = text => createHash("sha256").update(text).digest("hex");
 const p95 = values => [...values].sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
+// N6 (proof annotates, a person closes): an open loss as the alert reader lists it (the MCP server reads the same), with
+// the equal content found elsewhere marked unproven. The journal folder of the main session, set once it is ready.
+let journalDirectory;
+function openLoss(seq) {
+  const alerts = openAlertReader(journalDirectory);
+  try { return alerts.read(() => alerts.losses("open")).find(loss => loss.seq === seq) ?? null; }
+  finally { alerts.close(); }
+}
 
 async function ready(evaluate) {
   return evaluate(async id => {
@@ -758,13 +766,15 @@ async function remoteVaultWrites(session, reader) {
   await setEnabled(evaluate, true);
   await ready(evaluate);
   await advance(0);
-  const moved = [...reader.entries({ path: "After-offline.md" })].find(e => e.event === "rename");
-  assert.equal(moved?.fromPath, original.path);
-  assert.equal(moved.sha256, original.sha256);
-  assert.equal(moved.contentSource, "matched-relocation");
-  assert.deepEqual([...reader.disappearances({ path: original.path })], []);
+  // N6: equal bytes at another path prove no move. The source is recorded as gone, the destination is no rename of it,
+  // and nothing closes the source's loss alert on its own.
+  const atSource = [...reader.entries({ path: original.path })].at(-1);
+  assert.deepEqual([atSource?.event, atSource?.fromPath], ["delete", undefined]);
+  assert.ok(![...reader.entries({ path: "After-offline.md" })].some(e => e.event === "rename" || e.fromPath === original.path),
+    "no move is recorded from equal bytes");
+  assert.ok([...reader.disappearances({ path: original.path })].every(f => !f.resolution), "no alert closed on equal content");
   await reviewSyncAndLocalGestures(session, reader, save);
-  console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and offline relocation");
+  console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and an offline move kept as a loss");
 }
 
 async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reader, saveNote) {
@@ -968,23 +978,22 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   }
   assert.deepEqual(findings(cmSaves.get("Mike").path), []);
 
-  mark("actual syncFileDown relocations and an ambiguous destination");
+  mark("actual syncFileDown moves and an ambiguous destination: equal content never closes a loss");
   const remove = path => evaluate(path => app.vault.delete(app.vault.getFileByPath(path)), path);
-  const confirmMove = async (saved, destination) => {
+  // N6: a move by a sync client arrives as a deletion and a creation. The deletion is released as a loss; its open alert
+  // shows the equal bytes at the destination, unproven (identicalContentProven: false), and only a person closes it.
+  const keptOpen = async (saved, destination) => {
     await remove(saved.path);
-    const moved = (await receipt(evaluate, saved.sha256, "rename", "external")).entry;
-    assert.equal(moved.fromPath, saved.path);
-    assert.equal(moved.path, destination);
-    assert.equal(moved.contentSource, "matched-relocation");
-    assert.deepEqual(findings(saved.path), []);
-    return moved;
+    await rejectEarlyDeletion(saved, 4_500, 500);
+    assert.ok(!entries(destination).some(entry => entry.event === "rename"), "no move is recorded from equal bytes");
+    const loss = openLoss(saved.seq);
+    assert.deepEqual([loss?.identicalContentAt, loss?.identicalContentProven], [[destination], false]);
+    assert.deepEqual(findings(saved.path).map(f => [f.seq, f.resolution]), [[saved.seq, undefined]]);
   };
   const phoneText = "Unchanged in a remote rename\n";
   const phone = await saveNote("Phone old.md", phoneText);
   await syncDown("Phone new.md", phoneText);
-  const moved = await confirmMove(phone, "Phone new.md");
-  await syncDown(moved.path, "A later overwrite under the new name\n");
-  await waitForAlert(moved.seq);
+  await keptOpen(phone, "Phone new.md");
   await syncDown("Phone source");
   await syncDown("Phone destination");
   const children = Array.from({ length: 10 }, (_, i) => ({
@@ -992,7 +1001,7 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   }));
   for (const child of children) child.saved = await saveNote(child.path, child.text);
   for (const child of children) await syncDown(child.destination, child.text);
-  for (const child of children) await confirmMove(child.saved, child.destination);
+  for (const child of children) await keptOpen(child.saved, child.destination);
   const busy = state => evaluate(state => { app.internalPlugins.plugins.sync.instance.syncing = state; }, state);
   mark("built-in Sync request loop with gaps between the phone's pushes");
   for (const count of [1, 3, 10, 20]) {
@@ -1002,7 +1011,7 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
       destination: `Phone destination/Deleted first ${count}-${i}.md`,
       text: `Moved with the order used by Sync ${count}-${i}\n`,
     }));
-    for (const child of phoneChildren) await saveNote(child.path, child.text);
+    for (const child of phoneChildren) child.seq = (await saveNote(child.path, child.text)).seq;
     const idleGaps = await evaluate(async ({ children, id }) => {
       const core = app.internalPlugins.plugins.sync;
       const sync = core.instance;
@@ -1070,11 +1079,11 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
           await deliver(child.destination, false);
         }
         if (errors.length || sync.error) throw new Error(errors.join("; ") || "Sync fixture failed");
-        const moves = children.map(child => {
-          const matches = ({ entry }) => entry.path === child.destination && entry.fromPath === child.path;
-          return window.fixtureRelocations.find(matches) ??
-            journalFixture.event(plugin.receipts, "relocation", matches);
-        });
+        // N6: each deletion is released as a loss once Sync is quiet; no relocation is ever recorded.
+        const shown = seq => [...plugin.lossNotices.values()].some(notice =>
+          [...notice.findings.values()].some(finding => finding.seq === seq));
+        const losses = children.map(child => shown(child.seq) ? undefined
+          : journalFixture.event(plugin.receipts, "disappearance-notified", detail => detail.sequences.includes(child.seq)));
         // Sample at the last idle signal, then drive the renderer's real
         // quiet-state request at exact times regardless of worker poll phase.
         if (plugin.syncQuietCutoff() !== null) throw new Error("Sync was quiet immediately after the final push");
@@ -1086,15 +1095,16 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
         // Every push is already captured. Drive the worker with that sampled
         // cutoff rather than racing an unrelated render-side capture fence.
         plugin.send({ type: "sync-quiet", cutoffMs });
-        await Promise.all(moves);
+        await Promise.all(losses);
         return gaps;
       } finally { for (const restore of overrides) restore(); }
     }, { children: phoneChildren, id });
     assert.ok(idleGaps >= count, "Sync must return to idle between pushes");
     for (const child of phoneChildren) {
-      const moved = entries(child.destination).find(e => e.contentSource === "matched-relocation");
-      assert.equal(moved?.fromPath, child.path);
-      assert.deepEqual(findings(child.path), []);
+      assert.ok(!entries(child.destination).some(entry => entry.event === "rename"), "no move is recorded from equal bytes");
+      const loss = openLoss(child.seq);
+      assert.deepEqual([loss?.identicalContentAt, loss?.identicalContentProven], [[child.destination], false]);
+      assert.deepEqual(findings(child.path).map(f => [f.seq, f.resolution]), [[child.seq, undefined]]);
     }
   }
   const ambiguous = await saveNote("Ambiguous source.md", "Same text in two destinations\n");
@@ -1111,7 +1121,7 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   await rejectEarlyDeletion(untracked, 4_500, 500);
   assert.equal(entries(untracked.path).at(-1).event, "delete");
 
-  mark("late exact creation resolves a notified deletion and preserves the evidence");
+  mark("a late exact creation closes nothing: the notified deletion stays open, its evidence kept");
   const lateText = "Recovered by a late Sync creation\n";
   const late = await saveNote("Delayed source.md", lateText);
   const lateDestination = "Delayed destination.md";
@@ -1126,44 +1136,39 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   const stagedCopy = join(vault, "..", "complete-copy.md");
   await writeFile(stagedCopy, lateText);
   await rename(stagedCopy, join(vault, lateDestination));
+  await receipt(evaluate, hash(lateText), "create", "external", false, lateDestination);
+  // N6: the alert stays open and its review shows the equal content, unproven, in both languages.
   const feedback = await evaluate(async ({ id, path, destination, originalLanguage }) => {
     const plugin = app.plugins.plugins[id];
-    await journalFixture.until(() => !plugin.lossNotices.has(path) &&
-      [...document.querySelectorAll(".notice")].find(element =>
-        element.textContent === "Alerte close : contenu identique retrouvé dans " + destination));
-    const notice = true;
-    async function readHistory(language, expected) {
+    async function readReview(language, expected) {
       localStorage.setItem("language", language);
       app.commands.executeCommandById(id + ":open-disappearances");
-      const label = await journalFixture.until(() => {
+      const text = await journalFixture.until(() => {
         const modal = plugin.lossReview?.contentEl;
-        if (!modal?.textContent.includes(expected + destination)) return;
-        return [...modal.querySelectorAll("h3")].find(element => element.textContent.includes(path));
+        return modal?.textContent.includes(expected) ? modal.textContent : undefined;
       });
-      const value = label.textContent;
       plugin.lossReview.close();
-      return value;
+      return text;
     }
     try {
-      return { notice, stillOpen: plugin.lossNotices.has(path),
-        fr: await readHistory("fr", "contenu identique retrouvé dans "),
-        en: await readHistory("en", "identical content found in ") };
+      return { stillOpen: plugin.lossNotices.has(path),
+        closedNotice: [...document.querySelectorAll(".notice")].some(element => /^(Alerte close|Alert closed)/.test(element.textContent)),
+        fr: await readReview("fr", "Contenu identique retrouvé à " + destination + " — non prouvé : l’alerte reste ouverte."),
+        en: await readReview("en", "Identical content found at " + destination + " — not proven: the alert stays open.") };
     } finally {
       if (originalLanguage === null) localStorage.removeItem("language");
       else localStorage.setItem("language", originalLanguage);
     }
   }, { id, path: late.path, destination: lateDestination, originalLanguage });
-  assert.equal(feedback.stillOpen, false);
-  assert.equal(feedback.notice, true, "the transient French notice explains the closure");
-  assert.match(feedback.fr, /^Close · Delayed source\.md/);
-  assert.match(feedback.en, /^Closed · Delayed source\.md/);
+  assert.equal(feedback.stillOpen, true, "only a person closes the alert");
+  assert.equal(feedback.closedNotice, false, "no notice announces a closure");
+  assert.ok(feedback.fr && feedback.en);
   const [lateEvidence] = findings(late.path);
-  assert.equal(lateEvidence.resolution, "identical content found in " + lateDestination);
+  assert.equal(lateEvidence.resolution, undefined);
   assert.ok(lateEvidence.notifiedAt);
-  const lateMove = entries(lateDestination).find(entry => entry.contentSource === "matched-relocation");
-  assert.equal(lateMove?.fromPath, late.path);
-  await syncDown(lateDestination, "Different from the recovered content\n");
-  await waitForAlert(lateMove.seq);
+  const lateLoss = openLoss(late.seq);
+  assert.deepEqual([lateLoss?.identicalContentAt, lateLoss?.identicalContentProven], [[lateDestination], false]);
+  assert.ok(!entries(lateDestination).some(entry => entry.event === "rename"), "no move is recorded from equal bytes");
 
   mark("deadline while Sync is busy, and a copy completed after its creation");
   const streamedText = "Recovered by a later copy write\n";
@@ -1181,7 +1186,7 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   assert.deepEqual(findings(streamed.path).map(f => [f.seq, f.resolution]), [[streamed.seq, undefined]]);
   assert.equal(entries(streamedDestination).at(-1).event, "modify");
 
-  mark("pending Sync deletion reattaches to a creation made while stopped");
+  mark("a pending Sync deletion stays a deletion when the same bytes are created while stopped");
   const stoppedText = "Unchanged through a restart during Sync\n";
   const stopped = await saveNote("Before stopping.md", stoppedText);
   const stoppedDestination = "Created while stopped.md";
@@ -1197,9 +1202,11 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   await setEnabled(evaluate, true);
   await ready(evaluate);
   await advance(0);
-  const resumedMove = entries(stoppedDestination).find(entry => entry.contentSource === "matched-relocation");
-  assert.equal(resumedMove?.fromPath, stopped.path);
-  assert.deepEqual(findings(stopped.path), []);
+  // N6: the creation made while stopped is no rename of the deleted note, and nothing closes its loss on its own.
+  assert.ok(!entries(stoppedDestination).some(entry => entry.event === "rename" || entry.fromPath === stopped.path),
+    "no move is recorded from equal bytes");
+  assert.equal(entries(stopped.path).at(-1).event, "delete");
+  assert.ok(findings(stopped.path).every(f => !f.resolution), "no alert closed on equal content");
 
   mark("actual syncFileDown through an asynchronous community wrapper");
   const fixture = join(vault, ".obsidian", "plugins", "save-journal-test-wrapper");
@@ -1839,6 +1846,7 @@ await desktop(exe, async session => {
   assert.match(state.status, /: active$/, state.detail);
   await startEditor(evaluate);
   const reader = openReader(state.directory);
+  journalDirectory = state.directory;
   try {
     if (disappearanceOnly) {
       await disappearanceAlert(session, reader);
@@ -1909,7 +1917,10 @@ await desktop(exe, async session => {
           ["external", "unknown", undefined, externalHash]);
       }
       assert.equal(movement.previousSha256, externalHash);
-      assert.equal(movement.contentSource, movement.event === "rename" ? "matched-relocation" : "last-journaled");
+      // N6: an external move is recorded as each path holds it, a deletion at the source (its last journaled bytes)
+      // and a creation at the destination; no rename is inferred from equal bytes.
+      assert.equal(movement.event, "delete");
+      assert.equal(movement.contentSource, "last-journaled");
       previous = Math.max(movement.seq, appeared?.seq ?? 0);
     }
     assert.deepEqual(reader.restore(externalHash), Buffer.from(external));

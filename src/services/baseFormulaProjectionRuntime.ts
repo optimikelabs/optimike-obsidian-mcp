@@ -28,6 +28,7 @@ import {
 import { RestBaseAtomicWriteBackend } from "./operations/restBaseAtomicWriteBackend.js";
 import { BASE_CONFIG_OPERATION_KIND, GovernedBaseConfigRuntime } from "./baseConfigProjectionRuntime.js";
 import { assertWriteAllowed } from "./writePolicy.js";
+import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 import { BaseEngineCheckSchema, type BaseEngineCheck } from "./basesEngineContract.js";
 import {
   checkBaseFormulasBeforeSealing,
@@ -303,6 +304,7 @@ export class GovernedBaseFormulaRuntime {
     // Reject readonly mode before touching the backend. The sealed size is
     // enforced below once a durable replay or compiled projection is known.
     assertPolicy("plan", input.path, canonical.operations.length);
+    assertVisibleVaultWritePath(input.path);
     const existing = this.journal.getByIdempotencyKey(durableKey);
     if (existing) {
       projection(existing, key, canonical.digest);

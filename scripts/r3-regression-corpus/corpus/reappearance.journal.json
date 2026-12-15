@@ -409,12 +409,13 @@
       "résultats revue6-*, revue7-v6-F, revue8-v6-C --verified-v8.json"
     ],
     "decisions": [
-      "2026-12-02/reappearance"
+      "2026-12-02/reappearance",
+      "2026-12-11/identity-not-content"
     ],
     "views": [
       "journal"
     ],
-    "reviewerVerdict": "0 alerte : rattachement à la destination (renommage reconnu).",
+    "reviewerVerdict": "0 alerte : rattachement à la destination (renommage reconnu). Remplacé le 11/12 : une suppression puis une création identique ne prouvent pas l'identité ; l'alerte reste ouverte, avec le contenu identique indiqué comme non prouvé.",
     "versions": {
       "v0": "F6b\ncontenu\n",
       "v1": "F6b\ncontenu\n"
@@ -448,7 +449,7 @@
       }
     ],
     "expect": {
-      "alert": false
+      "alert": true
     }
   },
   {

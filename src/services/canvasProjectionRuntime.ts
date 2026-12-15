@@ -27,6 +27,7 @@ import {
 } from "./operations/obsidianNoteReplaceJournal.js";
 import { RestCanvasAtomicWriteBackend } from "./operations/restCanvasAtomicWriteBackend.js";
 import { assertWriteAllowed } from "./writePolicy.js";
+import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 
 const OPERATION_KIND = "obsidian.canvas.patch" as const;
 const PLAN_REF_PREFIX = "obsidian-canvas-patch:v1:";
@@ -327,6 +328,7 @@ export class GovernedCanvasRuntime {
     const canonical = intent(path, input.operations);
     const durableKey = internalKey(key);
     assertPolicy("plan", path, canonical.operations.length);
+    assertVisibleVaultWritePath(path);
     const existing = this.journal.getByIdempotencyKey(durableKey);
     if (existing) {
       const stored = projection(existing, key, canonical.digest);
