@@ -42,6 +42,7 @@ import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
 import { DatePreparationPlanFailure, frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
+import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
 import { requireNoteBomBridgeVersion } from "../../../services/atomicBridgeVersion.js";
@@ -989,6 +990,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   }
 
   readForProjection(path: string, requireNativeFormat = false) {
+    assertVisibleVaultWritePath(path);
     return this.backend.prepareForPlan ? this.backend.prepareForPlan(path, { requireNativeFormat, allowBomSource: requireNativeFormat }) : this.backend.read({ contractVersion: 1, path });
   }
 
@@ -1075,6 +1077,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     callerExpectedBeforeSha256?: string,
   ): Promise<OperationReceipt> {
     assertCurrentWritePolicy("plan", input.path, input.nextContent);
+    assertVisibleVaultWritePath(input.path);
     return this.backend.withContext(
       {
         kind: "plan",
@@ -1124,6 +1127,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       );
     }
     assertCurrentWritePolicy("plan", input.path, input.nextContent);
+    assertVisibleVaultWritePath(input.path);
     const { path, expectedBeforeSha256 } = input;
     const strictBase = expectedBeforeSha256 !== undefined;
     const identity = operationDigest({ path, nextContent: input.nextContent, ...(strictBase ? { expectedBeforeSha256 } : {}) });

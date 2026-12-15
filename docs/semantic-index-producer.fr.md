@@ -69,6 +69,15 @@ coffre peut encore changer entre le dernier contrôle et le remplacement du
 pointeur. Pour une vue à un instant précis, utiliser un instantané stable du
 système de fichiers et lui dédier un dossier d’index.
 
+Une note dont le chemin relatif et le SHA-256 du fichier sont ceux de la
+génération active, construite sous le même `lockHash` et la même
+`producerVersion` (la version du paquet, inscrite au manifeste), garde ses
+parties (note, sections ou fenêtres) et ses refus de section sans être
+analysée ni tokenisée à nouveau. Une génération sans ce champ ou d’une autre
+version n’est pas reprise ainsi : la première exécution après une mise à jour
+du producteur analyse donc toutes les notes, et ni `--rebuild` ni le bootstrap
+ne reprennent une note.
+
 Avant d’encoder, la CLI compare l’inventaire aux chemins de la génération
 active. Avant de sceller la génération, elle vérifie à nouveau les chemins qui
 seront réellement publiés. Elle refuse si plus de 10 % ou plus de 50 chemins

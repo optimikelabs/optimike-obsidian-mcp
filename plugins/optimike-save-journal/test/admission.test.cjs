@@ -630,6 +630,66 @@ test("W4: an unexplained refusal of a preparation ends only by the recovery of t
   assert.equal(history.proof, "plan-bytes");
 });
 
+test("W5: a lift by proof becomes durable only with the kept copy read back intact in the same transaction", t => {
+  const s = setup(t);
+  let journal = s.open();
+  const request = { ...plan(s, "plan-k", "k".repeat(60_000)), path: "K.md" };
+  const restore = failNextTransaction();
+  try { assert.throws(() => journal.preparePublication(request), { code: "JOURNAL_CAPACITY" }); }
+  finally { restore(); }
+  s.put(journal, "b".repeat(70_000), { path: "B.md", origin: "editor-save" });
+  journal = s.reopen();
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+  // A write that does not keep the bytes it was given: the copy of the plan is altered as it is inserted.
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+  try {
+    db.exec(`CREATE TRIGGER alter_copy AFTER INSERT ON blobs WHEN NEW.sha256 = '${request.sha256}'
+      BEGIN UPDATE blobs SET bytes = zeroblob(length(NEW.bytes)) WHERE sha256 = NEW.sha256; END`);
+  } finally { db.close(); }
+  rebaseline();
+  assert.throws(() => journal.recoverRefusals({ planBytes: planId => planId === "plan-k" ? request.bytes : null }),
+    /could not be recorded/, "an altered copy attests nothing and the pass says so");
+  rebaseline();
+  journal = s.reopen();
+  const [cause] = journal.refusalCauses({ history: true });
+  assert.equal(cause.planId, "plan-k");
+  assert.equal(cause.liftedAt, undefined, "no durable lift by proof without a verified copy, even after a restart");
+  assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "the refusal stays active");
+});
+
+// W5 widened: what happens to the kept copy, or to the cause, after the first transaction commits and before the lift.
+// The trigger stands for another connection acting between the two transactions: the second one must see it and lift nothing.
+for (const [name, body, why] of [
+  ["the kept copy disappears", "DELETE FROM blobs WHERE sha256 = NEW.sha256;", "a copy that is no longer there attests nothing"],
+  ["the cause's path changes", "UPDATE refusal_causes SET path = 'Other.md' WHERE planId = 'plan-k';", "the cause examined is no longer the same"],
+  ["the cause's size changes", "UPDATE refusal_causes SET size = size + 1 WHERE planId = 'plan-k';", "the cause examined is no longer the same"],
+]) {
+  test(`W5: when ${name} between the copy and the lift, the refusal stays active, never lifted`, t => {
+    const s = setup(t);
+    let journal = s.open();
+    const request = { ...plan(s, "plan-k", "k".repeat(60_000)), path: "K.md" };
+    const restore = failNextTransaction();
+    try { assert.throws(() => journal.preparePublication(request), { code: "JOURNAL_CAPACITY" }); }
+    finally { restore(); }
+    journal = s.reopen();
+    assert.equal(journal.capacityStatus().causes.refusedCapture, "error");
+    const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+    try {
+      db.exec(`CREATE TRIGGER between_transactions AFTER INSERT ON blobs WHEN NEW.sha256 = '${request.sha256}' BEGIN ${body} END`);
+    } finally { db.close(); }
+    rebaseline();
+    assert.throws(() => journal.recoverRefusals({ planBytes: planId => planId === "plan-k" ? request.bytes : null }),
+      { code: "RECOVERY_INCOMPLETE" }, why);
+    rebaseline();
+    journal = s.reopen();
+    const causes = journal.refusalCauses({ history: true }).filter(cause => cause.planId === "plan-k");
+    assert.equal(causes.length, 1);
+    assert.equal(causes[0].liftedAt, undefined, "no lift by proof, even after a restart");
+    assert.equal(causes[0].proof, undefined);
+    assert.equal(journal.capacityStatus().causes.refusedCapture, "error", "the refusal stays active");
+  });
+}
+
 test("W6: an exact replay of a kept plan is accepted while the journal is saturated; a new plan is not", t => {
   const s = setup(t);
   let journal = s.open();

@@ -104,13 +104,6 @@ function start() {
   let nextFence = 0;
   const fences = new Map();
   const diskState = new Map();
-  // Build once, only when a move needs an ambiguity check. SQLite supplies
-  // the journaled paths separately, including creates after startup.
-  let inventory;
-  const verifyCandidate = (source, candidate) => {
-    inventory ??= buildInventory(workerData.vault);
-    return verifyMove(journal, workerData.vault, inventory, source, candidate);
-  };
   let incoming;
   const restores = new Map();
   const postFindings = message => {
@@ -347,15 +340,11 @@ function start() {
     }), Math.max(0, Math.min(SYNC_STATE_POLL_MS, deadline - Date.now())));
   }
 
+  // N6: a held deletion is released to the loss check as it is. Equal content found elsewhere never turns it into a
+  // move (owner decision of 11/12); the open alert shows that content, marked unproven.
   async function settleDeletions(deletions) {
     if (!deletions.length) return;
-    const candidates = deletions.map(deletion => journal.pendingRelocation(deletion));
-    for (const [index, deletion] of deletions.entries()) {
-      try {
-        await settleMove(deletion, candidates[index]);
-      } catch (failure) {
-        if (!closing) error({ path: deletion.path, message: failure.message });
-      }
+    for (const deletion of deletions) {
       if (closing) return;
       journal.releaseDeletion(deletion.seq);
     }
@@ -369,19 +358,6 @@ function start() {
       if (!closing) parentPort.postMessage({ type: "error", id, code: error.code, message: error.message,
         ...(error.refusedBy ? { refusedBy: error.refusedBy } : {}) });
     }).finally(reportCapacity);
-  }
-
-  async function settleMove(deletion, candidate) {
-    if (!candidate) return;
-    const bytes = await verifyCandidate(deletion.path, candidate);
-    if (!bytes || closing) return;
-    const { lateArrival } = candidate;
-    const moved = journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
-      bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion, lateArrival });
-    if (moved) parentPort.postMessage({ type: "relocation", entry: moved });
-    if (lateArrival && moved) {
-      postFindings({ type: "open-disappearances", findings: journal.openDisappearances(), matchedContent: candidate.destination });
-    }
   }
 
   async function diskCheck(asOfMs) {
@@ -572,33 +548,15 @@ function start() {
           input.editorBaseSha256 = require("./paths.cjs").sha256(input.editorBaseText);
           delete input.editorBaseText;
         }
-        // If a matched destination is about to change, preserve its lineage
-        // first so the next comparison can still see the deletion's bytes.
-        const head = journal.reconciliationHead(input.path);
-        const deletion = head && input.event !== "create" && journal.deletionForHash(head.sha256);
-        if (deletion) {
-          const candidate = journal.pendingRelocation(deletion);
-          if (candidate?.destination === input.path) await settleMove(deletion, candidate);
-        }
-        if (closing) return;
-        const candidate = journal.liveRelocation(input);
-        const bytes = candidate && await verifyCandidate(input.path, candidate);
-        if (closing) return;
         const preimage = input.preimageEvidence;
         const checked = preimage?.version && diskState.get(input.path);
         if (checked && checked.version === preimage.version) preimage.verifiedSha256 = checked.sha256;
-        const entry = journal.append(bytes ? { ...input, path: candidate.destination, fromPath: input.path,
-          event: "rename", matchedRelocation: true, bytes } : { ...input, waitForRelocation: true });
-        const late = journal.lateRelocation(entry);
-        if (late) {
-          try { await settleMove(late.deletion, late); }
-          catch (failure) { if (!closing) error({ path: late.deletion.path, message: failure.message }); }
-        }
+        const entry = journal.append({ ...input, waitForRelocation: true });
         if (closing) return;
         parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
         reportRetention();
         if (entry && (!entry.localWrite || input.event === "modify" || input.event === "delete" || input.preimageUnknown || input.preimageCaptureId)) enqueueScan();
-        if (input.event === "delete" || deletion) scheduleMoves();
+        if (input.event === "delete") scheduleMoves();
       }, request.id);
     } catch (error) {
       if (request.type.startsWith("append-")) {
@@ -647,59 +605,6 @@ function start() {
     parentPort.postMessage({ type: "startup-error", message: failure.message });
     try { journal.close(); } finally { parentPort.close(); }
   });
-}
-
-async function buildInventory(vault) {
-  const fs = require("node:fs/promises");
-  const sizes = new Map();
-  const directories = [""];
-  while (directories.length) {
-    const directory = directories.pop();
-    const entries = await fs.readdir(path.join(vault, directory), { withFileTypes: true });
-    const files = [];
-    for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
-      const name = directory ? directory + "/" + entry.name : entry.name;
-      if (entry.isDirectory()) directories.push(name);
-      else if (entry.isFile() && /.md$/i.test(entry.name)) files.push(name);
-    }
-    for (let offset = 0; offset < files.length; offset += 32) {
-      await Promise.all(files.slice(offset, offset + 32).map(async name => {
-        try {
-          const { size } = await fs.stat(path.join(vault, name));
-          if (!sizes.has(size)) sizes.set(size, []);
-          sizes.get(size).push(name);
-        } catch (error) {
-          if (error.code !== "ENOENT") throw error;
-        }
-      }));
-    }
-  }
-  return sizes;
-}
-
-async function verifyMove(journal, vault, inventory, source, candidate) {
-  const { readReconciliationSnapshot } = require("./capture.cjs");
-  const { sha256 } = require("./paths.cjs");
-  try {
-    // The destination's verified bytes give the size to search: never a stored length alone.
-    const bytes = await readReconciliationSnapshot(vault, candidate.destination);
-    if (!bytes || sha256(bytes) !== candidate.sha256) return null;
-    // Recent writes are already indexed by digest. Only pre-existing,
-    // unjournaled files in this size bucket need an exact-byte check.
-    let checked = 0;
-    for (const name of (await inventory).get(bytes.byteLength) ?? []) {
-      if (name === source || name === candidate.destination || journal.reconciliationHead(name)) continue;
-      if (++checked > 32 || checked * bytes.byteLength > 64 * 1024 * 1024) return null;
-      const copy = await readReconciliationSnapshot(vault, name);
-      if (copy && sha256(copy) === candidate.sha256) return null;
-    }
-    if (await readReconciliationSnapshot(vault, source, "metadata") !== null) return null;
-    return bytes;
-  } catch {
-    // When the move cannot be verified, keep the deletion available for detection.
-    return null;
-  }
 }
 
 async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, fence, drain, closing, onError, onVerified) {
@@ -762,7 +667,7 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
 }
 
 
-async function reconcileVault(journal, { vault, configDir }, diskState, onError, onVerified, progress, fence, defer) {
+async function reconcileVault(journal, { vault }, diskState, onError, onVerified, progress, fence, defer) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const { sha256 } = require("./paths.cjs");
   async function canReconcile(name) {
@@ -771,7 +676,6 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
     return false;
   }
   const missing = new Map();
-  const previousDeletions = new Map();
   const paths = [...journal.watchedPaths()];
   const { realpath } = require("node:fs/promises");
   const root = paths.length ? realpath(vault) : undefined;
@@ -819,33 +723,7 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
       progress();
     }
   }
-  for (const deletion of journal.pendingDeletions()) {
-    if (journal.canSettleDeletion(deletion)) previousDeletions.set(deletion.path, deletion);
-  }
-  if (!missing.size && !previousDeletions.size) return;
-
-  try {
-    const matches = await relocationCandidates(journal, vault, configDir,
-      new Map([...missing, ...previousDeletions]), progress);
-    for (const [source, destination] of matches) {
-      try {
-        const bytes = await readReconciliationSnapshot(vault, destination);
-        if (await readReconciliationSnapshot(vault, source, "metadata") === null &&
-            await canReconcile(source) && await canReconcile(destination)) {
-          const deletion = previousDeletions.get(source);
-          if (deletion) journal.reconcilePendingRelocation(deletion, destination, bytes);
-          else if (journal.reconcileRelocation(source, destination, bytes)) missing.delete(source);
-          if (deletion || !missing.has(source)) onVerified(source);
-        }
-      } catch (failure) {
-        onError({ path: source, message: failure.message });
-      }
-      progress();
-    }
-  } catch (failure) {
-    for (const path of new Set([...missing.keys(), ...previousDeletions.keys()])) onError({ path, message: failure.message });
-    return;
-  }
+  if (!missing.size) return;
 
   for (const name of missing.keys()) {
     try {
@@ -859,49 +737,4 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
     }
     progress();
   }
-}
-
-async function relocationCandidates(journal, vault, configDir, missing, progress) {
-  const { readdir, stat } = require("node:fs/promises");
-  const { isNote, sha256 } = require("./paths.cjs");
-  const { MAX_CAPTURE_BYTES, readReconciliationSnapshot } = require("./capture.cjs");
-  const sources = new Map();
-  const sizes = new Set();
-  for (const [name, { size, sha256: hash }] of missing) {
-    if (!Number.isInteger(size) || size > MAX_CAPTURE_BYTES) continue;
-    sizes.add(size);
-    sources.set(hash, sources.has(hash) ? null : name);
-  }
-  if (!sizes.size) return [];
-  const matches = new Map();
-  const pending = [""];
-  let visited = 0;
-  let bytesRead = 0;
-  while (pending.length) {
-    const directory = pending.pop();
-    for (const entry of await readdir(path.join(vault, directory), { withFileTypes: true })) {
-      if (++visited > 50_000) throw new Error("Too many paths to identify a unique relocation");
-      const name = directory ? directory + "/" + entry.name : entry.name;
-      if (entry.name.startsWith(".") || name === configDir) continue;
-      if (entry.isDirectory()) {
-        pending.push(name);
-        continue;
-      }
-      if (!entry.isFile() || !isNote(name) || journal.reconciliationHead(name)) continue;
-      try {
-        const { size } = await stat(path.join(vault, name));
-        if (!sizes.has(size)) continue;
-        bytesRead += size;
-        if (bytesRead > 256 * 1024 * 1024) throw new Error("Relocation search exceeded 256 MiB");
-        const bytes = await readReconciliationSnapshot(vault, name);
-        const source = bytes && sources.get(sha256(bytes));
-        if (source) matches.set(source, matches.has(source) ? null : name);
-      } catch (failure) {
-        if (failure.code !== "ENOENT") throw failure;
-      }
-      progress();
-    }
-    progress();
-  }
-  return [...matches].filter(([, name]) => name !== null);
 }
