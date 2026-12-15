@@ -1,5 +1,6 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync, watch } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +9,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -1316,6 +1318,174 @@ test("an idle primary worker stays warm for a minute, the overflow worker for te
     vaultPath: corpus,
     preload: [tokenizeCounter, workerClock],
     env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
+});
+
+test("a search waits for the busy primary worker 4 seconds when warm and 20 seconds when cold, and its 30-second deadline counts the wait", async () => {
+  const corpus = path.join(scratch, "search-deadline");
+  const clockFile = path.join(scratch, "search-deadline-clock.txt");
+  for (const round of ["0", "1"]) {
+    for (const side of ["Primary", "Overflow"]) {
+      await mkdir(path.join(corpus, "Held", round, side), { recursive: true });
+      await writeFile(path.join(corpus, "Held", round, side, "Note.md"), "heldword\n", "utf8");
+    }
+  }
+  await withClient(async client => {
+    const call = workerControl(clockFile);
+    const jobs = workers => workers.reduce((sum, worker) => sum + worker.jobs, 0);
+    const idle = "expireIdleSearchWorker,expireIdleSemanticWorker";
+    // Round 0 waits behind the first search of a new primary worker, round 1 behind a warm one.
+    for (const [round, wait] of [["0", 20_000], ["1", 4_000]]) {
+      // The held search keeps a real-time deadline; only the waiting search runs on the virtual clock.
+      await call("virtual", { names: idle + ",stopWaitingForPrimary" });
+      const onPrimary = good(client, { query: "heldword", searchInPath: `Held/${round}/Primary` });
+      onPrimary.catch(() => {});
+      const { threads: [primary] } = await call("gated");
+      await call("virtual", { names: idle + ",stopWaitingForPrimary,expireSearchDeadline" });
+      const { armed } = await call("timer", { name: "stopWaitingForPrimary" });
+      const before = jobs((await call("workers")).workers);
+      const waiting = search(client, { query: "heldword", searchInPath: `Held/${round}/Overflow` });
+      waiting.catch(() => {});
+      let overflow;
+      try {
+        await call("timer", { name: "stopWaitingForPrimary", armed: armed + 1 });
+        await call("advance", { ms: wait - 1 });
+        assert.equal(jobs((await call("workers")).workers), before, `round ${round}: the overflow worker started before the wait ended`);
+        await call("advance", { ms: 1 });
+        overflow = (await call("gated", { count: 2 })).threads.find(thread => thread !== primary);
+        const stop = workers => workers.find(worker => worker.thread === overflow).stop;
+        assert.equal(stop((await call("advance", { ms: 30_000 - wait - 1 })).workers), 0, `round ${round}: deadline before 30 s`);
+        assert.equal(stop((await call("advance", { ms: 1 })).workers), 2, `round ${round}: the wait was added to the 30-second deadline`);
+        await call("release", { thread: overflow });
+        const { failed, payload } = await waiting;
+        assert.equal(failed, true, `round ${round}: a search answered after its deadline`);
+        assert.equal(payload.error.details.reasonCode, "headless_search_scan_timeout");
+      } finally {
+        await call("release", { thread: primary });
+        if (overflow) await call("release", { thread: overflow });
+        await waiting.catch(() => {});
+      }
+      assert.equal((await onPrimary).totalFilesFound, 1);
+    }
+  }, {
+    vaultPath: corpus,
+    preload: workerClock,
+    env: { LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
+});
+
+test("a search handed the primary worker, or cancelled while it waits, keeps the overflow worker's delay from its last search", async () => {
+  const corpus = path.join(scratch, "overflow-reservation");
+  const clockFile = path.join(scratch, "overflow-reservation-clock.txt");
+  await writeIndexCorpus(corpus, ["Warm"], 4, 10);
+  for (const round of ["0", "1", "2"]) {
+    await mkdir(path.join(corpus, "Held", round), { recursive: true });
+    await writeFile(path.join(corpus, "Held", round, "Note.md"), "heldword\n", "utf8");
+  }
+  await withClient(async client => {
+    const call = workerControl(clockFile);
+    const idle = "expireIdleSearchWorker,expireIdleSemanticWorker";
+    const warm = { query: "budgetword", mode: "ranked", searchInPath: "Warm" };
+    const hold = async round => {
+      const holding = good(client, { query: "heldword", searchInPath: `Held/${round}` });
+      holding.catch(() => {});
+      const { threads: [thread] } = await call("gated");
+      return async () => {
+        await call("release", { thread });
+        assert.equal((await holding).totalFilesFound, 1);
+      };
+    };
+    // The search armed after `armed` timers of that name waits for the primary worker.
+    const waited = async armed => (await call("timer", { name: "stopWaitingForPrimary", armed: armed + 1 })).armed;
+    await good(client, warm);
+    const [{ thread: primary }] = (await call("workers")).workers;
+
+    // The overflow worker runs one search, then has nothing to do from virtual time 4 s: it should leave at 14 s.
+    await call("virtual", { names: idle + ",stopWaitingForPrimary" });
+    let release = await hold("0");
+    let armed = (await call("timer", { name: "stopWaitingForPrimary" })).armed;
+    const onOverflow = good(client, warm);
+    armed = await waited(armed);
+    await call("advance", { ms: 4_000 });
+    await onOverflow;
+    await release();
+    const overflow = (await call("workers")).workers.find(worker => worker.thread !== primary).thread;
+    const record = async thread => (await call("workers")).workers.find(worker => worker.thread === thread);
+    assert.equal((await record(overflow)).jobs, 1);
+    assert.equal((await call("advance", { ms: 6_000 })).workers.some(worker => worker.stopRequested), false);
+
+    // A primary worker that answers within the real 4-second wait takes the waiting search.
+    await call("virtual", { names: idle });
+    release = await hold("1");
+    const primaryJobs = (await record(primary)).jobs;
+    const handed = good(client, warm);
+    handed.catch(() => {});
+    armed = await waited(armed);
+    // Far longer than a zero wait would last, far shorter than the real 4-second one.
+    await delay(100);
+    await release();
+    await handed;
+    assert.equal((await record(overflow)).jobs, 1, "the search did not wait for the primary worker");
+    assert.equal((await record(primary)).jobs, primaryJobs + 1);
+
+    // A search cancelled while it waits on the overflow slot; the overflow delay ends during that wait.
+    release = await hold("2");
+    const { cleared } = await call("timer", { name: "stopWaitingForPrimary" });
+    const cancel = new AbortController();
+    const cancelled = search(client, warm, cancel.signal);
+    cancelled.catch(() => {});
+    armed = await waited(armed);
+    assert.equal((await call("advance", { ms: 3_999 })).workers.some(worker => worker.stopRequested), false);
+    assert.equal((await call("advance", { ms: 1 })).workers.some(worker => worker.stopRequested), false,
+      "a worker stopped while a search was running");
+    cancel.abort();
+    await call("timer", { name: "stopWaitingForPrimary", cleared: cleared + 1 });
+    await release();
+    const workers = (await call("workers")).workers;
+    assert.deepEqual(workers.filter(worker => worker.stopRequested).map(worker => worker.thread), [overflow],
+      "a reservation without work restarted the overflow worker's delay");
+    assert.equal((await record(overflow)).jobs, 1);
+    await call("exit", { thread: overflow });
+  }, {
+    vaultPath: corpus,
+    preload: workerClock,
+    env: { LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
+});
+
+test("OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS accepts 60 to 3600 and keeps the primary lexical and the semantic worker that long", async () => {
+  const { OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: _unset, ...environment } = process.env;
+  const idleMs = value => promisify(execFile)(process.execPath, ["--input-type=module", "--eval",
+    'const { config } = await import("./dist/config/index.js"); console.log(config.obsidianHeadlessSearchIdleMs);'],
+  { env: { ...environment, OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_VAULT: vault,
+    ...(value !== undefined && { OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: value }) } })
+    .then(({ stdout }) => Number(stdout.trim()), error => error);
+  const accepted = [[undefined, 60_000], ["60", 60_000], ["0600", 600_000], ["600", 600_000], ["3600", 3_600_000]];
+  const refused = ["59", "3601", "9999", "0", "-60", "+600", "60.5", "1e3", " 600", "600 ", "", "00600", "sixty"];
+  const outcomes = await Promise.all([...accepted.map(([value]) => value), ...refused].map(idleMs));
+  accepted.forEach(([value, ms], at) => assert.equal(outcomes[at], ms, String(value)));
+  refused.forEach((value, at) => {
+    const error = outcomes[accepted.length + at];
+    assert.equal(error?.code, 1, JSON.stringify(value));
+    assert.match(error.stderr, /headless_search_idle_invalid: OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS must be an integer from 60 to 3600\./u);
+  });
+  assert.equal(outcomes[accepted.length + refused.indexOf("9999")].stderr.includes("9999"), false, "the refused value is echoed");
+
+  const corpus = path.join(scratch, "idle-seconds");
+  const clockFile = path.join(scratch, "idle-seconds-clock.txt");
+  await writeIndexCorpus(corpus, ["Warm"], 4, 10);
+  await withClient(async client => {
+    const call = workerControl(clockFile);
+    const result = await good(client, { query: "budgetword", mode: "ranked", searchInPath: "Warm" });
+    assert.equal(result.hybridSearch?.mode, "lexical", "the hybrid search did not reach the semantic worker");
+    const stopped = ({ workers, semantic }) => [workers, semantic].map(list => list.map(worker => worker.stopRequested));
+    assert.deepEqual(stopped(await call("workers")), [[false], [false]]);
+    assert.deepEqual(stopped(await call("advance", { ms: 599_999 })), [[false], [false]], "a worker left before 600 seconds");
+    assert.deepEqual(stopped(await call("advance", { ms: 1 })), [[true], [true]], "a worker outlived 600 seconds");
+  }, {
+    vaultPath: corpus,
+    preload: workerClock,
+    env: { LEXICAL_CLOCK_FILE: clockFile, OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: "600", OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true" },
   });
 });
 

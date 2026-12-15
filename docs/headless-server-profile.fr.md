@@ -1276,7 +1276,7 @@ option.
 - Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
   visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
   contient jusqu’à 500 résultats et les extraits détaillés sont limités à
-  262 144 caractères. La recherche expire au bout de 30 secondes et
+  262 144 caractères. La recherche expire 30 secondes après son admission et
   l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
   contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
   seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
@@ -1290,7 +1290,8 @@ option.
   jusqu’à 20 secondes derrière la première recherche d’un nouveau worker,
   qu’un worker de débordement froid ne ferait que répéter. Elle ne prend
   qu’ensuite le worker de débordement, qui lit et tokénise tout son périmètre
-  à côté du worker principal. Quand un index n’entre pas dans le budget, le worker libère d’abord
+  à côté du worker principal. L’attente compte dans les 30 secondes de la
+  recherche. Quand un index n’entre pas dans le budget, le worker libère d’abord
   les index des notes les moins récemment utilisées hors de la recherche en
   cours et garde leur texte. Une recherche n’évince jamais les index de ses
   propres notes : un périmètre plus grand que le budget réutilise la partie
@@ -1302,9 +1303,11 @@ option.
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
   il est arrêté de force. Un worker inactif s’arrête et libère ses caches,
   index retenus compris : le worker principal après 60 secondes sans
-  recherche, le worker de débordement après 10 secondes.
-  `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS` (entier de 60 à 3 600 ; non défini,
-  il reste à 60) allonge le délai du worker principal et du worker sémantique
+  recherche, le worker de débordement après 10 secondes. Une recherche qui n’a
+  tenu le worker de débordement que pendant son attente, puis a pris le worker
+  principal ou a été annulée, ne relance pas ce délai.
+  `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS` (entier de 60 à 3 600, quatre
+  chiffres au plus ; non défini, il reste à 60) allonge le délai du worker principal et du worker sémantique
   hybride ; une valeur invalide arrête le démarrage avec
   `headless_search_idle_invalid`, sans répéter la valeur. Aucun worker ne
   s’arrête pour inactivité pendant qu’une recherche tourne ; un worker dont le
@@ -1405,7 +1408,11 @@ sous Windows, démarrage compris). Les workers lexical principal et sémantique
 peuvent tous deux conserver leur mémoire pendant une minute d’inactivité.
 Un essai antérieur avec un délai de 10 secondes et le même budget d’index
 estimait à 226,7 Mio les index lexicaux conservés après une recherche à chaud.
-La mémoire en conteneur Linux reste à vérifier avec le délai de 60 secondes.
+En conteneur Linux, seul un coffre synthétique (8 921 notes, génération de
+73 887 lignes) a été mesuré, avec les résultats indiqués dans le CHANGELOG. Les
+coffres réels et les chevauchements adverses, comme une recherche principale
+lente pendant un changement de génération qui démarre le worker de
+débordement, restent à vérifier.
 
 Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`

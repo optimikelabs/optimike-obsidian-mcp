@@ -673,8 +673,13 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
     if (callback.name === "expireSemanticJob") expireJob = { callback, ms };
     else if (callback.name === "expireIdleSearchWorker") expireLexical = callback;
-    else if (ms === 30_000 && !callback.name) lexicalDeadlines.push(callback);
-    else if (ms === 60_000) expireIdle = callback;
+    else if (callback.name === "expireSearchDeadline") lexicalDeadlines.push(callback);
+    else if (callback.name === "expireIdleSemanticWorker") expireIdle = { callback, ms };
+    else if (callback.name === "stopWaitingForPrimary" && Atomics.load(replyGate, 2)) {
+      // #421 holds the primary worker at its reply gate only to send the next searches to the overflow worker:
+      // their wait for it ends at once instead of after 4 seconds.
+      return nativeTimeout(callback, 0, ...args);
+    }
     return nativeTimeout(callback, ms, ...args);
   });
   const advanceRetry = () => { clockOffset += 30_001; };
@@ -1117,7 +1122,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const workerExit = () => once(active, "exit", { signal: AbortSignal.timeout(5_000) });
     const stopIdle = async () => {
       const exited = workerExit();
-      expireIdle();
+      assert.equal(expireIdle.ms, 60_000, "the semantic worker's default idle delay");
+      expireIdle.callback();
       await exited;
     };
 
