@@ -366,11 +366,25 @@ d’Ariane compris. Les fenêtres commencent à la ligne 1, frontmatter compris 
 elles couvrent ce que couvre l’entrée d’une note plus courte, et gardent les
 numéros de lignes du fichier. Elles deviennent les
 sections de la note (`#{w1}`, `#{w2}`, etc.) et la ligne de la note est leur
-moyenne, normalisée L2. Une ligne seule qui dépasse le contexte ne peut pas être
-coupée : elle est signalée dans `skipped` avec sa plage, et toute la note est
-refusée comme `document_too_long`, sans ligne de section. Une ligne de
-frontmatter de plus de 512 jetons fait refuser sa note de la même façon,
-visiblement. L’option entre dans le `lockHash` dans les deux sens : une
+moyenne, normalisée L2. Une ligne seule qui dépasse le contexte, comme un long
+paragraphe écrit sur une ligne, est découpée en fenêtres consécutives de cette
+seule ligne : chaque coupe tombe à la dernière fin de phrase, sinon au dernier
+espace, dans la seconde moitié de la place restante, sinon entre deux
+caractères (jamais au milieu d’une paire de substitution ; quand c’est
+évitable, ni devant un signe combinant, un sélecteur de variante ou une teinte
+de peau, ni à côté d’un liant sans chasse). Chacune de ces
+fenêtres a pour plage la ligne (`lines: [n, n]`) et porte le hash de lecture de
+la ligne entière, que le lecteur vérifie ; son entrée est un fragment, et les
+fragments reconstituent exactement la ligne. Une ligne qu’un seul caractère ne
+peut tenir, ou qui demanderait plus de 16 fenêtres (une image intégrée ou un
+bloc minifié, pas de la prose), est toujours signalée dans `skipped` avec sa
+plage, et toute la note est refusée comme `document_too_long`, sans ligne de
+section. Une note sans ligne qui dépasse le contexte garde les mêmes fenêtres,
+clés et lignes de vecteurs qu’avant le découpage : le `lockHash` ne change donc
+pas, une génération fenêtrée existante est reprise, et le passage suivant sans
+`--rebuild` n’encode que les notes refusées auparavant pour une ligne (un
+passage du service ne démarre qu’une fois une note modifiée). L’option entre
+dans le `lockHash` dans les deux sens : une
 génération construite sans elle n’est pas reprise avec elle, ni l’inverse, et
 `--rebuild` est exigé. Reconstruite sans l’option, une génération refuse de
 nouveau les notes fenêtrées, qui comptent alors dans les limites de suppression.

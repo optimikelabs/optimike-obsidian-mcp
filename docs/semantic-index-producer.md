@@ -343,10 +343,23 @@ windows that each fit the context, with the breadcrumb counted. Windows start
 at line 1, frontmatter included, so they cover what the input of a shorter note
 covers, and keep the line numbers of the file.
 They become the sections of the note (`#{w1}`, `#{w2}`, and so on) and the note
-row is their mean, L2-normalized. A single line over the context cannot be
-split: the line is reported in `skipped` with its range, and the whole note is
-refused as `document_too_long`, with no section row. A frontmatter line over 512
-tokens refuses its note in the same visible way. The option enters the
+row is their mean, L2-normalized. A single line over the context, such as a
+long paragraph written on one line, is split into consecutive windows of that
+line alone: each cut falls at the last sentence end, else the last space, in
+the second half of the room left, else between two characters (never inside a
+surrogate pair; when it can be avoided, not before a combining mark, a
+variation selector or a skin tone, nor next to a zero-width joiner). Each of
+these windows names the line as its range
+(`lines: [n, n]`) and carries the read hash of the whole line, which the reader
+verifies; its input is one fragment, and the fragments rebuild the line
+exactly. A line that one character alone cannot fit, or that would need more
+than 16 windows (an embedded image or a minified block, not prose), is still
+reported in `skipped` with its range, and the whole note is refused as
+`document_too_long`, with no section row. A note without a line over the
+context gets the same windows, keys and rows as before splitting existed, so
+the `lockHash` did not change: an existing windowed generation is resumed, and
+the next run without `--rebuild` encodes only the notes earlier refused for a
+line (a service run starts only once a note changes). The option enters the
 `lockHash` either way: a generation built without it is not resumed with it, nor
 one built with it resumed without it, and `--rebuild` is required. Rebuilt
 without the option, a generation refuses the windowed notes again, and they

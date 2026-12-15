@@ -33,7 +33,8 @@ const help = `Usage: optimike-semantic-index --enable --vault DIR --index DIR --
 
        --long-note-windows (transformers only, off by default) encodes a note
        over the model context as consecutive line windows that each fit it:
-       the windows become its sections and their normalized mean its note row.
+       the windows become its sections and their normalized mean its note row;
+       a single line over the context is split into windows of that line.
 
        optimike-semantic-index service --enable <same options, except --rebuild and --allow-deletions>
        [--poll-ms 15000] [--debounce-ms 5000]
