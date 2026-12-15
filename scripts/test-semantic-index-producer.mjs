@@ -936,6 +936,33 @@ test("service reports reader_budget, keeps CURRENT and waits for an inventory ch
   });
 });
 
+test("service recovers when an edit observed during an over-budget build brings the vault back under the reader budget", async t => {
+  const env = {};
+  const f = await fixture(t, env);
+  await f.put("a.md", note("Alpha words"));
+  const first = await f.run();
+  env.SMART_ENV_GENERATION_MAX_ROWS = String(first.notes + first.sections);
+  await f.withService(async () => {
+    await f.until(status => status.generation === first.generation && status.pendingChanges === 0);
+    let intercepted = false;
+    f.beforeEncode(async () => {
+      if (intercepted) return;
+      intercepted = true;
+      await f.put("a.md", note("Alpha words, edited"));
+      await unlink(path.join(f.vault, "b.md"));
+      const editedAt = Date.now();
+      await f.until(status => status.observedAt > editedAt + 250 && status.pendingChanges === 1);
+    });
+    await f.put("b.md", note("Beta words"));
+    const refused = await f.until(status => status.lastError === "reader_budget");
+    assert.equal(refused.generation, first.generation);
+    assert.equal(await f.current(), first.generation);
+    const published = await f.until(status => status.generation !== first.generation && status.pendingChanges === 0);
+    assert.equal(published.lastError, null);
+    assert.deepEqual((await f.load(published.generation)).notes.map(row => row.notePath), ["a.md"]);
+  });
+});
+
 test("first build sends exact note/block inputs and the Smart Env reader resolves vectors and line hashes", async t => {
   const f = await fixture(t);
   await mkdir(path.join(f.vault, "Folder"));

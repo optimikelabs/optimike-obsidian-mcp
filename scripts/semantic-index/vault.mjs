@@ -193,8 +193,8 @@ export async function verifySources(vault, excludedPaths, initial, hashes, exclu
 const breadcrumbs = value => value.split("/").join(" > ").replace(".md", "");
 export const noteInput = (relative, text) => breadcrumbs(relative) + ":\n" + text;
 
-// A line split into more windows is not prose (an embedded image, a minified block): it still refuses its note,
-// which bounds the tokenizer calls, the encoder time and the reader rows one line can cost.
+// A line split into more windows (for example an embedded image, a minified block or an unformatted multi-page line)
+// still refuses its note, which bounds the tokenizer calls, the encoder time and the reader rows one line can cost.
 const maxLineWindows = 16;
 // Windows of split lines one note may hold. Past them, the note is refused as before splitting existed, so that one
 // note of many long lines cannot multiply its rows by up to 16 per line (the reader budget is still checked for the

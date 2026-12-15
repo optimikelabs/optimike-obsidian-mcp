@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { modelFingerprint, smartTextHash } from "../dist/services/smartEnvV3.js";
 import { transformersOverLength } from "../dist/services/semanticEncoderProfile.js";
 import { fitsSemanticGenerationBudget } from "../dist/services/externalSemanticGeneration.js";
-import { semanticGenerationBudget } from "../dist/services/semanticGenerationBudget.js";
+import { MAX_SEMANTIC_GENERATION_MAX_ROWS, semanticGenerationBudget } from "../dist/services/semanticGenerationBudget.js";
 import { bitnetClient, isSha256 } from "./semantic-index/bitnet.mjs";
 import { transformersClient } from "./semantic-index/transformers.mjs";
 import { defaultSampleLimit, maxSampleLimit, scanBootstrap, verifyBootstrap } from "./semantic-index/bootstrap.mjs";
@@ -330,7 +330,8 @@ async function guardReaderBudget(previous, staging, persisted, budget) {
     rows * dimensions * 4 > 160 * 1024 * 1024 && `${rows * dimensions * 4} vector bytes for at most ${160 * 1024 * 1024}`,
     footprint.metadataBytes > 48n * 1024n * 1024n && `${footprint.metadataBytes} metadata bytes for at most ${48 * 1024 * 1024}`,
   ].filter(Boolean);
-  const advice = rows > budget.maxRows ? "Raise SMART_ENV_GENERATION_MAX_ROWS for the reader and the producer, or index fewer notes"
+  const advice = rows > budget.maxRows && rows <= MAX_SEMANTIC_GENERATION_MAX_ROWS
+    ? "Raise SMART_ENV_GENERATION_MAX_ROWS for the reader and the producer, or index fewer notes"
     : "Index fewer notes";
   throw Object.assign(Error(`The generation exceeds the reader memory budget (${causes.join(", ")}); CURRENT was preserved. ${advice}`),
     { code: "READER_BUDGET" });

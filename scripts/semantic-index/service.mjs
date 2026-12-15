@@ -303,10 +303,10 @@ export async function runIndexService({
           blockedInventory = undefined;
           retryAt = 0;
         }
-        if (overBudgetInventory && !isDeepStrictEqual(inventory, overBudgetInventory)) {
-          overBudgetInventory = undefined;
-          retryAt = 0;
-        }
+      }
+      if (inventory && overBudgetInventory && !isDeepStrictEqual(inventory, overBudgetInventory)) {
+        overBudgetInventory = undefined;
+        retryAt = 0;
       }
       if (!running && pendingChanges === 0 && active?.manifest.vaultBinding === snapshot?.binding) {
         failures = 0;
