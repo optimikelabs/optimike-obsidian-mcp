@@ -1448,28 +1448,27 @@ test("a search handed the primary worker, or cancelled while it waits, keeps the
     assert.equal((await record(overflow)).jobs, 1);
     assert.equal((await call("advance", { ms: 6_000 })).workers.some(worker => worker.stopRequested), false);
 
-    // A primary worker that answers within the real 4-second wait takes the waiting search.
-    await call("virtual", { names: idle });
+    // A primary worker that answers before the 4-second virtual wait expires takes the waiting search.
     release = await hold("1");
     const primaryJobs = (await record(primary)).jobs;
     const handed = good(client, warm);
     handed.catch(() => {});
     armed = await waited(armed);
-    // Far longer than a zero wait would last, far shorter than the real 4-second one.
-    await delay(100);
+    // Past the old 2-second wait (virtual time 13 s), still before the 4-second wait and the 14 s overflow expiry.
+    assert.equal((await call("advance", { ms: 3_000 })).workers.some(worker => worker.stopRequested), false);
     await release();
     await handed;
     assert.equal((await record(overflow)).jobs, 1, "the search did not wait for the primary worker");
     assert.equal((await record(primary)).jobs, primaryJobs + 1);
 
-    // A search cancelled while it waits on the overflow slot; the overflow delay ends during that wait.
+    // A search cancelled while it waits on the overflow slot; the overflow delay ends during that wait (at 14 s).
     release = await hold("2");
     const { cleared } = await call("timer", { name: "stopWaitingForPrimary" });
     const cancel = new AbortController();
     const cancelled = search(client, warm, cancel.signal);
     cancelled.catch(() => {});
     armed = await waited(armed);
-    assert.equal((await call("advance", { ms: 3_999 })).workers.some(worker => worker.stopRequested), false);
+    assert.equal((await call("advance", { ms: 999 })).workers.some(worker => worker.stopRequested), false);
     assert.equal((await call("advance", { ms: 1 })).workers.some(worker => worker.stopRequested), false,
       "a worker stopped while a search was running");
     cancel.abort();
