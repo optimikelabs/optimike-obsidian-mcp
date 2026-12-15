@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFileSync, watch } from "node:fs";
+import { readdirSync, readFileSync, watch } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -83,7 +83,7 @@ async function withClient(run, { mode = "headless-readonly", enabled = true, cac
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [...(preload ? ["--import", pathToFileURL(preload).href] : []), "dist/index.js"],
+      args: [...[preload ?? []].flat().flatMap(file => ["--import", pathToFileURL(file).href]), "dist/index.js"],
       env: {
         ...environment,
         ...env,
@@ -994,4 +994,246 @@ test("hybrid ranking is absent from all five tool profiles without a positive se
       assert.deepEqual(result.results.map(hit => hit.path), ["Rank/A.md", "Rank/Heading.md", "Rank/Body.md"], profile);
     }, { env: { MCP_TOOL_PROFILE: profile, OBSIDIAN_HEADLESS_HYBRID_SEARCH: "false" } });
   }
+});
+
+const tokenizeCounter = path.resolve("scripts/test-support/lexical-tokenize-counter.mjs");
+const indexBudgetHook = path.resolve("scripts/test-support/lexical-index-budget.mjs");
+
+// Notes of `words` unique terms, with "budgetword" repeated so scores differ.
+async function writeIndexCorpus(root, folders, notes, words) {
+  for (const folder of folders) {
+    await mkdir(path.join(root, folder), { recursive: true });
+    for (let note = 0; note < notes; note++) {
+      const terms = Array.from({ length: words }, (_, word) => `${folder}${note}w${word}`);
+      const text = `${"budgetword ".repeat(1 + note % 4)}${note % 3 ? "sharedword " : ""}${terms.join(" ")}\n`;
+      await writeFile(path.join(root, folder, `Note ${note}.md`), text, "utf8");
+    }
+  }
+}
+
+// Lexical tokenizations per server thread, counted by the preloaded counter.
+function tokenizationsByThread(counters) {
+  return new Map(readdirSync(counters).map(file => [file, Number(readFileSync(path.join(counters, file), "utf8"))]));
+}
+
+function tokenizedSince(counters, before) {
+  let total = 0;
+  for (const [file, count] of tokenizationsByThread(counters)) total += count - (before.get(file) ?? 0);
+  return total;
+}
+
+function fingerprint(payload) {
+  return JSON.stringify([payload.totalFilesFound, payload.totalMatchesFound,
+    payload.results.map(hit => [hit.path, hit.score, hit.matchCount])]);
+}
+
+const workerClock = path.resolve("scripts/test-support/lexical-worker-clock.mjs");
+
+function workerControl(clockFile) {
+  const control = readFileSync(clockFile, "utf8");
+  // The idle delays run on the fixture's virtual clock; the watchdog only fails a hung fixture.
+  return async (route, query = {}) => (await fetch(`${control}/${route}?${new URLSearchParams(query)}`,
+    { signal: AbortSignal.timeout(15_000) })).json();
+}
+
+test("the primary search worker keeps a corpus above 16 MiB warm while the overflow worker keeps 16 MiB", async () => {
+  // About 28 MiB of estimated indexes: the 16 MiB overflow budget keeps a
+  // little more than half of them and retokenizes the rest on every search.
+  const corpus = path.join(scratch, "index-budget");
+  const counters = path.join(scratch, "index-budget-counters");
+  const clockFile = path.join(scratch, "index-budget-clock.txt");
+  await mkdir(counters, { recursive: true });
+  const notes = 160;
+  await writeIndexCorpus(corpus, ["Budget"], notes, 2200);
+  for (const round of [0, 1]) {
+    const folder = path.join(corpus, "Held", String(round));
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "Note.md"), "heldword\n", "utf8");
+  }
+  await withClient(async client => {
+    const call = workerControl(clockFile);
+    const args = { query: "budgetword", mode: "ranked", pageSize: 5, searchInPath: "Budget" };
+    const first = await good(client, args);
+    assert.equal(first.totalFilesFound, notes);
+    // Each note has four indexed fields; every one is tokenized once.
+    assert.equal(tokenizedSince(counters, new Map()), notes * 4);
+    let before = tokenizationsByThread(counters);
+    assert.equal(fingerprint(await good(client, args)), fingerprint(first));
+    assert.equal(tokenizedSince(counters, before), 0, "a warm ranked search retokenized cached notes");
+
+    // Overlapping searches take both workers: the overflow worker starts cold,
+    // then retokenizes what its smaller budget could not keep.
+    for (let round = 0; round < 2; round++) {
+      before = tokenizationsByThread(counters);
+      // Block a fresh read on the primary so even a fast stdio client cannot serialize the searches.
+      const holding = good(client, { query: "heldword", searchInPath: `Held/${round}` });
+      holding.catch(() => {});
+      const { threads: [primary] } = await call("gated");
+      try {
+        assert.equal(fingerprint(await good(client, args)), fingerprint(first));
+      } finally {
+        await call("release", { thread: primary });
+        await holding;
+      }
+      assert.equal(fingerprint(await good(client, args)), fingerprint(first));
+      const deltas = [...tokenizationsByThread(counters)]
+        .map(([file, count]) => count - (before.get(file) ?? 0)).sort((a, b) => a - b);
+      assert.equal(deltas.length, 2, "two overlapping searches did not use two workers");
+      assert.equal(deltas[0], 0, "the primary worker retokenized cached notes");
+      if (round === 0) assert.equal(deltas[1], notes * 4);
+      else assert.ok(deltas[1] > 0 && deltas[1] < notes * 4, `overflow worker retokenized ${deltas[1]} fields`);
+    }
+  }, {
+    vaultPath: corpus,
+    preload: [tokenizeCounter, workerClock],
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
+});
+
+test("an idle primary worker stays warm for a minute, the overflow worker for ten seconds, and neither stops while a search runs", async () => {
+  const corpus = path.join(scratch, "worker-idle");
+  const counters = path.join(scratch, "worker-idle-counters");
+  const clockFile = path.join(scratch, "worker-idle-clock.txt");
+  await mkdir(counters, { recursive: true });
+  const notes = 20;
+  await writeIndexCorpus(corpus, ["Warm"], notes, 50);
+  await mkdir(path.join(corpus, "Held"), { recursive: true });
+  await writeFile(path.join(corpus, "Held", "Note.md"), "heldword\n", "utf8");
+  await withClient(async client => {
+    const call = workerControl(clockFile);
+    const advance = async ms => (await call("advance", { ms })).workers;
+    const stopped = workers => workers.filter(worker => worker.stopRequested).map(worker => worker.thread);
+    const warm = { query: "budgetword", mode: "ranked", searchInPath: "Warm" };
+    const held = { query: "heldword", searchInPath: "Held" };
+    // Fields tokenized by each lexical worker thread during one search.
+    const tokenized = async args => {
+      const before = tokenizationsByThread(counters);
+      const result = await good(client, args);
+      const threads = new Map();
+      for (const [file, count] of tokenizationsByThread(counters)) {
+        const delta = count - (before.get(file) ?? 0);
+        if (delta) threads.set(Number(file.match(/-(\d+)\.txt$/u)[1]), delta);
+      }
+      return { result, threads };
+    };
+
+    const cold = await good(client, warm);
+    const [{ thread: primary }] = (await call("workers")).workers;
+    // The primary worker answers its search while the overflow worker still runs one.
+    const onPrimary = good(client, held);
+    await call("gated", { thread: primary });
+    const onOverflow = good(client, held);
+    // Both are awaited below; this only keeps a failed assertion from leaving them unhandled.
+    for (const pending of [onPrimary, onOverflow]) pending.catch(() => {});
+    const overflow = (await call("gated", { count: 2 })).threads.find(thread => thread !== primary);
+    await call("release", { thread: primary });
+    assert.equal((await onPrimary).totalFilesFound, 1);
+    assert.deepEqual(stopped(await advance(60_000)), [], "an idle worker stopped while a search was running");
+    // Its minute has passed: the primary worker leaves once no search runs.
+    await call("release", { thread: overflow });
+    assert.equal((await onOverflow).totalFilesFound, 1);
+    assert.deepEqual(stopped((await call("workers")).workers), [primary], "an expired worker outlived the last search");
+    await call("exit", { thread: primary });
+
+    const restarted = await tokenized(warm);
+    assert.equal(fingerprint(restarted.result), fingerprint(cold));
+    const [[next, fields]] = restarted.threads;
+    assert.ok(next !== primary && next !== overflow && fields === notes * 4, JSON.stringify([...restarted.threads]));
+    // Hold the new primary while the overflow worker's ten-second delay expires.
+    // Reusing the overflow worker must cancel the deferred stop and give it a new delay.
+    const holding = good(client, held);
+    holding.catch(() => {});
+    await call("gated", { thread: next });
+    try {
+      const loaded = await tokenized(warm);
+      assert.deepEqual([...loaded.threads], [[overflow, notes * 4]]);
+      assert.deepEqual(stopped(await advance(10_000)), [primary], "overflow stopped during a primary search");
+      const reused = await tokenized(warm);
+      assert.equal(fingerprint(reused.result), fingerprint(cold));
+      assert.deepEqual([...reused.threads], [], "overflow lost its indexes while its stop was deferred");
+    } finally {
+      await call("release", { thread: next });
+      await holding;
+    }
+    assert.deepEqual(stopped(await advance(9_999)), [primary], "reused overflow kept its expired deadline");
+    assert.deepEqual(stopped(await advance(1)), [primary, overflow]);
+    await call("exit", { thread: overflow });
+    assert.deepEqual(stopped(await advance(49_999)), [primary, overflow]);
+    const kept = await tokenized(warm);
+    assert.equal(fingerprint(kept.result), fingerprint(cold));
+    assert.deepEqual([...kept.threads], [], "the primary worker lost its indexes within a minute");
+    assert.deepEqual(stopped(await advance(60_000)), [primary, overflow, next]);
+    await call("exit", { thread: next });
+  }, {
+    vaultPath: corpus,
+    preload: [tokenizeCounter, workerClock],
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held") },
+  });
+});
+
+test("a ranked index above the budget evicts the least recently used indexes of other notes without changing results", async () => {
+  // Each folder's estimated indexes fit the test budget alone, not together.
+  const corpus = path.join(scratch, "index-eviction");
+  const counters = path.join(scratch, "index-eviction-counters");
+  await mkdir(counters, { recursive: true });
+  const notes = 40;
+  await writeIndexCorpus(corpus, ["Alpha", "Beta"], notes, 300);
+  const queries = [
+    { query: "budgetword sharedword", mode: "ranked", pageSize: 100, searchInPath: "Alpha" },
+    { query: "budgetword sharedword", mode: "ranked", pageSize: 100, searchInPath: "Beta" },
+    { query: "budgetword sharedword", mode: "ranked", pageSize: 100 },
+  ];
+  // Reference: a worker that caches no index ranks every note from scratch.
+  const expected = await withClient(async client => {
+    const prints = [];
+    for (const args of queries) prints.push(fingerprint(await good(client, args)));
+    return prints;
+  }, { vaultPath: corpus, preload: indexBudgetHook, env: { LEXICAL_INDEX_BUDGET_TEST_BYTES: "0" } });
+  await withClient(async client => {
+    const [alpha, beta, global] = queries;
+    const run = async (args, retokenized, message) => {
+      const before = tokenizationsByThread(counters);
+      const result = await good(client, args);
+      assert.equal(fingerprint(result), expected[queries.indexOf(args)], JSON.stringify(args));
+      const count = tokenizedSince(counters, before);
+      if (retokenized !== undefined) assert.equal(count, retokenized, message);
+      return count;
+    };
+    await run(alpha, notes * 4);
+    await run(beta, notes * 4);
+    await run(beta, 0, "the indexes of the previous folder stayed pinned");
+    await run(alpha);
+    await run(alpha, 0, "a folder was not reused after its first read");
+
+    // A scope above the budget keeps its cached part instead of cycling.
+    await run(global);
+    const warm = await run(global);
+    assert.ok(warm > 0 && warm < notes * 8, `a warm global search retokenized ${warm} fields`);
+    assert.equal(await run(global), warm);
+
+    // An edited note loses its cached index; only that note is retokenized.
+    await run(beta);
+    await run(beta, 0);
+    const original = (await good(client, beta)).results.find(hit => hit.path === "Beta/Note 1.md");
+    const edited = path.join(corpus, "Beta", "Note 1.md");
+    const text = await readFile(edited, "utf8");
+    await writeFile(edited, text.replace("sharedword", "editedword"), "utf8");
+    await utimes(edited, new Date("2025-03-01"), new Date("2025-03-01"));
+    const before = tokenizationsByThread(counters);
+    const changed = await good(client, { ...beta, query: "editedword" });
+    assert.deepEqual(changed.results.map(hit => hit.path), ["Beta/Note 1.md"]);
+    assert.equal(tokenizedSince(counters, before), 4);
+    const shared = (await good(client, beta)).results.find(hit => hit.path === "Beta/Note 1.md");
+    assert.ok(shared.matchCount < original.matchCount, JSON.stringify([shared, original]));
+
+    // Overlapping searches rank exactly as sequential ones.
+    await writeFile(edited, text, "utf8");
+    await utimes(edited, new Date("2025-04-01"), new Date("2025-04-01"));
+    const pair = await Promise.all([good(client, global), good(client, alpha)]);
+    assert.deepEqual(pair.map(fingerprint), [expected[2], expected[0]]);
+  }, {
+    vaultPath: corpus,
+    preload: [tokenizeCounter, indexBudgetHook],
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_INDEX_BUDGET_TEST_BYTES: String(1536 * 1024) },
+  });
 });

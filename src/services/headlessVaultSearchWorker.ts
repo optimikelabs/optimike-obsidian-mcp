@@ -1,5 +1,5 @@
 import path from "node:path/posix";
-import { parentPort, Worker, type MessagePort } from "node:worker_threads";
+import { parentPort, Worker, workerData, type MessagePort } from "node:worker_threads";
 import type {
   GlobalSearchResult, ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
@@ -22,7 +22,11 @@ const MAX_SNIPPET_CHARS = 256 * 1024;
 const REGEX_TIMEOUT_MS = 1000;
 const FILE_READ_CONCURRENCY = 16;
 const CACHE_MAX_TEXT_BYTES = 128 * 1024 * 1024;
-const CACHE_MAX_INDEX_BYTES = 16 * 1024 * 1024;
+// Each slot gives its worker an estimated budget for reusable ranked indexes
+// (see headlessVaultSearch.ts); the 16 MiB fallback is the overflow budget.
+export type SearchWorkerData = { indexBudgetBytes: number };
+const indexBudget = (workerData as Partial<SearchWorkerData> | null)?.indexBudgetBytes;
+const CACHE_MAX_INDEX_BYTES = Number.isSafeInteger(indexBudget) && indexBudget! >= 0 ? indexBudget! : 16 * 1024 * 1024;
 const CACHE_MAX_AGE_MS = 60_000;
 const CACHE_RACY_WINDOW_NS = 2_000_000_000n;
 const REGEX_BATCH_CHARS = 4 * 1024 * 1024;
@@ -70,6 +74,16 @@ type CachedNote = {
 const cache = new Map<string, CachedNote>();
 let cachedBytes = 0;
 let cachedIndexBytes = 0;
+// Entries of the running search. A note never loses its index to another note
+// of the same search, so a scope above the budget keeps its cached part warm
+// instead of cycling through the least recently used order on every search.
+let requestEntries: ReadonlySet<string> = new Set();
+// Cached indexes of other entries, least recently used first, collected on the
+// first index that does not fit. evictableIndexBytes is the sum of those still
+// cached: only notes of the running search enter or leave the cache meanwhile.
+let evictable: Array<[string, CachedNote]> | undefined;
+let evictableCursor = 0;
+let evictableIndexBytes = 0;
 
 type CheckStop = () => void;
 
@@ -85,7 +99,35 @@ function reusable(note: CachedNote, now: number): boolean {
 function forget(entry: string, note: CachedNote): void {
   cache.delete(entry);
   cachedBytes -= note.document.size;
-  cachedIndexBytes -= note.index?.bytes ?? 0;
+  if (!note.index) return;
+  cachedIndexBytes -= note.index.bytes;
+  if (evictable && !requestEntries.has(entry)) evictableIndexBytes -= note.index.bytes;
+}
+
+// Make room for an index of `bytes`, evicting only the indexes of notes that
+// the running search does not use, least recently used first. Their text stays
+// cached. Returns whether the index now fits in the budget.
+function reserveIndexBytes(bytes: number): boolean {
+  if (cachedIndexBytes + bytes <= CACHE_MAX_INDEX_BYTES) return true;
+  if (bytes > CACHE_MAX_INDEX_BYTES) return false;
+  if (!evictable) {
+    evictable = [];
+    for (const [entry, note] of cache) {
+      if (!note.index || requestEntries.has(entry)) continue;
+      evictable.push([entry, note]);
+      evictableIndexBytes += note.index.bytes;
+    }
+  }
+  if (cachedIndexBytes - evictableIndexBytes + bytes > CACHE_MAX_INDEX_BYTES) return false;
+  while (cachedIndexBytes + bytes > CACHE_MAX_INDEX_BYTES && evictableCursor < evictable.length) {
+    const [entry, note] = evictable[evictableCursor++]!;
+    // Skip notes whose text, and therefore index, already left the cache.
+    if (cache.get(entry) !== note || !note.index) continue;
+    cachedIndexBytes -= note.index.bytes;
+    evictableIndexBytes -= note.index.bytes;
+    delete note.index;
+  }
+  return cachedIndexBytes + bytes <= CACHE_MAX_INDEX_BYTES;
 }
 
 function snapshotChanged() {
@@ -203,11 +245,8 @@ async function loadNote(
   }
   cache.set(file.entry, note);
   cachedBytes += note.document.size;
+  if (note.index && !reserveIndexBytes(note.index.bytes)) delete note.index;
   cachedIndexBytes += note.index?.bytes ?? 0;
-  if (cachedIndexBytes > CACHE_MAX_INDEX_BYTES && note.index) {
-    cachedIndexBytes -= note.index.bytes;
-    delete note.index;
-  }
   while (cachedBytes > CACHE_MAX_TEXT_BYTES || cache.size > MAX_ENTRIES) {
     const oldest = cache.keys().next().value!;
     forget(oldest, cache.get(oldest)!);
@@ -225,7 +264,7 @@ function indexDocument(entry: string, note: CachedNote): LexicalIndex {
     bytes += 128;
     for (const term of field.frequencies.keys()) bytes += 64 + term.length * 2;
   }
-  if (cache.get(entry) === note && cachedIndexBytes + bytes <= CACHE_MAX_INDEX_BYTES) {
+  if (cache.get(entry) === note && reserveIndexBytes(bytes)) {
     note.index = { value, bytes };
     cachedIndexBytes += bytes;
   }
@@ -242,6 +281,10 @@ async function loadDocuments(
   let maxCacheAgeMs = 0;
   let failed = false;
   const count = Math.min(FILE_READ_CONCURRENCY, files.length);
+  requestEntries = new Set(files.map(file => file.entry));
+  evictable = undefined;
+  evictableCursor = 0;
+  evictableIndexBytes = 0;
   const reads = Array.from({ length: count }, async (_, lane) => {
     for (let index = lane; index < files.length && !failed; index += count) {
       try {
@@ -263,7 +306,10 @@ async function loadDocuments(
     }
   });
   // Drain in-flight reads before reusing this worker after an error.
-  for (const result of await Promise.allSettled(reads)) {
+  const settled = await Promise.allSettled(reads);
+  requestEntries = new Set();
+  evictable = undefined;
+  for (const result of settled) {
     if (result.status === "rejected") throw result.reason;
   }
   // Cached non-matches also affect totals and the corpus used for ranking.

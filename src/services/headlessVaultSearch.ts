@@ -11,15 +11,65 @@ import { semanticGenerationBudget } from "./semanticGenerationBudget.js";
 import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError } from "./headlessSearchQuery.js";
 import type { Fallback } from "./headlessHybridSearch.js";
 import type { SemanticFailure, SemanticJob, SemanticWorkerMessage } from "./headlessHybridSearchWorker.js";
-import type { SearchJob, SearchReply } from "./headlessVaultSearchWorker.js";
+import type { SearchJob, SearchReply, SearchWorkerData } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
 
 const SEARCH_TIMEOUT_MS = 30_000;
 const SEARCH_STOP_GRACE_MS = 1_500;
-const SEARCH_IDLE_MS = 10_000;
-const slots: Array<{ worker?: Worker; busy: boolean; idle?: NodeJS.Timeout }> =
-  [{ busy: false }, { busy: false }];
+// Estimated budget for the reusable ranked indexes of the primary worker, the
+// one a search takes whenever it is free. On an 8,832-note vault copy the
+// primary worker held 226.7 MiB of estimated indexes after a warm search
+// (Windows 11, worker counter): a 16 MiB budget retokenized most of the corpus
+// on each query. The primary worker keeps them for PRIMARY_IDLE_MS after its
+// last search. The overflow worker only runs while two searches overlap: it
+// keeps the former 16 MiB budget and leaves after OVERFLOW_IDLE_MS, so overlap
+// does not double the retained indexes for long.
+const PRIMARY_INDEX_BUDGET_BYTES = 256 * 1024 * 1024;
+const OVERFLOW_INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
+const PRIMARY_IDLE_MS = 60_000;
+const OVERFLOW_IDLE_MS = 10_000;
+type SearchSlot = {
+  worker?: Worker;
+  busy: boolean;
+  idle?: NodeJS.Timeout;
+  // The idle delay ran out while another search was running.
+  expired?: boolean;
+  indexBudgetBytes: number;
+  idleMs: number;
+};
+const slots: SearchSlot[] = [
+  { busy: false, indexBudgetBytes: PRIMARY_INDEX_BUDGET_BYTES, idleMs: PRIMARY_IDLE_MS },
+  { busy: false, indexBudgetBytes: OVERFLOW_INDEX_BUDGET_BYTES, idleMs: OVERFLOW_IDLE_MS },
+];
+let runningSearches = 0;
+
+// An idle worker gives its heap back, but never while a search runs: the
+// other worker may be busy long enough to outlast the idle delay, and the
+// client's next search would then rebuild the indexes this worker holds.
+function stopIdleWorker(slot: SearchSlot, worker: Worker) {
+  slot.expired = false;
+  // Hold the slot while exiting so a new worker cannot overlap this one.
+  slot.busy = true;
+  worker.terminate().catch(() => {}).finally(() => { slot.busy = false; });
+}
+
+function keepIdleWorker(slot: SearchSlot) {
+  const idleWorker = slot.worker;
+  if (!idleWorker) return;
+  slot.idle = setTimeout(function expireIdleSearchWorker() {
+    if (slot.worker !== idleWorker || slot.busy) return;
+    if (runningSearches) slot.expired = true;
+    else stopIdleWorker(slot, idleWorker);
+  }, slot.idleMs).unref();
+}
+
+function stopExpiredWorkers() {
+  for (const slot of slots) {
+    if (slot.expired && slot.worker && !slot.busy) stopIdleWorker(slot, slot.worker);
+    slot.expired = false;
+  }
+}
 
 // One independently retained generation for both lexical slots. A busy
 // semantic worker never queues extra work behind an in-flight load or encoder.
@@ -172,12 +222,15 @@ export async function searchHeadless(
   const slot = slots.find(candidate => !candidate.busy);
   if (!slot) throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
   slot.busy = true;
+  slot.expired = false;
   clearTimeout(slot.idle);
+  runningSearches++;
   try {
     let worker = slot.worker;
     if (!worker) {
       worker = new Worker(new URL("./headlessVaultSearchWorker.js", import.meta.url), {
         resourceLimits: { maxOldGenerationSizeMb: 640 },
+        workerData: { indexBudgetBytes: slot.indexBudgetBytes } satisfies SearchWorkerData,
       });
       const created = worker;
       // Keep worker failures contained even between requests.
@@ -211,16 +264,10 @@ export async function searchHeadless(
   } finally {
     // A cooperative stop can keep the validated prefix for an immediate retry.
     // After an idle interval even a fully populated cache gives its heap back.
-    const idleWorker = slot.worker;
-    if (idleWorker) {
-      slot.idle = setTimeout(() => {
-        if (slot.worker !== idleWorker || slot.busy) return;
-        // Hold the slot while exiting so a new worker cannot overlap this one.
-        slot.busy = true;
-        idleWorker.terminate().catch(() => {}).finally(() => { slot.busy = false; });
-      }, SEARCH_IDLE_MS).unref();
-    }
+    runningSearches--;
+    keepIdleWorker(slot);
     slot.busy = false;
+    if (!runningSearches) stopExpiredWorkers();
   }
 }
 

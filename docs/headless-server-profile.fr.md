@@ -1320,14 +1320,28 @@ option.
   l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
   contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
   seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
-  jusqu’à 128 Mio de Markdown (taille sur disque) et 16 Mio estimés d’index
-  réutilisables pour la recherche classée. Les recherches en cours et les
-  regex utilisent aussi de la mémoire de travail. Les demandes excédentaires
+  jusqu’à 128 Mio de Markdown (taille sur disque). Le worker principal, celui
+  qu’une recherche prend dès qu’il est libre, garde un budget estimé de
+  256 Mio d’index réutilisables pour la recherche classée. Le worker de
+  débordement, utilisé seulement quand deux recherches se chevauchent, en
+  garde 16 Mio : des recherches simultanées ne doublent donc pas les index
+  retenus. Quand un index n’entre pas dans le budget, le worker libère d’abord
+  les index des notes les moins récemment utilisées hors de la recherche en
+  cours et garde leur texte. Une recherche n’évince jamais les index de ses
+  propres notes : un périmètre plus grand que le budget réutilise la partie
+  déjà en cache et retokénise le reste. Les résultats ne dépendent pas du
+  cache. Les recherches en cours et les regex utilisent aussi de la mémoire
+  de travail. Les demandes excédentaires
   reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
   déconnexion HTTP arrête la recherche et conserve les lectures terminées
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
-  il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
-  son cache.
+  il est arrêté de force. Un worker inactif s’arrête et libère ses caches,
+  index retenus compris : le worker principal après 60 secondes sans
+  recherche, le worker de débordement après 10 secondes. Aucun worker ne
+  s’arrête pour inactivité pendant qu’une recherche tourne ; un worker dont le
+  délai expire pendant une recherche sur l’autre worker s’arrête dès
+  qu’aucune recherche ne tourne plus. Une recherche qui suit plus de
+  60 secondes d’inactivité retokénise donc son périmètre.
 
 ### Fraîcheur de `smart_semantic_search`
 
@@ -1409,8 +1423,21 @@ générations de 73 000 et 88 000 lignes ont
 été servies à froid, à chaud et après un changement de génération ; le tas du
 worker est resté sous 340 Mio. Les vecteurs vivent hors du tas V8 et la mémoire
 native de l’encodeur n’y est pas comptée : dimensionner l’hôte ou le conteneur
-sur la mémoire résidente du processus, de 1,3 à 1,5 Gio pour le processus entier
-dans cette mesure (recherche lexicale comprise), pas sur le réglage du tas. Une génération invalide reste refusée jusqu’à ce que
+sur la mémoire résidente du processus, pas sur le réglage du tas.
+
+Un essai distinct sous Windows 11 (Node 24) portait sur 8 832 notes et une
+génération de 59 462 lignes, avec l’encodeur local multilingual-e5-small
+et un tas limité à 640 Mio pour le worker sémantique. Avec un délai
+d’inactivité de 60 secondes pour le worker lexical principal, le processus
+serveur a atteint un pic de 1 572 Mio en recherche séquentielle et de
+2 002 Mio avec deux recherches hybrides simultanées (`PeakWorkingSet64`
+sous Windows, démarrage compris). Les workers lexical principal et sémantique
+peuvent tous deux conserver leur mémoire pendant une minute d’inactivité.
+Un essai antérieur avec un délai de 10 secondes et le même budget d’index
+estimait à 226,7 Mio les index lexicaux conservés après une recherche à chaud.
+La mémoire en conteneur Linux reste à vérifier avec le délai de 60 secondes.
+
+Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
