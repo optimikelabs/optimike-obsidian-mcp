@@ -186,6 +186,7 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_LINK_INDEX: z.string().optional(),
     OBSIDIAN_HEADLESS_BASES_TARGET: z.string().optional(),
     OBSIDIAN_HEADLESS_BASES_SELECTION: z.string().optional(),
+    OBSIDIAN_HEADLESS_BASES_DECLARED: z.string().optional(),
     OBSIDIAN_HEADLESS_DIRECT_READS: z.string().optional(),
     OBSIDIAN_HEADLESS_READ_PROVENANCE: z.string().optional(),
     OBSIDIAN_HEADLESS_OPERON_READS: z.string().optional(),
@@ -664,6 +665,7 @@ export const config = {
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
   obsidianHeadlessBasesTarget: env.OBSIDIAN_HEADLESS_BASES_TARGET === "true",
   obsidianHeadlessBasesSelection: env.OBSIDIAN_HEADLESS_BASES_SELECTION === "true",
+  obsidianHeadlessBasesDeclared: env.OBSIDIAN_HEADLESS_BASES_DECLARED === "true",
   obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",
   obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",
   obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&

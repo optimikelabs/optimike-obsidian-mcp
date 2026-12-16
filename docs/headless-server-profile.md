@@ -87,6 +87,62 @@ described below is configured; then the response carries the same Sync
 evidence as the direct reads. The setting is
 off by default and has no effect in the other runtime modes.
 
+### Declared Bases tier
+
+`OBSIDIAN_HEADLESS_BASES_DECLARED=true` lets `bases_query` answer, in
+`headless-readonly`, `headless-guarded` and `headless-filesystem`, the Bases the
+strict selector refuses. It is off by default, so the default route still
+returns either the strict selector's exact page or a refusal. The strict
+selector keeps priority: when it can prove a page, the reply is unchanged. The
+targeted configuration compiler, when enabled, takes precedence and still
+serves no rows.
+
+The declared tier reads the Base's global filter and the active view's filter
+in a closed grammar: `and`, `or` and `not` groups (`not` is true when no item
+is), `!`, `&&`, `||`, parentheses, `==`, `!=`, `<`, `<=`, `>`, `>=`,
+`.contains()`, `.startsWith()`, `.endsWith()`, `file.inFolder()`,
+`file.hasProperty()`, `file.name` (with its extension), `file.basename`,
+`file.path`, `file.folder`, `file.ext`, `link()`, `list()` and note properties,
+bare or as `note.<name>`, including accented names. Property values come from
+the raw YAML frontmatter. Links are compared by note name, so a `#` or `[` in a
+file name does not matter; an unquoted `- [[X]]` item, which YAML reads as a
+nested list, is a link to `X`. Text `contains` ignores case; list membership
+and other text comparisons keep it.
+
+These constructions refuse with `base_row_selection_requires_desktop` (or
+`base_query_requires_obsidian` without `OBSIDIAN_HEADLESS_BASES_SELECTION`),
+naming `declaredBaseFeature` and a structural `declaredBaseConstruction`
+without the expression or the view name: `formula.*` in a filter, `this`,
+`file.links`, `file.backlinks`, `file.hasLink()`, `file.hasTag()`, `file.tags`,
+`file.ctime`, `file.mtime`, `today()`, `now()`, `date()`, regular expressions,
+`.map()`, `.filter()`, `.isType()`, `.split()`, `.replace()`, indexing, and a
+grouping that selects rows (`groupOrder`). Formulas used only in `formulas`,
+`order`, `sort` or `properties` are omitted and listed. `bases_get_schema`
+still returns `base_schema_requires_obsidian`.
+
+A reply carries `source: filesystem-declared`, `selectionTier: declared`,
+`freshness: local-disk`, the same `upstreamSync` evidence as the direct reads,
+and `evaluate: false`, even when the request kept `evaluate: true`. Its
+`declared` object says what was not proven or applied: `desktopIdentical:
+false`, `order` (`path`, or the request sort then the path; the saved view sort
+is not applied), `omittedFormulas`, `omittedColumns`, `viewLimitIgnored` (the
+request's `limit` and `page` apply), `groupingIgnored`, and counters when they
+are not zero. A note whose value the filters cannot compare (a YAML mapping, a
+malformed frontmatter, a value of another type) does not match, does not make
+the view fail, and is counted in `atypicalNotes` (`malformedFrontmatter` for
+the frontmatter that does not parse). Notes excluded by Obsidian's Excluded files setting are not listed. Hidden entries (such as `.obsidian`) are ignored as in Obsidian; paths excluded by `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, symbolic links and junctions are never read or followed and are counted. `warnings` repeats these labels in sentences.
+
+The tier has no 500-note limit. It decides each note on its file values first
+and reads properties only when the result still depends on them. Properties
+are kept in a bounded in-memory index; an entry is reused only while the note
+keeps the same size, modification time, change time and inode, so an edited
+note is read again by the next query. On Windows 11 with Node 24, over a vault
+of about 9,000 notes, 49 views of 8 Bases were served:
+48 returned the same row sets as Obsidian Desktop and the view with a saved
+limit returned a superset, as described above. The other 21 views refused. The
+first query took 2 to 3.3 seconds and later queries 0.23 to 1.5 seconds,
+against 0.05 to 0.8 seconds for Desktop.
+
 ### Experimental targeted configuration compiler
 
 `OBSIDIAN_HEADLESS_BASES_TARGET=true` opts into compilation in

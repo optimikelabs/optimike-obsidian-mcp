@@ -96,6 +96,66 @@ Sync facultatif décrit plus bas est configuré ; la réponse porte alors la mê
 preuve Sync que les lectures directes.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
 
+### Palier déclaré des Bases
+
+`OBSIDIAN_HEADLESS_BASES_DECLARED=true` permet à `bases_query` de répondre, en
+`headless-readonly`, `headless-guarded` et `headless-filesystem`, aux Bases que
+le sélecteur strict refuse. Le réglage est désactivé par défaut : la route par
+défaut renvoie toujours la page exacte du sélecteur strict ou un refus. Le
+sélecteur strict reste prioritaire : quand il prouve une page, la réponse ne
+change pas. Le compilateur de configurations ciblées, s'il est activé, passe
+avant et ne sert toujours aucune ligne.
+
+Le palier déclaré lit le filtre global de la Base et celui de la vue active
+dans une grammaire fermée : groupes `and`, `or` et `not` (`not` est vrai quand
+aucun élément ne l'est), `!`, `&&`, `||`, parenthèses, `==`, `!=`, `<`, `<=`,
+`>`, `>=`, `.contains()`, `.startsWith()`, `.endsWith()`, `file.inFolder()`,
+`file.hasProperty()`, `file.name` (avec son extension), `file.basename`,
+`file.path`, `file.folder`, `file.ext`, `link()`, `list()` et propriétés de
+note, nues ou sous la forme `note.<nom>`, noms accentués compris. Les valeurs
+viennent du frontmatter YAML brut. Les liens sont comparés par nom de note :
+un `#` ou un `[` dans un nom de fichier ne gêne pas ; un élément `- [[X]]` non
+guillemeté, que YAML lit comme une liste imbriquée, est un lien vers `X`.
+`contains` sur un texte ignore la casse ; l'appartenance à une liste et les
+autres comparaisons de texte la respectent.
+
+Ces constructions refusent avec `base_row_selection_requires_desktop` (ou
+`base_query_requires_obsidian` sans `OBSIDIAN_HEADLESS_BASES_SELECTION`), en
+indiquant `declaredBaseFeature` et une position structurelle
+`declaredBaseConstruction`, sans l'expression ni le nom de vue : `formula.*`
+dans un filtre, `this`, `file.links`, `file.backlinks`, `file.hasLink()`,
+`file.hasTag()`, `file.tags`, `file.ctime`, `file.mtime`, `today()`, `now()`,
+`date()`, expressions régulières, `.map()`, `.filter()`, `.isType()`,
+`.split()`, `.replace()`, l'indexation et un regroupement qui sélectionne des
+lignes (`groupOrder`). Les formules présentes seulement dans `formulas`,
+`order`, `sort` ou `properties` sont omises et listées. `bases_get_schema`
+renvoie toujours `base_schema_requires_obsidian`.
+
+Une réponse indique `source: filesystem-declared`, `selectionTier: declared`,
+`freshness: local-disk`, la même preuve `upstreamSync` que les lectures
+directes et `evaluate: false`, même si la requête gardait `evaluate: true`.
+Son objet `declared` dit ce qui n'est ni prouvé ni appliqué :
+`desktopIdentical: false`, `order` (`path`, ou le tri de la requête puis le
+chemin ; le tri enregistré de la vue n'est pas appliqué), `omittedFormulas`,
+`omittedColumns`, `viewLimitIgnored` (le `limit` et la `page` de la requête
+s'appliquent), `groupingIgnored`, et des compteurs quand ils ne sont pas nuls.
+Une note dont les filtres ne peuvent pas comparer la valeur (un dictionnaire
+YAML, un frontmatter illisible, une valeur d'un autre type) ne correspond pas,
+ne fait pas échouer la vue et est comptée dans `atypicalNotes`
+(`malformedFrontmatter` pour un frontmatter qui ne s'analyse pas). Les notes exclues par le réglage Fichiers exclus d'Obsidian ne sont pas listées. Les entrées cachées (comme `.obsidian`) sont ignorées comme dans Obsidian ; les chemins exclus par `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, les liens symboliques et les jonctions ne sont jamais lus ni suivis et sont comptés. `warnings` reprend ces étiquettes en phrases.
+
+Le palier n'a pas de plafond de 500 notes. Il décide chaque note d'abord sur
+ses valeurs de fichier et ne lit ses propriétés que si le résultat en dépend
+encore. Les propriétés sont gardées dans un index borné en mémoire ; une entrée
+n'est réutilisée que tant que la note garde la même taille, la même date de
+modification, la même date de changement et le même inode : une note modifiée
+est relue à la requête suivante. Sous Windows 11 avec Node 24, sur un coffre
+d'environ 9 000 notes, 49 vues de 8 Bases ont été servies :
+48 ont renvoyé les mêmes ensembles de lignes qu'Obsidian Desktop et la vue à
+limite enregistrée un sur-ensemble, comme décrit plus haut. Les 21 autres vues
+ont refusé. La première requête a pris de 2 à 3,3 secondes et les suivantes de
+0,23 à 1,5 seconde, contre 0,05 à 0,8 seconde pour Desktop.
+
 ### Compilateur expérimental de configurations ciblées
 
 `OBSIDIAN_HEADLESS_BASES_TARGET=true` active la compilation en

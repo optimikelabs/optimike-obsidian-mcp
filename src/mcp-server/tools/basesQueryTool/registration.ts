@@ -42,7 +42,10 @@ export async function registerBasesQueryTool(
           description: headlessBaseSelection?.targetCompiler
             ? "Check a targeted Base configuration on disk. Returns an explicit refusal; this experimental path does not serve rows."
             : headlessBaseSelection
-            ? "Read Markdown rows from a supported Base on disk using the live Bases Bridge row scope. Returns warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change."
+            ? "Read Markdown rows from a supported Base on disk using the live Bases Bridge row scope. Returns warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change." +
+              (headlessBaseSelection.declaredTier
+                ? " Otherwise, saved filters in a closed grammar return labeled declared rows, ordered by path, without formulas."
+                : "")
             : TOOL_DESCRIPTION,
           inputSchema: mcpSchemaValidatedBy(BasesQueryInputSchema, BasesQueryDispatchSchema),
           annotations: READ_ONLY_TOOL_ANNOTATIONS,
