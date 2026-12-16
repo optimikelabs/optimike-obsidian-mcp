@@ -189,12 +189,19 @@ function folderInPlace(folder) {
 function fileId(stat) {
   return stat && stat.isFile() ? { dev: String(stat.dev), ino: String(stat.ino), nlink: Number(stat.nlink) } : null;
 }
+function sameFilePair(fdInfo, pathInfo) {
+  if (!fdInfo || !pathInfo || fdInfo.nlink !== 1 || pathInfo.nlink !== 1) return false;
+  // On Windows Node 22.13.x (libuv < 1.50), fstatSync and lstatSync can report different st_dev formats while
+  // sharing the exact 64-bit NTFS file index (ino); on POSIX both dev and ino must match.
+  return fdInfo.ino === pathInfo.ino && (process.platform === "win32" || fdInfo.dev === pathInfo.dev);
+}
 function sameRegistryFile(folder, registry, fd, opened) {
   if (!folderInPlace(folder)) refuse("The journal folder " + shown(folder) + " was moved, removed or replaced.");
   const fdInfo = fileId(fs.fstatSync(fd, { bigint: true }));
   const pathInfo = fileId(fs.lstatSync(registry, { bigint: true, throwIfNoEntry: false }));
-  if (!fdInfo || fdInfo.nlink !== 1 || !pathInfo || pathInfo.nlink !== 1 ||
-      fdInfo.dev !== opened.dev || fdInfo.ino !== opened.ino || pathInfo.dev !== opened.dev || pathInfo.ino !== opened.ino) {
+  if (!sameFilePair(fdInfo, pathInfo) ||
+      fdInfo.dev !== opened.fd.dev || fdInfo.ino !== opened.fd.ino ||
+      pathInfo.dev !== opened.path.dev || pathInfo.ino !== opened.path.ino) {
     refuse(REGISTRY_NAME + " at " + shown(registry) + " was moved, unlinked or replaced.");
   }
   return fs.fstatSync(fd);
@@ -239,10 +246,11 @@ function acquireOperatorLock(folder) {
   const lockFd = fs.openSync(lockPath, fs.constants.O_RDWR | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   let opened;
   try {
-    const info = fileId(fs.fstatSync(lockFd, { bigint: true }));
-    if (!info || info.nlink !== 1) refuse(LOCK_NAME + " is not a regular file with one name; nothing was changed.");
+    const fdInfo = fileId(fs.fstatSync(lockFd, { bigint: true }));
+    const pathInfo = fileId(fs.lstatSync(lockPath, { bigint: true, throwIfNoEntry: false }));
+    if (!sameFilePair(fdInfo, pathInfo)) refuse(LOCK_NAME + " is not a regular file with one name; nothing was changed.");
     if (process.platform !== "win32") fs.fchmodSync(lockFd, 0o600);
-    opened = info;
+    opened = pathInfo;
   } finally {
     fs.closeSync(lockFd);
   }
@@ -275,11 +283,13 @@ function acquireOperatorLock(folder) {
 function openRegistry(folder, registry) {
   const fd = fs.openSync(registry, fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   try {
-    const info = fileId(fs.fstatSync(fd, { bigint: true }));
-    if (!info || info.nlink !== 1) refuse(REGISTRY_NAME + " is not a regular file with one name; nothing was changed.");
+    const fdInfo = fileId(fs.fstatSync(fd, { bigint: true }));
+    const pathInfo = fileId(fs.lstatSync(registry, { bigint: true, throwIfNoEntry: false }));
+    if (!sameFilePair(fdInfo, pathInfo)) refuse(REGISTRY_NAME + " is not a regular file with one name; nothing was changed.");
     if (process.platform !== "win32") fs.fchmodSync(fd, 0o600);
-    verifyRegistryFd(folder, registry, fd, info);
-    return { fd, opened: info };
+    const opened = { fd: fdInfo, path: pathInfo };
+    verifyRegistryFd(folder, registry, fd, opened);
+    return { fd, opened };
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 
