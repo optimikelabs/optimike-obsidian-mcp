@@ -213,6 +213,23 @@ function verifyRegistryFd(folder, registry, fd, opened) {
   const stat = sameRegistryFile(folder, registry, fd, opened);
   const damage = registryDamage(readAllFd(fd, stat.size));
   if (damage) damaged(registry, damage);
+  return stat.size;
+}
+function verifyAppendedLine(folder, registry, fd, opened, beforeSize, expectedLine) {
+  const stat = sameRegistryFile(folder, registry, fd, opened);
+  const expectedSize = beforeSize + expectedLine.length;
+  if (stat.size !== expectedSize) {
+    throw new Error(REGISTRY_NAME + " size after fsync is " + stat.size + " bytes, expected " + expectedSize + " bytes.");
+  }
+  const actual = Buffer.alloc(expectedLine.length);
+  for (let read = 0; read < actual.length;) {
+    const count = fs.readSync(fd, actual, read, actual.length - read, beforeSize + read);
+    if (count === 0) break;
+    read += count;
+  }
+  if (!actual.equals(expectedLine)) {
+    throw new Error(REGISTRY_NAME + " bytes after fsync do not match the appended receipt line.");
+  }
 }
 
 // Per-journal serialization lock across operator commands, held from before registry validation until after fsync and
@@ -346,19 +363,27 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
 
     // Everything the line needs is read before the transaction, so that nothing after the commit can fail to build it.
     const fixed = { storeSha256: fileHash(require.resolve("./store.cjs")), resolveSha256: fileHash(__filename), ...versions() };
-    // The journal is opened, and found to be the one shown, before its lock and registry are opened (or created) beside it.
+    // The journal is opened, and found to be the one shown, before its lock is acquired beside it.
     journal = openOperatorJournal({ directory: located.folder, vaultId: located.vaultId });
     journal.verify(seen.journal);
     hooks.beforeTransaction?.();
     lock = acquireOperatorLock(located.folder);
-    const reg = openRegistry(located.folder, registry);
-    fd = reg.fd;
-    hooks.beforeCommit?.();
+    // Defer creating operator-resolutions.jsonl until inside BEGIN IMMEDIATE after eligibility checks pass,
+    // and re-verify it again right before COMMIT.
+    let reg = null;
+    const ensureRegistry = () => {
+      if (!reg) {
+        reg = openRegistry(located.folder, registry);
+        fd = reg.fd;
+        hooks.beforeCommit?.();
+      }
+      verifyRegistryFd(located.folder, registry, fd, reg.opened);
+    };
     receipt = journal.resolveOperatorAlert({
       action: request.action,
       journal: seen.journal,
       alert,
-      beforeCommit: () => verifyRegistryFd(located.folder, registry, fd, reg.opened),
+      beforeCommit: ensureRegistry,
     });
     // Committed: the alert IS closed. From here on, any failure exits with code 3 and gives the line to keep.
     line = JSON.stringify({ at: receipt.resolvedAt, action: request.action, alertId: request.alertId, seq: identity.seq,
@@ -366,9 +391,11 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
       ...(request.action === "confirm-deletion" ? { alsoClosed: receipt.alsoClosed, releasedPins: receipt.releasedPins } : {}),
       reason: request.reason, operator, journal: DB_NAME, journalId: receipt.journalId, vaultId: receipt.vaultId, ...fixed }) + "\n";
     hooks.afterCommit?.();
-    sameRegistryFile(located.folder, registry, fd, reg.opened);
-    appendLine(registryIo, fd, Buffer.from(line));
-    sameRegistryFile(located.folder, registry, fd, reg.opened);
+    const lineBytes = Buffer.from(line);
+    const beforeSize = verifyRegistryFd(located.folder, registry, fd, reg.opened);
+    appendLine(registryIo, fd, lineBytes);
+    hooks.afterFsync?.();
+    verifyAppendedLine(located.folder, registry, fd, reg.opened, beforeSize, lineBytes);
     say("\nClosed " + request.alertId + " as " + receipt.resolution + " at " + receipt.resolvedAt + ". Registry: " + shown(registry));
     say(shownJson(line.trimEnd()));
     return EXIT.done;

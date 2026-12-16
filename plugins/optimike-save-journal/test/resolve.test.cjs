@@ -891,3 +891,75 @@ test("R2-LOW: journalId containing ESC and U+202E is escaped on stdout", async t
   assert.ok(!res.out.includes(ESC) && !res.out.includes(RLO), "no raw ESC or RLO in stdout");
   assert.match(res.out, /jid-\\u001b\[31m\\u202efake/);
 });
+
+// Recheck 2 regressions (Astra on 7e008f63): post-commit fragment, post-fsync truncation, WAL header check, late refusal.
+test("R3-HIGH-a: fragment appended to registry after commit before appendLine exits code 3 without concatenating", async t => {
+  const s = fixture(t);
+  const alert = s.alerts["Notes/Modified.md"];
+  const alertId = s.id("Notes/Modified.md");
+  const reg = path.join(s.folder, REGISTRY_NAME);
+  const res = await run(argsFor(s, "ignore", alertId, "post-commit fragment"), alertId + "\n", {
+    hooks: {
+      afterCommit: () => { fs.appendFileSync(reg, "{\"partial"); },
+    },
+  });
+  assert.equal(res.code, EXIT.unrecorded, res.err);
+  assert.match(res.err, /is damaged/);
+  assert.match(res.err, /Keep this line by hand:/);
+  assert.equal(statusOf(s.folder, alert), "ignored");
+  assert.equal(fs.readFileSync(reg, "utf8"), "{\"partial", "receipt not concatenated onto fragment");
+});
+
+test("R3-HIGH-b: registry truncated to 0 bytes right after fsync exits code 3 with recoverable line", async t => {
+  const s = fixture(t);
+  const alert = s.alerts["Notes/Modified.md"];
+  const alertId = s.id("Notes/Modified.md");
+  const reg = path.join(s.folder, REGISTRY_NAME);
+  const res = await run(argsFor(s, "ignore", alertId, "post-fsync truncate"), alertId + "\n", {
+    hooks: {
+      afterFsync: () => { fs.truncateSync(reg, 0); },
+    },
+  });
+  assert.equal(res.code, EXIT.unrecorded, res.err);
+  assert.match(res.err, /size after fsync is 0 bytes/);
+  assert.match(res.err, /Keep this line by hand:/);
+  assert.equal(statusOf(s.folder, alert), "ignored");
+  assert.equal(fs.readFileSync(reg).length, 0);
+});
+
+test("R3-MEDIUM-wal: WAL main or authority database is refused before opening with zero -shm/-wal files created", async t => {
+  for (const targetName of [DB_NAME, AUTHORITY_NAME]) {
+    const s = fixture(t);
+    const alertId = s.id("Notes/Modified.md");
+    const targetPath = path.join(s.folder, targetName);
+    const db = new DatabaseSync(targetPath);
+    try { db.exec("PRAGMA journal_mode = WAL;"); } finally { db.close(); }
+    // Ensure no -shm/-wal left from setup before calling resolve.
+    for (const suffix of ["-shm", "-wal"]) {
+      const side = targetPath + suffix;
+      if (fs.existsSync(side)) fs.unlinkSync(side);
+    }
+    const beforeFiles = fs.readdirSync(s.folder).sort();
+    const res = await run(argsFor(s, "ignore", alertId, "wal check"), alertId + "\n");
+    assert.equal(res.code, EXIT.refused, targetName + ": " + res.err);
+    assert.match(res.err, /WAL|format version/i);
+    assert.deepEqual(fs.readdirSync(s.folder).sort(), beforeFiles, targetName + ": no -shm/-wal created");
+    assert.equal(fs.existsSync(targetPath + "-shm"), false);
+    assert.equal(fs.existsSync(targetPath + "-wal"), false);
+  }
+});
+
+test("R3-LOW-late-refusal: server closes alert while typing -> refused without creating empty operator-resolutions.jsonl", async t => {
+  const s = fixture(t);
+  const alert = s.alerts["Notes/Modified.md"];
+  const alertId = s.id("Notes/Modified.md");
+  const res = await run(argsFor(s, "ignore", alertId, "late refusal"), alertId + "\n", {
+    during: () => {
+      const j = s.open();
+      try { j.resolveDisappearance(alert.seq, alert.triggerSeq, "restored"); } finally { s.close(); }
+    },
+  });
+  assert.equal(res.code, EXIT.refused, res.err);
+  assert.match(res.err, /closed meanwhile/);
+  assert.equal(fs.existsSync(path.join(s.folder, REGISTRY_NAME)), false, "no empty registry file created on late refusal");
+});

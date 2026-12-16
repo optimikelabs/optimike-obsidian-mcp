@@ -3157,6 +3157,27 @@ const OPERATOR_TABLES = ["entries", "blobs", "heads", "disappearances", "retenti
 const OPERATOR_RESOLUTIONS = Object.freeze({ ignore: "ignored", restored: "restored", "confirm-deletion": "deletion-confirmed" });
 const ALERT_FIELDS = ["path", "sha256", "kind", "reasonCode", "vaultId", "entryVaultId", "savedAt", "event", "planId", "reason", "keptSha256", "confirmable"];
 const sameList = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => value === right[index]);
+const SQLITE_MAGIC = Buffer.from("SQLite format 3\0");
+function assertRollbackSqliteHeader(file, refuse) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const header = Buffer.alloc(20);
+    const read = fs.readSync(fd, header, 0, 20, 0);
+    if (read < 20 || !header.subarray(0, 16).equals(SQLITE_MAGIC)) {
+      refuse("File " + file + " is not a valid SQLite database; nothing was changed.");
+    }
+    if (header[18] !== 1 || header[19] !== 1) {
+      refuse("File " + file + " uses SQLite format version " + header[18] + "/" + header[19] +
+        " (expected legacy rollback journal 1/1, not WAL); nothing was changed.");
+    }
+  } catch (error) {
+    if (error.code === "OPERATOR_REFUSED") throw error;
+    refuse("Cannot read SQLite header of " + file + " (" + error.message + "); nothing was changed.");
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* closing */ } }
+  }
+}
 function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.now, monotonicNow = () => performance.now() }) {
   const refuse = message => { throw generationError("OPERATOR_REFUSED", message); };
   if (typeof directory !== "string" || !path.isAbsolute(directory) || typeof vaultId !== "string" || !/^[\da-f]{64}$/.test(vaultId)) {
@@ -3176,6 +3197,9 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
   const opened = fileIdentity(file);
   if (!opened) refuse("No journal file " + DB_NAME + " in " + directory + "; nothing was created.");
   if (!fileIdentity(authorityFile)) refuse("No generation authority " + AUTHORITY_NAME + " in " + directory + "; nothing was created.");
+  // Check both SQLite headers before opening so a WAL database is refused without SQLite creating -shm/-wal files.
+  assertRollbackSqliteHeader(file, refuse);
+  assertRollbackSqliteHeader(authorityFile, refuse);
   // mode=ro during inspection so SQLite cannot recover a hot rollback journal or touch any byte before confirmation;
   // mode=rw after confirmation so SQLite opens only existing files and never creates the journal or authority.
   const existing = name => { const url = pathToFileURL(name); url.searchParams.set("mode", readOnly ? "ro" : "rw"); return url; };
@@ -3188,6 +3212,7 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
     if (!readOnly) db.exec("PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
     if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode; nothing was changed.");
     db.prepare("ATTACH DATABASE ? AS authority").run(existing(authorityFile).href);
+    if (db.prepare("PRAGMA authority.journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode for the authority; nothing was changed.");
     if (!readOnly) db.exec("PRAGMA authority.synchronous = EXTRA; PRAGMA foreign_keys = ON;");
   } catch (error) {
     db.close();
@@ -3325,6 +3350,8 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
       if (!ids.includes(id) || alsoClosed.join() !== (action === "confirm-deletion" ? shown.alsoCloses.join() : "")) {
         refuse("The journal did not close exactly what was shown; nothing was changed.");
       }
+      // Final pre-commit check right before COMMIT so any external registry swap during SQL mutations rolls back cleanly.
+      beforeCommit?.();
       return { alertId: id, resolution, resolvedMs: at, resolvedAt: new Date(at).toISOString(), alsoClosed, releasedPins,
         journalId: current.journalId, vaultId: current.vaultId };
     });
