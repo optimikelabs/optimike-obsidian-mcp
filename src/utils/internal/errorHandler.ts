@@ -12,6 +12,7 @@ import { logger } from "./logger.js";
 import { isPublicToolInputIssues, type PublicToolInputIssues } from "./toolInputValidation.js";
 import { BASE_FORMULA_ENGINE_REFUSAL, isPublicFormulaCheck, type PublicFormulaCheck } from "../../services/basesEngineContract.js";
 import { BASE_QUERY_FILTER_ERROR, isBaseQueryFilterNode } from "../../services/baseQueryFilter.js";
+import { DECLARED_BASE_FEATURES } from "../../services/headlessDeclaredBaseFeatures.js";
 import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
@@ -241,6 +242,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "targetBaseFeature",
   "targetBaseConstruction",
   "targetBaseOffset",
+  "declaredBaseFeature",
+  "declaredBaseConstruction",
+  "declaredBaseOffset",
   // Bases engine refusal: bounded, schema-checked formula diagnosis.
   "formulaCheck",
   // Note-name refusal (shared rule): closed hint and a validated suggestion.
@@ -749,6 +753,10 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   }
   if (field === "filterNode") return isBaseQueryFilterNode(value);
   if (field === "targetBaseFeature") return TARGET_BASE_FEATURES.has(value);
+  if (field === "declaredBaseFeature") return DECLARED_BASE_FEATURES.has(value);
+  if (field === "declaredBaseConstruction") {
+    return value.length <= 256 && /^(?:base|filters|views|request)(?:\.(?:and|or|not|type|groupBy|filters|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
+  }
   if (field === "targetBaseConstruction") {
     return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
   }
@@ -788,6 +796,7 @@ function isSafeDiagnosticValue(
   }
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
+    if (field === "declaredBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
     if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&

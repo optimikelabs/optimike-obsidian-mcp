@@ -520,9 +520,28 @@ export interface BaseQueryResponse extends Partial<UpstreamSyncEvidence> {
   page: number;
   rows: BaseQueryRow[];
   evaluate?: boolean;
-  source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection";
+  source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection" | "filesystem-declared";
   freshness?: "local-disk";
   limitations?: string[];
+  /** Present only on a headless declared-tier reply: not proven identical to Desktop. */
+  selectionTier?: "declared";
+  declared?: DeclaredSelectionLabel;
+}
+
+/** What a declared-tier reply did not prove or did not apply. */
+export interface DeclaredSelectionLabel {
+  desktopIdentical: false;
+  order: "path" | "request-sort-then-path";
+  omittedFormulas: string[];
+  omittedColumns: string[];
+  viewLimitIgnored?: number;
+  groupingIgnored?: true;
+  atypicalNotes?: number;
+  malformedFrontmatter?: number;
+  excludedByServerPolicy?: number;
+  skippedEntries?: number;
+  unreadableNotes?: number;
+  propertyIndex: { reused: number; refreshed: number };
 }
 
 /**

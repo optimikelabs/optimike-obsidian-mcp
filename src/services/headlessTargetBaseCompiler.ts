@@ -36,7 +36,26 @@ const methods = new Map([["contains",1],["toString",0],["inFolder",1],["replace"
 const precedence = new Map([["||",1],["&&",2],["==",3],["!=",3],[">=",4],[">",4],["<=",4],["<",4]]);
 const tokenPattern = /\s+|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\/\^(?:\\.|[^/\\\r\n])*\/|[\p{L}_][\p{L}\p{M}\p{N}_]*|(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\|\||&&|==|!=|>=|<=|[.(),[\]!<>\-]/uy;
 
-function scan(value: unknown, at: string, deps: Dependency[]) {
+/**
+ * The names an expression may use. Other callers (the declared Bases tier)
+ * pass a narrower or different table. `refusal` names the refused feature.
+ */
+export type ExpressionGrammar = {
+  fileFields: ReadonlySet<string>;
+  functions: ReadonlyMap<string, number[]>;
+  methods: ReadonlyMap<string, number>;
+  refusal?: (kind: "function" | "method" | "file", name: string) => string;
+};
+const targetGrammar: ExpressionGrammar = { fileFields, functions, methods };
+
+/** Parse one expression with a given grammar. Throws {@link ExpressionRefusal}. */
+export function parseExpression(value: unknown, at: string, grammar: ExpressionGrammar): TargetExpression {
+  return scan(value, at, [], grammar);
+}
+export { Unsupported as ExpressionRefusal };
+
+function scan(value: unknown, at: string, deps: Dependency[], grammar: ExpressionGrammar = targetGrammar) {
+  const { fileFields, functions, methods } = grammar;
   if (typeof value !== "string" || value.length > 4096) return refuse("expression_size_or_type", at);
   const tokens: { text: string; offset: number }[] = [];
   for (let offset = 0; offset < value.length;) {
@@ -56,7 +75,10 @@ function scan(value: unknown, at: string, deps: Dependency[]) {
     return { kind: "reference", space, key };
   };
   const call = (name: string, arities: number[] | undefined, depth: number, receiver?: TargetExpression): TargetExpression => {
-    if (!arities) return fail("expression_function");
+    if (!arities) {
+      const method = name.startsWith(".");
+      return fail(grammar.refusal?.(method ? "method" : "function", method ? name.slice(1) : name) ?? "expression_function");
+    }
     const args: TargetExpression[] = [];
     if (peek() !== ")") {
       do {
@@ -103,7 +125,7 @@ function scan(value: unknown, at: string, deps: Dependency[]) {
         key += "." + peek();
         cursor++;
       }
-      if (!fileFields.has(key)) return fail("expression_file_reference");
+      if (!fileFields.has(key)) return fail(grammar.refusal?.("file", key) ?? "expression_file_reference");
       return referenceNode("file",key);
     }
     if (first === "this") return fail("expression_context");

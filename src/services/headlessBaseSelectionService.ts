@@ -7,6 +7,7 @@ import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
 import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
+import { queryDeclaredBase } from "./headlessDeclaredBaseService.js";
 import { requireTargetBaseExecution } from "./headlessTargetBaseCompiler.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
@@ -80,7 +81,12 @@ export class HeadlessBaseSelectionService {
    * opt-in settings. Collisions, locale and transient refusals are unchanged.
    */
   constructor(private readonly vault: string, readonly targetCompiler = false,
-    private readonly obsidianRefusal = false) {}
+    private readonly obsidianRefusal = false, readonly options: { declaredTier?: boolean } = {}) {}
+
+  /** The declared tier answers what strict selection refuses. Never with the target compiler. */
+  get declaredTier(): boolean {
+    return Boolean(this.options.declaredTier) && !this.targetCompiler;
+  }
 
   private async inventory(root: string) {
     const paths = new Map<string, InventoryEntry>();
@@ -121,14 +127,30 @@ export class HeadlessBaseSelectionService {
 
   async queryBase(baseId: string, request: BaseQueryRequest): Promise<BaseQueryResponse> {
     try {
-      return await this.selectFromDisk(baseId, request);
+      return await this.selectWithTiers(baseId, request);
     } catch (error) {
       if (this.obsidianRefusal && error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN &&
           error.details?.reasonCode === "base_row_selection_requires_desktop") {
+        const { declaredBaseFeature, declaredBaseConstruction, declaredBaseOffset } = error.details;
         throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Base selection requires Obsidian.",
-          { reasonCode: "base_query_requires_obsidian", feature: error.details.feature });
+          { reasonCode: "base_query_requires_obsidian", feature: error.details.feature,
+            ...(declaredBaseFeature !== undefined && { declaredBaseFeature, declaredBaseConstruction }),
+            ...(declaredBaseOffset !== undefined && { declaredBaseOffset }) });
       }
       throw error;
+    }
+  }
+
+  /** Strict selection first; its refusal falls back to the declared tier when enabled. */
+  private async selectWithTiers(baseId: string, request: BaseQueryRequest): Promise<BaseQueryResponse> {
+    try {
+      return await this.selectFromDisk(baseId, request);
+    } catch (error) {
+      const refusal = error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN &&
+        (error.details?.reasonCode === "base_row_selection_requires_desktop" ||
+          error.details?.reasonCode === "base_order_locale_unavailable");
+      if (!this.declaredTier || !refusal) throw error;
+      return queryDeclaredBase(this.vault, baseId, request, this.exclusions);
     }
   }
 
