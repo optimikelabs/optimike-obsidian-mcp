@@ -3155,8 +3155,9 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
 // caller resolved once (its realpath) and `vaultId` the id of the vault it read once: nothing is resolved here again.
 const OPERATOR_TABLES = ["entries", "blobs", "heads", "disappearances", "retention_active", "retention_clock", "journal_identity"];
 const OPERATOR_RESOLUTIONS = Object.freeze({ ignore: "ignored", restored: "restored", "confirm-deletion": "deletion-confirmed" });
-const ALERT_FIELDS = ["path", "sha256", "kind", "reasonCode", "vaultId", "entryVaultId"];
-function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow = () => performance.now() }) {
+const ALERT_FIELDS = ["path", "sha256", "kind", "reasonCode", "vaultId", "entryVaultId", "savedAt", "event", "planId", "reason", "keptSha256", "confirmable"];
+const sameList = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => value === right[index]);
+function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.now, monotonicNow = () => performance.now() }) {
   const refuse = message => { throw generationError("OPERATOR_REFUSED", message); };
   if (typeof directory !== "string" || !path.isAbsolute(directory) || typeof vaultId !== "string" || !/^[\da-f]{64}$/.test(vaultId)) {
     throw new Error("openOperatorJournal needs the physical journal folder and the vault id");
@@ -3175,19 +3176,25 @@ function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow 
   const opened = fileIdentity(file);
   if (!opened) refuse("No journal file " + DB_NAME + " in " + directory + "; nothing was created.");
   if (!fileIdentity(authorityFile)) refuse("No generation authority " + AUTHORITY_NAME + " in " + directory + "; nothing was created.");
-  // mode=rw: SQLite opens the file only if it exists; it never creates it (nor the authority on ATTACH).
-  const existing = name => { const url = pathToFileURL(name); url.searchParams.set("mode", "rw"); return url; };
+  // mode=ro during inspection so SQLite cannot recover a hot rollback journal or touch any byte before confirmation;
+  // mode=rw after confirmation so SQLite opens only existing files and never creates the journal or authority.
+  const existing = name => { const url = pathToFileURL(name); url.searchParams.set("mode", readOnly ? "ro" : "rw"); return url; };
+  const needsRecovery = error => /readonly/i.test(String(error?.message ?? ""));
   let db;
   try { db = preparePortably(new DatabaseSync(existing(file))); }
   catch (error) { refuse("The journal cannot be opened without creating a file (" + error.message + "); nothing was created."); }
   try {
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!readOnly) db.exec("PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
     if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode; nothing was changed.");
     db.prepare("ATTACH DATABASE ? AS authority").run(existing(authorityFile).href);
-    db.exec("PRAGMA authority.synchronous = EXTRA; PRAGMA foreign_keys = ON;");
+    if (!readOnly) db.exec("PRAGMA authority.synchronous = EXTRA; PRAGMA foreign_keys = ON;");
   } catch (error) {
     db.close();
     if (error.code === "OPERATOR_REFUSED") throw error;
+    if (readOnly && needsRecovery(error)) {
+      refuse("The journal or its authority needs SQLite recovery before it can be inspected (hot rollback journal present); let the server recover it first. Nothing was changed.");
+    }
     refuse("The journal or its authority cannot be opened without creating a file (" + error.message + "); nothing was created.");
   }
   const isTable = (schema, name) => Boolean(db.prepare(`SELECT 1 FROM ${schema}.sqlite_schema WHERE type = 'table' AND name = ?`).get(name));
@@ -3215,7 +3222,7 @@ function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow 
   const alertRow = db.prepare(`SELECT d.report, d.resolvedMs, d.resolution, e.vaultId AS entryVaultId, e.sha256 AS entrySha256
     FROM disappearances d JOIN entries e ON e.seq = d.seq WHERE d.seq = ? AND d.triggerSeq = ?`);
   const openAtTrigger = db.prepare("SELECT seq, triggerSeq FROM disappearances WHERE triggerSeq = ? AND resolvedMs IS NULL ORDER BY seq");
-  const pinsAt = db.prepare("SELECT COUNT(*) AS pins FROM retention_active WHERE detached = ?");
+  const pinsAt = db.prepare("SELECT seq FROM retention_active WHERE detached = ? ORDER BY seq");
   const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
   const sameHeads = db.prepare(SAME_CONTENT_QUERY);
   const alertId = (seq, triggerSeq) => "loss:" + seq + ":" + triggerSeq;
@@ -3226,7 +3233,8 @@ function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow 
     const row = alertRow.get(seq, triggerSeq);
     if (!row) return null;
     const report = JSON.parse(row.report);
-    const confirmable = triggerSeq > 0 ? pinsAt.get(triggerSeq).pins : 0;
+    const deletionPinSeqs = triggerSeq > 0 ? pinsAt.all(triggerSeq).map(pin => pin.seq) : [];
+    const confirmable = deletionPinSeqs.length;
     // The bytes restoreDisappearance would give back: the cited version's, never for preimage-unknown (its version is
     // the new save, not the lost one), and only when they are stored and pass their check.
     let keptSha256 = null;
@@ -3239,15 +3247,23 @@ function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow 
       identicalContentAt: sameContentNames(digest => sameHeads.all(digest))(report),
       open: row.resolvedMs === null, resolution: row.resolution ?? null,
       resolvedAt: row.resolvedMs === null ? null : new Date(row.resolvedMs).toISOString(),
-      deletionPins: confirmable, confirmable: confirmable > 0,
+      deletionPins: confirmable, deletionPinSeqs, confirmable: confirmable > 0,
       alsoCloses: confirmable ? openAtTrigger.all(triggerSeq).filter(other => other.seq !== seq).map(other => alertId(other.seq, other.triggerSeq)) : [],
       keptSha256 };
   }
   // What the person is shown before the confirmation: one consistent read, rolled back.
   function inspect(seq, triggerSeq) {
-    db.exec("BEGIN");
-    try { return { journal: identity(), alert: describe(seq, triggerSeq) }; }
-    finally { db.exec("ROLLBACK"); }
+    try {
+      db.exec("BEGIN");
+      try { return { journal: identity(), alert: describe(seq, triggerSeq) }; }
+      finally { try { db.exec("ROLLBACK"); } catch { /* nothing to roll back */ } }
+    } catch (error) {
+      if (error.code === "OPERATOR_REFUSED") throw error;
+      if (readOnly && needsRecovery(error)) {
+        refuse("The journal or its authority needs SQLite recovery before it can be inspected (hot rollback journal present); let the server recover it first. Nothing was changed.");
+      }
+      throw error;
+    }
   }
   // The journal is still the one read before the confirmation (its identity, file and vault).
   function sameJournal(seen) {
@@ -3264,7 +3280,8 @@ function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow 
   }
   // One transaction: the identity of the journal and the alert as shown are checked again, the eligibility is decided,
   // the resolution is applied, and the receipt is what this transaction changed. A refusal rolls back and changes nothing.
-  function resolveOperatorAlert({ action, journal: seen, alert: shown }) {
+  function resolveOperatorAlert({ action, journal: seen, alert: shown, beforeCommit }) {
+    if (readOnly) refuse("The operator handle was opened read-only; nothing was changed.");
     if (!Object.hasOwn(OPERATOR_RESOLUTIONS, action)) throw new Error("Unknown operator action");
     const resolution = OPERATOR_RESOLUTIONS[action];
     const clock = retentionClock(db, now, monotonicNow);
@@ -3277,15 +3294,22 @@ function openOperatorJournal({ directory, vaultId, now = Date.now, monotonicNow 
       for (const key of ALERT_FIELDS) {
         if (alert[key] !== shown[key]) refuse("Alert " + id + " is not the alert that was shown (" + key + " differs); nothing was changed.");
       }
+      if (!sameList(alert.identicalContentAt, shown.identicalContentAt)) {
+        refuse("Alert " + id + " is not the alert that was shown (identicalContentAt differs); nothing was changed.");
+      }
+      if (!sameList(alert.deletionPinSeqs, shown.deletionPinSeqs)) {
+        refuse("The kept versions protected by " + id + " changed since it was shown; nothing was changed.");
+      }
       if (alert.vaultId !== seen.vaultId || alert.entryVaultId !== seen.vaultId) {
         refuse("Alert " + id + " belongs to another vault than the one given; nothing was changed.");
       }
       if (action === "confirm-deletion") {
         if (!alert.confirmable) refuse("The journal does not offer to confirm the deletion of " + id + "; nothing was changed.");
-        if (alert.deletionPins !== shown.deletionPins || alert.alsoCloses.join() !== shown.alsoCloses.join()) {
+        if (!sameList(alert.alsoCloses, shown.alsoCloses)) {
           refuse("The deletion of " + id + " changed since it was shown (its open alerts or kept versions); nothing was changed.");
         }
       }
+      beforeCommit?.();
       const { ageMs } = clock.observe();
       const at = now();
       let closed, releasedPins = null;

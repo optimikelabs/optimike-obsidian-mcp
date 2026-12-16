@@ -18,10 +18,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const { pathToFileURL } = require("node:url");
+const { DatabaseSync } = require("node:sqlite");
 const { DB_NAME, openOperatorJournal, OPERATOR_RESOLUTIONS } = require("./store.cjs");
 const { sha256, validateLocation, vaultIdFor } = require("./paths.cjs");
 
 const REGISTRY_NAME = "operator-resolutions.jsonl";
+const LOCK_NAME = "operator-resolutions.lock";
 const MAX_REASON = 1000;
 const MAX_ANSWER = 4096;
 const USAGE = "Usage: node resolve.cjs ignore|restored|confirm-deletion <journal-dir> <alertId> --reason \"<reason>\" [--vault <vault-path>]";
@@ -181,23 +184,88 @@ function versions() {
 }
 function operatorName() { try { return os.userInfo().username; } catch { return null; } }
 
-// Opened after the confirmation and the journal's check, before the transaction: a registry that cannot be opened, or
-// that is damaged now, stops before any change.
-function openRegistry(registry) {
+function folderInPlace(folder) {
+  try { return fs.lstatSync(folder).isDirectory() && fs.realpathSync.native(folder) === folder; } catch { return false; }
+}
+function fileId(stat) {
+  return stat && stat.isFile() ? { dev: String(stat.dev), ino: String(stat.ino), nlink: Number(stat.nlink) } : null;
+}
+function sameRegistryFile(folder, registry, fd, opened) {
+  if (!folderInPlace(folder)) refuse("The journal folder " + shown(folder) + " was moved, removed or replaced.");
+  const fdInfo = fileId(fs.fstatSync(fd, { bigint: true }));
+  const pathInfo = fileId(fs.lstatSync(registry, { bigint: true, throwIfNoEntry: false }));
+  if (!fdInfo || fdInfo.nlink !== 1 || !pathInfo || pathInfo.nlink !== 1 ||
+      fdInfo.dev !== opened.dev || fdInfo.ino !== opened.ino || pathInfo.dev !== opened.dev || pathInfo.ino !== opened.ino) {
+    refuse(REGISTRY_NAME + " at " + shown(registry) + " was moved, unlinked or replaced.");
+  }
+  return fs.fstatSync(fd);
+}
+function readAllFd(fd, size) {
+  const bytes = Buffer.alloc(size);
+  for (let read = 0; read < bytes.length;) {
+    const count = fs.readSync(fd, bytes, read, bytes.length - read, read);
+    if (count === 0) break;
+    read += count;
+  }
+  return bytes;
+}
+function verifyRegistryFd(folder, registry, fd, opened) {
+  const stat = sameRegistryFile(folder, registry, fd, opened);
+  const damage = registryDamage(readAllFd(fd, stat.size));
+  if (damage) damaged(registry, damage);
+}
+
+// Per-journal serialization lock across operator commands, held from before registry validation until after fsync and
+// post-write path verification. A 0-byte SQLite lock file uses the OS lock (fcntl / LockFileEx) and releases on crash.
+function acquireOperatorLock(folder) {
+  if (!folderInPlace(folder)) refuse("The journal folder " + shown(folder) + " was moved, removed or replaced; nothing was changed.");
+  const lockPath = path.join(folder, LOCK_NAME);
+  const lockFd = fs.openSync(lockPath, fs.constants.O_RDWR | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+  let opened;
+  try {
+    const info = fileId(fs.fstatSync(lockFd, { bigint: true }));
+    if (!info || info.nlink !== 1) refuse(LOCK_NAME + " is not a regular file with one name; nothing was changed.");
+    if (process.platform !== "win32") fs.fchmodSync(lockFd, 0o600);
+    opened = info;
+  } finally {
+    fs.closeSync(lockFd);
+  }
+  const url = pathToFileURL(lockPath);
+  url.searchParams.set("mode", "rw");
+  const lockDb = new DatabaseSync(url);
+  let locked = false;
+  try {
+    lockDb.exec("PRAGMA busy_timeout = 5000;");
+    lockDb.exec("BEGIN IMMEDIATE");
+    locked = true;
+    if (!folderInPlace(folder)) refuse("The journal folder " + shown(folder) + " was moved, removed or replaced; nothing was changed.");
+    const now = fileId(fs.lstatSync(lockPath, { bigint: true, throwIfNoEntry: false }));
+    if (!now || now.nlink !== 1 || now.dev !== opened.dev || now.ino !== opened.ino) {
+      refuse(LOCK_NAME + " was moved, unlinked or replaced while waiting for the lock; nothing was changed.");
+    }
+    return {
+      release() {
+        if (locked) { locked = false; try { lockDb.exec("ROLLBACK"); } catch { /* releasing */ } }
+        try { lockDb.close(); } catch { /* releasing */ }
+      },
+    };
+  } catch (error) {
+    if (locked) { try { lockDb.exec("ROLLBACK"); } catch { /* releasing */ } }
+    try { lockDb.close(); } catch { /* releasing */ }
+    throw error;
+  }
+}
+
+// Opened under the operator lock, after the confirmation and the journal's check, before the transaction: a registry
+// that cannot be opened, was swapped, or is damaged now stops before any change.
+function openRegistry(folder, registry) {
   const fd = fs.openSync(registry, fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) refuse(REGISTRY_NAME + " is not a regular file with one name; nothing was changed.");
+    const info = fileId(fs.fstatSync(fd, { bigint: true }));
+    if (!info || info.nlink !== 1) refuse(REGISTRY_NAME + " is not a regular file with one name; nothing was changed.");
     if (process.platform !== "win32") fs.fchmodSync(fd, 0o600);
-    const bytes = Buffer.alloc(stat.size);
-    for (let read = 0; read < bytes.length;) {
-      const count = fs.readSync(fd, bytes, read, bytes.length - read, read);
-      if (count === 0) break;
-      read += count;
-    }
-    const damage = registryDamage(bytes);
-    if (damage) damaged(registry, damage);
-    return fd;
+    verifyRegistryFd(folder, registry, fd, info);
+    return { fd, opened: info };
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 
@@ -212,7 +280,7 @@ function appendLine(io, fd, line) {
 
 function show(say, file, request, seen, operator) {
   const { journal, alert } = seen;
-  say("Save journal  " + shown(file) + " (journal " + journal.journalId + ", generation " + journal.generation + ")");
+  say("Save journal  " + shown(file) + " (journal " + shown(journal.journalId) + ", generation " + journal.generation + ")");
   say("Alert         " + alert.alertId + " (open)");
   say("Path          " + shown(alert.path ?? "unknown"));
   say("Kind          " + shown(alert.reasonCode ?? "loss") + (alert.confirmable
@@ -236,20 +304,21 @@ function show(say, file, request, seen, operator) {
   say("Nothing is written in the vault.");
 }
 
-// Options for tests only (never from the command line): hooks.beforeTransaction / hooks.afterCommit run at those two
-// points, io replaces the registry's write and fsync.
+// Options for tests only (never from the command line): hooks.beforeTransaction / hooks.beforeCommit /
+// hooks.afterCommit run at those points, io replaces the registry's write and fsync.
 async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, env = process.env,
   hooks = {}, io = {} } = {}) {
   const say = text => stdout.write(text + "\n");
   const registryIo = { writeSync: io.writeSync ?? fs.writeSync, fsyncSync: io.fsyncSync ?? fs.fsyncSync };
-  let journal = null, fd = null, registry = null, receipt = null, line = null;
+  let journal = null, lock = null, fd = null, registry = null, receipt = null, line = null;
   try {
     const request = parseArguments(argv);
     const identity = parseAlertId(request.alertId);
     const located = locate(request.directory, request.vault ?? env.OBSIDIAN_VAULT_PATH);
     ({ registry } = located);
-    // Read before the question, through the same strict handle, then closed: nothing is held while the person types.
-    journal = openOperatorJournal({ directory: located.folder, vaultId: located.vaultId });
+    // Strict read-only inspection (SQLite mode=ro) before the question, then closed: nothing is held or recovered
+    // while the person types.
+    journal = openOperatorJournal({ directory: located.folder, vaultId: located.vaultId, readOnly: true });
     const seen = journal.inspect(identity.seq, identity.triggerSeq);
     journal.close();
     journal = null;
@@ -277,19 +346,29 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
 
     // Everything the line needs is read before the transaction, so that nothing after the commit can fail to build it.
     const fixed = { storeSha256: fileHash(require.resolve("./store.cjs")), resolveSha256: fileHash(__filename), ...versions() };
-    // The journal is opened, and found to be the one shown, before its registry is opened (or created) beside it.
+    // The journal is opened, and found to be the one shown, before its lock and registry are opened (or created) beside it.
     journal = openOperatorJournal({ directory: located.folder, vaultId: located.vaultId });
     journal.verify(seen.journal);
-    fd = openRegistry(registry);
     hooks.beforeTransaction?.();
-    receipt = journal.resolveOperatorAlert({ action: request.action, journal: seen.journal, alert });
+    lock = acquireOperatorLock(located.folder);
+    const reg = openRegistry(located.folder, registry);
+    fd = reg.fd;
+    hooks.beforeCommit?.();
+    receipt = journal.resolveOperatorAlert({
+      action: request.action,
+      journal: seen.journal,
+      alert,
+      beforeCommit: () => verifyRegistryFd(located.folder, registry, fd, reg.opened),
+    });
     // Committed: the alert IS closed. From here on, any failure exits with code 3 and gives the line to keep.
     line = JSON.stringify({ at: receipt.resolvedAt, action: request.action, alertId: request.alertId, seq: identity.seq,
       triggerSeq: identity.triggerSeq, path: alert.path, sha256: alert.sha256, reasonCode: alert.reasonCode, resolution: receipt.resolution,
       ...(request.action === "confirm-deletion" ? { alsoClosed: receipt.alsoClosed, releasedPins: receipt.releasedPins } : {}),
       reason: request.reason, operator, journal: DB_NAME, journalId: receipt.journalId, vaultId: receipt.vaultId, ...fixed }) + "\n";
     hooks.afterCommit?.();
+    sameRegistryFile(located.folder, registry, fd, reg.opened);
     appendLine(registryIo, fd, Buffer.from(line));
+    sameRegistryFile(located.folder, registry, fd, reg.opened);
     say("\nClosed " + request.alertId + " as " + receipt.resolution + " at " + receipt.resolvedAt + ". Registry: " + shown(registry));
     say(shownJson(line.trimEnd()));
     return EXIT.done;
@@ -305,12 +384,13 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
     return EXIT.refused;
   } finally {
     // Closing writes nothing; a failure to close changes neither the exit code nor what was printed.
-    if (journal) { try { journal.close(); } catch { /* the outcome above stands */ } }
     if (fd !== null) { try { fs.closeSync(fd); } catch { /* the outcome above stands */ } }
+    if (lock) { try { lock.release(); } catch { /* the outcome above stands */ } }
+    if (journal) { try { journal.close(); } catch { /* the outcome above stands */ } }
   }
 }
 
-module.exports = { runResolve, REGISTRY_NAME, EXIT };
+module.exports = { runResolve, REGISTRY_NAME, LOCK_NAME, EXIT };
 
 if (require.main === module) {
   runResolve(process.argv.slice(2)).then(code => { process.exitCode = code; });

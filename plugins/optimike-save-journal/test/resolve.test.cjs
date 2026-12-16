@@ -16,7 +16,7 @@ const { DatabaseSync } = require("node:sqlite");
 const { DB_NAME, AUTHORITY_NAME, openJournal } = require("../store.cjs");
 const { openAlertReader } = require("../reader.cjs");
 const { sha256 } = require("../paths.cjs");
-const { runResolve, REGISTRY_NAME, EXIT } = require("../resolve.cjs");
+const { runResolve, REGISTRY_NAME, LOCK_NAME, EXIT } = require("../resolve.cjs");
 
 const PLUGIN = path.join(__dirname, "..");
 const RESOLVE = path.join(PLUGIN, "resolve.cjs");
@@ -176,8 +176,11 @@ async function closes(t, s, action, name, resolution, alert = s.alerts[name]) {
   assert.equal(line.journal, DB_NAME);
   // The last stdout line is the same record, parseable.
   assert.deepEqual(JSON.parse(result.out.trimEnd().split("\n").at(-1)), line);
-  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(s.folder, REGISTRY_NAME)).mode & 0o777, 0o600);
-  assert.deepEqual(fs.readdirSync(s.folder).sort(), [AUTHORITY_NAME, DB_NAME, REGISTRY_NAME].sort(), "no other file in the journal folder");
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(path.join(s.folder, REGISTRY_NAME)).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(s.folder, LOCK_NAME)).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(fs.readdirSync(s.folder).sort(), [AUTHORITY_NAME, DB_NAME, LOCK_NAME, REGISTRY_NAME].sort(), "no other file in the journal folder");
   assert.deepEqual(vaultState(s.vault), before, "nothing is written in the vault");
   // The MCP tool reads the same journal through the same reader: the alert is closed there, with the resolution.
   if (fs.existsSync(SERVICE)) {
@@ -515,7 +518,7 @@ test("H4: the journal file or the authority gone while the person types: refused
     assert.equal(result.code, EXIT.refused, result.err);
     assert.match(result.err, /nothing was created/);
     assert.equal(fs.existsSync(path.join(s.folder, name)), false, name + " is not created");
-    assert.deepEqual(fs.readdirSync(s.folder).filter(file => file !== REGISTRY_NAME).sort(),
+    assert.deepEqual(fs.readdirSync(s.folder).filter(file => file !== REGISTRY_NAME && file !== LOCK_NAME).sort(),
       [DB_NAME, AUTHORITY_NAME].filter(file => file !== name));
   }
 });
@@ -673,4 +676,218 @@ test("the real command: piped confirmation closes the alert while the server kee
   const usage = spawnSync(process.execPath, [RESOLVE], { encoding: "utf8", env });
   assert.equal(usage.status, EXIT.refused);
   assert.match(usage.stderr, /Usage: node resolve\.cjs/);
+});
+
+// Recheck regressions (Astra on 6b59fb26): HIGH 1, HIGH 2, MEDIUM, LOW.
+test("R2-H1a: confirm-deletion refused when shown identicalContentAt disappears before commit", async t => {
+  const s = fixture(t);
+  const alert = s.alerts["Notes/Ignored.md"];
+  const alertId = s.id("Notes/Ignored.md");
+  const result = await run(argsFor(s, "confirm-deletion", alertId, "archive exists"), alertId + "\n", {
+    during: () => {
+      const j = s.open();
+      try { j.reconcile("Archive/Ignored.md", null); } finally { s.close(); }
+    },
+  });
+  assert.match(result.out, /Same bytes at Archive\/Ignored\.md/);
+  assert.equal(result.code, EXIT.refused, result.err);
+  assert.match(result.err, /identicalContentAt differs/);
+  assert.equal(statusOf(s.folder, alert), "open");
+  assert.deepEqual(registryLines(s.folder), []);
+});
+
+test("R2-H1b: confirm-deletion refused when shown kept blob becomes corrupt before commit", async t => {
+  const s = fixture(t);
+  const alert = s.alerts["Notes/Deleted.md"];
+  const alertId = s.id("Notes/Deleted.md");
+  const result = await run(argsFor(s, "confirm-deletion", alertId, "blob checked"), alertId + "\n", {
+    during: () => {
+      const db = new DatabaseSync(s.file);
+      try { db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("corrupted"), alert.sha256); }
+      finally { db.close(); }
+      rebaseline();
+    },
+  });
+  assert.match(result.out, /reader\.cjs get/);
+  assert.equal(result.code, EXIT.refused, result.err);
+  assert.match(result.err, /keptSha256 differs/);
+  assert.equal(statusOf(s.folder, alert), "open");
+  assert.deepEqual(registryLines(s.folder), []);
+});
+
+test("R2-H1c: confirm-deletion refused when protected version ids change while preserving pin count", async t => {
+  const s = fixture(t);
+  const alert = s.alerts["Notes/Deleted.md"];
+  const other = s.alerts["Notes/Modified.md"];
+  const alertId = s.id("Notes/Deleted.md");
+  const result = await run(argsFor(s, "confirm-deletion", alertId, "pins checked"), alertId + "\n", {
+    during: () => {
+      const db = new DatabaseSync(s.file);
+      try {
+        db.prepare("DELETE FROM retention_active WHERE detached = ?").run(alert.triggerSeq);
+        db.prepare("INSERT OR REPLACE INTO retention_active (path, seq, detached) VALUES (?, ?, ?)").run(alert.path, other.seq, alert.triggerSeq);
+      } finally { db.close(); }
+      rebaseline();
+    },
+  });
+  assert.equal(result.code, EXIT.refused, result.err);
+  assert.match(result.err, /kept versions protected by .* changed/);
+  assert.equal(statusOf(s.folder, alert), "open");
+  assert.deepEqual(registryLines(s.folder), []);
+});
+
+test("R2-H2a: operator lock serializes concurrent resolutions and a 10-byte partial write blocks the next alert", async t => {
+  // Part 1: B fails mid-write leaving 10 bytes in the registry between A's confirmation and A's lock acquisition.
+  const s = fixture(t);
+  const alertA = s.alerts["Notes/Modified.md"];
+  const alertB = s.alerts["Notes/Restored.md"];
+  const idA = s.id("Notes/Modified.md");
+  const idB = s.id("Notes/Restored.md");
+  const childScript = `
+    const fs = require("node:fs");
+    const { Readable, Writable } = require("node:stream");
+    const { runResolve } = require(${JSON.stringify(RESOLVE)});
+    const argv = JSON.parse(process.env.K12_ARGV);
+    const input = Readable.from([process.env.K12_INPUT]);
+    const sink = () => new Writable({ write(_c, _e, cb) { cb(); } });
+    runResolve(argv, {
+      stdin: input, stdout: sink(), stderr: sink(), env: {},
+      io: { writeSync(fd, buf, off, len) { fs.writeSync(fd, buf, off, Math.min(10, len)); throw Object.assign(new Error("ENOSPC: short write"), { code: "ENOSPC" }); } },
+    }).then(code => { process.exitCode = code; });
+  `;
+  let childB;
+  const resA = await run(argsFor(s, "ignore", idA, "operator A"), idA + "\n", {
+    hooks: {
+      beforeTransaction: () => {
+        childB = spawnSync(process.execPath, ["-e", childScript], {
+          env: { ...process.env, K12_ARGV: JSON.stringify(argsFor(s, "ignore", idB, "operator B")), K12_INPUT: idB + "\n" },
+          encoding: "utf8",
+          timeout: 60_000,
+        });
+      },
+    },
+  });
+  assert.equal(childB.status, EXIT.unrecorded, childB.stderr);
+  assert.equal(statusOf(s.folder, alertB), "ignored");
+  assert.equal(resA.code, EXIT.refused, resA.err);
+  assert.match(resA.err, /is damaged/);
+  assert.equal(statusOf(s.folder, alertA), "open", "A did not close its alert on top of B's 10-byte fragment");
+  assert.equal(fs.readFileSync(path.join(s.folder, REGISTRY_NAME)).length, 10, "nothing concatenated to the fragment");
+
+  // Part 2: while A holds the operator lock (beforeCommit through afterCommit), another connection cannot acquire it.
+  const s2 = fixture(t);
+  const id2 = s2.id("Notes/Modified.md");
+  const probeLock = () => {
+    const probe = new DatabaseSync(path.join(s2.folder, LOCK_NAME));
+    try {
+      probe.exec("PRAGMA busy_timeout = 20;");
+      probe.exec("BEGIN IMMEDIATE");
+      probe.exec("ROLLBACK");
+      return false;
+    } catch (error) {
+      return /locked/i.test(error.message);
+    } finally {
+      probe.close();
+    }
+  };
+  let lockedBefore = false, lockedAfter = false;
+  const res2 = await run(argsFor(s2, "ignore", id2, "lock check"), id2 + "\n", {
+    hooks: {
+      beforeCommit: () => { lockedBefore = probeLock(); },
+      afterCommit: () => { lockedAfter = probeLock(); },
+    },
+  });
+  assert.equal(res2.code, EXIT.done, res2.err);
+  assert.equal(lockedBefore, true, "operator lock held before SQLite transaction");
+  assert.equal(lockedAfter, true, "operator lock still held after SQLite commit until fsync completes");
+  assert.equal(probeLock(), false, "operator lock released after runResolve returns");
+});
+
+test("R2-H2b: registry replaced after opening is refused before commit (code 1) or reported unrecorded after commit (code 3)", async t => {
+  const s1 = fixture(t);
+  const a1 = s1.alerts["Notes/Modified.md"];
+  const id1 = s1.id("Notes/Modified.md");
+  const reg1 = path.join(s1.folder, REGISTRY_NAME);
+  const moved1 = path.join(s1.dir, "moved-before.jsonl");
+  const beforeRes = await run(argsFor(s1, "ignore", id1, "replace before"), id1 + "\n", {
+    hooks: {
+      beforeCommit: () => {
+        fs.renameSync(reg1, moved1);
+        fs.writeFileSync(reg1, "");
+      },
+    },
+  });
+  assert.equal(beforeRes.code, EXIT.refused, beforeRes.err);
+  assert.match(beforeRes.err, /moved, unlinked or replaced/);
+  assert.equal(statusOf(s1.folder, a1), "open", "alert untouched when registry replaced before commit");
+  assert.equal(fs.readFileSync(reg1).length, 0);
+
+  const s2 = fixture(t);
+  const a2 = s2.alerts["Notes/Modified.md"];
+  const id2 = s2.id("Notes/Modified.md");
+  const reg2 = path.join(s2.folder, REGISTRY_NAME);
+  const moved2 = path.join(s2.dir, "moved-after.jsonl");
+  const afterRes = await run(argsFor(s2, "ignore", id2, "replace after"), id2 + "\n", {
+    hooks: {
+      afterCommit: () => {
+        fs.renameSync(reg2, moved2);
+        fs.writeFileSync(reg2, "");
+      },
+    },
+  });
+  assert.equal(afterRes.code, EXIT.unrecorded, afterRes.err);
+  assert.match(afterRes.err, /moved, unlinked or replaced/);
+  assert.match(afterRes.err, /Keep this line by hand:/);
+  assert.equal(statusOf(s2.folder, a2), "ignored");
+  assert.equal(fs.readFileSync(reg2).length, 0);
+});
+
+test("R2-MEDIUM: inspection with an active hot rollback journal refuses without modifying DB or deleting -journal", async t => {
+  const s = fixture(t);
+  const alertId = s.id("Notes/Modified.md");
+  // Force SQLite to spill dirty pages into a real hot rollback -journal, then snapshot DB + -journal.
+  const writer = new DatabaseSync(s.file);
+  const hotDir = path.join(s.dir, "hot-root", path.basename(s.folder));
+  fs.mkdirSync(hotDir, { recursive: true });
+  fs.copyFileSync(path.join(s.folder, AUTHORITY_NAME), path.join(hotDir, AUTHORITY_NAME));
+  try {
+    writer.exec("PRAGMA cache_size = 1; BEGIN IMMEDIATE;");
+    for (let i = 0; i < 60; i++) {
+      writer.prepare("INSERT INTO blobs (sha256, bytes) VALUES (?, ?)").run("h" + String(i).padStart(63, "0"), Buffer.alloc(2048, 0x41));
+    }
+    assert.ok(fs.existsSync(s.file + "-journal"), "hot rollback journal created");
+    fs.copyFileSync(s.file, path.join(hotDir, DB_NAME));
+    fs.copyFileSync(s.file + "-journal", path.join(hotDir, DB_NAME + "-journal"));
+    writer.exec("ROLLBACK");
+  } finally {
+    writer.close();
+  }
+  const dbBefore = sha256(fs.readFileSync(path.join(hotDir, DB_NAME)));
+  const jBefore = sha256(fs.readFileSync(path.join(hotDir, DB_NAME + "-journal")));
+  const res = await run(["ignore", hotDir, alertId, "--reason", "hot check", "--vault", s.vault], alertId + "\n");
+  assert.equal(res.code, EXIT.refused, res.err);
+  assert.match(res.err, /recovery|readonly/i);
+  assert.equal(sha256(fs.readFileSync(path.join(hotDir, DB_NAME))), dbBefore, "DB bytes untouched before confirmation");
+  assert.equal(fs.existsSync(path.join(hotDir, DB_NAME + "-journal")), true, "-journal file preserved");
+  assert.equal(sha256(fs.readFileSync(path.join(hotDir, DB_NAME + "-journal"))), jBefore);
+});
+
+test("R2-LOW: journalId containing ESC and U+202E is escaped on stdout", async t => {
+  const s = fixture(t);
+  const alertId = s.id("Notes/Modified.md");
+  const evilId = "jid-" + ESC + "[31m" + RLO + "fake";
+  const db = new DatabaseSync(s.file);
+  const auth = new DatabaseSync(path.join(s.folder, AUTHORITY_NAME));
+  try {
+    db.prepare("UPDATE journal_identity SET id = ? WHERE slot = 1").run(evilId);
+    auth.prepare("UPDATE journal_identities SET id = ?").run(evilId);
+  } finally {
+    db.close();
+    auth.close();
+  }
+  rebaseline();
+  const res = await run(argsFor(s, "ignore", alertId, "check escape"), "\n");
+  assert.equal(res.code, EXIT.cancelled, res.err);
+  assert.ok(!res.out.includes(ESC) && !res.out.includes(RLO), "no raw ESC or RLO in stdout");
+  assert.match(res.out, /jid-\\u001b\[31m\\u202efake/);
 });
