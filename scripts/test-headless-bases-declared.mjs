@@ -373,6 +373,21 @@ test("client filter parity (file.name basename, explicit null vs absent), NBSP i
   assert.deepEqual(paths(sorted), ["Alpha.md", "Alpha-2.md"]);
   assert.deepEqual(paths(await service.queryBase("Folder.base", {})), ["Team A/Aliased.md"]);
   assert.deepEqual(paths(await service.queryBase("Links.base", {})), ["Team A/Aliased.md"]);
+
+  // Mixed YAML numbers and numeric strings sort transitively (never cyclic 2 < 10 < "11" < 2).
+  const mixedRoot = await vault(t, {
+    "M.base": "formulas:\n  f: 'v'\nfilters:\n  and:\n    - 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Rows\n",
+    "a-str11.md": note('v: "11"'),
+    "b-num2.md": note("v: 2"),
+    "c-num10.md": note("v: 10"),
+    "d-str2.md": note('v: "2"'),
+    "e-null.md": note("v: null"),
+    "f-bool.md": note("v: true"),
+  });
+  const asc = await declared(mixedRoot).queryBase("M.base", { sort: [{ prop: "v", dir: "asc" }] });
+  assert.deepEqual(paths(asc), ["f-bool.md", "b-num2.md", "c-num10.md", "a-str11.md", "d-str2.md", "e-null.md"]);
+  const desc = await declared(mixedRoot).queryBase("M.base", { sort: [{ prop: "v", dir: "desc" }] });
+  assert.deepEqual(paths(desc), ["e-null.md", "d-str2.md", "a-str11.md", "c-num10.md", "b-num2.md", "f-bool.md"]);
 });
 
 test("concurrent property index reads keep weight bounded and per-query counters isolated", async t => {

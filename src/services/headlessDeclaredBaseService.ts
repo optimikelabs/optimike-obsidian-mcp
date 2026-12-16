@@ -165,9 +165,20 @@ function row(identity: string, files: Map<string, string>, note: IndexedProperti
   };
 }
 
+function sortRank(value: unknown): number {
+  if (value == null) return 4;
+  if (typeof value === "boolean") return 0;
+  if (typeof value === "number" && Number.isFinite(value)) return 1;
+  if (typeof value === "string") return 2;
+  return 3;
+}
+
 function compareRequest(left: unknown, right: unknown): number {
-  if (left == null || right == null) return left == null ? (right == null ? 0 : 1) : -1;
-  if (typeof left === "number" && typeof right === "number") return left - right;
+  const leftRank = sortRank(left), rightRank = sortRank(right);
+  if (leftRank !== rightRank) return leftRank - rightRank;
+  if (leftRank === 4) return 0;
+  if (leftRank === 0) return Number(left) - Number(right);
+  if (leftRank === 1) return (left as number) - (right as number);
   const a = String(left), b = String(right);
   return a === b ? 0 : a < b ? -1 : 1;
 }
