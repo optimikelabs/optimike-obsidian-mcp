@@ -755,7 +755,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "targetBaseFeature") return TARGET_BASE_FEATURES.has(value);
   if (field === "declaredBaseFeature") return DECLARED_BASE_FEATURES.has(value);
   if (field === "declaredBaseConstruction") {
-    return value.length <= 256 && /^(?:base|filters|views|request)(?:\.(?:and|or|not|type|groupBy|filters|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
+    return value.length <= 256 && /^(?:base|filters|views|request)(?:\.(?:and|or|not|type|groupBy|filters|filter|sort|view)|\[[0-9]{1,6}\])*$/u.test(value);
   }
   if (field === "targetBaseConstruction") {
     return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);

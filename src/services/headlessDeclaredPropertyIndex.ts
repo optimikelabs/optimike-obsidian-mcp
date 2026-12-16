@@ -78,27 +78,31 @@ export class DeclaredPropertyIndex {
   reused = 0;
   refreshed = 0;
 
-  constructor(private readonly maxEntries = 100_000, private readonly maxWeight = 96 * 1024 * 1024) {}
+  constructor(
+    private readonly maxEntries = 100_000,
+    private readonly maxWeight = 96 * 1024 * 1024,
+    private readonly loadHead = readHead,
+  ) {}
 
   get size(): number {
     return this.entries.size;
   }
 
   async read(file: string, stats?: PropertyIndexStats): Promise<PropertyRead> {
-    const pending = this.inFlight.get(file);
-    if (pending) {
-      const shared = await pending;
-      if (!("skipped" in shared)) {
-        this.reused++;
-        if (stats) stats.reused++;
+    while (true) {
+      const pending = this.inFlight.get(file);
+      if (pending) {
+        // Wait for the active read to finish, then re-verify disk metadata before
+        // reusing the cached entry so concurrent writes are never served stale.
+        await pending;
+        continue;
       }
-      return shared;
+      const work = this.readOnce(file, stats).finally(() => {
+        if (this.inFlight.get(file) === work) this.inFlight.delete(file);
+      });
+      this.inFlight.set(file, work);
+      return work;
     }
-    const work = this.readOnce(file, stats).finally(() => {
-      if (this.inFlight.get(file) === work) this.inFlight.delete(file);
-    });
-    this.inFlight.set(file, work);
-    return work;
   }
 
   private async readOnce(file: string, stats?: PropertyIndexStats): Promise<PropertyRead> {
@@ -126,7 +130,7 @@ export class DeclaredPropertyIndex {
     if (info.size > MAX_NOTE_BYTES) return { skipped: "too_large" };
     let text: string;
     try {
-      text = await readHead(file, info.size);
+      text = await this.loadHead(file, info.size);
     } catch {
       return { skipped: "unreadable" };
     }

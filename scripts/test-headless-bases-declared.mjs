@@ -282,9 +282,12 @@ test("unsupported request filters and sorts refuse upfront instead of returning 
     [{ sort: [{ prop: "file.tags", dir: "asc" }] }, "file_tags", "request.sort"],
     [{ sort: [{ prop: "formula.score", dir: "desc" }] }, "request_formula", "request.sort"],
   ]) {
-    await assert.rejects(service.queryBase("Q.base", request), error =>
-      error.details?.declaredBaseFeature === feature && error.details?.declaredBaseConstruction === at,
-    JSON.stringify(request));
+    const error = await service.queryBase("Q.base", request).catch(failure => failure);
+    assert.equal(error?.details?.declaredBaseFeature, feature, JSON.stringify(request));
+    assert.equal(error?.details?.declaredBaseConstruction, at, JSON.stringify(request));
+    const payload = publicMcpToolErrorPayload(error, { operation: "BasesQuery", toolName: "bases_query", params: {} });
+    assert.equal(payload.error.details.declaredBaseFeature, feature, JSON.stringify(request));
+    assert.equal(payload.error.details.declaredBaseConstruction, at, JSON.stringify(request));
   }
 });
 
@@ -387,6 +390,40 @@ test("concurrent property index reads keep weight bounded and per-query counters
   const stats = { reused: 0, refreshed: 0 };
   await index.read(path.join(root, "A.md"), stats);
   assert.deepEqual(stats, { reused: 1, refreshed: 0 });
+
+  // A concurrent write while another read is in flight must never serve stale properties to a newer reader.
+  const raceRoot = await vault(t, { "Race.md": note("n: 1") });
+  const raceFile = path.join(raceRoot, "Race.md");
+  let releaseFirst;
+  let firstStarted;
+  const started = new Promise(resolve => { firstStarted = resolve; });
+  const gate = new Promise(resolve => { releaseFirst = resolve; });
+  let reads = 0;
+  const { readFile } = await import("node:fs/promises");
+  const raceIndex = new DeclaredPropertyIndex(10, 1024 * 1024, async (file) => {
+    const content = await readFile(file, "utf8");
+    if (++reads === 1) {
+      firstStarted();
+      await gate;
+    }
+    return content;
+  });
+  const q1Stats = { reused: 0, refreshed: 0 };
+  const q2Stats = { reused: 0, refreshed: 0 };
+  const q3Stats = { reused: 0, refreshed: 0 };
+  const q1Promise = raceIndex.read(raceFile, q1Stats);
+  await started;
+  await writeFile(raceFile, note("n: 222"));
+  const q2Promise = raceIndex.read(raceFile, q2Stats);
+  releaseFirst();
+  const [q1, q2] = await Promise.all([q1Promise, q2Promise]);
+  assert.equal(q1.properties.n, 1);
+  assert.equal(q2.properties.n, 222);
+  assert.deepEqual(q1Stats, { reused: 0, refreshed: 1 });
+  assert.deepEqual(q2Stats, { reused: 0, refreshed: 1 });
+  const q3 = await raceIndex.read(raceFile, q3Stats);
+  assert.equal(q3.properties.n, 222);
+  assert.deepEqual(q3Stats, { reused: 1, refreshed: 0 });
 
   // Concurrent warm queries each report their own reused count without cross-talk.
   const service = declared(root);
