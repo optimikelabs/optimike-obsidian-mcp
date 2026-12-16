@@ -142,11 +142,7 @@ s'appliquent), `groupingIgnored`, et des compteurs quand ils ne sont pas nuls.
 Une note dont les filtres ne peuvent pas comparer la valeur (un dictionnaire
 YAML, un frontmatter illisible, une valeur d'un autre type) ne correspond pas,
 ne fait pas échouer la vue et est comptée dans `atypicalNotes`
-(`malformedFrontmatter` pour un frontmatter qui ne s'analyse pas). Les notes
-exclues par le réglage Fichiers exclus d'Obsidian ne sont pas listées. Les
-chemins exclus par `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, les entrées cachées, les
-liens symboliques et les jonctions ne sont jamais lus ni suivis et sont
-comptés. `warnings` reprend ces étiquettes en phrases.
+(`malformedFrontmatter` pour un frontmatter qui ne s'analyse pas). Les notes exclues par le réglage Fichiers exclus d'Obsidian ne sont pas listées. Les entrées cachées (comme `.obsidian`) sont ignorées comme dans Obsidian ; les chemins exclus par `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, les liens symboliques et les jonctions ne sont jamais lus ni suivis et sont comptés. `warnings` reprend ces étiquettes en phrases.
 
 Le palier n'a pas de plafond de 500 notes. Il décide chaque note d'abord sur
 ses valeurs de fichier et ne lit ses propriétés que si le résultat en dépend

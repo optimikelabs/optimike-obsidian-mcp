@@ -130,11 +130,7 @@ request's `limit` and `page` apply), `groupingIgnored`, and counters when they
 are not zero. A note whose value the filters cannot compare (a YAML mapping, a
 malformed frontmatter, a value of another type) does not match, does not make
 the view fail, and is counted in `atypicalNotes` (`malformedFrontmatter` for
-the frontmatter that does not parse). Notes excluded by Obsidian's Excluded
-files setting are not listed. Paths excluded by
-`OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, hidden entries, symbolic links and junctions
-are never read or followed and are counted. `warnings` repeats these labels in
-sentences.
+the frontmatter that does not parse). Notes excluded by Obsidian's Excluded files setting are not listed. Hidden entries (such as `.obsidian`) are ignored as in Obsidian; paths excluded by `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, symbolic links and junctions are never read or followed and are counted. `warnings` repeats these labels in sentences.
 
 The tier has no 500-note limit. It decides each note on its file values first
 and reads properties only when the result still depends on them. Properties

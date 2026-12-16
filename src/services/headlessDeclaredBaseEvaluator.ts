@@ -1,5 +1,6 @@
 import type { TargetExpression } from "./headlessTargetBaseCompiler.js";
 import type { DeclaredFilter } from "./headlessDeclaredBaseCompiler.js";
+import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 
 /**
  * A value the declared tier cannot compare with a typical meaning. The note
@@ -17,7 +18,7 @@ const wikilink = /^\[\[([^\]|]+?)(?:\|[^\]]*)?\]\]$/u;
 
 /** Link target by note name: no alias, heading or `.md`, NFC. */
 export function linkTarget(value: string): string {
-  const target = value.split("#")[0]!.trim();
+  const target = value.split("|")[0]!.split("#")[0]!.trim();
   return (target.toLowerCase().endsWith(".md") ? target.slice(0, -3) : target).normalize("NFC");
 }
 
@@ -129,10 +130,10 @@ export function truthy(value: Result): boolean | Unknown {
   return value;
 }
 
-function not(value: boolean | Unknown): boolean | Unknown {
+export function not(value: boolean | Unknown): boolean | Unknown {
   return value === UNKNOWN ? UNKNOWN : !value;
 }
-function all(values: Iterable<boolean | Unknown>): boolean | Unknown {
+export function all(values: Iterable<boolean | Unknown>): boolean | Unknown {
   let unknown = false;
   for (const value of values) {
     if (value === false) return false;
@@ -140,7 +141,7 @@ function all(values: Iterable<boolean | Unknown>): boolean | Unknown {
   }
   return unknown ? UNKNOWN : true;
 }
-function any(values: Iterable<boolean | Unknown>): boolean | Unknown {
+export function any(values: Iterable<boolean | Unknown>): boolean | Unknown {
   let unknown = false;
   for (const value of values) {
     if (value === true) return true;
@@ -236,7 +237,7 @@ function evaluate(node: TargetExpression, row: DeclaredRow): Result {
           return first === null ? [] : Array.isArray(first) ? first : [first];
         case ".inFolder": {
           if (typeof first !== "string") return UNKNOWN;
-          const folder = first.normalize("NFC").replace(/\/+$/u, "");
+          const folder = normalizeVaultPathIdentity(first).replace(/\/+$/u, "");
           return folder === "" || row.path.startsWith(folder + "/");
         }
         case ".hasProperty":

@@ -251,10 +251,149 @@ test("the property index rereads a note as soon as it changes", async t => {
   const edited = await service.queryBase("Q.base", {});
   assert.deepEqual(paths(edited), []);
   assert.equal(edited.declared.propertyIndex.refreshed, 1);
-  // The index stays bounded.
+  // The index stays bounded and evicts the oldest entry when full.
+  await writeFile(path.join(root, "B.md"), note("état: actif"));
+  await writeFile(path.join(root, "C.md"), note("état: actif"));
   const index = new DeclaredPropertyIndex(2);
-  for (const name of ["A.md", "Q.base", "A.md"]) await index.read(path.join(root, name));
-  assert.ok(index.size <= 2);
+  for (const name of ["A.md", "B.md", "C.md"]) await index.read(path.join(root, name));
+  assert.equal(index.size, 2);
+  const afterEvict = { reused: 0, refreshed: 0 };
+  await index.read(path.join(root, "A.md"), afterEvict);
+  assert.deepEqual(afterEvict, { reused: 0, refreshed: 1 });
+});
+
+test("unsupported request filters and sorts refuse upfront instead of returning empty or unsorted rows", async t => {
+  const root = await vault(t, {
+    "Q.base": base({ and: ['statut == "actif"'] }),
+    "A.md": note("statut: actif"),
+    "B.md": note("statut: actif"),
+  });
+  const service = declared(root);
+  for (const [request, feature, at] of [
+    [{ filter: { "file.mtime": { gt: 0 } } }, "file_dates", "request.filter"],
+    [{ filter: { "file.ctime": { gt: 0 } } }, "file_dates", "request.filter"],
+    [{ filter: { "file.size": { gt: 0 } } }, "file_field", "request.filter"],
+    [{ filter: { and: ["file.mtime > 0"] } }, "file_dates", "request.filter"],
+    [{ filter: { and: ['file.hasTag("x")'] } }, "request_filter", "request.filter"],
+    [{ sort: [{ prop: "file.mtime", dir: "desc" }] }, "file_dates", "request.sort"],
+    [{ sort: [{ prop: "file.ctime", dir: "asc" }] }, "file_dates", "request.sort"],
+    [{ sort: [{ prop: "file.size", dir: "desc" }] }, "file_field", "request.sort"],
+    [{ sort: [{ prop: "file.links", dir: "asc" }] }, "file_links", "request.sort"],
+    [{ sort: [{ prop: "file.tags", dir: "asc" }] }, "file_tags", "request.sort"],
+    [{ sort: [{ prop: "formula.score", dir: "desc" }] }, "request_formula", "request.sort"],
+  ]) {
+    await assert.rejects(service.queryBase("Q.base", request), error =>
+      error.details?.declaredBaseFeature === feature && error.details?.declaredBaseConstruction === at,
+    JSON.stringify(request));
+  }
+});
+
+test("negated client filters keep malformed and atypical notes out and count them", async t => {
+  const root = await vault(t, {
+    // Saved filter has a formula column so strict selection refuses and declared tier answers.
+    "Q.base": "formulas:\n  f: 'n'\nfilters:\n  and:\n    - 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Rows\n",
+    "Good.md": note("n: 1"),
+    "Two.md": note("n: 2"),
+    "Broken.md": "---\nn: [\n---\nBody.\n",
+    "Mapped.md": note("n:\n  nested: 1"),
+  });
+  const service = declared(root);
+  const negated = await service.queryBase("Q.base", { filter: { not: { n: 2 } } });
+  assert.deepEqual(paths(negated), ["Good.md"]);
+  assert.equal(negated.declared.atypicalNotes, 2);
+  assert.equal(negated.declared.malformedFrontmatter, 1);
+
+  const negatedExpr = await service.queryBase("Q.base", { filter: { not: "n == 2" } });
+  assert.deepEqual(paths(negatedExpr), ["Good.md"]);
+  assert.equal(negatedExpr.declared.atypicalNotes, 2);
+  assert.equal(negatedExpr.declared.malformedFrontmatter, 1);
+
+  // Strong Kleene: a file-level false short-circuits the atypical branch.
+  const narrowed = await service.queryBase("Q.base", {
+    filter: { and: [{ "file.name": "Good" }, { not: { n: 2 } }] },
+  });
+  assert.deepEqual(paths(narrowed), ["Good.md"]);
+  assert.equal(narrowed.declared.atypicalNotes, undefined);
+  assert.equal(narrowed.declared.malformedFrontmatter, undefined);
+});
+
+test("path normalization collisions refuse with CONFLICT instead of duplicating row identities", async t => {
+  // NBSP vs space coexists on Linux, Windows and macOS.
+  const root = await vault(t, {
+    "Q.base": base({ and: ['statut == "actif"'] }),
+    "Team A.md": note("statut: actif"),
+    "Team\u00a0A.md": note("statut: actif"),
+  });
+  await assert.rejects(declared(root).queryBase("Q.base", {}), error =>
+    error.code === "CONFLICT" && error.details?.reasonCode === "path_normalization_collision");
+
+  // Colliding .base definitions also fail with CONFLICT.
+  const baseRoot = await vault(t, {
+    "My Base.base": base({ and: ['statut == "actif"'] }),
+    "My\u00a0Base.base": base({ and: ['statut == "actif"'] }),
+    "A.md": note("statut: actif"),
+  });
+  await assert.rejects(declared(baseRoot).queryBase("My Base.base", {}), error =>
+    error.code === "CONFLICT" && error.details?.reasonCode === "path_normalization_collision");
+
+  // NFC vs NFD coexists on Linux and Windows (skipped only when the OS folds filenames).
+  const unicodeRoot = await vault(t, {
+    "Q.base": base({ and: ['statut == "actif"'] }),
+    "Caf\u00e9.md": note("statut: actif"),
+    "Cafe\u0301.md": note("statut: actif"),
+  });
+  const { readdir } = await import("node:fs/promises");
+  const diskEntries = (await readdir(unicodeRoot)).filter(name => name.endsWith(".md"));
+  if (diskEntries.length === 2) {
+    await assert.rejects(declared(unicodeRoot).queryBase("Q.base", {}), error =>
+      error.code === "CONFLICT" && error.details?.reasonCode === "path_normalization_collision");
+  }
+});
+
+test("client filter parity (file.name basename, explicit null vs absent), NBSP inFolder and unquoted aliased links", async t => {
+  const root = await vault(t, {
+    "Q.base": "formulas:\n  f: 'statut'\nfilters:\n  and:\n    - 'statut == \"actif\"'\nviews:\n  - type: table\n    name: Rows\n",
+    "Alpha.md": note("statut: actif\nlabel: null"),
+    "Alpha-2.md": note("statut: actif"),
+    "Team A/Aliased.md": note("statut: actif\ncollection:\n  - [[Target|Display Alias]]\n  - [[Folder/Deep#Section|Deep Alias]]"),
+    "Folder.base": base({ and: ['file.inFolder("Team\u00a0A")'] }),
+    "Links.base": base({ and: ['collection.contains(link("Target"))', 'collection.contains(link("Deep"))'] }),
+  });
+  const service = declared(root);
+  assert.deepEqual(paths(await service.queryBase("Q.base", { filter: { "file.name": "Alpha" } })), ["Alpha.md"]);
+  assert.deepEqual(paths(await service.queryBase("Q.base", { filter: { "file.name": "Alpha.md" } })), []);
+  assert.deepEqual(paths(await service.queryBase("Q.base", { filter: { "note.label": null } })), ["Alpha.md"]);
+  const sorted = await service.queryBase("Q.base", {
+    filter: { "file.name": ["Alpha", "Alpha-2"] },
+    sort: [{ prop: "file.name", dir: "asc" }],
+  });
+  assert.deepEqual(paths(sorted), ["Alpha.md", "Alpha-2.md"]);
+  assert.deepEqual(paths(await service.queryBase("Folder.base", {})), ["Team A/Aliased.md"]);
+  assert.deepEqual(paths(await service.queryBase("Links.base", {})), ["Team A/Aliased.md"]);
+});
+
+test("concurrent property index reads keep weight bounded and per-query counters isolated", async t => {
+  const root = await vault(t, {
+    "Q.base": base({ and: ['état == "actif"'] }),
+    "A.md": note("état: actif"),
+    "B.md": note("état: actif"),
+    "C.md": note("état: actif"),
+    "D.md": note("état: actif"),
+  });
+  // Concurrent reads of the same file must not double-count weight or empty the cache.
+  const index = new DeclaredPropertyIndex(2, 450);
+  await Promise.all(Array.from({ length: 12 }, () => index.read(path.join(root, "A.md"))));
+  assert.equal(index.size, 1);
+  const stats = { reused: 0, refreshed: 0 };
+  await index.read(path.join(root, "A.md"), stats);
+  assert.deepEqual(stats, { reused: 1, refreshed: 0 });
+
+  // Concurrent warm queries each report their own reused count without cross-talk.
+  const service = declared(root);
+  await service.queryBase("Q.base", {});
+  const [first, second] = await Promise.all([service.queryBase("Q.base", {}), service.queryBase("Q.base", {})]);
+  assert.deepEqual(first.declared.propertyIndex, { reused: 4, refreshed: 0 });
+  assert.deepEqual(second.declared.propertyIndex, { reused: 4, refreshed: 0 });
 });
 
 test("bases_query reports the Sync state exactly as the direct reads do", async t => {

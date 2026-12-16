@@ -65,12 +65,15 @@ async function readHead(file: string, size: number): Promise<string> {
 
 export type PropertyRead = IndexedProperties | { skipped: "too_large" | "unreadable" };
 
+export type PropertyIndexStats = { reused: number; refreshed: number };
+
 /**
  * A bounded in-memory index of note properties. An entry is reused only while
  * the file keeps the same size, mtime, ctime and inode; any change rereads it.
  */
 export class DeclaredPropertyIndex {
   private readonly entries = new Map<string, Entry>();
+  private readonly inFlight = new Map<string, Promise<PropertyRead>>();
   private weight = 0;
   reused = 0;
   refreshed = 0;
@@ -81,7 +84,24 @@ export class DeclaredPropertyIndex {
     return this.entries.size;
   }
 
-  async read(file: string): Promise<PropertyRead> {
+  async read(file: string, stats?: PropertyIndexStats): Promise<PropertyRead> {
+    const pending = this.inFlight.get(file);
+    if (pending) {
+      const shared = await pending;
+      if (!("skipped" in shared)) {
+        this.reused++;
+        if (stats) stats.reused++;
+      }
+      return shared;
+    }
+    const work = this.readOnce(file, stats).finally(() => {
+      if (this.inFlight.get(file) === work) this.inFlight.delete(file);
+    });
+    this.inFlight.set(file, work);
+    return work;
+  }
+
+  private async readOnce(file: string, stats?: PropertyIndexStats): Promise<PropertyRead> {
     let info;
     try {
       info = await stat(file, { bigint: false });
@@ -99,6 +119,7 @@ export class DeclaredPropertyIndex {
       this.entries.delete(file);
       this.entries.set(file, cached);
       this.reused++;
+      if (stats) stats.reused++;
       return cached;
     }
     this.drop(file);
@@ -115,13 +136,17 @@ export class DeclaredPropertyIndex {
       ...parsed, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino,
       weight: 256 + 2 * (match?.[0].length ?? 0),
     };
-    this.entries.set(file, entry);
-    this.weight += entry.weight;
     this.refreshed++;
-    while (this.entries.size > this.maxEntries || this.weight > this.maxWeight) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.drop(oldest);
+    if (stats) stats.refreshed++;
+    if (this.maxEntries > 0 && entry.weight <= this.maxWeight) {
+      this.drop(file);
+      this.entries.set(file, entry);
+      this.weight += entry.weight;
+      while (this.entries.size > this.maxEntries || this.weight > this.maxWeight) {
+        const oldest = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.drop(oldest);
+      }
     }
     return entry;
   }
