@@ -3202,16 +3202,17 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
   assertRollbackSqliteHeader(authorityFile, refuse);
   // mode=ro during inspection so SQLite cannot recover a hot rollback journal or touch any byte before confirmation;
   // mode=rw after confirmation so SQLite opens only existing files and never creates the journal or authority.
-  const existing = name => { const url = pathToFileURL(name); url.searchParams.set("mode", readOnly ? "ro" : "rw"); return url; };
+  // Pass URI strings (.href), not URL objects, for Node 22.13.1 compatibility.
+  const existing = name => { const url = pathToFileURL(name); url.searchParams.set("mode", readOnly ? "ro" : "rw"); return url.href; };
   const needsRecovery = error => /readonly/i.test(String(error?.message ?? ""));
   let db;
-  try { db = preparePortably(new DatabaseSync(existing(file))); }
+  try { db = preparePortably(readOnly ? new DatabaseSync(existing(file), { readOnly: true }) : new DatabaseSync(existing(file))); }
   catch (error) { refuse("The journal cannot be opened without creating a file (" + error.message + "); nothing was created."); }
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     if (!readOnly) db.exec("PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
     if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode; nothing was changed.");
-    db.prepare("ATTACH DATABASE ? AS authority").run(existing(authorityFile).href);
+    db.prepare("ATTACH DATABASE ? AS authority").run(existing(authorityFile));
     if (db.prepare("PRAGMA authority.journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode for the authority; nothing was changed.");
     if (!readOnly) db.exec("PRAGMA authority.synchronous = EXTRA; PRAGMA foreign_keys = ON;");
   } catch (error) {

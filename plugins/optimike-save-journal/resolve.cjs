@@ -105,7 +105,7 @@ function registryDamage(bytes) {
   return null;
 }
 const damaged = (registry, damage) => refuse(REGISTRY_NAME + " (" + shown(registry) + ") is damaged: " + damage + ". Repair it by hand " +
-  "(keep every complete line, end the last one with a line break) before closing an alert; nothing was changed.");
+  "(keep every complete line, end the last one with a line break) before closing an alert.");
 function checkRegistry(registry) {
   const kept = fs.lstatSync(registry, { throwIfNoEntry: false });
   if (!kept) return;
@@ -249,7 +249,7 @@ function acquireOperatorLock(folder) {
   }
   const url = pathToFileURL(lockPath);
   url.searchParams.set("mode", "rw");
-  const lockDb = new DatabaseSync(url);
+  const lockDb = new DatabaseSync(url.href);
   let locked = false;
   try {
     lockDb.exec("PRAGMA busy_timeout = 5000;");
