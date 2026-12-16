@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const os = require("node:os");
+const { pathToFileURL } = require("node:url");
 const { DatabaseSync } = require("node:sqlite");
 const { contentBytes, incompleteYaml, managedDatesKept, managedFields } = require("./content.cjs");
 const { notePath, noteKey, caseInsensitiveVault, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
@@ -230,6 +231,22 @@ function transaction(db, run) {
   } finally {
     activeTransactions.delete(db);
   }
+}
+
+// A person confirms a deletion, inside the caller's transaction (confirmDeletion, and the operator's
+// resolveOperatorAlert): its last versions, and the deletion itself, start their 30 verified days at `at`, its pins
+// are released, and its open alerts close as confirmed. An alert a person already handled keeps its resolution and
+// its date. Returns the pins released and the alerts closed, as the statements themselves report them.
+function applyDeletionConfirmation(db, deletionSeq, at, ageMs) {
+  db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2,
+      replacedBySeq = ?3, retentionProof = 'deletion-confirmed'
+    WHERE seq IN (SELECT seq FROM retention_active WHERE detached = ?3) OR (seq = ?3 AND event = 'delete')`)
+    .run(at, ageMs, deletionSeq);
+  const { changes } = db.prepare("DELETE FROM retention_active WHERE detached = ?").run(deletionSeq);
+  const closed = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = 'deletion-confirmed'
+    WHERE triggerSeq = ? AND resolvedMs IS NULL RETURNING seq, triggerSeq`).all(at, ageMs, deletionSeq)
+    .map(row => ({ seq: row.seq, triggerSeq: row.triggerSeq })).sort((a, b) => a.seq - b.seq);
+  return { released: changes, closed };
 }
 
 // Wall time expires ordinary history. This separate clock ages replaced saves and resolved
@@ -2369,15 +2386,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       return transaction(db, () => {
         const { ageMs } = clock.observe();
         settleRefusal();
-        const at = now();
-        db.prepare(`UPDATE entries SET replacedMs = ?1, replacedRetentionMs = ?2,
-            replacedBySeq = ?3, retentionProof = 'deletion-confirmed'
-          WHERE seq IN (SELECT seq FROM retention_active WHERE detached = ?3) OR (seq = ?3 AND event = 'delete')`)
-          .run(at, ageMs, deletionSeq);
-        const { changes } = db.prepare("DELETE FROM retention_active WHERE detached = ?").run(deletionSeq);
-        db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = 'deletion-confirmed'
-          WHERE triggerSeq = ? AND resolvedMs IS NULL`).run(at, ageMs, deletionSeq);
-        return changes;
+        return applyDeletionConfirmation(db, deletionSeq, now(), ageMs).released;
       });
     }
 
@@ -3137,5 +3146,266 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
   }
 }
 
-module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, preparePortable, preparePortably,
-  SAME_CONTENT_QUERY, sameContentNames };
+// The operator's handle (resolve.cjs): one person closes one alert of the journal of this generation, on the host.
+// Strict where openJournal provisions: it opens only files that exist (SQLite mode=rw, the journal and its authority),
+// of a journal already in schema SCHEMA, and creates no file or folder, migrates nothing, records no earlier file,
+// opens no device file and writes no clock sample on opening, reading or closing. Its only write is
+// resolveOperatorAlert's transaction, which checks again, under BEGIN IMMEDIATE (the journal's and the authority's write
+// lock), everything the person was shown before it changes anything. `directory` is the physical journal folder the
+// caller resolved once (its realpath) and `vaultId` the id of the vault it read once: nothing is resolved here again.
+const OPERATOR_TABLES = ["entries", "blobs", "heads", "disappearances", "retention_active", "retention_clock", "journal_identity"];
+const OPERATOR_RESOLUTIONS = Object.freeze({ ignore: "ignored", restored: "restored", "confirm-deletion": "deletion-confirmed" });
+const ALERT_FIELDS = ["path", "sha256", "kind", "reasonCode", "vaultId", "entryVaultId", "savedAt", "event", "planId", "reason", "keptSha256", "confirmable"];
+const sameList = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => value === right[index]);
+const SQLITE_MAGIC = Buffer.from("SQLite format 3\0");
+function assertRollbackSqliteHeader(file, refuse) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const header = Buffer.alloc(20);
+    const read = fs.readSync(fd, header, 0, 20, 0);
+    if (read < 20 || !header.subarray(0, 16).equals(SQLITE_MAGIC)) {
+      refuse("File " + file + " is not a valid SQLite database; nothing was changed.");
+    }
+    if (header[18] !== 1 || header[19] !== 1) {
+      refuse("File " + file + " uses SQLite format version " + header[18] + "/" + header[19] +
+        " (expected legacy rollback journal 1/1, not WAL); nothing was changed.");
+    }
+  } catch (error) {
+    if (error.code === "OPERATOR_REFUSED") throw error;
+    refuse("Cannot read SQLite header of " + file + " (" + error.message + "); nothing was changed.");
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* closing */ } }
+  }
+}
+let sqliteUriSupport = null;
+function supportsSqliteUri() {
+  if (sqliteUriSupport !== null) return sqliteUriSupport;
+  try {
+    // readOnly: true ensures Node < 22.16 (without SQLITE_OPEN_URI) never creates a literal file on disk.
+    const probe = new DatabaseSync("file::memory:?mode=memory", { readOnly: true });
+    probe.close();
+    sqliteUriSupport = true;
+  } catch {
+    sqliteUriSupport = false;
+  }
+  return sqliteUriSupport;
+}
+function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.now, monotonicNow = () => performance.now() }) {
+  const refuse = message => { throw generationError("OPERATOR_REFUSED", message); };
+  if (typeof directory !== "string" || !path.isAbsolute(directory) || typeof vaultId !== "string" || !/^[\da-f]{64}$/.test(vaultId)) {
+    throw new Error("openOperatorJournal needs the physical journal folder and the vault id");
+  }
+  if (path.basename(directory) !== vaultId) refuse("The journal folder " + directory + " is not the folder of vault " + vaultId + "; nothing was changed.");
+  // The folder is still the physical folder read before (not moved, removed, or replaced by a link or a junction).
+  const folderInPlace = () => {
+    try { return fs.lstatSync(directory).isDirectory() && fs.realpathSync.native(directory) === directory; } catch { return false; }
+  };
+  const gone = () => refuse("The journal folder " + directory + " is no longer the folder that was read (moved, removed or replaced); " +
+    "nothing was created or changed.");
+  if (!folderInPlace()) gone();
+  let file, authorityFile;
+  try { file = safeFile(directory, DB_NAME); authorityFile = safeFile(directory, AUTHORITY_NAME); }
+  catch (error) { refuse(error.message + "; nothing was changed."); }
+  const opened = fileIdentity(file);
+  if (!opened) refuse("No journal file " + DB_NAME + " in " + directory + "; nothing was created.");
+  const openedAuthority = fileIdentity(authorityFile);
+  if (!openedAuthority) refuse("No generation authority " + AUTHORITY_NAME + " in " + directory + "; nothing was created.");
+  // Check both SQLite headers before opening so a WAL database is refused without SQLite creating -shm/-wal files.
+  assertRollbackSqliteHeader(file, refuse);
+  assertRollbackSqliteHeader(authorityFile, refuse);
+  // Inspection uses { readOnly: true } (SQLITE_OPEN_READONLY for main + ATTACH on all Node 22+ versions: no create,
+  // no rollback recovery). Write mode uses file:...?mode=rw URI when the runtime supports SQLITE_OPEN_URI (Node 22.16+),
+  // and falls back on Node 22.13.x to plain paths guarded by pre/post fileIdentity checks.
+  const useUri = !readOnly && supportsSqliteUri();
+  const rwTarget = name => {
+    if (!useUri) return name;
+    const url = pathToFileURL(name);
+    url.searchParams.set("mode", "rw");
+    return url.href;
+  };
+  const needsRecovery = error => /readonly/i.test(String(error?.message ?? ""));
+  const cleanupUnexpectedCreate = (target, expected) => {
+    const present = fileIdentity(target);
+    if (present && (present.dev !== expected.dev || present.ino !== expected.ino)) {
+      try {
+        if (fs.lstatSync(target).size === 0) fs.unlinkSync(target);
+      } catch { /* best-effort cleanup */ }
+    }
+  };
+  let db;
+  try {
+    db = preparePortably(readOnly ? new DatabaseSync(file, { readOnly: true }) : new DatabaseSync(rwTarget(file)));
+  } catch (error) {
+    refuse("The journal cannot be opened without creating a file (" + error.message + "); nothing was created.");
+  }
+  try {
+    if (!useUri && !readOnly) {
+      const nowMain = fileIdentity(file);
+      if (!nowMain || nowMain.dev !== opened.dev || nowMain.ino !== opened.ino) {
+        db.close();
+        cleanupUnexpectedCreate(file, opened);
+        refuse("The journal file " + file + " was moved or replaced during opening; nothing was changed.");
+      }
+    }
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!readOnly) db.exec("PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
+    if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode; nothing was changed.");
+    db.prepare("ATTACH DATABASE ? AS authority").run(readOnly ? authorityFile : rwTarget(authorityFile));
+    if (!useUri && !readOnly) {
+      const nowAuth = fileIdentity(authorityFile);
+      if (!nowAuth || nowAuth.dev !== openedAuthority.dev || nowAuth.ino !== openedAuthority.ino) {
+        db.close();
+        cleanupUnexpectedCreate(authorityFile, openedAuthority);
+        refuse("The generation authority " + authorityFile + " was moved or replaced during opening; nothing was changed.");
+      }
+    }
+    if (db.prepare("PRAGMA authority.journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode for the authority; nothing was changed.");
+    if (!readOnly) db.exec("PRAGMA authority.synchronous = EXTRA; PRAGMA foreign_keys = ON;");
+  } catch (error) {
+    try { db.close(); } catch { /* already closed */ }
+    if (error.code === "OPERATOR_REFUSED") throw error;
+    if (readOnly && needsRecovery(error)) {
+      refuse("The journal or its authority needs SQLite recovery before it can be inspected (hot rollback journal present); let the server recover it first. Nothing was changed.");
+    }
+    refuse("The journal or its authority cannot be opened without creating a file (" + error.message + "); nothing was created.");
+  }
+  const isTable = (schema, name) => Boolean(db.prepare(`SELECT 1 FROM ${schema}.sqlite_schema WHERE type = 'table' AND name = ?`).get(name));
+  // The journal's persistent identity, read again in each transaction: the same file (device and inode) under the same
+  // folder, in schema SCHEMA, carrying the id the authority inscribed for this generation under this name.
+  function identity() {
+    if (!folderInPlace()) gone();
+    const present = fileIdentity(file);
+    if (!present || present.dev !== opened.dev || present.ino !== opened.ino) refuse("The journal file " + file + " was replaced; nothing was changed.");
+    const version = db.prepare("PRAGMA main.user_version").get().user_version;
+    if (version !== SCHEMA) {
+      refuse("The journal is in schema " + version + ", not " + SCHEMA + ". Only the server's own opening migrates a journal; this command " +
+        "does not. Nothing was changed.");
+    }
+    const missing = OPERATOR_TABLES.find(name => !isTable("main", name));
+    if (missing) refuse("The journal has no " + missing + " table; it is not a complete journal of this schema. Nothing was changed.");
+    if (!isTable("authority", "journal_identities")) refuse("The generation authority has no journal identities; nothing was changed.");
+    const mine = db.prepare("SELECT id FROM main.journal_identity WHERE slot = 1").get()?.id ?? null;
+    const inscribed = db.prepare("SELECT journal, id FROM authority.journal_identities WHERE generation = ?").get(GENERATION);
+    if (!mine || !inscribed || inscribed.id !== mine || inscribed.journal !== DB_NAME) {
+      refuse("The file " + DB_NAME + " is not the journal the authority inscribed for generation " + GENERATION + "; nothing was changed.");
+    }
+    return { journalId: mine, generation: GENERATION, journal: DB_NAME, vaultId, dev: present.dev, ino: present.ino };
+  }
+  const alertRow = db.prepare(`SELECT d.report, d.resolvedMs, d.resolution, e.vaultId AS entryVaultId, e.sha256 AS entrySha256
+    FROM disappearances d JOIN entries e ON e.seq = d.seq WHERE d.seq = ? AND d.triggerSeq = ?`);
+  const openAtTrigger = db.prepare("SELECT seq, triggerSeq FROM disappearances WHERE triggerSeq = ? AND resolvedMs IS NULL ORDER BY seq");
+  const pinsAt = db.prepare("SELECT seq FROM retention_active WHERE detached = ? ORDER BY seq");
+  const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
+  const sameHeads = db.prepare(SAME_CONTENT_QUERY);
+  const alertId = (seq, triggerSeq) => "loss:" + seq + ":" + triggerSeq;
+  // One alert of the disappearances table (every family it holds: a loss, preimage-unknown, each blob-integrity
+  // occurrence, the first one at triggerSeq 0 included), as the person is shown it. Read only: kept bytes are checked
+  // against their SHA-256 without recording anything (restore in openJournal records an integrity alert; not here).
+  function describe(seq, triggerSeq) {
+    const row = alertRow.get(seq, triggerSeq);
+    if (!row) return null;
+    const report = JSON.parse(row.report);
+    const deletionPinSeqs = triggerSeq > 0 ? pinsAt.all(triggerSeq).map(pin => pin.seq) : [];
+    const confirmable = deletionPinSeqs.length;
+    // The bytes restoreDisappearance would give back: the cited version's, never for preimage-unknown (its version is
+    // the new save, not the lost one), and only when they are stored and pass their check.
+    let keptSha256 = null;
+    if (report.reasonCode !== "preimage-unknown" && row.entrySha256) {
+      try { if (verifiedBytes(storedBlob.get(row.entrySha256)?.bytes, row.entrySha256)) keptSha256 = row.entrySha256; } catch { /* not given back */ }
+    }
+    return { seq, triggerSeq, alertId: alertId(seq, triggerSeq), path: report.path ?? null, sha256: report.sha256 ?? null,
+      kind: report.kind ?? null, reasonCode: report.reasonCode ?? null, vaultId: report.vaultId ?? null, entryVaultId: row.entryVaultId,
+      savedAt: report.savedAt ?? null, event: report.event ?? null, planId: report.planId ?? null, reason: report.reason ?? null,
+      identicalContentAt: sameContentNames(digest => sameHeads.all(digest))(report),
+      open: row.resolvedMs === null, resolution: row.resolution ?? null,
+      resolvedAt: row.resolvedMs === null ? null : new Date(row.resolvedMs).toISOString(),
+      deletionPins: confirmable, deletionPinSeqs, confirmable: confirmable > 0,
+      alsoCloses: confirmable ? openAtTrigger.all(triggerSeq).filter(other => other.seq !== seq).map(other => alertId(other.seq, other.triggerSeq)) : [],
+      keptSha256 };
+  }
+  // What the person is shown before the confirmation: one consistent read, rolled back.
+  function inspect(seq, triggerSeq) {
+    try {
+      db.exec("BEGIN");
+      try { return { journal: identity(), alert: describe(seq, triggerSeq) }; }
+      finally { try { db.exec("ROLLBACK"); } catch { /* nothing to roll back */ } }
+    } catch (error) {
+      if (error.code === "OPERATOR_REFUSED") throw error;
+      if (readOnly && needsRecovery(error)) {
+        refuse("The journal or its authority needs SQLite recovery before it can be inspected (hot rollback journal present); let the server recover it first. Nothing was changed.");
+      }
+      throw error;
+    }
+  }
+  // The journal is still the one read before the confirmation (its identity, file and vault).
+  function sameJournal(seen) {
+    const current = identity();
+    for (const key of ["journalId", "generation", "journal", "vaultId", "dev", "ino"]) {
+      if (current[key] !== seen[key]) refuse("The journal is not the one read before the confirmation (" + key + " differs); nothing was changed.");
+    }
+    return current;
+  }
+  // Read only, before anything is opened for writing beside the journal (its registry).
+  function verify(seen) {
+    db.exec("BEGIN");
+    try { sameJournal(seen); } finally { db.exec("ROLLBACK"); }
+  }
+  // One transaction: the identity of the journal and the alert as shown are checked again, the eligibility is decided,
+  // the resolution is applied, and the receipt is what this transaction changed. A refusal rolls back and changes nothing.
+  function resolveOperatorAlert({ action, journal: seen, alert: shown, beforeCommit }) {
+    if (readOnly) refuse("The operator handle was opened read-only; nothing was changed.");
+    if (!Object.hasOwn(OPERATOR_RESOLUTIONS, action)) throw new Error("Unknown operator action");
+    const resolution = OPERATOR_RESOLUTIONS[action];
+    const clock = retentionClock(db, now, monotonicNow);
+    const id = alertId(shown.seq, shown.triggerSeq);
+    return transaction(db, () => {
+      const current = sameJournal(seen);
+      const alert = describe(shown.seq, shown.triggerSeq);
+      if (!alert) refuse("Alert " + id + " is not in this journal; nothing was changed.");
+      if (!alert.open) refuse("Alert " + id + " was closed meanwhile (" + alert.resolution + ", " + alert.resolvedAt + "); nothing was changed.");
+      for (const key of ALERT_FIELDS) {
+        if (alert[key] !== shown[key]) refuse("Alert " + id + " is not the alert that was shown (" + key + " differs); nothing was changed.");
+      }
+      if (!sameList(alert.identicalContentAt, shown.identicalContentAt)) {
+        refuse("Alert " + id + " is not the alert that was shown (identicalContentAt differs); nothing was changed.");
+      }
+      if (!sameList(alert.deletionPinSeqs, shown.deletionPinSeqs)) {
+        refuse("The kept versions protected by " + id + " changed since it was shown; nothing was changed.");
+      }
+      if (alert.vaultId !== seen.vaultId || alert.entryVaultId !== seen.vaultId) {
+        refuse("Alert " + id + " belongs to another vault than the one given; nothing was changed.");
+      }
+      if (action === "confirm-deletion") {
+        if (!alert.confirmable) refuse("The journal does not offer to confirm the deletion of " + id + "; nothing was changed.");
+        if (!sameList(alert.alsoCloses, shown.alsoCloses)) {
+          refuse("The deletion of " + id + " changed since it was shown (its open alerts or kept versions); nothing was changed.");
+        }
+      }
+      beforeCommit?.();
+      const { ageMs } = clock.observe();
+      const at = now();
+      let closed, releasedPins = null;
+      if (action === "confirm-deletion") {
+        ({ closed, released: releasedPins } = applyDeletionConfirmation(db, alert.triggerSeq, at, ageMs));
+      } else {
+        closed = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
+          WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL RETURNING seq, triggerSeq`)
+          .all(at, ageMs, resolution, alert.seq, alert.triggerSeq).map(row => ({ seq: row.seq, triggerSeq: row.triggerSeq }));
+      }
+      const ids = closed.map(row => alertId(row.seq, row.triggerSeq));
+      const alsoClosed = ids.filter(other => other !== id);
+      if (!ids.includes(id) || alsoClosed.join() !== (action === "confirm-deletion" ? shown.alsoCloses.join() : "")) {
+        refuse("The journal did not close exactly what was shown; nothing was changed.");
+      }
+      // Final pre-commit check right before COMMIT so any external registry swap during SQL mutations rolls back cleanly.
+      beforeCommit?.();
+      return { alertId: id, resolution, resolvedMs: at, resolvedAt: new Date(at).toISOString(), alsoClosed, releasedPins,
+        journalId: current.journalId, vaultId: current.vaultId };
+    });
+  }
+  return { directory, file, inspect, verify, resolveOperatorAlert, close: () => db.close() };
+}
+
+module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, openOperatorJournal, OPERATOR_RESOLUTIONS,
+  preparePortable, preparePortably, SAME_CONTENT_QUERY, sameContentNames };
