@@ -292,7 +292,9 @@ permit another CAS. A later status verifies exact hash or permitted date-only
 settlement; conflict and real content drift remain distinct. Apply/recover
 replay cannot double-write. Cache refresh occurs after the CAS attempt and
 again after terminal verification. Base-row, Canvas and Base-formula APIs keep
-their existing completion defaults.
+their existing completion defaults. `obsidian_note_create_apply` accepts the
+same `completionMode` and `postflight.checkAfter` contract; see
+[durable creation](durable-note-create-m4.md#completion-modes).
 
 A refusal proven by internal checks before any CAS dispatch is immediate: it does not start a date window for a write that was never sent. A network error or caller-provided hint cannot prove non-dispatch.
 

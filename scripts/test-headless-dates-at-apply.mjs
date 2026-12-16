@@ -410,7 +410,7 @@ try {
       assert.equal(answer.planDigest, planned.planDigest);
       const seen = (await call(instance, "obsidian_note_create_status", { planRef: planned.planRef })).body;
       assert.equal(seen.outcome, "committed");
-      assert.equal(seen.postflight, "verified");
+      assert.equal(seen.postflight?.status, "verified");
     } finally { await instance.close(); }
   });
 
@@ -676,7 +676,7 @@ try {
       assert.equal(published.replace(/^(created|updated)_at: .*\n/gmu, ""), content, "nothing else than the date lines");
       const seen = (await call(instance, "obsidian_note_create_status", { planRef: planned.planRef })).body;
       assert.equal(seen.outcome, "committed");
-      assert.equal(seen.postflight, "verified");
+      assert.equal(seen.postflight?.status, "verified");
       assert.deepEqual(seen.dateRewrite, answer.dateRewrite);
       assert.equal(seen.effectProof?.details?.saveJournalSha256, sha(published), JSON.stringify(seen.effectProof));
       assert.equal(restore(sha(published)), published, "the save journal kept the published bytes");

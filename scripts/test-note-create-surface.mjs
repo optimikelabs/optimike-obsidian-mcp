@@ -115,6 +115,10 @@ try {
     applyTool.inputSchema.properties.idempotencyKey.description,
     /Reuse the exact idempotencyKey from obsidian_note_create_plan/,
   );
+  // Same optional completion contract as the other governed applies.
+  assert.deepEqual(applyTool.inputSchema.properties.completionMode.enum, ["deferred", "verified"]);
+  assert.match(applyTool.inputSchema.properties.completionMode.description, /^Default deferred: .*postflight\.checkAfter/u);
+  assert.ok(!(applyTool.inputSchema.required ?? []).includes("completionMode"));
   assert.equal(
     tools.find((t) => t.name.endsWith("plan")).annotations.readOnlyHint,
     false,
@@ -164,11 +168,20 @@ try {
     }),
   );
   assert.equal(writes, 0);
+  const invalidMode = await call("obsidian_note_create_apply", {
+    planRef: p.planRef,
+    idempotencyKey: "once",
+    completionMode: "eventually",
+  }).catch((error) => ({ isError: true, content: [{ type: "text", text: String(error) }] }));
+  assert.equal(invalidMode.isError, true, "an unknown completionMode is refused");
+  assert.equal(writes, 0, "a refused completionMode never reaches the Bridge");
   const result = await call("obsidian_note_create_apply", {
     planRef: p.planRef,
     idempotencyKey: "once",
+    completionMode: "verified",
   });
   assert.equal(value(result).outcome, "committed");
+  assert.deepEqual(value(result).postflight, { status: "verified" });
   assert.doesNotMatch(
     JSON.stringify(result),
     /PRIVATE-SENTINEL|plans\.sqlite|bindingFingerprint/,
@@ -176,6 +189,7 @@ try {
   await call("obsidian_note_create_apply", {
     planRef: p.planRef,
     idempotencyKey: "once",
+    completionMode: "deferred",
   });
   await call("obsidian_note_create_status", { planRef: p.planRef });
   assert.equal(writes, 1);

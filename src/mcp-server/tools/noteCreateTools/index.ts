@@ -33,6 +33,12 @@ const Plan = z
   .strict();
 const Apply = z
   .object({
+    completionMode: z
+      .enum(["deferred", "verified"])
+      .optional()
+      .describe(
+        "Default deferred: return after the exclusive create attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending settlement returns applying for later status.",
+      ),
     planRef: z.string().min(1).max(128),
     idempotencyKey: z
       .string()
@@ -98,7 +104,7 @@ export function registerNoteCreateTools(
       "obsidian_note_create_apply",
       {
         description:
-          "Attempt the exact sealed exclusive creation once. Reuse the same idempotencyKey supplied to obsidian_note_create_plan; never generate a new key for apply. Never overwrite or add suffixes. On conflict or lost response, call obsidian_note_create_status on the existing planRef before any further action; never blindly replay. Only terminal/committed with postflight verified certifies completion. Committed means intended state observed, not attribution to this attempt; Obsidian indexing is not certified." + reconciles(runtime),
+          "Attempt the exact sealed exclusive creation once. Reuse the same idempotencyKey supplied to obsidian_note_create_plan; never generate a new key for apply. Never overwrite or add suffixes. On conflict or lost response, call obsidian_note_create_status on the existing planRef before any further action; never blindly replay. Only terminal/committed with postflight.status verified certifies completion. Committed means intended state observed, not attribution to this attempt; Obsidian indexing is not certified." + reconciles(runtime),
         inputSchema: mcpSchema(Apply.shape),
         annotations: {
           ...GOVERNED_MUTATION_TOOL_ANNOTATIONS,
@@ -108,7 +114,7 @@ export function registerNoteCreateTools(
       (params) =>
         run("obsidian_note_create_apply", () => {
           const p = Apply.parse(params);
-          return runtime.apply(p.planRef, p.idempotencyKey);
+          return runtime.apply(p.planRef, p.idempotencyKey, p.completionMode);
         }),
     );
   }
@@ -116,7 +122,7 @@ export function registerNoteCreateTools(
     "obsidian_note_create_status",
     {
       description:
-        "Observe/reconcile a durable create without writing a note. Verifies exact bytes or strictly qualified automatic date fields after their settlement delay. Partial/unknown effects are never overwritten, deleted or blindly replayed. No recovery tool is exposed.",
+        "Observe/reconcile a durable create without writing a note. Verifies exact bytes or strictly qualified automatic date fields after their settlement delay (postflight.checkAfter). Partial/unknown effects are never overwritten, deleted or blindly replayed. No recovery tool is exposed.",
       inputSchema: mcpSchema(Status.shape),
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },

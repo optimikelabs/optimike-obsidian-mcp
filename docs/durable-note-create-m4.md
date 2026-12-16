@@ -25,11 +25,20 @@ The path is a new name: it must satisfy the shared [note name rules](note-name-r
 
 A content-free effect proof is persisted before terminal payload zeroization. Later status compares current bytes with that proof; drift does not revoke the historical committed receipt but makes the current postflight unverified. The existing journal's retention window applies; indefinite idempotency after journal purging is not promised.
 
-If the file exists but its observed content matches neither the sealed bytes nor qualified automatic date effects after the settlement delay, status transitions an `applying` attempt to `terminal / outcome_unknown` with `postflight: unverified`. Apply and recovery remain disallowed; status may later reconcile a qualified observation without redispatching creation.
+If the file exists but its observed content matches neither the sealed bytes nor qualified automatic date effects after the settlement delay, status transitions an `applying` attempt to `terminal / outcome_unknown` with `postflight.status: unverified`. Apply and recovery remain disallowed; status may later reconcile a qualified observation without redispatching creation.
 
 Each dispatch records an effect-fence token first. An `outcome_unknown` creation that no observation can settle is closed, after owner review, with `obsidian_operation_close` as `reviewed_unverified` (never a second creation); see [Administrative closure](administrative-closure.md).
 
 Receipts indicate `nextAction: none` for stable terminal outcomes. `outcome_unknown` continues to suggest `status`: a later qualified observation can still change that outcome, without a new creation. An optional status on a committed receipt can refresh the current postflight without changing the historical outcome.
+
+## Completion modes
+
+`obsidian_note_create_apply` accepts optional `completionMode: deferred | verified`, default `deferred`, with the same contract as `obsidian_note_replace_apply`, `obsidian_text_patch_apply` and `obsidian_frontmatter_patch_apply`. `postflight` is an object: `status` (`pending | verified | unverified`) and, while settlement is pending, `reason: modified_time_settlement` and `checkAfter` (UTC).
+
+- `deferred` returns after the exclusive create attempt. With active automatic dates, the receipt is `phase: applying`, `outcome: null`, `postflight.status: pending` with `checkAfter`: the end of the sealed observation window, which starts when the created note is first observed. Call `obsidian_note_create_status` at or after `checkAfter`.
+- `verified` waits for that window, then observes once. It never sleeps longer than the window plus one second of timer tolerance, even when the clock stalls; a settlement still pending at that bound returns `applying` with `checkAfter` for a later status. It can exceed a client's timeout; after a lost response, call status, never a new apply.
+
+Only `committed` with `postflight.status: verified` certifies completion. Without automatic dates, both modes return the final receipt directly. In the headless profile, publication settles under the vault lock before the answer: both modes are accepted and return the same receipt, never `pending`.
 
 ## Automatic fields
 
