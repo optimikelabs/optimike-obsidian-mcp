@@ -37,7 +37,7 @@ const Apply = z
       .enum(["deferred", "verified"])
       .optional()
       .describe(
-        "Default deferred: return after the exclusive create attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending settlement returns applying for later status.",
+        "Default deferred: return after the exclusive create attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending settlement returns pending with postflight.checkAfter for later status.",
       ),
     planRef: z.string().min(1).max(128),
     idempotencyKey: z

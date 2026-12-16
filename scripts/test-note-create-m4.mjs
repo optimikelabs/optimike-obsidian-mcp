@@ -10,7 +10,6 @@ process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
 const { NoteCreateOperationAdapter } = await import("../dist/services/operations/noteCreateOperationAdapter.js");
 const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
 const { createPolicyDigest, noteCreateHash } = await import("../dist/services/noteCreateContract.js");
-const { governedResponse } = await import("../dist/services/governedResponse.js");
 const root = mkdtempSync(path.join(os.tmpdir(), "durable-note-create-"));
 const input = { path: "Notes/Exact.md", content: "---\ntitle: Test\n---\n# Exact\nPrivate prose.\n", idempotencyKey: "create-once" };
 let cases = 0;
@@ -363,14 +362,83 @@ try {
     cases++;
   }
   {
-    const f = fixture("compact-check-after", updated), p = await f.adapter.plan(input);
+    // A clock moved backward before a verified resume cannot inflate the wait budget past the sealed window + tolerance.
+    const f = fixture("verified-backward-clock-jump", updated), p = await f.adapter.plan(input);
     try {
       withPluginDate(f);
+      assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight.status, "pending");
+      f.tick(-3_600_000);
+      const joined = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(joined.phase, "applying"); assert.equal(joined.outcome, null); assert.equal(joined.nextAction, "status");
+      assert.deepEqual(joined.postflight, { reason: "modified_time_settlement", checkAfter, status: "pending" });
+      assert.equal(joined.effectProof, null);
+      assert.deepEqual(f.sleeps, [3250], "wait stays capped at sealed window + tolerance despite backward jump");
+      f.tick(3_600_000 - 3250 + 2250);
+      const settled = await f.adapter.status(p.planRef);
+      assert.equal(settled.outcome, "committed"); assert.deepEqual(settled.postflight, { status: "verified" });
+      assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    // An observation started before checkAfter must neither reread the backend nor certify pre-deadline bytes
+    // after a slow transport response crosses the deadline.
+    const f = fixture("verified-slow-inspect-pre-deadline", updated), p = await f.adapter.plan(input);
+    try {
+      const create = f.backend.create, inspect = f.backend.inspect;
+      let inspectCalls = 0;
+      f.backend.create = async r => { const out = await create(r); f.files.set(r.path, dated); return out; };
+      f.backend.inspect = async target => {
+        inspectCalls++;
+        const snapshot = await inspect(target);
+        if (f.clock() < start + 2250) {
+          // Simulate slow transport crossing deadline while the file mutates mid-flight.
+          f.files.set(target, input.content.replace("Private prose.", "Late drift."));
+          f.tick(300);
+        }
+        return snapshot;
+      };
+      const deferred = await f.adapter.apply(p.planRef, input.idempotencyKey);
+      assert.equal(deferred.postflight.status, "pending");
+      const afterFirstObserve = inspectCalls;
+      // Status before checkAfter returns durable pending metadata without rereading the Bridge.
+      // First inspect ticked +300 so observation started at start + 300 (checkAfter = start + 2550).
+      // Advance to start + 2250 (300 ms before checkAfter).
+      f.tick(1950);
+      const earlyStatus = await f.adapter.status(p.planRef);
+      assert.equal(earlyStatus.phase, "applying"); assert.equal(earlyStatus.postflight.status, "pending");
+      assert.equal(inspectCalls, afterFirstObserve, "status before checkAfter must not reread backend");
+      // File mutates to unqualified drift right before deadline; verified must wait and observe the post-deadline drift.
+      f.files.set(input.path, input.content.replace("Private prose.", "Drifted before deadline."));
+      const joined = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.deepEqual(f.sleeps, [300], "verified waits the remaining 300 ms to checkAfter");
+      assert.equal(inspectCalls, afterFirstObserve + 1, "one observation at checkAfter");
+      assert.equal(joined.outcome, "outcome_unknown");
+      assert.deepEqual(joined.postflight, { status: "unverified" });
+      assert.equal(joined.nextAction, "status");
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    // A slow first observation whose transport crosses a concurrently recorded deadline must stay pending.
+    const f = fixture("concurrent-slow-first-inspect", updated), p = await f.adapter.plan(input);
+    try {
+      const create = f.backend.create, inspect = f.backend.inspect;
+      f.backend.create = async r => { const out = await create(r); f.files.set(r.path, dated); return out; };
+      f.backend.inspect = async target => {
+        const snapshot = await inspect(target);
+        // Simulate a concurrent observer starting the window at t+10 while our inspect takes 3000 ms.
+        f.tick(10);
+        const owner = f.journal.get(p.operationId).executionOwner?.attemptId;
+        f.journal.beginModifiedTimeSettlementObservation(p.operationId, ["applying", "outcome_unknown"], owner);
+        f.tick(2990);
+        return snapshot;
+      };
       const applied = await f.adapter.apply(p.planRef, input.idempotencyKey);
-      for (const responseMode of ["compact", "detailed"]) {
-        const shaped = await governedResponse("obsidian_note_create_apply", { responseMode }, async () => applied);
-        assert.deepEqual(shaped.postflight, { reason: "modified_time_settlement", checkAfter, status: "pending" }, responseMode);
-      }
+      assert.equal(applied.phase, "applying");
+      assert.equal(applied.outcome, null);
+      assert.equal(applied.postflight.status, "pending");
+      assert.equal(applied.postflight.checkAfter, new Date(start + 10 + 2250).toISOString());
     } finally { f.journal.close(); }
     cases++;
   }

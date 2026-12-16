@@ -232,8 +232,96 @@ try {
     cockpit.list().operations[0].operationKind,
     "obsidian.note.create",
   );
+  // Real MCP forwarding test for completionMode (deferred vs verified) with an active date policy.
+  {
+    let now = Date.parse("2026-09-20T10:00:00Z");
+    const dateSleeps = [], dateFiles = new Map();
+    const datePolicy = {
+      version: 1,
+      utcOffsetMinutes: 0,
+      fields: [{ pluginId: "update-time", role: "modified", propertyName: "updated", delayMs: 2250 }],
+    };
+    const datePolicyDigest = createPolicyDigest(datePolicy);
+    const dateJournal = new ObsidianNoteReplaceJournal(path.join(root, "dates.sqlite"), { now: () => now });
+    const dateBackend = {
+      ...nativeFormatFixture(bindingFingerprint),
+      async preflight(target) {
+        return {
+          contractVersion: 1, path: target, bindingFingerprint,
+          absent: true, enabled: true, policy: datePolicy, policyDigest: datePolicyDigest,
+        };
+      },
+      async create(r) {
+        const stamp = new Date(now + 1000).toISOString().slice(0, 19);
+        const settled = r.content.replace("title: Test", `title: Test\nupdated: ${stamp}`);
+        dateFiles.set(r.path, settled);
+        const { content, ...ids } = r;
+        return { ...ids, outcome: "created", reason: "exclusive_create_fsynced" };
+      },
+      async inspect(target) {
+        const content = dateFiles.get(target);
+        return {
+          contractVersion: 1, path: target, bindingFingerprint, exists: content !== undefined,
+          ...(content !== undefined ? { content, sha256: noteCreateHash(content) } : {}),
+        };
+      },
+    };
+    const dateRuntime = new NoteCreateOperationAdapter(
+      dateBackend, dateJournal, () => now, () => {}, undefined,
+      async (ms) => { dateSleeps.push(ms); now += ms; },
+    );
+    const dateClient = new Client({ name: "m4-dates-surface", version: "1" });
+    const dateServer = new McpServer({ name: "m4-dates-surface", version: "1" });
+    const [dct, dst] = InMemoryTransport.createLinkedPair();
+    try {
+      registerNoteCreateTools(dateServer, dateRuntime);
+      await dateServer.connect(dst);
+      await dateClient.connect(dct);
+      const dcall = (name, args) => dateClient.callTool({ name, arguments: args });
+      const body = "---\ntitle: Test\n---\nPRIVATE-DATE-BODY\n";
+
+      // Default (deferred) returns pending + checkAfter without sleeping; status certifies at checkAfter.
+      const pDef = value(await dcall("obsidian_note_create_plan", {
+        path: "Deferred.md", content: body, idempotencyKey: "surface-deferred",
+      }));
+      const rDef = value(await dcall("obsidian_note_create_apply", {
+        planRef: pDef.planRef, idempotencyKey: "surface-deferred",
+      }));
+      assert.equal(rDef.phase, "applying");
+      assert.equal(rDef.outcome, null);
+      assert.equal(rDef.nextAction, "status");
+      assert.deepEqual(rDef.postflight, {
+        reason: "modified_time_settlement",
+        checkAfter: new Date(now + 2250).toISOString(),
+        status: "pending",
+      });
+      assert.deepEqual(dateSleeps, [], "MCP deferred apply must not wait");
+      now += 2250;
+      const sDef = value(await dcall("obsidian_note_create_status", { planRef: pDef.planRef }));
+      assert.equal(sDef.outcome, "committed");
+      assert.deepEqual(sDef.postflight, { status: "verified" });
+
+      // Explicit completionMode: "verified" must be forwarded by the MCP handler and wait the sealed window.
+      const pVer = value(await dcall("obsidian_note_create_plan", {
+        path: "Verified.md", content: body, idempotencyKey: "surface-verified",
+      }));
+      const rVer = value(await dcall("obsidian_note_create_apply", {
+        planRef: pVer.planRef, idempotencyKey: "surface-verified", completionMode: "verified",
+      }));
+      assert.equal(rVer.phase, "terminal");
+      assert.equal(rVer.outcome, "committed");
+      assert.equal(rVer.nextAction, "none");
+      assert.deepEqual(rVer.postflight, { status: "verified" });
+      assert.deepEqual(dateSleeps, [2250], "MCP verified apply must forward completionMode and wait");
+      assert.doesNotMatch(JSON.stringify(rVer), /PRIVATE-DATE-BODY|dates\.sqlite|bindingFingerprint/);
+    } finally {
+      await dateClient.close();
+      await dateServer.close();
+      dateJournal.close();
+    }
+  }
   console.log(
-    "PASS: M4 real MCP protocol, readonly policy, three-tool profile, no destructive overwrite claim, redaction and cockpit status-only reconciliation",
+    "PASS: M4 real MCP protocol, readonly policy, three-tool profile, no destructive overwrite claim, redaction, completionMode forwarding and cockpit status-only reconciliation",
   );
 } finally {
   await client.close();

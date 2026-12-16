@@ -166,13 +166,14 @@ export class NoteCreateOperationAdapter {
     return completionMode === "verified" ? this.awaitSettlementWithinWindow(ref, receipt) : receipt;
   }
   /** A blocking caller gets the same durable proof as status, never more: it waits for the sealed
-   * observation window, then observes once. A settlement still pending at that bound stays applying
-   * with postflight.checkAfter for a later status; nothing is retried or certified early. */
+   * observation window, then observes once. A settlement still pending at that bound stays in its
+   * pending receipt with postflight.checkAfter for a later status; nothing is retried or certified early. */
   private async awaitSettlementWithinWindow(ref: string, receipt: ReturnType<NoteCreateOperationAdapter["receipt"]>) {
     const checkAfter = receipt.postflight.status === "pending" ? receipt.postflight.checkAfter : undefined;
     if (checkAfter === undefined) return receipt;
     const deadline = Date.parse(checkAfter);
-    let budget = Math.max(0, deadline - this.now()) + VERIFIED_WAIT_TOLERANCE_MS;
+    const maxWindow = observationDelay(this.sealed(this.require(ref)));
+    let budget = Math.min(Math.max(0, deadline - this.now()), maxWindow) + VERIFIED_WAIT_TOLERANCE_MS;
     for (let remaining = deadline - this.now(); remaining > 0 && budget > 0; remaining = deadline - this.now()) {
       const wait = Math.min(remaining, budget);
       budget -= wait;
@@ -234,9 +235,15 @@ export class NoteCreateOperationAdapter {
       return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
     }
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
+    const plan = this.sealed(row), delay = observationDelay(plan), inspectStartedAt = this.now();
+    // Before checkAfter, return durable metadata without rereading or certifying pre-deadline bytes.
+    if (row.status !== "committed" && delay > 0 && row.settlementObservationStartedAtEpochMs !== undefined &&
+        inspectStartedAt < row.settlementObservationStartedAtEpochMs + delay) {
+      return this.receipt(row, "pending");
+    }
     let postflight: CreatePostflightStatus = "unverified";
     try {
-      const plan = this.sealed(row), observation = Inspection.parse(await this.backend.inspect(row.path));
+      const observation = Inspection.parse(await this.backend.inspect(row.path));
       // The current automatic-date policy is an apply-time fence, not a
       // reconciliation identity. A lost response can be observed after the
       // plugin is disabled/reconfigured or the local UTC offset changes.
@@ -252,7 +259,7 @@ export class NoteCreateOperationAdapter {
           row = this.journal.beginModifiedTimeSettlementObservation(row.operationId,
             ["applying", "outcome_unknown"], row.executionOwner?.attemptId);
         }
-        const settled = this.now() - row.settlementObservationStartedAtEpochMs! >= observationDelay(plan);
+        const settled = delay === 0 || inspectStartedAt - row.settlementObservationStartedAtEpochMs! >= delay;
         const match = settled ? observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now()) : undefined;
         if (match) {
           row = this.journal.commitAfterVerifiedProof(row.operationId, ["applying", "outcome_unknown"], {
