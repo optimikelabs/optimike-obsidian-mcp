@@ -236,9 +236,10 @@ export class NoteCreateOperationAdapter {
     }
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
     const plan = this.sealed(row), delay = observationDelay(plan), inspectStartedAt = this.now();
+    const hadObservationWindow = row.settlementObservationStartedAtEpochMs !== undefined;
     // Before checkAfter, return durable metadata without rereading or certifying pre-deadline bytes.
-    if (row.status !== "committed" && delay > 0 && row.settlementObservationStartedAtEpochMs !== undefined &&
-        inspectStartedAt < row.settlementObservationStartedAtEpochMs + delay) {
+    if (row.status !== "committed" && delay > 0 && hadObservationWindow &&
+        inspectStartedAt < row.settlementObservationStartedAtEpochMs! + delay) {
       return this.receipt(row, "pending");
     }
     let postflight: CreatePostflightStatus = "unverified";
@@ -259,7 +260,7 @@ export class NoteCreateOperationAdapter {
           row = this.journal.beginModifiedTimeSettlementObservation(row.operationId,
             ["applying", "outcome_unknown"], row.executionOwner?.attemptId);
         }
-        const settled = delay === 0 || inspectStartedAt - row.settlementObservationStartedAtEpochMs! >= delay;
+        const settled = delay === 0 || (hadObservationWindow && inspectStartedAt - row.settlementObservationStartedAtEpochMs! >= delay);
         const match = settled ? observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now()) : undefined;
         if (match) {
           row = this.journal.commitAfterVerifiedProof(row.operationId, ["applying", "outcome_unknown"], {

@@ -442,5 +442,40 @@ try {
     } finally { f.journal.close(); }
     cases++;
   }
+  for (const mode of ["deferred", "verified"]) {
+    // A clock moving backward during the first inspection must never certify that first observation immediately.
+    const f = fixture("backward-clock-first-inspect-" + mode, updated), p = await f.adapter.plan(input);
+    try {
+      const create = f.backend.create, inspect = f.backend.inspect;
+      let first = true;
+      f.backend.create = async r => { f.tick(6000); return create(r); };
+      f.backend.inspect = async target => {
+        const snapshot = await inspect(target);
+        if (first) {
+          first = false;
+          f.tick(-3000);
+          f.files.set(target, input.content.replace("Private prose.", "Drifted after first read."));
+        }
+        return snapshot;
+      };
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey, mode);
+      if (mode === "deferred") {
+        assert.equal(applied.phase, "applying");
+        assert.equal(applied.outcome, null);
+        assert.deepEqual(applied.postflight, {
+          reason: "modified_time_settlement",
+          checkAfter: new Date(start + 3000 + 2250).toISOString(),
+          status: "pending",
+        });
+        assert.deepEqual(f.sleeps, []);
+      } else {
+        assert.equal(applied.phase, "terminal");
+        assert.equal(applied.outcome, "outcome_unknown");
+        assert.deepEqual(applied.postflight, { status: "unverified" });
+        assert.deepEqual(f.sleeps, [2250]);
+      }
+    } finally { f.journal.close(); }
+    cases++;
+  }
   console.log(`PASS: ${cases} durable create scenarios; exclusive intent, shared journal, lost replies/restart, content-free terminal proof and no mutation from status; deferred/verified completion with sealed postflight.checkAfter`);
 } finally { rmSync(root, { recursive: true, force: true }); }
