@@ -18,7 +18,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { pathToFileURL } = require("node:url");
 const { DatabaseSync } = require("node:sqlite");
 const { DB_NAME, openOperatorJournal, OPERATOR_RESOLUTIONS } = require("./store.cjs");
 const { sha256, validateLocation, vaultIdFor } = require("./paths.cjs");
@@ -247,9 +246,7 @@ function acquireOperatorLock(folder) {
   } finally {
     fs.closeSync(lockFd);
   }
-  const url = pathToFileURL(lockPath);
-  url.searchParams.set("mode", "rw");
-  const lockDb = new DatabaseSync(url.href);
+  const lockDb = new DatabaseSync(lockPath);
   let locked = false;
   try {
     lockDb.exec("PRAGMA busy_timeout = 5000;");

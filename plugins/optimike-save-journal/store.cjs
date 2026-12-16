@@ -3178,6 +3178,19 @@ function assertRollbackSqliteHeader(file, refuse) {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* closing */ } }
   }
 }
+let sqliteUriSupport = null;
+function supportsSqliteUri() {
+  if (sqliteUriSupport !== null) return sqliteUriSupport;
+  try {
+    // readOnly: true ensures Node < 22.16 (without SQLITE_OPEN_URI) never creates a literal file on disk.
+    const probe = new DatabaseSync("file::memory:?mode=memory", { readOnly: true });
+    probe.close();
+    sqliteUriSupport = true;
+  } catch {
+    sqliteUriSupport = false;
+  }
+  return sqliteUriSupport;
+}
 function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.now, monotonicNow = () => performance.now() }) {
   const refuse = message => { throw generationError("OPERATOR_REFUSED", message); };
   if (typeof directory !== "string" || !path.isAbsolute(directory) || typeof vaultId !== "string" || !/^[\da-f]{64}$/.test(vaultId)) {
@@ -3196,27 +3209,61 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
   catch (error) { refuse(error.message + "; nothing was changed."); }
   const opened = fileIdentity(file);
   if (!opened) refuse("No journal file " + DB_NAME + " in " + directory + "; nothing was created.");
-  if (!fileIdentity(authorityFile)) refuse("No generation authority " + AUTHORITY_NAME + " in " + directory + "; nothing was created.");
+  const openedAuthority = fileIdentity(authorityFile);
+  if (!openedAuthority) refuse("No generation authority " + AUTHORITY_NAME + " in " + directory + "; nothing was created.");
   // Check both SQLite headers before opening so a WAL database is refused without SQLite creating -shm/-wal files.
   assertRollbackSqliteHeader(file, refuse);
   assertRollbackSqliteHeader(authorityFile, refuse);
-  // mode=ro during inspection so SQLite cannot recover a hot rollback journal or touch any byte before confirmation;
-  // mode=rw after confirmation so SQLite opens only existing files and never creates the journal or authority.
-  // Pass URI strings (.href), not URL objects, for Node 22.13.1 compatibility.
-  const existing = name => { const url = pathToFileURL(name); url.searchParams.set("mode", readOnly ? "ro" : "rw"); return url.href; };
+  // Inspection uses { readOnly: true } (SQLITE_OPEN_READONLY for main + ATTACH on all Node 22+ versions: no create,
+  // no rollback recovery). Write mode uses file:...?mode=rw URI when the runtime supports SQLITE_OPEN_URI (Node 22.16+),
+  // and falls back on Node 22.13.x to plain paths guarded by pre/post fileIdentity checks.
+  const useUri = !readOnly && supportsSqliteUri();
+  const rwTarget = name => {
+    if (!useUri) return name;
+    const url = pathToFileURL(name);
+    url.searchParams.set("mode", "rw");
+    return url.href;
+  };
   const needsRecovery = error => /readonly/i.test(String(error?.message ?? ""));
+  const cleanupUnexpectedCreate = (target, expected) => {
+    const present = fileIdentity(target);
+    if (present && (present.dev !== expected.dev || present.ino !== expected.ino)) {
+      try {
+        if (fs.lstatSync(target).size === 0) fs.unlinkSync(target);
+      } catch { /* best-effort cleanup */ }
+    }
+  };
   let db;
-  try { db = preparePortably(readOnly ? new DatabaseSync(existing(file), { readOnly: true }) : new DatabaseSync(existing(file))); }
-  catch (error) { refuse("The journal cannot be opened without creating a file (" + error.message + "); nothing was created."); }
   try {
+    db = preparePortably(readOnly ? new DatabaseSync(file, { readOnly: true }) : new DatabaseSync(rwTarget(file)));
+  } catch (error) {
+    refuse("The journal cannot be opened without creating a file (" + error.message + "); nothing was created.");
+  }
+  try {
+    if (!useUri && !readOnly) {
+      const nowMain = fileIdentity(file);
+      if (!nowMain || nowMain.dev !== opened.dev || nowMain.ino !== opened.ino) {
+        db.close();
+        cleanupUnexpectedCreate(file, opened);
+        refuse("The journal file " + file + " was moved or replaced during opening; nothing was changed.");
+      }
+    }
     db.exec("PRAGMA busy_timeout = 5000;");
     if (!readOnly) db.exec("PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
     if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode; nothing was changed.");
-    db.prepare("ATTACH DATABASE ? AS authority").run(existing(authorityFile));
+    db.prepare("ATTACH DATABASE ? AS authority").run(readOnly ? authorityFile : rwTarget(authorityFile));
+    if (!useUri && !readOnly) {
+      const nowAuth = fileIdentity(authorityFile);
+      if (!nowAuth || nowAuth.dev !== openedAuthority.dev || nowAuth.ino !== openedAuthority.ino) {
+        db.close();
+        cleanupUnexpectedCreate(authorityFile, openedAuthority);
+        refuse("The generation authority " + authorityFile + " was moved or replaced during opening; nothing was changed.");
+      }
+    }
     if (db.prepare("PRAGMA authority.journal_mode").get().journal_mode !== "delete") refuse("Expected SQLite rollback journal mode for the authority; nothing was changed.");
     if (!readOnly) db.exec("PRAGMA authority.synchronous = EXTRA; PRAGMA foreign_keys = ON;");
   } catch (error) {
-    db.close();
+    try { db.close(); } catch { /* already closed */ }
     if (error.code === "OPERATOR_REFUSED") throw error;
     if (readOnly && needsRecovery(error)) {
       refuse("The journal or its authority needs SQLite recovery before it can be inspected (hot rollback journal present); let the server recover it first. Nothing was changed.");
