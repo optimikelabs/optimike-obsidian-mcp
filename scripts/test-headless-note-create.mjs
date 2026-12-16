@@ -270,9 +270,9 @@ const plan = async (instance, relative, idempotencyKey, content = "New note.\n")
   if (result.body?.planRef) plannedRefs.add(result.body.planRef);
   return result;
 };
-const apply = async (instance, planned, idempotencyKey) => {
+const apply = async (instance, planned, idempotencyKey, extra = {}) => {
   if (crossSecond && plannedRefs.delete(planned.planRef)) await advanceClock(1_000);
-  return call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey });
+  return call(instance, "obsidian_note_create_apply", { planRef: planned.planRef, idempotencyKey, ...extra });
 };
 const status = (instance, planned) => call(instance, "obsidian_note_create_status", { planRef: planned.planRef });
 const reasonOf = result => result.body?.refusal?.reasonCode ?? result.body?.error?.details?.reasonCode;
@@ -1450,7 +1450,7 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
       const before = await inventory();
       const { planned, applied, id } = await committedCreation(live, "Allowed/Sub/First.md", "First note.\n");
       assert.equal(applied.outcome, "committed", JSON.stringify(applied));
-      assert.equal(applied.postflight, "verified");
+      assert.equal(applied.postflight?.status, "verified");
       assert.equal(applied.effectProof?.kind, "headless-note-create");
       const written = await bytes("Allowed/Sub/First.md");
       assert.equal(published(planned, written), applied.expectedContentSha256, "the application's receipt names the published bytes");
@@ -1470,6 +1470,26 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
       assert.equal(await bytes("Allowed/Sub/First.md"), undefined, "a settled key never relaunches");
       const replanned = (await plan(live, "Allowed/Sub/First.md", id, "First note.\n")).body;
       assert.equal(replanned.planRef, planned.planRef, "the same key names the same plan");
+    });
+
+    if (wanted("functional")) await check("both completion modes publish once and settle before answering", async () => {
+      // Publication is settled under the vault lock before the answer: never pending, so verified has nothing to wait for.
+      for (const completionMode of ["deferred", "verified"]) {
+        const relative = `Allowed/Sub/Completion-${completionMode}.md`, id = key("mode-" + completionMode);
+        const planned = (await plan(live, relative, id, "Completion mode.\n")).body;
+        assert.ok(planned.planRef && planned.applyAllowed, JSON.stringify(planned));
+        const refused = await apply(live, planned, id, { completionMode: "eventually" }).catch(error => ({ error: true, body: String(error) }));
+        assert.equal(refused.error, true, "an unknown completionMode is refused");
+        assert.equal(await bytes(relative), undefined, "a refused completionMode publishes nothing");
+        const applied = (await apply(live, planned, id, { completionMode })).body;
+        assert.equal(applied.outcome, "committed", JSON.stringify(applied));
+        assert.deepEqual(applied.postflight, { status: "verified" }, completionMode);
+        assert.equal(applied.effectProof?.kind, "headless-note-create");
+        assert.ok(await bytes(relative), "published once");
+        const seen = (await status(live, planned)).body;
+        assert.equal(seen.outcome, "committed"); assert.deepEqual(seen.postflight, { status: "verified" });
+      }
+      assert.deepEqual(await residue(), []);
     });
 
     if (wanted("refusals")) await check("refusals publish nothing and leave no private file", async () => {
@@ -2502,7 +2522,7 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
         } finally { await rm(path.join(faults, "readdir-hide"), { force: true }); }
         assert.equal(settled.outcome, outcome, JSON.stringify(settled));
         if (reason) assert.equal(settled.refusal?.reasonCode, reason);
-        assert.notEqual(settled.postflight === "verified", outcome !== "committed");
+        assert.notEqual(settled.postflight?.status === "verified", outcome !== "committed");
         assert.deepEqual(second, settled);
         assert.deepEqual(await residue(), []);
         if (expect.note === "kept") assert.ok(existsSync(target), "nothing is removed from the vault");

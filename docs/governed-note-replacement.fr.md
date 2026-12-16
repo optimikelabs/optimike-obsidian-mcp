@@ -315,6 +315,9 @@ préservent le suivi sans autoriser un second CAS. Le prochain status vérifie l
 hash exact ou la seule variation de date admissible ; conflit et vraie dérive
 restent distincts. Le cache est rafraîchi après la tentative de CAS puis après
 certification. Les API Base-row, Canvas et Base-formula conservent leurs défauts.
+`obsidian_note_create_apply` accepte le même contrat `completionMode` et
+`postflight.checkAfter` ; voir
+[création durable](durable-note-create-m4.md#completion-modes).
 
 Un refus confirmé par les contrôles internes avant tout envoi CAS reste immédiat : il ne démarre pas une fenêtre de dates pour une écriture non envoyée. Une erreur réseau ou une indication fournie par un client ne prouve pas cette absence d’envoi.
 

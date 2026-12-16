@@ -14,7 +14,7 @@ import { applyHeadlessNoteCreate, headlessNoteCreateRefusal, reconcileHeadlessNo
 import { reconcileServerCreations } from "./publicationJournalTrial.js";
 import { normalizeDateKey, receiptDateRewrite } from "./filesystemDatePolicy.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
+import { effectFenceEpoch, type AtomicWriteBackend, type SettlementCompletionMode } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 /** Newly created user-authored frontmatter is a change from the empty document.
@@ -63,6 +63,12 @@ function internalKey(value: string): string {
 }
 const intent = (path: string, hash: string) => operationDigest({ path, contentSha256: hash });
 const absence = (p: Pick<NoteCreatePreflight, "path" | "bindingFingerprint">) => operationDigest({ kind: "observed-absence", ...p });
+/** The longest sealed settlement delay: the window that starts once the created note is first observed. */
+const observationDelay = (plan: NoteCreatePreflight) => Math.max(0, ...plan.policy.fields.map(field => field.delayMs));
+// A blocking (verified) apply never sleeps longer than the sealed window plus this timer-jitter allowance,
+// even if the clock stalls or moves back; it then returns the still-pending receipt for a later status.
+const VERIFIED_WAIT_TOLERANCE_MS = 1000;
+type CreatePostflightStatus = "pending" | "verified" | "unverified";
 
 /** Durable control is shared with other governed note operations; effects use exclusive create only. */
 export class NoteCreateOperationAdapter {
@@ -78,6 +84,8 @@ export class NoteCreateOperationAdapter {
           // are parsed directly from the sealed content here.
           frontmatterKeys: keys ?? noteCreateFrontmatterKeys(content) }),
     private readonly headlessPlanner?: HeadlessMarkdownPlanner,
+    private readonly sleep: (milliseconds: number) => Promise<void> =
+      milliseconds => new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
   ) {}
   get planningOnly() { return Boolean(this.headlessPlanner); }
   get publishable() { return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-create"); }
@@ -150,10 +158,28 @@ export class NoteCreateOperationAdapter {
       projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: identity, proof: { preflight: plan, typeWarnings: format.warnings } } });
     return this.receipt(row);
   }
-  async apply(ref: string, key: string) {
+  async apply(ref: string, key: string, completionMode: SettlementCompletionMode = "deferred") {
     // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
     if (this.headlessPlanner) await reconcileServerCreations("obsidian_note_create_apply");
-    return this.applyCreation(ref, key);
+    const receipt = await this.applyCreation(ref, key);
+    // Headless publication settles before it answers: its postflight is never pending, so verified has nothing to wait for.
+    return completionMode === "verified" ? this.awaitSettlementWithinWindow(ref, receipt) : receipt;
+  }
+  /** A blocking caller gets the same durable proof as status, never more: it waits for the sealed
+   * observation window, then observes once. A settlement still pending at that bound stays in its
+   * pending receipt with postflight.checkAfter for a later status; nothing is retried or certified early. */
+  private async awaitSettlementWithinWindow(ref: string, receipt: ReturnType<NoteCreateOperationAdapter["receipt"]>) {
+    const checkAfter = receipt.postflight.status === "pending" ? receipt.postflight.checkAfter : undefined;
+    if (checkAfter === undefined) return receipt;
+    const deadline = Date.parse(checkAfter);
+    const maxWindow = observationDelay(this.sealed(this.require(ref)));
+    let budget = Math.min(Math.max(0, deadline - this.now()), maxWindow) + VERIFIED_WAIT_TOLERANCE_MS;
+    for (let remaining = deadline - this.now(); remaining > 0 && budget > 0; remaining = deadline - this.now()) {
+      const wait = Math.min(remaining, budget);
+      budget -= wait;
+      await this.sleep(wait);
+    }
+    return this.status(ref);
   }
   private async applyCreation(ref: string, key: string) {
     let row = this.require(ref, key);
@@ -209,9 +235,16 @@ export class NoteCreateOperationAdapter {
       return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
     }
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
-    let postflight: "pending" | "verified" | "unverified" = "unverified";
+    const plan = this.sealed(row), delay = observationDelay(plan), inspectStartedAt = this.now();
+    const hadObservationWindow = row.settlementObservationStartedAtEpochMs !== undefined;
+    // Before checkAfter, return durable metadata without rereading or certifying pre-deadline bytes.
+    if (row.status !== "committed" && delay > 0 && hadObservationWindow &&
+        inspectStartedAt < row.settlementObservationStartedAtEpochMs! + delay) {
+      return this.receipt(row, "pending");
+    }
+    let postflight: CreatePostflightStatus = "unverified";
     try {
-      const plan = this.sealed(row), observation = Inspection.parse(await this.backend.inspect(row.path));
+      const observation = Inspection.parse(await this.backend.inspect(row.path));
       // The current automatic-date policy is an apply-time fence, not a
       // reconciliation identity. A lost response can be observed after the
       // plugin is disabled/reconfigured or the local UTC offset changes.
@@ -227,8 +260,7 @@ export class NoteCreateOperationAdapter {
           row = this.journal.beginModifiedTimeSettlementObservation(row.operationId,
             ["applying", "outcome_unknown"], row.executionOwner?.attemptId);
         }
-        const observationDelay = Math.max(0, ...plan.policy.fields.map(field => field.delayMs));
-        const settled = this.now() - row.settlementObservationStartedAtEpochMs! >= observationDelay;
+        const settled = delay === 0 || (hadObservationWindow && inspectStartedAt - row.settlementObservationStartedAtEpochMs! >= delay);
         const match = settled ? observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now()) : undefined;
         if (match) {
           row = this.journal.commitAfterVerifiedProof(row.operationId, ["applying", "outcome_unknown"], {
@@ -247,15 +279,22 @@ export class NoteCreateOperationAdapter {
     } catch { row = this.require(ref); }
     return this.receipt(row, postflight);
   }
-  private receipt(row: ObsidianNoteReplacePlan, postflight: "pending" | "verified" | "unverified" = "unverified") {
+  private receipt(row: ObsidianNoteReplacePlan, postflight: CreatePostflightStatus = "unverified") {
     const plan = this.sealed(row);
+    // Same contract as the other governed writes: a pending settlement names when status can decide it.
+    const checkAt = postflight === "pending" && row.settlementObservationStartedAtEpochMs !== undefined
+      ? row.settlementObservationStartedAtEpochMs + observationDelay(plan) : undefined;
     const refusal = headlessNoteCreateRefusal(row);
     const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",
       outcome: ["planned", "applying"].includes(row.status) ? null : row.status,
       beforeProof: { kind: "observed-path-absence", digest: row.beforeSha256 },
-      expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
+      expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null,
+      postflight: {
+        ...(checkAt !== undefined ? { reason: "modified_time_settlement" as const, checkAfter: new Date(checkAt).toISOString() } : {}),
+        status: postflight,
+      },
       automaticDateFields: plan.policy.fields.map(field => ({ propertyName: field.propertyName, role: field.role })),
       typeWarnings: row.projection?.proof.typeWarnings ?? [],
       applyAllowed, recoveryAllowed: false,

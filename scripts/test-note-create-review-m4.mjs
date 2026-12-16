@@ -95,7 +95,7 @@ try {
     const reopened = new ObsidianNoteReplaceJournal(f.db, { now: f.clock });
     const adapter = new NoteCreateOperationAdapter(f.backend, reopened, f.clock);
     try {
-      assert.equal((await adapter.status(p.planRef)).postflight, "pending");
+      assert.equal((await adapter.status(p.planRef)).postflight.status, "pending");
       f.tick(2500);
       assert.equal((await adapter.status(p.planRef)).outcome, "committed");
       assert.equal((await adapter.apply(p.planRef, input.idempotencyKey)).outcome, "committed");

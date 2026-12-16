@@ -14,7 +14,7 @@ const root = mkdtempSync(path.join(os.tmpdir(), "durable-note-create-"));
 const input = { path: "Notes/Exact.md", content: "---\ntitle: Test\n---\n# Exact\nPrivate prose.\n", idempotencyKey: "create-once" };
 let cases = 0;
 function fixture(name, dateFields = []) {
-  let now = Date.parse("2026-09-20T10:00:00Z"), allowed = true, binding = "a".repeat(64), calls = 0;
+  let now = Date.parse("2026-09-20T10:00:00Z"), allowed = true, binding = "a".repeat(64), calls = 0, stalled = false;
   let policy = { version: 1, utcOffsetMinutes: 0, fields: dateFields };
   const files = new Map(), db = path.join(root, name + ".sqlite"), clock = () => now;
   const journal = new ObsidianNoteReplaceJournal(db, { now: clock });
@@ -38,8 +38,10 @@ function fixture(name, dateFields = []) {
     },
   };
   const authorize = () => { if (!allowed) throw new Error("readonly"); };
-  const adapter = new NoteCreateOperationAdapter(backend, journal, clock, authorize);
-  return { db, files, backend, journal, adapter, authorize, clock, calls: () => calls,
+  // Deterministic waits: a verified apply sleeps through this controlled clock, never through a timer.
+  const sleeps = [], sleep = async ms => { sleeps.push(ms); if (!stalled) now += ms; };
+  const adapter = new NoteCreateOperationAdapter(backend, journal, clock, authorize, undefined, sleep);
+  return { db, files, backend, journal, adapter, authorize, clock, calls: () => calls, sleeps, stall: () => { stalled = true; },
     tick: n => { now += n; }, disable: () => { allowed = false; }, rebind: () => { binding = "b".repeat(64); },
     policy: value => { policy = value; } };
 }
@@ -115,7 +117,7 @@ try {
     await assert.rejects(f.adapter.apply(p.planRef, "wrong"));
     await assert.rejects(f.adapter.status(p.planRef.replace("note-create", "note-replace")));
     const result = await f.adapter.apply(p.planRef, input.idempotencyKey);
-    assert.equal(result.outcome, "committed"); assert.equal(result.postflight, "verified");
+    assert.equal(result.outcome, "committed"); assert.equal(result.postflight.status, "verified");
     assert.equal(result.authorAttribution, "not_proven"); assert.equal(result.recoveryAllowed, false);
     assert.equal(result.effectProof.digest, noteCreateHash(input.content));
     assert.equal(f.journal.get(p.operationId).nextContent, "");
@@ -125,7 +127,7 @@ try {
     assert.equal((await f.adapter.plan(input)).planRef, p.planRef);
     f.files.set(input.path, "later edit");
     const drift = await f.adapter.status(p.planRef);
-    assert.equal(drift.outcome, "committed"); assert.equal(drift.postflight, "unverified");
+    assert.equal(drift.outcome, "committed"); assert.equal(drift.postflight.status, "unverified");
     assert.equal(f.calls(), 1); f.journal.close(); cases++;
   }
   {
@@ -177,7 +179,7 @@ try {
   {
     const f = fixture("dates", [{ pluginId: "update-time", role: "modified", propertyName: "updated", delayMs: 2250 }]);
     const p = await f.adapter.plan(input);
-    assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight, "pending");
+    assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight.status, "pending");
     f.files.set(input.path, input.content.replace("title: Test", "title: Test\nupdated: 2026-09-20T10:00:01"));
     f.tick(2500);
     const result = await f.adapter.status(p.planRef);
@@ -196,16 +198,16 @@ try {
     try {
       let result = await f.adapter.apply(p.planRef, input.idempotencyKey);
       if (delayMs) {
-        assert.equal(result.phase, "applying"); assert.equal(result.postflight, "pending");
+        assert.equal(result.phase, "applying"); assert.equal(result.postflight.status, "pending");
         f.tick(delayMs - 1);
         result = await f.adapter.status(p.planRef);
         assert.equal(result.phase, "applying"); assert.equal(result.outcome, null);
-        assert.equal(result.postflight, "pending");
+        assert.equal(result.postflight.status, "pending");
         f.tick(1);
         result = await f.adapter.status(p.planRef);
       }
       assert.equal(result.phase, "terminal"); assert.equal(result.outcome, "outcome_unknown");
-      assert.equal(result.postflight, "unverified"); assert.equal(result.effectProof, null);
+      assert.equal(result.postflight.status, "unverified"); assert.equal(result.effectProof, null);
       assert.equal(result.applyAllowed, false); assert.equal(result.recoveryAllowed, false);
       assert.equal(result.nextAction, "status");
       assert.equal(f.journal.get(p.operationId).failure, "create_postflight_unverified");
@@ -222,7 +224,7 @@ try {
       // A later qualified observation can still reconcile, without redispatch.
       f.files.set(input.path, input.content);
       const reconciled = await adapter.status(p.planRef);
-      assert.equal(reconciled.outcome, "committed"); assert.equal(reconciled.postflight, "verified");
+      assert.equal(reconciled.outcome, "committed"); assert.equal(reconciled.postflight.status, "verified");
       assert.equal(reconciled.nextAction, "none");
       assert.equal(reconciled.effectProof.details.match, "exact");
       await adapter.apply(p.planRef, input.idempotencyKey);
@@ -270,10 +272,210 @@ try {
     const f = fixture("slow-network", [{ pluginId: "update-time", role: "modified", propertyName: "updated", delayMs: 2250 }]);
     const p = await f.adapter.plan(input), create = f.backend.create;
     f.backend.create = async r => { f.tick(10000); return create(r); };
-    assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight, "pending");
+    assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight.status, "pending");
     f.tick(2500);
     assert.equal((await f.adapter.status(p.planRef)).outcome, "committed");
     assert.equal(f.calls(), 1); f.journal.close(); cases++;
   }
-  console.log(`PASS: ${cases} durable create scenarios; exclusive intent, shared journal, lost replies/restart, content-free terminal proof and no mutation from status`);
+  const updated = [{ pluginId: "update-time", role: "modified", propertyName: "updated", delayMs: 2250 }];
+  const start = Date.parse("2026-09-20T10:00:00Z"), checkAfter = new Date(start + 2250).toISOString();
+  const dated = input.content.replace("title: Test", "title: Test\nupdated: 2026-09-20T10:00:01");
+  // The date plugin adds its field right after the exclusive create, as the Bridge's watcher would.
+  const withPluginDate = f => { const create = f.backend.create; f.backend.create = async r => { const out = await create(r); f.files.set(r.path, dated); return out; }; };
+  for (const mode of [undefined, "deferred"]) {
+    const f = fixture("deferred-" + (mode ?? "default"), updated), p = await f.adapter.plan(input);
+    try {
+      withPluginDate(f);
+      const applied = await (mode ? f.adapter.apply(p.planRef, input.idempotencyKey, mode) : f.adapter.apply(p.planRef, input.idempotencyKey));
+      assert.equal(applied.phase, "applying"); assert.equal(applied.outcome, null); assert.equal(applied.nextAction, "status");
+      assert.deepEqual(applied.postflight, { reason: "modified_time_settlement", checkAfter, status: "pending" });
+      assert.deepEqual(f.sleeps, [], "deferred never waits");
+      f.tick(2249);
+      assert.deepEqual((await f.adapter.status(p.planRef)).postflight, applied.postflight, "the sealed deadline does not move");
+      f.tick(1);
+      const settled = await f.adapter.status(p.planRef);
+      assert.equal(settled.outcome, "committed"); assert.deepEqual(settled.postflight, { status: "verified" });
+      assert.equal(settled.effectProof.details.match, "date-settled"); assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    const f = fixture("verified-settles", updated), p = await f.adapter.plan(input);
+    try {
+      withPluginDate(f);
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(applied.phase, "terminal"); assert.equal(applied.outcome, "committed");
+      assert.deepEqual(applied.postflight, { status: "verified" }, "no checkAfter once terminal");
+      assert.equal(applied.effectProof.details.match, "date-settled"); assert.equal(applied.nextAction, "none");
+      assert.deepEqual(f.sleeps, [2250], "one wait for the sealed window, then one observation");
+      assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    const f = fixture("verified-joins-deferred", updated), p = await f.adapter.plan(input);
+    try {
+      withPluginDate(f);
+      assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight.status, "pending");
+      f.tick(1000);
+      const joined = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(joined.outcome, "committed"); assert.deepEqual(joined.postflight, { status: "verified" });
+      assert.deepEqual(f.sleeps, [1250], "only the rest of the original window"); assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    // A stalled clock (or one moved back) cannot hold the request: the wait stops at the window plus
+    // its jitter allowance and returns the honest pending receipt; a later status certifies.
+    const f = fixture("verified-window-bound", updated), p = await f.adapter.plan(input);
+    try {
+      withPluginDate(f); f.stall();
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(applied.phase, "applying"); assert.equal(applied.outcome, null); assert.equal(applied.nextAction, "status");
+      assert.deepEqual(applied.postflight, { reason: "modified_time_settlement", checkAfter, status: "pending" });
+      assert.equal(applied.effectProof, null);
+      assert.deepEqual(f.sleeps, [2250, 1000]);
+      f.tick(2250);
+      const settled = await f.adapter.status(p.planRef);
+      assert.equal(settled.outcome, "committed"); assert.deepEqual(settled.postflight, { status: "verified" });
+      assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    const f = fixture("verified-drift", updated), p = await f.adapter.plan(input), create = f.backend.create;
+    try {
+      f.backend.create = async r => { const out = await create(r); f.files.set(r.path, input.content.replace("Private prose.", "Drift.")); return out; };
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(applied.outcome, "outcome_unknown"); assert.deepEqual(applied.postflight, { status: "unverified" });
+      assert.equal(applied.nextAction, "status"); assert.deepEqual(f.sleeps, [2250]); assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    const f = fixture("verified-no-dates"), p = await f.adapter.plan(input);
+    try {
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(applied.outcome, "committed"); assert.deepEqual(applied.postflight, { status: "verified" });
+      assert.deepEqual(f.sleeps, [], "nothing to wait for without a date policy");
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    // A clock moved backward before a verified resume cannot inflate the wait budget past the sealed window + tolerance.
+    const f = fixture("verified-backward-clock-jump", updated), p = await f.adapter.plan(input);
+    try {
+      withPluginDate(f);
+      assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).postflight.status, "pending");
+      f.tick(-3_600_000);
+      const joined = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.equal(joined.phase, "applying"); assert.equal(joined.outcome, null); assert.equal(joined.nextAction, "status");
+      assert.deepEqual(joined.postflight, { reason: "modified_time_settlement", checkAfter, status: "pending" });
+      assert.equal(joined.effectProof, null);
+      assert.deepEqual(f.sleeps, [3250], "wait stays capped at sealed window + tolerance despite backward jump");
+      f.tick(3_600_000 - 3250 + 2250);
+      const settled = await f.adapter.status(p.planRef);
+      assert.equal(settled.outcome, "committed"); assert.deepEqual(settled.postflight, { status: "verified" });
+      assert.equal(f.calls(), 1);
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    // An observation started before checkAfter must neither reread the backend nor certify pre-deadline bytes
+    // after a slow transport response crosses the deadline.
+    const f = fixture("verified-slow-inspect-pre-deadline", updated), p = await f.adapter.plan(input);
+    try {
+      const create = f.backend.create, inspect = f.backend.inspect;
+      let inspectCalls = 0;
+      f.backend.create = async r => { const out = await create(r); f.files.set(r.path, dated); return out; };
+      f.backend.inspect = async target => {
+        inspectCalls++;
+        const snapshot = await inspect(target);
+        if (f.clock() < start + 2250) {
+          // Simulate slow transport crossing deadline while the file mutates mid-flight.
+          f.files.set(target, input.content.replace("Private prose.", "Late drift."));
+          f.tick(300);
+        }
+        return snapshot;
+      };
+      const deferred = await f.adapter.apply(p.planRef, input.idempotencyKey);
+      assert.equal(deferred.postflight.status, "pending");
+      const afterFirstObserve = inspectCalls;
+      // Status before checkAfter returns durable pending metadata without rereading the Bridge.
+      // First inspect ticked +300 so observation started at start + 300 (checkAfter = start + 2550).
+      // Advance to start + 2250 (300 ms before checkAfter).
+      f.tick(1950);
+      const earlyStatus = await f.adapter.status(p.planRef);
+      assert.equal(earlyStatus.phase, "applying"); assert.equal(earlyStatus.postflight.status, "pending");
+      assert.equal(inspectCalls, afterFirstObserve, "status before checkAfter must not reread backend");
+      // File mutates to unqualified drift right before deadline; verified must wait and observe the post-deadline drift.
+      f.files.set(input.path, input.content.replace("Private prose.", "Drifted before deadline."));
+      const joined = await f.adapter.apply(p.planRef, input.idempotencyKey, "verified");
+      assert.deepEqual(f.sleeps, [300], "verified waits the remaining 300 ms to checkAfter");
+      assert.equal(inspectCalls, afterFirstObserve + 1, "one observation at checkAfter");
+      assert.equal(joined.outcome, "outcome_unknown");
+      assert.deepEqual(joined.postflight, { status: "unverified" });
+      assert.equal(joined.nextAction, "status");
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  {
+    // A slow first observation whose transport crosses a concurrently recorded deadline must stay pending.
+    const f = fixture("concurrent-slow-first-inspect", updated), p = await f.adapter.plan(input);
+    try {
+      const create = f.backend.create, inspect = f.backend.inspect;
+      f.backend.create = async r => { const out = await create(r); f.files.set(r.path, dated); return out; };
+      f.backend.inspect = async target => {
+        const snapshot = await inspect(target);
+        // Simulate a concurrent observer starting the window at t+10 while our inspect takes 3000 ms.
+        f.tick(10);
+        const owner = f.journal.get(p.operationId).executionOwner?.attemptId;
+        f.journal.beginModifiedTimeSettlementObservation(p.operationId, ["applying", "outcome_unknown"], owner);
+        f.tick(2990);
+        return snapshot;
+      };
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey);
+      assert.equal(applied.phase, "applying");
+      assert.equal(applied.outcome, null);
+      assert.equal(applied.postflight.status, "pending");
+      assert.equal(applied.postflight.checkAfter, new Date(start + 10 + 2250).toISOString());
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  for (const mode of ["deferred", "verified"]) {
+    // A clock moving backward during the first inspection must never certify that first observation immediately.
+    const f = fixture("backward-clock-first-inspect-" + mode, updated), p = await f.adapter.plan(input);
+    try {
+      const create = f.backend.create, inspect = f.backend.inspect;
+      let first = true;
+      f.backend.create = async r => { f.tick(6000); return create(r); };
+      f.backend.inspect = async target => {
+        const snapshot = await inspect(target);
+        if (first) {
+          first = false;
+          f.tick(-3000);
+          f.files.set(target, input.content.replace("Private prose.", "Drifted after first read."));
+        }
+        return snapshot;
+      };
+      const applied = await f.adapter.apply(p.planRef, input.idempotencyKey, mode);
+      if (mode === "deferred") {
+        assert.equal(applied.phase, "applying");
+        assert.equal(applied.outcome, null);
+        assert.deepEqual(applied.postflight, {
+          reason: "modified_time_settlement",
+          checkAfter: new Date(start + 3000 + 2250).toISOString(),
+          status: "pending",
+        });
+        assert.deepEqual(f.sleeps, []);
+      } else {
+        assert.equal(applied.phase, "terminal");
+        assert.equal(applied.outcome, "outcome_unknown");
+        assert.deepEqual(applied.postflight, { status: "unverified" });
+        assert.deepEqual(f.sleeps, [2250]);
+      }
+    } finally { f.journal.close(); }
+    cases++;
+  }
+  console.log(`PASS: ${cases} durable create scenarios; exclusive intent, shared journal, lost replies/restart, content-free terminal proof and no mutation from status; deferred/verified completion with sealed postflight.checkAfter`);
 } finally { rmSync(root, { recursive: true, force: true }); }
