@@ -3,6 +3,7 @@
 FROM node:23-alpine AS base
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
+ENV ORT_DISABLE_TELEMETRY=1
 
 # ---- Dependencies ----
 # Install dependencies first to leverage Docker cache

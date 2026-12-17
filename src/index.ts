@@ -5,6 +5,9 @@ import { ServerType } from "@hono/node-server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { config, environment } from "./config/index.js"; // This loads .env via dotenv.config()
+import { disableOnnxRuntimeTelemetry } from "./services/semanticEncoderProfile.js";
+
+disableOnnxRuntimeTelemetry();
 import { closeShadow, initializeShadow } from "./mcp-server/transports/shadowTransport.js";
 import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
