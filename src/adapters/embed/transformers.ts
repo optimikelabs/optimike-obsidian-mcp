@@ -6,8 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExternalSemanticQueryEncoder } from "../../services/externalSemanticQueryEncoder.js";
 import {
-  projectTransformersEncoderProfile, sealedTransformersModels, type TransformersProducerProfile,
+  disableOnnxRuntimeTelemetry, projectTransformersEncoderProfile, sealedTransformersModels,
+  type TransformersProducerProfile,
 } from "../../services/semanticEncoderProfile.js";
+
+disableOnnxRuntimeTelemetry();
 
 type EmbedFunction = (text: string) => Promise<number[]>;
 
@@ -91,6 +94,7 @@ export const getEmbedder = async (model: string): Promise<EmbedFunction> => {
   let extractor: Promise<FeatureExtractor> | null = null;
   const loadExtractor = (): Promise<FeatureExtractor> => {
     extractor ??= (async () => {
+      disableOnnxRuntimeTelemetry();
       const { env, pipeline } = (await import(TRANSFORMERS_PACKAGE)) as {
         env: { localModelPath: string; allowRemoteModels: boolean; useFSCache: boolean };
         pipeline: (task: string, model: string, options: Record<string, unknown>) => Promise<FeatureExtractor>;
@@ -182,6 +186,7 @@ export function createSealedTransformersEncoder(modelDir: string, modelId: strin
     const { identity } = await readProfile();
     if (identity.modelSha256 !== spec.weightsSha256 || identity.tokenizerSha256 !== spec.tokenizerSha256)
       throw new Error("Local Transformers model files do not match the sealed model");
+    disableOnnxRuntimeTelemetry();
     const { env, pipeline } = (await import(TRANSFORMERS_PACKAGE)) as {
       env: object; pipeline: (task: string, model: string, options: object) => Promise<SealedPipeline>;
     };

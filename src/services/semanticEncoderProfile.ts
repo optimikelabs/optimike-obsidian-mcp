@@ -1,5 +1,20 @@
 import { createHash } from "node:crypto";
+import { isMainThread } from "node:worker_threads";
 import { z } from "zod/v3";
+
+/**
+ * Disable ONNX Runtime's native C++ telemetry before any worker thread loads
+ * `onnxruntime-node`. Setting `ORT_DISABLE_TELEMETRY` inside a worker thread
+ * only mutates that worker's JS `process.env` clone and is invisible to the
+ * process-level C `environ` read by `onnxruntime_binding.node`.
+ */
+export function disableOnnxRuntimeTelemetry(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.ORT_DISABLE_TELEMETRY === undefined || env.ORT_DISABLE_TELEMETRY.trim() === "") {
+    env.ORT_DISABLE_TELEMETRY = "1";
+    return isMainThread;
+  }
+  return false;
+}
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 const nonempty = z.string().min(1);

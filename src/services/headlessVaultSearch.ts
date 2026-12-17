@@ -4,6 +4,7 @@ import type {
   ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { disableOnnxRuntimeTelemetry } from "./semanticEncoderProfile.js";
 import { directVaultFreshness } from "./headlessVaultReader.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
@@ -14,6 +15,8 @@ import type { SemanticFailure, SemanticJob, SemanticWorkerMessage } from "./head
 import type { SearchJob, SearchReply, SearchWorkerData } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
+
+disableOnnxRuntimeTelemetry();
 
 // Counted from admission: a wait for the primary worker is part of it.
 const SEARCH_TIMEOUT_MS = 30_000;
@@ -170,6 +173,7 @@ function setSemanticDeadline(slot: SemanticSlot, ms: number, reason: string) {
 }
 
 function createSemanticSlot(): SemanticSlot {
+  disableOnnxRuntimeTelemetry();
   const worker = new Worker(new URL("./headlessHybridSearchWorker.js", import.meta.url), {
     resourceLimits: { maxOldGenerationSizeMb: semanticGenerationBudget().heapMb },
   });
