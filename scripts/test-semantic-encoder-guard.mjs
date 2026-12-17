@@ -384,19 +384,25 @@ test("ONNX Runtime native telemetry is disabled on the main thread before worker
   `;
   const cleanEnv = { ...process.env };
   delete cleanEnv.ORT_DISABLE_TELEMETRY;
-  for (const modulePath of [
-    "./dist/adapters/embed/transformers.js",
-    "./dist/services/headlessVaultSearch.js",
-  ]) {
-    const { stdout } = await run(process.execPath, ["--input-type=module", "-e", probe, modulePath], { env: cleanEnv });
-    assert.deepEqual(JSON.parse(stdout.trim()), { mainValue: "1", workerValue: "1" }, modulePath);
+  const emptyCwd = await realpath(await mkdtemp(path.join(os.tmpdir(), "ort-probe-")));
+  try {
+    for (const moduleFile of [
+      pathToFileURL(path.resolve("dist/adapters/embed/transformers.js")).href,
+      pathToFileURL(path.resolve("dist/services/headlessVaultSearch.js")).href,
+    ]) {
+      const { stdout } = await run(process.execPath, ["--input-type=module", "-e", probe, moduleFile], { env: cleanEnv, cwd: emptyCwd });
+      assert.deepEqual(JSON.parse(stdout.trim()), { mainValue: "1", workerValue: "1" }, moduleFile);
+    }
+    const transformersUrl = pathToFileURL(path.resolve("dist/adapters/embed/transformers.js")).href;
+    const blankEnv = { ...cleanEnv, ORT_DISABLE_TELEMETRY: "   " };
+    const blankRes = await run(process.execPath, ["--input-type=module", "-e", probe, transformersUrl], { env: blankEnv, cwd: emptyCwd });
+    assert.deepEqual(JSON.parse(blankRes.stdout.trim()), { mainValue: "1", workerValue: "1" });
+    const optInEnv = { ...cleanEnv, ORT_DISABLE_TELEMETRY: "0" };
+    const optInRes = await run(process.execPath, ["--input-type=module", "-e", probe, transformersUrl], { env: optInEnv, cwd: emptyCwd });
+    assert.deepEqual(JSON.parse(optInRes.stdout.trim()), { mainValue: "0", workerValue: "0" });
+  } finally {
+    await rm(emptyCwd, { recursive: true, force: true });
   }
-  const blankEnv = { ...cleanEnv, ORT_DISABLE_TELEMETRY: "   " };
-  const blankRes = await run(process.execPath, ["--input-type=module", "-e", probe, "./dist/adapters/embed/transformers.js"], { env: blankEnv });
-  assert.deepEqual(JSON.parse(blankRes.stdout.trim()), { mainValue: "1", workerValue: "1" });
-  const optInEnv = { ...cleanEnv, ORT_DISABLE_TELEMETRY: "0" };
-  const optInRes = await run(process.execPath, ["--input-type=module", "-e", probe, "./dist/adapters/embed/transformers.js"], { env: optInEnv });
-  assert.deepEqual(JSON.parse(optInRes.stdout.trim()), { mainValue: "0", workerValue: "0" });
   for (const dockerfile of ["Dockerfile", "scripts/headless-create-confinement/Dockerfile"]) {
     const content = await readFile(dockerfile, "utf8");
     assert.match(content, /^ENV\s+ORT_DISABLE_TELEMETRY=1\s*$/mu, dockerfile);
