@@ -4,15 +4,27 @@ English version: [chatgpt-secure-tunnel.md](chatgpt-secure-tunnel.md)
 
 Optimike peut se connecter directement à ChatGPT via OpenAI Secure MCP Tunnel. Chat On Steroids n’est pas une dépendance runtime de cette voie.
 
-```text
-ChatGPT
-  -> endpoint de tunnel hébergé par OpenAI
-  -> tunnel-client officiel sur votre machine
-  -> proxy stdio Optimike (profil d’outils choisi)
-  -> Obsidian / racines externes configurées
-```
-
 Secure MCP Tunnel est un transport sortant pour un serveur MCP privé. Il ne publie pas Optimike comme plugin ChatGPT public. Chaque opérateur doit disposer d’un espace ChatGPT éligible, d’une association au tunnel Platform, d’un `tunnel_id` et d’une clé runtime avec **Tunnels Read + Use**.
+
+## Préparer le tunnel et choisir les outils
+
+![Sur Platform, associer le tunnel à un espace. Sur le PC, choisir le profil Optimike. Dans ChatGPT, sélectionner le même tunnel.](assets/readme/chatgpt-tunnel.fr.svg)
+
+1. Dans [ChatGPT sur le web](https://chatgpt.com/plugins), vérifier que **Ajouter → Ajouter un serveur MCP personnalisé → Tunnel** est disponible. Fermer le formulaire sans créer le plugin. Si l’option manque, vérifier les droits du compte et de l’espace avant de poursuivre.
+2. Sur [OpenAI Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels), retrouver le tunnel dédié au coffre ou choisir **Create tunnel** et renseigner le nom et la description. **Organizations** désigne l’organisation Platform. Dans **ChatGPT workspaces**, sélectionner l’espace où le plugin sera utilisé. Une organisation personnelle seule ne suffit pas. Si l’espace est méconnaissable, vérifier son identité avant de valider.
+3. Relever le `tunnel_id` pour la commande `init`. La création ou la modification exige **Tunnels Read + Manage**. Pour sélectionner ou exécuter le tunnel, il faut **Read + Use**. Fournir la clé restreinte au client via `CONTROL_PLANE_API_KEY`. Garder la clé Obsidian éventuelle séparée.
+
+### Quel profil choisir ?
+
+| Profil Optimike | Quand l’utiliser |
+| --- | --- |
+| `standard` | Lecture, recherche et modifications gouvernées de notes et de propriétés. C’est le défaut du paquet sans sélection explicite. |
+| `operational` | Usage quotidien étendu avec tâches, Bases, Canvas et documents externes configurés. Privilégie les opérations gouvernées. Les exemples ci-dessous utilisent ce profil. |
+| `full` | Compatibilité ou administration nécessitant un outil réservé à ce profil, comme `bases_upsert_config` pour remplacer une configuration complète. |
+
+Le [profil d’outils](tool-surface-profiles.fr.md) filtre le catalogue. Le mode d’exécution et les autorisations déterminent les actions possibles. Pour une première lecture seule, conserver un mode comme `headless-readonly` même avec `standard`.
+
+**Deux réglages distincts.** `--profile optimike-chatgpt` nomme la configuration locale du client de tunnel. `--tool-profile operational` choisit les outils du proxy Optimike et prime sur `MCP_TOOL_PROFILE`. Renommer la configuration du tunnel ne change pas les outils. Pour un profil existant, conserver son nom et modifier la commande du proxy ou son lanceur.
 
 ## Installer le client de tunnel officiel
 
@@ -34,7 +46,7 @@ Le script télécharge l’archive Windows officielle et `SHA256SUMS.txt`, refus
 
 ## Connecter Optimike
 
-Construire Optimike. Le profil explicite `full` expose toute la surface live ; choisir un profil plus petit lorsqu’il suffit.
+Depuis la racine du dépôt, construire Optimike. Remplacer le chemin et l’identifiant fictifs ci-dessous. Si un lanceur local est nécessaire, utiliser la variante de la section suivante à la place de cette commande `init`.
 
 ```powershell
 npm install
@@ -48,15 +60,19 @@ $tunnelClient = Join-Path $env:LOCALAPPDATA "Optimike\tunnel-client\tunnel-clien
 
 & $tunnelClient init `
   --sample sample_mcp_stdio_local `
-  --profile optimike-full `
+  --profile optimike-chatgpt `
   --tunnel-id tunnel_0123456789abcdef0123456789abcdef `
-  --mcp-command "node C:/chemin/vers/optimike-obsidian-mcp/dist/stdio-proxy.js --tool-profile full"
+  --mcp-command "node C:/chemin/vers/optimike-obsidian-mcp/dist/stdio-proxy.js --tool-profile operational"
 
-& $tunnelClient doctor --profile optimike-full --explain
-& $tunnelClient run --profile optimike-full
+& $tunnelClient doctor --profile optimike-chatgpt --explain
+& $tunnelClient run --profile optimike-chatgpt
 ```
 
-Créer ensuite une application en mode développeur dans ChatGPT, choisir **Tunnel** comme type de connexion et sélectionner le tunnel associé. Vérifier que le client local est live et ready avant de tester l’application.
+### Vérifier la connexion dans ChatGPT
+
+1. Laisser `run` ouvert. Quand le client est prêt, revenir dans [Plugins](https://chatgpt.com/plugins) et choisir **Ajouter → Ajouter un serveur MCP personnalisé**. Nommer le plugin, choisir **Tunnel** et sélectionner le tunnel associé ou saisir son identifiant. Si le tunnel manque, contrôler l’espace associé et les droits **Read + Use**.
+2. Choisir l’authentification attendue par le serveur MCP, lire l’avertissement et vérifier les outils découverts lors de la [création du plugin](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+3. Dans une nouvelle conversation, sélectionner le plugin et demander la liste des dossiers à la racine d’un coffre de test. Comparer avec Obsidian. Pour vérifier le profil, examiner le catalogue du proxy (`tools/list`). Le backend partagé peut indiquer `full` alors que le proxy présente `operational` à ChatGPT.
 
 Définir `MCP_PROXY_CHATGPT_RESULT_COMPAT=1` **uniquement dans le lanceur du proxy ChatGPT** pour contourner le [problème tunnel #91](https://github.com/openai/tunnel-client/issues/91). Dans les résultats réussis du backend, une clé racine `content` d’un objet JSON dans un bloc texte devient `note_content` ; ordre, mise en forme, autres clés, textes non JSON, blocs non texte et erreurs sont conservés. Si `note_content` existe déjà ou si `content` est dupliqué, le bloc reste inchangé pour éviter une perte. Désactivé par défaut : ni le backend partagé ni les autres clients ne changent. Redémarrer le tunnel après modification de son lanceur. Ce contournement ne prouve pas à lui seul le résultat de bout en bout dans ChatGPT.
 
@@ -70,7 +86,7 @@ $repository = "C:\chemin\vers\optimike-obsidian-mcp"
 $externalRoots = "C:\Users\vous\.config\optimike\external-roots.json"
 
 $env:MCP_PROXY_CHATGPT_RESULT_COMPAT = "1"
-$env:MCP_TOOL_PROFILE = "full"
+$env:MCP_TOOL_PROFILE = "operational"
 $env:MCP_EXTERNAL_ROOTS_FILE = $externalRoots
 
 Set-Location -LiteralPath $repository
@@ -83,7 +99,7 @@ Le processus `tunnel-client` hérite de son environnement. Les clés nécessaire
 ```powershell
 & $tunnelClient init `
   --sample sample_mcp_stdio_local `
-  --profile optimike-full `
+  --profile optimike-chatgpt `
   --tunnel-id tunnel_0123456789abcdef0123456789abcdef `
   --mcp-command 'pwsh -NoProfile -File "C:/Users/vous/.config/optimike/start-chatgpt-mcp.ps1"'
 ```
@@ -113,9 +129,9 @@ La configuration des racines est chargée au démarrage du processus MCP. Après
 ```powershell
 $healthFile = Join-Path $env:TEMP "optimike-tunnel-health.url"
 
-& $tunnelClient doctor --profile optimike-full --explain
+& $tunnelClient doctor --profile optimike-chatgpt --explain
 & $tunnelClient run `
-  --profile optimike-full `
+  --profile optimike-chatgpt `
   --health.listen-addr 127.0.0.1:0 `
   --health.url-file $healthFile
 ```
