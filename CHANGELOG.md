@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.23.5] - 2026-12-18
+
+### Security
+
+- Update cross-spawn to 7.1.2, ws to 8.23.0, hono to 4.13.16 and semver to 7.8.6 on the 3.23.4 maintenance line. [English notes](docs/releases/3.23.5.md) · [Notes en français](docs/releases/3.23.5.fr.md)
+
 ## [3.23.4] - 2026-11-30
 
 Updating from 3.23.3 only requires updating the MCP server. The Windows bundle ships the same Atomic Write Bridge 0.10.1, Bases Bridge 1.3.2 and Operon Bridge 0.9.9 files byte for byte. No Bridge reinstall is needed. See the [English](docs/releases/3.23.4.md) and [French](docs/releases/3.23.4.fr.md) release notes.
