@@ -8,7 +8,7 @@ Secure MCP Tunnel is an outbound transport for a private MCP server. It does not
 
 ## Prepare the tunnel and choose tools
 
-![Associate a workspace on Platform, choose the Optimike profile on the PC, then select the same tunnel in ChatGPT.](assets/readme/chatgpt-tunnel.en.svg)
+![Associate a workspace on Platform, start the tunnel client on the PC, then select the same tunnel in ChatGPT.](assets/readme/chatgpt-tunnel.en.svg)
 
 1. In [ChatGPT on the web](https://chatgpt.com/plugins), check for **Add → Add custom MCP server → Tunnel**. Close the form without creating a plugin. If the option is missing, check account and workspace permissions before proceeding.
 2. In [OpenAI Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels), find the tunnel dedicated to this vault or select **Create tunnel** and enter a name and description. **Organizations** identifies the Platform organization. Under **ChatGPT workspaces**, select the workspace that will use the plugin. A personal organization alone is insufficient. Verify any unfamiliar workspace before saving.
@@ -22,7 +22,9 @@ Secure MCP Tunnel is an outbound transport for a private MCP server. It does not
 | `operational` | Broader daily work with tasks, Bases, Canvas and configured external documents. Prefers governed operations. The examples below use this profile. |
 | `full` | Compatibility or administration requiring a full-only tool such as `bases_upsert_config` for complete configuration replacement. |
 
-The [tool profile](tool-surface-profiles.md) filters the catalog. Runtime mode and permissions determine which actions are allowed. For a read-only first test, keep a mode such as `headless-readonly` even with `standard`.
+The [tool profile](tool-surface-profiles.md) filters the catalog. Runtime mode and permissions determine which actions are allowed.
+
+**Read-only first test.** Set `OBSIDIAN_RUNTIME_MODE=headless-readonly` when starting the Optimike backend serving the test vault. Changing only the tunnel launcher cannot reconfigure a running backend. If the backend runs in another mode, use an isolated test instance or coordinate a restart with other users. Before connecting ChatGPT, verify the effective mode with [`obsidian_runtime_status`](capability-doctor.md) on that instance. Stop if you cannot confirm it.
 
 **Two separate settings.** `--profile optimike-chatgpt` names the tunnel client's local configuration. `--tool-profile operational` selects the Optimike proxy tools and overrides `MCP_TOOL_PROFILE`. Renaming the tunnel profile does not change the tools. For an existing profile, keep its name and update the proxy command or launcher.
 
@@ -72,7 +74,7 @@ $tunnelClient = Join-Path $env:LOCALAPPDATA "Optimike\tunnel-client\tunnel-clien
 
 1. Keep `run` open. When the client is ready, return to [Plugins](https://chatgpt.com/plugins) and choose **Add → Add custom MCP server**. Name the plugin, choose **Tunnel** and select the associated tunnel or enter its ID. If missing, check the workspace association and **Read + Use** permissions.
 2. Choose the authentication method required by the MCP server, read the warning and review the tools discovered when [creating the plugin](https://developers.openai.com/api/docs/guides/custom-mcp-server).
-3. In a new conversation, select the plugin and ask for the root folders of a test vault. Compare with Obsidian. To check the profile, inspect the proxy catalog (`tools/list`). The shared backend can report `full` while the proxy exposes `operational` to ChatGPT.
+3. In a new conversation, select the plugin and ask for the root folders of a test vault. Compare with Obsidian. Compare the tools discovered by ChatGPT with the [tool profiles](tool-surface-profiles.md). The shared backend can report `full` while the proxy exposes `operational` to ChatGPT.
 
 Set `MCP_PROXY_CHATGPT_RESULT_COMPAT=1` **only in the ChatGPT proxy launcher** to work around [tunnel issue #91](https://github.com/openai/tunnel-client/issues/91). Successful backend tool results with a JSON object in a text block have the root `content` key renamed to `note_content`; other keys, order, formatting, non-JSON text, non-text blocks and errors are preserved. If `note_content` already exists or `content` is duplicated, the block is left unchanged to prevent data loss. The default is off; this does not change the shared backend or other clients. Restart the tunnel process after updating its launcher. This workaround has not itself proven end-to-end ChatGPT behavior.
 
@@ -156,7 +158,7 @@ The server runtime and a ChatGPT conversation do not own the same lifecycle.
 
 1. Restart the Optimike backend and the `tunnel-client` instance for the affected profile.
 2. Confirm the tunnel client's `/healthz` and `/readyz` endpoints.
-3. In ChatGPT, open **Settings -> Plugins -> your Optimike app -> Refresh**.
+3. In ChatGPT, open **Settings → Plugins → your Optimike app → Refresh**.
 4. Start a new conversation and verify a small set of tool names from the selected profile.
 
 For an external-roots JSON change only, restarting `tunnel-client` is enough: it recreates the stdio proxy with the new configuration. After rebuilding `dist`, restart the Optimike backend as well. When tool names change, refresh the ChatGPT app and start a new conversation; an existing conversation keeps its initial bindings.
