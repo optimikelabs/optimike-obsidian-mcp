@@ -1277,7 +1277,9 @@ setting.
   budget for reusable compact ranked indexes by default.
   `OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB` (an integer from 16 to 1,024, at
   most four digits; unset keeps 256) adjusts the primary worker's retained
-  index budget and scales the worker V8 heap floor accordingly; an invalid
+  index budget; compact indexes live in external `ArrayBuffer` memory outside
+  the V8 heap (fixed at 640 MiB), so a worker's total memory envelope can reach
+  its V8 heap plus retained cache budget plus the per-request guard. An invalid
   value stops startup with `lexical_cache_budget_invalid`, without echoing the
   value. The overflow worker, used only while two searches overlap, keeps up
   to 16 MiB (capped at the primary budget), so overlapping searches do not

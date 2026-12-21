@@ -117,9 +117,9 @@ test("compact lexical index matches rankLexical identically across Unicode, alia
     assert.equal(rebuilt.termCount, compact[i].termCount);
   }
 
-  // Exact byte savings on a term-heavy note.
-  const denseLegacyBytes = legacyEstimatedBytes(legacy[9]);
-  const denseCompactBytes = compactLexicalIndexBytes(compact[9]);
+  // Exact byte savings on a term-heavy note (ManyTerms.md, 120 unique terms).
+  const denseLegacyBytes = legacyEstimatedBytes(legacy[8]);
+  const denseCompactBytes = compactLexicalIndexBytes(compact[8]);
   assert.ok(denseCompactBytes < denseLegacyBytes / 2,
     `expected compact (${denseCompactBytes}) to be under half of legacy (${denseLegacyBytes})`);
 

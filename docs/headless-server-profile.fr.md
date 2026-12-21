@@ -1389,9 +1389,12 @@ option.
   par défaut un budget estimé de 256 Mio d’index lexicaux compacts
   réutilisables. `OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB` (entier de 16 à
   1 024, quatre chiffres au plus ; non défini, il reste à 256) règle le budget
-  d’index retenus du worker principal et adapte en conséquence le plancher de
-  tas V8 du worker ; une valeur invalide arrête le démarrage avec
-  `lexical_cache_budget_invalid`, sans répéter la valeur. Le worker de
+  d’index retenus du worker principal ; les index compacts vivent en mémoire
+  externe (`ArrayBuffer`) hors du tas V8 (fixé à 640 Mio), si bien que
+  l’enveloppe mémoire totale d’un worker peut atteindre son tas V8 plus le
+  budget de cache retenu plus le garde-fou par requête. Une valeur invalide
+  arrête le démarrage avec `lexical_cache_budget_invalid`, sans répéter la
+  valeur. Le worker de
   débordement, utilisé seulement quand deux recherches se chevauchent, en
   garde jusqu’à 16 Mio (plafonné au budget principal) : des recherches
   simultanées ne doublent donc pas les index retenus. Une recherche qui trouve

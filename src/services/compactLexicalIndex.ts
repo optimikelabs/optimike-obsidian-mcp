@@ -14,7 +14,7 @@ const LENGTHS_BASE = 0;
 const FIELD_RANGE_BASE = FIELD_COUNT;
 const KEY_OFFSETS_BASE = FIELD_RANGE_BASE + FIELD_COUNT + 1;
 const HEADER_FIXED_WORDS = KEY_OFFSETS_BASE + 1;
-const INDEX_WRAPPER_OVERHEAD_BYTES = 128;
+const INDEX_WRAPPER_OVERHEAD_BYTES = 384;
 
 const encoder = new TextEncoder();
 const nonAscii = /[^\x00-\x7f]/;

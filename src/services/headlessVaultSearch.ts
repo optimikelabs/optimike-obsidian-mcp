@@ -37,7 +37,9 @@ const SEARCH_STOP_GRACE_MS = 1_500;
 // searches then raised the container memory by several hundred MiB.
 const PRIMARY_INDEX_BUDGET_BYTES = config.obsidianHeadlessLexicalCacheMaxMb * 1024 * 1024;
 const OVERFLOW_INDEX_BUDGET_BYTES = Math.min(16 * 1024 * 1024, PRIMARY_INDEX_BUDGET_BYTES);
-const SEARCH_WORKER_HEAP_MB = Math.max(640, config.obsidianHeadlessLexicalCacheMaxMb + 384);
+// Compact indexes are backed by external ArrayBuffers outside the V8 old-space
+// heap, so the V8 heap ceiling stays fixed at 640 MiB for both workers.
+const SEARCH_WORKER_HEAP_MB = 640;
 // 60 seconds unless OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS lengthens it.
 const PRIMARY_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const OVERFLOW_IDLE_MS = 10_000;
