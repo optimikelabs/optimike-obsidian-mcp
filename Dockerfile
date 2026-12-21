@@ -37,8 +37,11 @@ COPY --from=builder /usr/src/app/dist ./dist
 # Copy package.json (needed for potential runtime info, like version)
 COPY package.json .
 
-# Create a non-root user and switch to it
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+# Create a non-root user with fixed UID/GID and pre-create writable mount points
+# so newly initialized Docker named volumes inherit appuser ownership.
+RUN addgroup -S -g 10001 appgroup && adduser -S -u 10001 -G appgroup appuser
+RUN mkdir -p /var/lib/optimike-mcp/cache /var/lib/optimike-mcp/state /usr/src/app/logs \
+  && chown -R appuser:appgroup /var/lib/optimike-mcp /usr/src/app/logs
 USER appuser
 
 # Expose port if the application runs a server (adjust if needed)
