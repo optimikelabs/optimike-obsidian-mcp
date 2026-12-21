@@ -3,12 +3,12 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { watch } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import {
   buildOAuthWwwAuthenticateHeader,
@@ -498,75 +498,89 @@ async function protocolRequest({ baseUrl, route = "/mcp", token, body, sessionId
   return { response, payload, text };
 }
 
-function hasListeningRecord(logs) {
-  return logs.split(/\r?\n/u).some((line) => {
-    try {
-      const entry = JSON.parse(line);
-      return (
-        entry.level === "info" &&
-        entry.operation === "startHttpServerWithRetry"
-      );
-    } catch {
-      return false;
-    }
-  });
+// Non-TTY runs emit no stdout/stderr startup banner, and Windows NTFS
+// directory watchers do not fire for Winston's buffered open-handle appends.
+// Reuse the --import preload pattern from test-http-headless-multiclient and
+// test-multiclient-isolation to passively observe the real
+// `startHttpServerWithRetry` logger event over IPC, then perform one /healthz
+// check.
+let startupObserverPathPromise;
+function getStartupObserverPath(dir) {
+  if (!startupObserverPathPromise) {
+    const loggerUrl = pathToFileURL(
+      path.join(process.cwd(), "dist", "utils", "internal", "logger.js"),
+    ).href;
+    const observerPath = path.join(dir, "startup-observer.mjs");
+    const source = [
+      `import { logger } from ${JSON.stringify(loggerUrl)};`,
+      `const originalInfo = logger.info.bind(logger);`,
+      `let listeningSent = false;`,
+      `logger.info = (msg, context, ...rest) => {`,
+      `  const result = originalInfo(msg, context, ...rest);`,
+      `  if (!listeningSent && context?.operation === "startHttpServerWithRetry") {`,
+      `    listeningSent = true;`,
+      `    if (typeof process.send === "function") process.send({ type: "listening" });`,
+      `  }`,
+      `  if (typeof process.send === "function" && context?.httpStatus !== undefined && typeof context?.requestId === "string") {`,
+      `    process.send({ type: "http_completed", requestId: context.requestId });`,
+      `  }`,
+      `  return result;`,
+      `};`,
+      ``,
+    ].join("\n");
+    startupObserverPathPromise = writeFile(observerPath, source, "utf8").then(
+      () => observerPath,
+    );
+  }
+  return startupObserverPathPromise;
 }
 
-// Synchronizes on the server's persisted HTTP listening startup event (no
-// polling loop or sleep), then performs one /healthz check. The timer is only
-// a bounded watchdog to fail a hung child process.
-async function waitForServerStartup(watcher, logDir, baseUrl, child, timeoutMs = 25_000) {
-  try {
-    await new Promise((resolve, reject) => {
-      let settled = false;
-      let timer;
-      const finish = (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        child.off("exit", onExit);
-        child.off("error", onError);
-        watcher.off("change", check);
-        watcher.off("error", finish);
-        if (error) reject(error);
-        else resolve();
-      };
-      const onExit = (code, signal) => {
+// Synchronizes on the server's real HTTP listening event over IPC (no polling
+// loop, sleep, or Windows-flaky fs.watch), then performs one /healthz check.
+// The timer is only a bounded watchdog to fail a hung child process.
+async function waitForServerStartup(baseUrl, child, timeoutMs = 25_000) {
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    let timer;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      child.off("error", onError);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onMessage = (message) => {
+      if (message?.type === "listening") {
+        finish();
+      }
+    };
+    const onExit = (code, signal) => {
+      finish(
+        new Error(
+          `backend exited before listening (code=${code}, signal=${signal}): ${child.stderrText}`,
+        ),
+      );
+    };
+    const onError = (error) => finish(error);
+    timer = setTimeout(
+      () =>
         finish(
           new Error(
-            `backend exited before listening (code=${code}, signal=${signal}): ${child.stderrText}`,
+            `timed out waiting for HTTP listening event at ${baseUrl}: ${child.stderrText}`,
           ),
-        );
-      };
-      const onError = (error) => finish(error);
-      const check = () => {
-        if (settled) return;
-        readAllLogs(logDir).then((logs) => {
-          if (hasListeningRecord(logs)) finish();
-        }, finish);
-      };
-      timer = setTimeout(
-        () =>
-          finish(
-            new Error(
-              `timed out waiting for HTTP listening event at ${baseUrl}: ${child.stderrText}`,
-            ),
-          ),
-        timeoutMs,
-      );
-      child.once("exit", onExit);
-      child.once("error", onError);
-      if (child.exitCode !== null) {
-        onExit(child.exitCode, child.signalCode);
-        return;
-      }
-      watcher.on("change", check);
-      watcher.on("error", finish);
-      check();
-    });
-  } finally {
-    watcher.close();
-  }
+        ),
+      timeoutMs,
+    );
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+    child.once("error", onError);
+    if (child.exitCode !== null) {
+      onExit(child.exitCode, child.signalCode);
+    }
+  });
 
   const response = await fetch(new URL("/healthz", baseUrl));
   assert.equal(
@@ -580,6 +594,7 @@ async function startServer(vaultPath, envOverrides = {}, { port: explicitPort } 
   const port = explicitPort ?? (await unusedPort());
   const logDir = path.join(process.cwd(), ".tmp", `oauth-rfc9728-${port}`);
   await mkdir(logDir, { recursive: true });
+  const observerPath = await getStartupObserverPath(sandbox);
   const env = {
     ...process.env,
     NODE_ENV: "test",
@@ -606,23 +621,37 @@ async function startServer(vaultPath, envOverrides = {}, { port: explicitPort } 
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) delete env[k];
   }
-  const watcher = watch(logDir, { recursive: true });
-  const child = spawn(process.execPath, ["dist/index.js"], {
-    cwd: process.cwd(),
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = spawn(
+    process.execPath,
+    ["--import", pathToFileURL(observerPath).href, "dist/index.js"],
+    {
+      cwd: process.cwd(),
+      env,
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    },
+  );
   child.stderrText = "";
   child.stderr?.on("data", (chunk) => {
     child.stderrText += String(chunk);
   });
+  const completedRequestIds = new Set();
+  const completionWaiters = new Map();
+  child.on("message", (message) => {
+    if (message?.type === "http_completed" && typeof message.requestId === "string") {
+      completedRequestIds.add(message.requestId);
+      const waiters = completionWaiters.get(message.requestId);
+      if (waiters) {
+        completionWaiters.delete(message.requestId);
+        for (const fn of waiters) fn();
+      }
+    }
+  });
   const baseUrl = new URL(`http://127.0.0.1:${port}`);
-  const instance = { baseUrl, port, child, logDir };
+  const instance = { baseUrl, port, child, logDir, completedRequestIds, completionWaiters };
   try {
-    await waitForServerStartup(watcher, logDir, baseUrl, child);
+    await waitForServerStartup(baseUrl, child);
     return instance;
   } catch (error) {
-    watcher.close();
     await stopServer(instance);
     throw error;
   }
@@ -630,6 +659,9 @@ async function startServer(vaultPath, envOverrides = {}, { port: explicitPort } 
 
 async function stopServer(instance) {
   if (!instance) return;
+  if (instance.child.connected) {
+    instance.child.disconnect();
+  }
   if (instance.child.exitCode === null) {
     const exit = new Promise((resolve) => {
       if (instance.child.exitCode !== null) return resolve();
@@ -663,44 +695,25 @@ async function readAllLogs(directory) {
   return chunks.join("\n");
 }
 
-function hasCompletionRecord(logs, requestId) {
-  return logs.split(/\r?\n/u).some((line) => {
-    try {
-      const entry = JSON.parse(line);
-      return entry.httpStatus !== undefined && entry.requestId === requestId;
-    } catch {
-      return false;
-    }
-  });
-}
-
-async function waitForPersistedCompletion(logDir, requestId, timeoutMs = 15_000) {
-  const watcher = watch(logDir, { recursive: true });
-  try {
+async function waitForPersistedCompletion(instance, requestId, timeoutMs = 15_000) {
+  if (!instance.completedRequestIds.has(requestId)) {
     await new Promise((resolve, reject) => {
       let settled = false;
-      let timer;
-      const finish = (error) => {
+      const done = (error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         if (error) reject(error);
         else resolve();
       };
-      const check = () =>
-        readAllLogs(logDir).then((logs) => {
-          if (hasCompletionRecord(logs, requestId)) finish();
-        }, finish);
-      timer = setTimeout(
-        () => finish(new Error("completion record was not persisted")),
+      const timer = setTimeout(
+        () => done(new Error("completion event was not observed")),
         timeoutMs,
       );
-      watcher.on("change", check);
-      watcher.on("error", finish);
-      check();
+      const list = instance.completionWaiters.get(requestId) ?? [];
+      list.push(() => done());
+      instance.completionWaiters.set(requestId, list);
     });
-  } finally {
-    watcher.close();
   }
 }
 
@@ -997,7 +1010,7 @@ try {
   // Log privacy check
   const lastRequestId = readNote.response.headers.get("x-request-id");
   assert.ok(lastRequestId);
-  await waitForPersistedCompletion(oauthServer.logDir, lastRequestId);
+  await waitForPersistedCompletion(oauthServer, lastRequestId);
   const logs = await readAllLogs(oauthServer.logDir);
   for (const sensitive of [validToken1, validToken2, wrongScopeToken, azpOnlyToken, noteSecret, vaultPath]) {
     assert.equal(logs.includes(sensitive), false, "OAuth logs leaked sensitive value");
