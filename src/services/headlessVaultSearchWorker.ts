@@ -12,21 +12,37 @@ import {
   HeadlessVaultReader, MAX_NOTE_BYTES, sameVersion, type CachedVaultObservation, type VaultFileObservation,
 } from "./headlessVaultFilesystem.js";
 import {
-  comparePaths, indexLexicalNote, lexicalSnippets, rankLexical, type LexicalIndex,
+  comparePaths, lexicalSnippets,
 } from "./rankedVaultSearch.js";
+import {
+  compactLexicalIndexBytes, indexCompactLexicalNote, rankCompactLexical, type CompactLexicalIndex,
+} from "./compactLexicalIndex.js";
 import { normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "./vaultPathIdentity.js";
 
-const MAX_ENTRIES = 12_000;
+const DEFAULT_MAX_ENTRIES = 50_000;
 const MAX_CORPUS_BYTES = 128 * 1024 * 1024;
 const MAX_SNIPPET_CHARS = 256 * 1024;
 const REGEX_TIMEOUT_MS = 1000;
 const FILE_READ_CONCURRENCY = 16;
 const CACHE_MAX_TEXT_BYTES = 128 * 1024 * 1024;
-// Each slot gives its worker an estimated budget for reusable ranked indexes
-// (see headlessVaultSearch.ts); the 16 MiB fallback is the overflow budget.
-export type SearchWorkerData = { indexBudgetBytes: number };
-const indexBudget = (workerData as Partial<SearchWorkerData> | null)?.indexBudgetBytes;
+// Each slot gives its worker an estimated budget for reusable compact ranked
+// indexes (see headlessVaultSearch.ts); the 16 MiB fallback is the overflow budget.
+// Optional maxEntries lets tests exercise the entry ceiling without creating 50k files,
+// and is strictly clamped below DEFAULT_MAX_ENTRIES.
+export type SearchWorkerData = { indexBudgetBytes: number; maxEntries?: number; maxRequestIndexBytes?: number };
+const workerConfig = workerData as Partial<SearchWorkerData> | null;
+const indexBudget = workerConfig?.indexBudgetBytes;
 const CACHE_MAX_INDEX_BYTES = Number.isSafeInteger(indexBudget) && indexBudget! >= 0 ? indexBudget! : 16 * 1024 * 1024;
+const DEFAULT_MAX_REQUEST_INDEX_BYTES = Math.max(CACHE_MAX_INDEX_BYTES, 128 * 1024 * 1024);
+const configuredMaxRequestIndexBytes = workerConfig?.maxRequestIndexBytes;
+const MAX_REQUEST_INDEX_BYTES =
+  Number.isSafeInteger(configuredMaxRequestIndexBytes) && configuredMaxRequestIndexBytes! >= 0
+    ? Math.min(configuredMaxRequestIndexBytes!, DEFAULT_MAX_REQUEST_INDEX_BYTES)
+    : DEFAULT_MAX_REQUEST_INDEX_BYTES;
+const configuredMaxEntries = workerConfig?.maxEntries;
+const MAX_ENTRIES = Number.isSafeInteger(configuredMaxEntries) && configuredMaxEntries! > 0
+  ? Math.min(configuredMaxEntries!, DEFAULT_MAX_ENTRIES)
+  : DEFAULT_MAX_ENTRIES;
 const CACHE_MAX_AGE_MS = 60_000;
 const CACHE_RACY_WINDOW_NS = 2_000_000_000n;
 const REGEX_BATCH_CHARS = 4 * 1024 * 1024;
@@ -75,16 +91,16 @@ type CachedNote = {
   version: VaultFileObservation["version"];
   document: Document;
   readAt: number;
-  index?: { value: LexicalIndex; bytes: number };
+  index?: { value: CompactLexicalIndex; bytes: number };
 };
 const cache = new Map<string, CachedNote>();
 let cachedBytes = 0;
 let cachedIndexBytes = 0;
 // The index array of the last ranked search, kept only while every index in it
 // is a persistent, budget-accounted cache entry. Passing the same array again
-// lets rankLexical reuse its postings. Any change to a cached index releases it,
+// lets rankCompactLexical reuse its postings. Any change to a cached index releases it,
 // so no evicted or request-local index outlives its search through this array.
-let lastRankedIndexes: { entries: string[]; indexes: LexicalIndex[] } | undefined;
+let lastRankedIndexes: { entries: string[]; indexes: CompactLexicalIndex[] } | undefined;
 const releaseRankedIndexes = () => { lastRankedIndexes = undefined; };
 // Loaded by the first hybrid search; it holds the semantic metadata of this worker.
 let hybridModule: HybridModule | undefined;
@@ -278,22 +294,19 @@ async function loadNote(
   return { note, reusedAt };
 }
 
-function indexDocument(entry: string, note: CachedNote): LexicalIndex {
-  if (note.index) return note.index.value;
+function indexDocument(entry: string, note: CachedNote): { value: CompactLexicalIndex; bytes: number } {
+  if (note.index) return note.index;
   releaseRankedIndexes();
-  const value = indexLexicalNote(note.document.content, note.document.path);
-  // Account for field maps, entries and UTF-16 keys. Request-local indexes
-  // still cover every document even when the persistent index budget is full.
-  let bytes = 64;
-  for (const field of value) {
-    bytes += 128;
-    for (const term of field.frequencies.keys()) bytes += 64 + term.length * 2;
-  }
+  const value = indexCompactLexicalNote(note.document.content, note.document.path);
+  // Conservative byte accounting for the packed UTF-8 buffer and wrapper.
+  // Request-local indexes still cover every document when the persistent cache
+  // budget is full, up to MAX_REQUEST_INDEX_BYTES (fail-closed guard).
+  const bytes = compactLexicalIndexBytes(value);
   if (cache.get(entry) === note && reserveIndexBytes(bytes)) {
     note.index = { value, bytes };
     cachedIndexBytes += bytes;
   }
-  return value;
+  return { value, bytes };
 }
 
 async function loadDocuments(
@@ -301,9 +314,10 @@ async function loadDocuments(
   readInRequest: WeakSet<CachedNote>, checkStop: CheckStop,
 ) {
   const documents = new Array<CachedNote>(files.length);
-  const indexes: LexicalIndex[] = [];
+  const indexes: CompactLexicalIndex[] = [];
   let oldestCachedRead = Infinity;
   let maxCacheAgeMs = 0;
+  let requestIndexBytes = 0;
   let failed = false;
   const count = Math.min(FILE_READ_CONCURRENCY, files.length);
   requestEntries = new Set(files.map(file => file.entry));
@@ -322,7 +336,12 @@ async function loadDocuments(
           maxCacheAgeMs = Math.max(maxCacheAgeMs, reusedAt - note.readAt);
         }
         // Index this note while the other reads are still in flight.
-        if (ranked) indexes[index] = indexDocument(file.entry, note);
+        if (ranked) {
+          const indexed = indexDocument(file.entry, note);
+          requestIndexBytes += indexed.bytes;
+          if (requestIndexBytes > MAX_REQUEST_INDEX_BYTES) throw budgetExceeded();
+          indexes[index] = indexed.value;
+        }
         documents[index] = note;
       } catch (error) {
         failed = true;
@@ -441,7 +460,7 @@ async function search(
   }
   const exactDetails = new Map(matches.map((hit, id) => [documents[id]!.document.path, hit.spans]));
   const lexicalHits = terms
-    ? rankLexical(documents.map(note => note.document), indexes, terms, checkStop)
+    ? rankCompactLexical(documents.map(note => note.document), indexes, terms, checkStop)
     : documents.map(({ document }, id) => ({ document, matchCount: matches[id]!.matchCount, score: undefined }))
       .filter(hit => hit.matchCount)
       .sort((a, b) => b.document.mtime - a.document.mtime || comparePaths(a.document.path, b.document.path));

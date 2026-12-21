@@ -488,8 +488,12 @@ test("too many empty Markdown notes exceed the entry budget", () => withScope("T
     await Promise.all(Array.from({ length: Math.min(64, 12_001 - offset) }, (_, index) =>
       writeFile(path.join(directory, (offset + index) + ".md"), "")));
   }
+  const limitsHook = path.resolve("scripts/test-support/lexical-worker-limits.mjs");
   await withClient(client => refused(client, { query: "needle", searchInPath: "TooMany" },
-    "VALIDATION_ERROR", "headless_search_budget"));
+    "VALIDATION_ERROR", "headless_search_budget"), {
+    preload: limitsHook,
+    env: { LEXICAL_MAX_ENTRIES_TEST: "12000" },
+  });
 }));
 
 test("detailed responses refuse excessive combined snippet text", () => withScope("Snippets", async directory => {
@@ -1187,13 +1191,13 @@ function workerControl(clockFile) {
 }
 
 test("the primary search worker keeps a corpus above 16 MiB warm while the overflow worker keeps 16 MiB", async () => {
-  // About 28 MiB of estimated indexes: the 16 MiB overflow budget keeps a
-  // little more than half of them and retokenizes the rest on every search.
+  // About 20 MiB of compact indexes: the 16 MiB overflow budget keeps most of
+  // them and retokenizes the rest on every search.
   const corpus = path.join(scratch, "index-budget");
   const counters = path.join(scratch, "index-budget-counters");
   const clockFile = path.join(scratch, "index-budget-clock.txt");
   await mkdir(counters, { recursive: true });
-  const notes = 160;
+  const notes = 450;
   await writeIndexCorpus(corpus, ["Budget"], notes, 2200);
   for (const round of [0, 1]) {
     const folder = path.join(corpus, "Held", String(round));
@@ -1585,17 +1589,19 @@ test("a ranked index above the budget evicts the least recently used indexes of 
   }, {
     vaultPath: corpus,
     preload: [tokenizeCounter, indexBudgetHook],
-    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_INDEX_BUDGET_TEST_BYTES: String(1536 * 1024) },
+    env: { LEXICAL_TOKENIZE_COUNTER_DIR: counters, LEXICAL_INDEX_BUDGET_TEST_BYTES: String(320 * 1024) },
   });
 });
 
 test("an index whose note becomes unreadable is not retained by the ranked index array", async () => {
-  // #421: after a failed read the cache forgot 16 notes of 16,000 terms, but the
-  // index array of the last ranked search still pinned their indexes.
+  // #421: after a failed read the cache forgot 16 notes of 32,000 terms, but the
+  // index array of the last ranked search still pinned their indexes. (Keeping
+  // 16 notes matches FILE_READ_CONCURRENCY so one failed round forgets all 16,
+  // while 32,000 terms keeps compact indexes + text well above the 12 MiB bar.)
   const corpus = path.join(scratch, "index-release");
   const probes = path.join(scratch, "index-release-heap.txt");
   const notes = 16;
-  await writeIndexCorpus(corpus, ["Pinned"], notes, 16_000);
+  await writeIndexCorpus(corpus, ["Pinned"], notes, 32_000);
   await mkdir(path.join(corpus, "Elsewhere"), { recursive: true });
   await writeFile(path.join(corpus, "Elsewhere", "Note.md"), "heldword\n", "utf8");
   await utimes(path.join(corpus, "Elsewhere", "Note.md"), new Date("2025-04-01"), new Date("2025-04-01"));
@@ -1610,7 +1616,8 @@ test("an index whose note becomes unreadable is not retained by the ranked index
       const gc = vm.runInNewContext("gc");
       parentPort.on("message", () => {
         for (let i = 0; i < 4; i++) gc();
-        appendFileSync(process.env.INDEX_RELEASE_HEAP_FILE, threadId + " " + v8.getHeapStatistics().used_heap_size + "\\n");
+        const stats = v8.getHeapStatistics();
+        appendFileSync(process.env.INDEX_RELEASE_HEAP_FILE, threadId + " " + (stats.used_heap_size + stats.external_memory) + "\\n");
       });
     }
   `);

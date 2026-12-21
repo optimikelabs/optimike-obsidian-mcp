@@ -1263,15 +1263,26 @@ setting.
   the current request retain `headlessRead.freshness: "local-disk"`. Pass
   `freshRead: true` to reread the selected notes from local disk in either
   exact or ranked mode.
-- The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
+- The size preflight allows up to 50,000 visible entries, 128 MiB of Markdown
   per scope and 16 MiB per note. The page limit is 500 results and detailed
   snippets are capped at 256 Ki characters. A search has a 30-second deadline,
   counted from its admission, and regex evaluation has a separate one-second budget across batches of up
   to 4 Mi UTF-16 code units, or one whole note if larger. Two searches can run
-  concurrently. Each worker caches up to 128 MiB of Markdown file bytes. The
-  primary worker, which a search takes whenever it is free, keeps a 256 MiB
-  estimated budget for reusable ranked indexes. The overflow worker, used only
-  while two searches overlap, keeps 16 MiB, so overlapping searches do not
+  concurrently. Each worker caches up to 128 MiB of Markdown file bytes. Ranked
+  searches store per-note indexes in a compact packed UTF-8 representation
+  (one `ArrayBuffer` per non-empty note with sorted unique keys, byte offsets
+  and uint32 counts; empty notes share a zero-allocation singleton), replacing
+  per-note JavaScript `Map` instances and duplicated string keys. The primary
+  worker, which a search takes whenever it is free, keeps a 256 MiB estimated
+  budget for reusable compact ranked indexes by default.
+  `OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB` (an integer from 16 to 1,024, at
+  most four digits; unset keeps 256) adjusts the primary worker's retained
+  index budget; compact indexes live in external `ArrayBuffer` memory outside
+  the V8 heap (fixed at 640 MiB), so a worker's total memory envelope can reach
+  its V8 heap plus retained cache budget plus the per-request guard. An invalid
+  value stops startup with `lexical_cache_budget_invalid`, without echoing the
+  value. The overflow worker, used only while two searches overlap, keeps up
+  to 16 MiB (capped at the primary budget), so overlapping searches do not
   double the retained indexes. A search that finds the primary worker busy
   first waits for it: up to 4 seconds behind a search of a warm worker, up to
   20 seconds behind the first search of a new worker, which a cold overflow
@@ -1280,8 +1291,11 @@ setting.
   toward the 30-second deadline. When an index does not fit, the worker first
   releases the indexes of the least recently used notes outside the running
   search and keeps their text. A search never evicts the indexes of its own
-  notes: a scope above the budget reuses the part already cached and
-  retokenizes the rest. Results do not depend on the cache. Active scans and
+  notes: a scope above the cache budget reuses the part already cached and
+  retokenizes the rest. A single search whose live compact indexes exceed the
+  per-request memory guard (at least 128 MiB, or the configured cache budget
+  when higher) fails closed with `headless_search_budget` instead of risking a
+  worker out-of-memory error. Results do not depend on the cache. Active scans and
   regex evaluation also need working memory. Excess requests receive
   `headless_search_busy`. A deadline, MCP cancellation or HTTP disconnect stops
   the scan and preserves completed reads for an immediate retry. A worker that
