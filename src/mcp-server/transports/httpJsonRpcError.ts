@@ -219,6 +219,12 @@ export function jsonRpcErrorResponse(
   const encoded = publicErrorBody(error, c.req.raw, options);
   c.header("X-Request-Id", state.requestId);
   c.header("Cache-Control", "no-store");
+  if (
+    state.wwwAuthenticate &&
+    (encoded.status === 401 || encoded.status === 403)
+  ) {
+    c.header("WWW-Authenticate", state.wwwAuthenticate);
+  }
   return c.json(
     encoded.body,
     encoded.status as 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500 | 503 | 504,

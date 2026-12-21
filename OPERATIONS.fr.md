@@ -570,6 +570,57 @@ les outils MCP authentifiés pour obtenir :
 - stats sémantiques
 - résultat d’intégrité SQLite si demandé
 
+### Serveur de ressources OAuth 2.1 et découverte RFC 9728
+
+Lorsque le transport HTTP fonctionne avec `MCP_AUTH_MODE=oauth`, Optimike
+valide les access tokens JWT asymétriques contre le JWKS configuré
+(`OAUTH_ISSUER_URL`, `OAUTH_AUDIENCE`, `OAUTH_JWKS_URI` facultatif). Conformément
+à la RFC 9068, les jetons doivent porter un claim `scope`/`scp` non vide et un
+identifiant client `client_id` (ou `cid`) sous forme de chaîne ; les jetons
+contenant uniquement `azp` sont refusés en HTTP `401`. Si votre fournisseur
+d’identité émet `azp` par défaut, activer son profil d’access token RFC 9068.
+
+Pour activer la découverte native RFC 9728 (*Protected Resource Metadata*) des
+clients MCP OAuth, configurer aussi `OAUTH_RESOURCE_URL` (utiliser la base
+`.../mcp`, par exemple `https://mcp.example.com/mcp`, pour couvrir tous les
+profils `/mcp/*` ; un suffixe de profil tel que
+`https://mcp.example.com/mcp/operational` ne rend découvrable que ce profil) :
+
+- `OAUTH_RESOURCE_URL` doit utiliser `https://` (`http://127.0.0.1`,
+  `http://localhost` et `http://[::1]` ne sont autorisés que hors
+  `NODE_ENV=production`) et ne doit contenir ni identifiants, ni paramètres de
+  requête, ni fragment, ni slash final sur un chemin non racine, ni segments
+  non canoniques ou hors `[A-Za-z0-9._~-]` (comme la syntaxe de routage Hono
+  `:` ou `*`). Une valeur invalide arrête le démarrage avec
+  `oauth_resource_url_invalid` sans réafficher la valeur.
+- Lorsque la découverte RFC 9728 est active (`MCP_AUTH_MODE=oauth` avec
+  `OAUTH_RESOURCE_URL`), `OAUTH_ISSUER_URL` suit la même garde stricte
+  (`https://`, ou `http://` loopback hors `NODE_ENV=production`, sans
+  identifiants, requête ni fragment) ; une valeur invalide arrête le démarrage
+  avec `oauth_issuer_url_invalid` sans réafficher la valeur. Aligner
+  `OAUTH_AUDIENCE` sur `OAUTH_RESOURCE_URL` pour la compatibilité RFC 8707
+  (*Resource Indicators*, notamment pour ChatGPT et claude.ai).
+- Lorsque `MCP_AUTH_MODE=oauth` et `OAUTH_RESOURCE_URL` sont configurés, le
+  serveur expose en lecture seule `GET /.well-known/oauth-protected-resource`
+  et `GET /.well-known/oauth-protected-resource/mcp` (ainsi que la route
+  RFC 9728 insérée avant le chemin si `OAUTH_RESOURCE_URL` emploie un suffixe
+  de profil dédié tel que `/mcp/operational`) avec `resource`,
+  `authorization_servers`, `bearer_methods_supported: ["header"]` et
+  `scopes_supported` (uniquement si `MCP_AUTH_REQUIRED_SCOPES` est défini). Ces
+  endpoints héritent du rate-limit pré-authentification, de la politique
+  `MCP_ALLOWED_ORIGINS` / CORS et des en-têtes de sécurité du serveur HTTP,
+  sans jamais exposer de secret ni de chemin du coffre.
+- Les réponses OAuth `401` et `403` émettent `WWW-Authenticate: Bearer` avec
+  `resource_metadata="<metadataUrl>"` (si `OAUTH_RESOURCE_URL` est défini) et
+  `error="invalid_token"` ou `error="insufficient_scope"` selon RFC 6750 /
+  RFC 9728.
+- En mode `MCP_AUTH_MODE=jwt` ou sans authentification (développement), les
+  routes `/.well-known/oauth-protected-resource*` renvoient toujours `404` et
+  aucun en-tête `WWW-Authenticate` n’est émis.
+
+Vérification locale via `npm run test:http-multiclient` (qui exécute
+`scripts/test-oauth-rfc9728.mjs`).
+
 ### Fichiers de logs runtime
 
 Les logs sont des lignes JSON dans `LOGS_DIR` (par défaut `<release>/logs`). Le `message` vaut toujours `Runtime <niveau> event.` : le texte d’un appel de log n’est jamais écrit, la partie lisible d’un événement est donc faite de ses champs structurés.

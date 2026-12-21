@@ -56,8 +56,11 @@ import {
   toolProfileFromInternalRequest,
 } from "./httpToolProfileRouting.js";
 import {
+  buildOAuthWwwAuthenticateHeader,
+  buildProtectedResourceMetadata,
   jwtAuthMiddleware,
   oauthMiddleware,
+  protectedResourceMetadataRoutePaths,
   type AuthInfo,
 } from "./auth/index.js";
 import {
@@ -323,6 +326,12 @@ function attachVerifiedIdentity(
 ): VerifiedHttpIdentity {
   const authInfo = c.env.incoming.auth as AuthInfo | undefined;
   if (!authInfo) {
+    if (config.mcpAuthMode === "oauth") {
+      getHttpRequestState(c.req.raw).wwwAuthenticate =
+        buildOAuthWwwAuthenticateHeader({
+          resourceUrl: config.oauthResourceUrl,
+        });
+    }
     throw new McpError(
       BaseErrorCode.UNAUTHORIZED,
       "A verified client identity is required for Streamable HTTP.",
@@ -379,6 +388,12 @@ async function requiredScopesMiddleware(
   const missing = requiredScopes.filter((scope) => !granted.has(scope));
   if (!isRealIdentity || missing.length > 0) {
     const state = getHttpRequestState(c.req.raw);
+    if (config.mcpAuthMode === "oauth") {
+      state.wwwAuthenticate = buildOAuthWwwAuthenticateHeader({
+        resourceUrl: config.oauthResourceUrl,
+        error: "insufficient_scope",
+      });
+    }
     logger.warning(
       "HTTP request rejected: token lacks required scopes.",
       requestContextService.createRequestContext({
@@ -810,6 +825,7 @@ export async function startHttpTransport(
         "X-Optimike-Operation-Class",
         "X-Optimike-Queue-Wait-Ms",
         "X-Request-Id",
+        ...(config.mcpAuthMode === "oauth" ? ["WWW-Authenticate"] : []),
       ],
       credentials: true,
     }),
@@ -824,6 +840,28 @@ export async function startHttpTransport(
 
   app.get("/healthz", observability.livenessHandler);
   app.get("/readyz", observability.readinessHandler);
+  if (
+    config.mcpAuthMode === "oauth" &&
+    config.oauthResourceUrl &&
+    config.oauthIssuerUrl
+  ) {
+    const protectedResourceMetadata = buildProtectedResourceMetadata({
+      resourceUrl: config.oauthResourceUrl,
+      issuerUrl: config.oauthIssuerUrl,
+      requiredScopes: httpProtectionConfig.requiredScopes,
+      allowLoopbackHttp: config.environment !== "production",
+    });
+    const metadataHandler = (c: Context) => {
+      c.header("Cache-Control", "public, max-age=300");
+      return c.json(protectedResourceMetadata, 200);
+    };
+    for (const metadataPath of protectedResourceMetadataRoutePaths(
+      config.oauthResourceUrl,
+    )) {
+      app.use(metadataPath, preAuthRateLimitMiddleware);
+      app.get(metadataPath, metadataHandler);
+    }
+  }
   app.use("/statusz", preAuthRateLimitMiddleware);
   app.use("/statusz", authMiddleware);
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);

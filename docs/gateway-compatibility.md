@@ -110,9 +110,21 @@ For a remote pilot, additionally require:
 
 - TLS termination with a reviewed trust boundary;
 - a private network or explicit ingress allowlist;
-- standards-compliant OAuth mode so Optimike validates issuer, audience and
-  scopes. The shared-secret JWT mode used by the loopback harness validates the
-  signature and scopes, but does not enforce issuer or audience;
+- standards-compliant OAuth mode (`MCP_AUTH_MODE=oauth`, `OAUTH_ISSUER_URL`,
+  `OAUTH_AUDIENCE`, optional `OAUTH_JWKS_URI`, and `OAUTH_RESOURCE_URL` for
+  native RFC 9728 Protected Resource Metadata discovery) so Optimike validates
+  issuer, audience, RFC 9068 `client_id`/`cid` claims, and scopes. When
+  `MCP_AUTH_MODE=oauth` and `OAUTH_RESOURCE_URL` are configured, Optimike
+  serves read-only `GET /.well-known/oauth-protected-resource` and
+  `GET /.well-known/oauth-protected-resource/mcp` (plus the resource-specific
+  well-known path when configured for another path suffix) and emits
+  `WWW-Authenticate: Bearer resource_metadata="..."` on OAuth `401` and `403`
+  responses (`error="invalid_token"` / `error="insufficient_scope"`). A
+  transparent gateway/proxy should forward `/.well-known/oauth-protected-resource*`
+  and preserve `WWW-Authenticate` without substituting the bearer token. The
+  shared-secret JWT mode used by the loopback harness validates the signature
+  and scopes, but does not enforce issuer or audience and never exposes RFC 9728
+  metadata;
 - no trust in `X-Forwarded-For` unless the immediate proxy is explicitly
   configured as trusted;
 - explicit timeouts and no automatic mutation retries;

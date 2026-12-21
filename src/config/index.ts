@@ -11,6 +11,10 @@ import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
+import {
+  validateOAuthIssuerUrl,
+  validateOAuthResourceUrl,
+} from "../mcp-server/transports/auth/strategies/oauth/protectedResourceMetadata.js";
 
 /** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
 function splitPathPrefixes(raw = "") {
@@ -154,6 +158,7 @@ const EnvSchema = z
     OAUTH_ISSUER_URL: z.string().url().optional(),
     OAUTH_AUDIENCE: z.string().optional(),
     OAUTH_JWKS_URI: z.string().url().optional(),
+    OAUTH_RESOURCE_URL: z.string().optional(),
     // --- Obsidian Specific Config ---
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
@@ -412,6 +417,38 @@ const EnvSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS"],
         message: "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS must be an integer from 60 to 3600." });
     }
+    if (env.OAUTH_RESOURCE_URL !== undefined) {
+      try {
+        validateOAuthResourceUrl(env.OAUTH_RESOURCE_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        });
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["OAUTH_RESOURCE_URL"],
+          message:
+            "OAUTH_RESOURCE_URL must be an https:// URL (or http://127.0.0.1 / http://localhost / http://[::1] outside production) without credentials, query, fragment, non-root trailing slash, or unsafe path segments.",
+        });
+      }
+    }
+    if (
+      env.MCP_AUTH_MODE === "oauth" &&
+      env.OAUTH_RESOURCE_URL !== undefined &&
+      env.OAUTH_ISSUER_URL !== undefined
+    ) {
+      try {
+        validateOAuthIssuerUrl(env.OAUTH_ISSUER_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        });
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["OAUTH_ISSUER_URL"],
+          message:
+            "OAUTH_ISSUER_URL must be an https:// URL (or http://127.0.0.1 / http://localhost / http://[::1] outside production) without credentials, query, or fragment when RFC 9728 Protected Resource Metadata is active.",
+        });
+      }
+    }
     const lexicalCacheMb = env.OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB;
     if (lexicalCacheMb !== undefined &&
         !(/^[0-9]{1,4}$/u.test(lexicalCacheMb) && Number(lexicalCacheMb) >= 16 && Number(lexicalCacheMb) <= 1024)) {
@@ -551,6 +588,15 @@ if (!parsedEnv.success) {
       console.error("semantic_budget_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
+    if (issue.path[0] === "OAUTH_RESOURCE_URL")
+      console.error("oauth_resource_url_invalid: " + issue.message);
+    if (issue.path[0] === "OAUTH_ISSUER_URL")
+      console.error(
+        "oauth_issuer_url_invalid: " +
+          (issue.code === z.ZodIssueCode.custom
+            ? issue.message
+            : "OAUTH_ISSUER_URL must be a valid URL."),
+      );
     if (issue.path[0] === "MCP_AUTH_JWT_AUDIENCE")
       console.error("jwt_audience_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB")
@@ -667,9 +713,22 @@ export const config = {
   mcpAuthMode: env.MCP_AUTH_MODE,
   mcpAuthSecretKey: env.MCP_AUTH_SECRET_KEY,
   mcpAuthJwtAudience: env.MCP_AUTH_JWT_AUDIENCE,
-  oauthIssuerUrl: env.OAUTH_ISSUER_URL,
+  oauthIssuerUrl:
+    env.MCP_AUTH_MODE === "oauth" &&
+    env.OAUTH_RESOURCE_URL !== undefined &&
+    env.OAUTH_ISSUER_URL !== undefined
+      ? validateOAuthIssuerUrl(env.OAUTH_ISSUER_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        })
+      : env.OAUTH_ISSUER_URL,
   oauthAudience: env.OAUTH_AUDIENCE,
   oauthJwksUri: env.OAUTH_JWKS_URI,
+  oauthResourceUrl:
+    env.OAUTH_RESOURCE_URL !== undefined
+      ? validateOAuthResourceUrl(env.OAUTH_RESOURCE_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        })
+      : undefined,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),

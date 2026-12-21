@@ -17,6 +17,11 @@ import { logger, requestContextService } from "../../../../../utils/index.js";
 import { ErrorHandler } from "../../../../../utils/internal/errorHandler.js";
 import { authContext } from "../../core/authContext.js";
 import type { AuthInfo } from "../../core/authTypes.js";
+import { getHttpRequestState } from "../../../httpRequestState.js";
+import {
+  buildOAuthWwwAuthenticateHeader,
+  type OAuthChallengeErrorCode,
+} from "./protectedResourceMetadata.js";
 
 if (config.mcpAuthMode === "oauth") {
   if (!config.oauthIssuerUrl) {
@@ -65,6 +70,17 @@ if (config.mcpAuthMode === "oauth" && config.oauthIssuerUrl) {
   }
 }
 
+function setOAuthChallenge(
+  c: Context<{ Bindings: HttpBindings }>,
+  error?: OAuthChallengeErrorCode,
+): void {
+  getHttpRequestState(c.req.raw).wwwAuthenticate =
+    buildOAuthWwwAuthenticateHeader({
+      resourceUrl: config.oauthResourceUrl,
+      error,
+    });
+}
+
 export async function oauthMiddleware(
   c: Context<{ Bindings: HttpBindings }>,
   next: Next,
@@ -89,6 +105,7 @@ export async function oauthMiddleware(
 
   const authHeader = c.req.header("Authorization");
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    setOAuthChallenge(c);
     throw new McpError(
       BaseErrorCode.UNAUTHORIZED,
       "Missing or invalid token format.",
@@ -96,6 +113,10 @@ export async function oauthMiddleware(
   }
 
   const token = authHeader.substring(7);
+  if (!token.trim()) {
+    setOAuthChallenge(c, "invalid_token");
+    throw new McpError(BaseErrorCode.UNAUTHORIZED, "Invalid token.");
+  }
 
   try {
     const { payload } = await jwtVerify(token, jwks, {
@@ -116,6 +137,7 @@ export async function oauthMiddleware(
         "Authentication failed: Token contains no scopes, but scopes are required.",
         { ...context, jwtPayloadKeys: Object.keys(payload) },
       );
+      setOAuthChallenge(c, "invalid_token");
       throw new McpError(
         BaseErrorCode.UNAUTHORIZED,
         "Token must contain valid, non-empty scopes.",
@@ -134,6 +156,7 @@ export async function oauthMiddleware(
         "Authentication failed: OAuth token 'client_id' claim is missing or not a string.",
         { ...context, jwtPayloadKeys: Object.keys(payload) },
       );
+      setOAuthChallenge(c, "invalid_token");
       throw new McpError(
         BaseErrorCode.UNAUTHORIZED,
         "Invalid token, missing client identifier.",
@@ -161,6 +184,7 @@ export async function oauthMiddleware(
   } catch (error: unknown) {
     if (error instanceof McpError) throw error;
 
+    setOAuthChallenge(c, "invalid_token");
     if (error instanceof Error && error.name === "JWTExpired") {
       logger.warning("Authentication failed: OAuth token expired.", context);
       throw new McpError(BaseErrorCode.UNAUTHORIZED, "Token expired.");

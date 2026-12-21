@@ -12,6 +12,11 @@ import {
 } from "./httpProtection.js";
 import { httpErrorHandler } from "./httpErrorHandler.js";
 import { getHttpRequestState } from "./httpRequestState.js";
+import {
+  OAUTH_PROTECTED_RESOURCE_MCP_WELL_KNOWN_PATH,
+  OAUTH_PROTECTED_RESOURCE_WELL_KNOWN_PATH,
+  protectedResourceMetadataRoutePaths,
+} from "./auth/strategies/oauth/protectedResourceMetadata.js";
 
 export type ReadinessState = "ready" | "degraded" | "critical";
 export type ResponseProvenance =
@@ -153,7 +158,19 @@ export function sanitizeLoggedOperationName(
 }
 
 function safeHttpRoute(path: string): string {
-  return KNOWN_HTTP_ROUTES.has(path) ? path : "unmatched-route";
+  if (KNOWN_HTTP_ROUTES.has(path)) return path;
+  if (config.mcpAuthMode === "oauth" && config.oauthResourceUrl) {
+    if (
+      path === OAUTH_PROTECTED_RESOURCE_WELL_KNOWN_PATH ||
+      path === OAUTH_PROTECTED_RESOURCE_MCP_WELL_KNOWN_PATH
+    ) {
+      return path;
+    }
+    if (protectedResourceMetadataRoutePaths(config.oauthResourceUrl).includes(path)) {
+      return OAUTH_PROTECTED_RESOURCE_WELL_KNOWN_PATH;
+    }
+  }
+  return "unmatched-route";
 }
 
 function safeHttpMethod(method: string): string {

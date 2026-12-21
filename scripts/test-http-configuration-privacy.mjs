@@ -65,6 +65,22 @@ importWithEnvironment(
   /Invalid HTTP observability configuration\./u,
 );
 
+importWithEnvironment(
+  "./dist/config/index.js",
+  { OAUTH_RESOURCE_URL: `http://example.com/${sentinel}` },
+  /Invalid environment configuration\./u,
+);
+
+importWithEnvironment(
+  "./dist/config/index.js",
+  {
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `http://idp.example.com/${sentinel}`,
+  },
+  /Invalid environment configuration\./u,
+);
+
 for (const invalidJwtAudience of [
   { MCP_AUTH_JWT_AUDIENCE: "   " },
   { MCP_AUTH_JWT_AUDIENCE: `group ${sentinel}` },
