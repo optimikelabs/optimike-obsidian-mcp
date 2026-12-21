@@ -60,4 +60,17 @@ importWithEnvironment(
   /Invalid HTTP observability configuration\./u,
 );
 
+for (const invalidJwtAudience of [
+  { MCP_AUTH_JWT_AUDIENCE: "   " },
+  { MCP_AUTH_JWT_AUDIENCE: `group ${sentinel}` },
+  { MCP_AUTH_JWT_AUDIENCE: `${sentinel}\nline` },
+  { MCP_AUTH_JWT_AUDIENCE: `${sentinel}${"a".repeat(512)}` },
+]) {
+  importWithEnvironment(
+    "./dist/config/index.js",
+    invalidJwtAudience,
+    /jwt_audience_invalid:/u,
+  );
+}
+
 console.log("HTTP startup configuration errors are value-free.");

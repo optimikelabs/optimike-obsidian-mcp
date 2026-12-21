@@ -135,6 +135,22 @@ const EnvSchema = z
         "MCP_AUTH_SECRET_KEY must be at least 32 characters long for security",
       )
       .optional(),
+    MCP_AUTH_JWT_AUDIENCE: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .min(1, "Configure a non-empty audience identifier.")
+        .max(512, "Audience identifier must not exceed 512 characters.")
+        .regex(
+          /^\S+$/u,
+          "Configure an audience identifier without whitespace.",
+        )
+        .refine(
+          (value) => !/[\x00-\x1f\x7f]/u.test(value),
+          "Audience identifier must not contain control characters.",
+        )
+        .optional(),
+    ),
     OAUTH_ISSUER_URL: z.string().url().optional(),
     OAUTH_AUDIENCE: z.string().optional(),
     OAUTH_JWKS_URI: z.string().url().optional(),
@@ -526,6 +542,8 @@ if (!parsedEnv.success) {
       console.error("semantic_budget_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
+    if (issue.path[0] === "MCP_AUTH_JWT_AUDIENCE")
+      console.error("jwt_audience_invalid: " + issue.message);
   }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
@@ -637,6 +655,7 @@ export const config = {
     .filter(Boolean),
   mcpAuthMode: env.MCP_AUTH_MODE,
   mcpAuthSecretKey: env.MCP_AUTH_SECRET_KEY,
+  mcpAuthJwtAudience: env.MCP_AUTH_JWT_AUDIENCE,
   oauthIssuerUrl: env.OAUTH_ISSUER_URL,
   oauthAudience: env.OAUTH_AUDIENCE,
   oauthJwksUri: env.OAUTH_JWKS_URI,

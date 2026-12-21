@@ -119,6 +119,7 @@ The process-local session registry is bounded by `MCP_HTTP_MAX_SESSIONS`, defaul
 | `MCP_HTTP_SESSION_CLEANUP_INTERVAL_MS`     |                          `60000` | Session cleanup interval                           |
 | `MCP_TRUSTED_PROXIES`                      |                            empty | Trusted proxy IP/CIDR allowlist                    |
 | `MCP_HTTP_IDENTITY_HASH_KEY`               | JWT secret or random process key | Optional dedicated HMAC key, minimum 32 characters |
+| `MCP_AUTH_JWT_AUDIENCE`                    |                            empty | Optional single audience (`aud`) enforced by `jwtVerify` in `jwt` mode (rejects missing/mismatched `aud` with HTTP `401` and disables the dev bypass when set; unset leaves behavior unchanged) |
 | `MCP_AUTH_REQUIRED_SCOPES`                 |                            empty | Optional comma/space-separated scopes required on `/mcp`, `/statusz`, and `/external-handoff` (rejects development bypass and tokens missing any listed scope with HTTP `403`) |
 | `MCP_BACKEND_BEARER_TOKEN`                 |                            empty | Stdio proxy credential for a secured backend       |
 

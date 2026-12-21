@@ -66,7 +66,7 @@ export async function mcpAuthMiddleware(
   }
 
   if (!config.mcpAuthSecretKey) {
-    if (environment !== "production") {
+    if (environment !== "production" && !config.mcpAuthJwtAudience) {
       logger.warning(
         "Bypassing JWT verification with the shared development identity because MCP_AUTH_SECRET_KEY is not set (DEVELOPMENT ONLY).",
         context,
@@ -121,7 +121,13 @@ export async function mcpAuthMiddleware(
   const rawToken = tokenParts[1];
 
   try {
-    const { payload: decoded } = await jwtVerify(rawToken, secretKey);
+    const { payload: decoded } = await jwtVerify(
+      rawToken,
+      secretKey,
+      config.mcpAuthJwtAudience
+        ? { audience: config.mcpAuthJwtAudience }
+        : undefined,
+    );
 
     const clientIdFromToken =
       typeof decoded.cid === "string"

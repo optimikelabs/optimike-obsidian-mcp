@@ -1,0 +1,129 @@
+# Generic multi-group headless-readonly Docker Compose template.
+# Before starting:
+#   1. Copy .env.group.example to .env.group-alpha and .env.group-beta.
+#   2. Set distinct MCP_AUTH_SECRET_KEY, MCP_AUTH_JWT_AUDIENCE, and LOGS_DIR values.
+#   3. Provision one dedicated pull-only vault replica (one Sync account per
+#      group) outside the writable state directories.
+#   4. Ensure mounted writable directories match the container user UID/GID
+#      (the image runs as non-root `appuser`).
+#
+# Usage:
+#   docker compose -f deploy/multiclient-readonly/docker-compose.example.yml config
+#   docker compose -f deploy/multiclient-readonly/docker-compose.example.yml up -d
+
+services:
+  mcp-group-alpha:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: optimike-obsidian-mcp:multiclient-readonly
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1024m
+    env_file:
+      - .env.group-alpha
+    environment:
+      # Required inside the container bridge network so host-side loopback
+      # publishing (127.0.0.1:3011:3010) can reach the listener.
+      MCP_HTTP_HOST: "0.0.0.0"
+      MCP_HTTP_PORT: "3010"
+      MCP_HTTP_PORT_RETRIES: "0"
+      LOGS_DIR: /usr/src/app/logs/group-alpha
+      XDG_STATE_HOME: /var/lib/optimike-mcp/state
+      OBSIDIAN_VAULT: /srv/obsidian/vault
+      OBSIDIAN_SHARED_CACHE_DB_PATH: /var/lib/optimike-mcp/cache/shared-cache.sqlite
+    ports:
+      - "127.0.0.1:3011:3010"
+    volumes:
+      - ${ALPHA_VAULT_PATH:-./data/group-alpha/vault}:/srv/obsidian/vault:ro
+      - group-alpha-cache:/var/lib/optimike-mcp/cache
+      - group-alpha-state:/var/lib/optimike-mcp/state
+      - group-alpha-logs:/usr/src/app/logs/group-alpha
+      # Optional per-group semantic index (read-only) and shared read-only weights:
+      # - ${ALPHA_INDEX_PATH:-./data/group-alpha/index}:/var/lib/optimike-mcp/index:ro
+      # - ${SHARED_MODELS_PATH:-./data/models}:/opt/optimike-models/e5-small:ro
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    networks:
+      - net-group-alpha
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3010/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  mcp-group-beta:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: optimike-obsidian-mcp:multiclient-readonly
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1024m
+    env_file:
+      - .env.group-beta
+    environment:
+      MCP_HTTP_HOST: "0.0.0.0"
+      MCP_HTTP_PORT: "3010"
+      MCP_HTTP_PORT_RETRIES: "0"
+      LOGS_DIR: /usr/src/app/logs/group-beta
+      XDG_STATE_HOME: /var/lib/optimike-mcp/state
+      OBSIDIAN_VAULT: /srv/obsidian/vault
+      OBSIDIAN_SHARED_CACHE_DB_PATH: /var/lib/optimike-mcp/cache/shared-cache.sqlite
+    ports:
+      - "127.0.0.1:3012:3010"
+    volumes:
+      - ${BETA_VAULT_PATH:-./data/group-beta/vault}:/srv/obsidian/vault:ro
+      - group-beta-cache:/var/lib/optimike-mcp/cache
+      - group-beta-state:/var/lib/optimike-mcp/state
+      - group-beta-logs:/usr/src/app/logs/group-beta
+      # Optional per-group semantic index (read-only) and shared read-only weights:
+      # - ${BETA_INDEX_PATH:-./data/group-beta/index}:/var/lib/optimike-mcp/index:ro
+      # - ${SHARED_MODELS_PATH:-./data/models}:/opt/optimike-models/e5-small:ro
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    networks:
+      - net-group-beta
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3010/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  group-alpha-cache:
+  group-alpha-state:
+  group-alpha-logs:
+  group-beta-cache:
+  group-beta-state:
+  group-beta-logs:
+
+networks:
+  net-group-alpha:
+    driver: bridge
+  net-group-beta:
+    driver: bridge
