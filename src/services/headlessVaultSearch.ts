@@ -35,8 +35,9 @@ const SEARCH_STOP_GRACE_MS = 1_500;
 // cold. A cold overflow worker reads and tokenizes its whole scope next to the
 // primary one: on a Linux container with an 8,900-note vault, concurrent hybrid
 // searches then raised the container memory by several hundred MiB.
-const PRIMARY_INDEX_BUDGET_BYTES = 256 * 1024 * 1024;
-const OVERFLOW_INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
+const PRIMARY_INDEX_BUDGET_BYTES = config.obsidianHeadlessLexicalCacheMaxMb * 1024 * 1024;
+const OVERFLOW_INDEX_BUDGET_BYTES = Math.min(16 * 1024 * 1024, PRIMARY_INDEX_BUDGET_BYTES);
+const SEARCH_WORKER_HEAP_MB = Math.max(640, config.obsidianHeadlessLexicalCacheMaxMb + 384);
 // 60 seconds unless OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS lengthens it.
 const PRIMARY_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const OVERFLOW_IDLE_MS = 10_000;
@@ -307,7 +308,7 @@ export async function searchHeadless(
     let worker = slot.worker;
     if (!worker) {
       worker = new Worker(new URL("./headlessVaultSearchWorker.js", import.meta.url), {
-        resourceLimits: { maxOldGenerationSizeMb: 640 },
+        resourceLimits: { maxOldGenerationSizeMb: SEARCH_WORKER_HEAP_MB },
         workerData: { indexBudgetBytes: slot.indexBudgetBytes } satisfies SearchWorkerData,
       });
       const created = worker;

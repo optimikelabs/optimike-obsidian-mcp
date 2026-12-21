@@ -1373,31 +1373,44 @@ option.
   notes sélectionnées pendant la requête garde
   `headlessRead.freshness: "local-disk"`. Passer `freshRead: true` pour
   relire les notes sélectionnées sur le disque local en mode exact ou classé.
-- Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
+- Avant toute lecture, la recherche vérifie les limites de 50 000 entrées
   visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
   contient jusqu’à 500 résultats et les extraits détaillés sont limités à
   262 144 caractères. La recherche expire 30 secondes après son admission et
   l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
   contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
   seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
-  jusqu’à 128 Mio de Markdown (taille sur disque). Le worker principal, celui
-  qu’une recherche prend dès qu’il est libre, garde un budget estimé de
-  256 Mio d’index réutilisables pour la recherche classée. Le worker de
+  jusqu’à 128 Mio de Markdown (taille sur disque). Les recherches classées
+  stockent les index par note dans une représentation UTF-8 compacte (un seul
+  `ArrayBuffer` par note non vide avec clés uniques triées, décalages d’octets
+  et compteurs uint32 ; les notes vides partagent un singleton sans allocation),
+  en remplacement des `Map` JavaScript par note et des clés dupliquées. Le
+  worker principal, celui qu’une recherche prend dès qu’il est libre, garde
+  par défaut un budget estimé de 256 Mio d’index lexicaux compacts
+  réutilisables. `OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB` (entier de 16 à
+  1 024, quatre chiffres au plus ; non défini, il reste à 256) règle le budget
+  d’index retenus du worker principal et adapte en conséquence le plancher de
+  tas V8 du worker ; une valeur invalide arrête le démarrage avec
+  `lexical_cache_budget_invalid`, sans répéter la valeur. Le worker de
   débordement, utilisé seulement quand deux recherches se chevauchent, en
-  garde 16 Mio : des recherches simultanées ne doublent donc pas les index
-  retenus. Une recherche qui trouve le worker principal occupé l’attend
-  d’abord : jusqu’à 4 secondes derrière une recherche d’un worker chaud,
-  jusqu’à 20 secondes derrière la première recherche d’un nouveau worker,
-  qu’un worker de débordement froid ne ferait que répéter. Elle ne prend
-  qu’ensuite le worker de débordement, qui lit et tokénise tout son périmètre
-  à côté du worker principal. L’attente compte dans les 30 secondes de la
-  recherche. Quand un index n’entre pas dans le budget, le worker libère d’abord
-  les index des notes les moins récemment utilisées hors de la recherche en
-  cours et garde leur texte. Une recherche n’évince jamais les index de ses
-  propres notes : un périmètre plus grand que le budget réutilise la partie
-  déjà en cache et retokénise le reste. Les résultats ne dépendent pas du
-  cache. Les recherches en cours et les regex utilisent aussi de la mémoire
-  de travail. Les demandes excédentaires
+  garde jusqu’à 16 Mio (plafonné au budget principal) : des recherches
+  simultanées ne doublent donc pas les index retenus. Une recherche qui trouve
+  le worker principal occupé l’attend d’abord : jusqu’à 4 secondes derrière une
+  recherche d’un worker chaud, jusqu’à 20 secondes derrière la première
+  recherche d’un nouveau worker, qu’un worker de débordement froid ne ferait
+  que répéter. Elle ne prend qu’ensuite le worker de débordement, qui lit et
+  tokénise tout son périmètre à côté du worker principal. L’attente compte dans
+  les 30 secondes de la recherche. Quand un index n’entre pas dans le budget,
+  le worker libère d’abord les index des notes les moins récemment utilisées
+  hors de la recherche en cours et garde leur texte. Une recherche n’évince
+  jamais les index de ses propres notes : un périmètre plus grand que le budget
+  de cache réutilise la partie déjà en cache et retokénise le reste. Une
+  recherche isolée dont les index compacts vivants dépassent le garde-fou
+  mémoire par requête (au moins 128 Mio, ou le budget de cache configuré s’il
+  est plus élevé) échoue explicitement avec `headless_search_budget` plutôt que
+  de risquer un dépassement mémoire silencieux du worker. Les résultats ne
+  dépendent pas du cache. Les recherches en cours et les regex utilisent aussi
+  de la mémoire de travail. Les demandes excédentaires
   reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
   déconnexion HTTP arrête la recherche et conserve les lectures terminées
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
