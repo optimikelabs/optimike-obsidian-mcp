@@ -126,7 +126,22 @@ assert.equal(
 );
 assert.equal(
   validateOAuthIssuerUrl("https://IDP.EXAMPLE.COM:443/realms/main"),
-  "https://idp.example.com/realms/main",
+  "https://IDP.EXAMPLE.COM:443/realms/main",
+);
+assert.equal(
+  validateOAuthIssuerUrl("https://IDP.EXAMPLE.COM:443"),
+  "https://IDP.EXAMPLE.COM:443",
+);
+assert.deepEqual(
+  buildProtectedResourceMetadata({
+    resourceUrl: "https://mcp.example.com/mcp",
+    issuerUrl: "https://IDP.EXAMPLE.COM:443/realms/main",
+  }),
+  {
+    resource: "https://mcp.example.com/mcp",
+    authorization_servers: ["https://IDP.EXAMPLE.COM:443/realms/main"],
+    bearer_methods_supported: ["header"],
+  },
 );
 for (const loopbackIssuer of [
   "http://127.0.0.1:8080",
@@ -1021,11 +1036,13 @@ try {
   oauthNoResourceServer = undefined;
 
   // -------------------------------------------------------------------------
-  // 7. Mode oauth with OAUTH_RESOURCE_URL and no MCP_AUTH_REQUIRED_SCOPES: omits scopes_supported
+  // 7. Mode oauth with OAUTH_RESOURCE_URL and no MCP_AUTH_REQUIRED_SCOPES:
+  //    omits scopes_supported and preserves exact configured issuer identifier
   // -------------------------------------------------------------------------
+  const exactCasePortIssuer = "https://IDP.EXAMPLE.COM:443/realms/main";
   oauthNoScopesServer = await startServer(vaultPath, {
     MCP_AUTH_MODE: "oauth",
-    OAUTH_ISSUER_URL: issuer,
+    OAUTH_ISSUER_URL: exactCasePortIssuer,
     OAUTH_AUDIENCE: "https://mcp.example.com/mcp",
     OAUTH_JWKS_URI: jwks.jwksUri,
     OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
@@ -1039,9 +1056,33 @@ try {
   assert.equal("scopes_supported" in noScopesBody, false);
   assert.deepEqual(noScopesBody, {
     resource: "https://mcp.example.com/mcp",
-    authorization_servers: [issuer],
+    authorization_servers: [exactCasePortIssuer],
     bearer_methods_supported: ["header"],
   });
+  const exactIssuerToken = await jwks.sign(
+    { client_id: "oauth-client-exact", sub: "user-exact", scope: "vault:read" },
+    { issuer: exactCasePortIssuer, audience: "https://mcp.example.com/mcp" },
+  );
+  const exactIssuerStatusz = await fetch(new URL("/statusz", oauthNoScopesServer.baseUrl), {
+    headers: { Authorization: `Bearer ${exactIssuerToken}` },
+  });
+  assert.equal(
+    exactIssuerStatusz.status,
+    200,
+    "exact configured issuer (uppercase host + explicit :443) must validate",
+  );
+  const normalizedIssuerToken = await jwks.sign(
+    { client_id: "oauth-client-exact", sub: "user-exact", scope: "vault:read" },
+    { issuer: "https://idp.example.com/realms/main", audience: "https://mcp.example.com/mcp" },
+  );
+  const normalizedIssuerStatusz = await fetch(new URL("/statusz", oauthNoScopesServer.baseUrl), {
+    headers: { Authorization: `Bearer ${normalizedIssuerToken}` },
+  });
+  assert.equal(
+    normalizedIssuerStatusz.status,
+    401,
+    "normalized issuer must not replace the exact configured issuer",
+  );
   await stopServer(oauthNoScopesServer);
   oauthNoScopesServer = undefined;
 

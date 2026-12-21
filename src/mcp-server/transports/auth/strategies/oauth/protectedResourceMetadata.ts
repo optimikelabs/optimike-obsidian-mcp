@@ -38,6 +38,7 @@ function validateStrictOAuthUrl(
   options: {
     allowLoopbackHttp?: boolean;
     strictResourcePath?: boolean;
+    preserveRaw?: boolean;
   } = {},
 ): string {
   const invalid = () => new Error(`Invalid ${settingName} configuration.`);
@@ -110,6 +111,9 @@ function validateStrictOAuthUrl(
     }
   }
 
+  if (options.preserveRaw) {
+    return raw;
+  }
   if (parsed.pathname === "/" && !raw.endsWith("/")) {
     return parsed.origin;
   }
@@ -140,7 +144,9 @@ export function validateOAuthResourceUrl(
 
 /**
  * Strictly validates an OAuth 2.0 / OIDC issuer identifier URL when advertised
- * through RFC 9728 Protected Resource Metadata.
+ * through RFC 9728 Protected Resource Metadata, preserving the exact configured
+ * string (including hostname case and explicit default port) for exact `iss`
+ * claim matching and metadata publication.
  *
  * Rules:
  * - Non-empty string, no leading/trailing whitespace, control characters,
@@ -157,6 +163,7 @@ export function validateOAuthIssuerUrl(
   return validateStrictOAuthUrl(raw, "OAUTH_ISSUER_URL", {
     ...options,
     strictResourcePath: false,
+    preserveRaw: true,
   });
 }
 
