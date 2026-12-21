@@ -32,11 +32,24 @@ if (httpUsesJwtBoundary) {
     throw new Error(
       "MCP_AUTH_SECRET_KEY must be set in production environment for JWT authentication.",
     );
-  } else if (!config.mcpAuthSecretKey) {
-    logger.warning(
-      "MCP_AUTH_SECRET_KEY is not set. HTTP uses one shared development identity (DEVELOPMENT ONLY).",
-    );
   }
+}
+if (
+  (httpUsesJwtBoundary || config.mcpAuthMode === "jwt") &&
+  !config.mcpAuthSecretKey &&
+  config.mcpAuthJwtAudience
+) {
+  logger.fatal(
+    "CRITICAL: MCP_AUTH_JWT_AUDIENCE is set without MCP_AUTH_SECRET_KEY for JWT auth. Authentication cannot proceed securely.",
+  );
+  throw new Error(
+    "MCP_AUTH_SECRET_KEY must be set when MCP_AUTH_JWT_AUDIENCE is configured.",
+  );
+}
+if (httpUsesJwtBoundary && !config.mcpAuthSecretKey) {
+  logger.warning(
+    "MCP_AUTH_SECRET_KEY is not set. HTTP uses one shared development identity (DEVELOPMENT ONLY).",
+  );
 }
 
 /**
@@ -66,7 +79,7 @@ export async function mcpAuthMiddleware(
   }
 
   if (!config.mcpAuthSecretKey) {
-    if (environment !== "production") {
+    if (environment !== "production" && !config.mcpAuthJwtAudience) {
       logger.warning(
         "Bypassing JWT verification with the shared development identity because MCP_AUTH_SECRET_KEY is not set (DEVELOPMENT ONLY).",
         context,
@@ -88,7 +101,9 @@ export async function mcpAuthMiddleware(
     }
 
     logger.error(
-      "FATAL: MCP_AUTH_SECRET_KEY is missing in production. Cannot bypass auth.",
+      config.mcpAuthJwtAudience
+        ? "FATAL: MCP_AUTH_SECRET_KEY is missing while MCP_AUTH_JWT_AUDIENCE is configured. Cannot bypass auth."
+        : "FATAL: MCP_AUTH_SECRET_KEY is missing in production. Cannot bypass auth.",
       context,
     );
     throw new McpError(
@@ -121,7 +136,13 @@ export async function mcpAuthMiddleware(
   const rawToken = tokenParts[1];
 
   try {
-    const { payload: decoded } = await jwtVerify(rawToken, secretKey);
+    const { payload: decoded } = await jwtVerify(
+      rawToken,
+      secretKey,
+      config.mcpAuthJwtAudience
+        ? { audience: config.mcpAuthJwtAudience }
+        : undefined,
+    );
 
     const clientIdFromToken =
       typeof decoded.cid === "string"

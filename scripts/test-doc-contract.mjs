@@ -447,9 +447,15 @@ assert.match(governedNoteContractFr, /appeler d’abord\s+`status`/iu);
 const envExample = await text(".env.server.example");
 assert.match(envExample, /MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH=\//u);
 assert.match(envExample, /^# OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS=\d+$/mu);
+assert.match(envExample, /^# OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB=\d+$/mu);
 for (const file of ["docs/headless-server-profile.md", "docs/headless-server-profile.fr.md"]) {
   const content = await text(file);
-  for (const name of ["OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS", "headless_search_idle_invalid"]) {
+  for (const name of [
+    "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS",
+    "headless_search_idle_invalid",
+    "OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB",
+    "lexical_cache_budget_invalid",
+  ]) {
     assert.ok(content.includes(`\`${name}\``), `${file} omits ${name}`);
   }
 }

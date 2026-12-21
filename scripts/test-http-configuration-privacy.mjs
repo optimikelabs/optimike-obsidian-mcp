@@ -17,6 +17,10 @@ const baseEnv = {
 };
 
 function importWithEnvironment(modulePath, overrides, expectedMessage) {
+  const env = { ...baseEnv, ...overrides };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete env[key];
+  }
   const result = spawnSync(
     process.execPath,
     [
@@ -26,7 +30,7 @@ function importWithEnvironment(modulePath, overrides, expectedMessage) {
     ],
     {
       cwd: process.cwd(),
-      env: { ...baseEnv, ...overrides },
+      env,
       encoding: "utf8",
     },
   );
@@ -34,6 +38,7 @@ function importWithEnvironment(modulePath, overrides, expectedMessage) {
   assert.notEqual(result.status, 0, `${modulePath} must reject invalid config`);
   assert.match(output, expectedMessage);
   assert.doesNotMatch(output, new RegExp(sentinel, "u"));
+  return output;
 }
 
 const protectionModule = "./dist/mcp-server/transports/httpProtection.js";
@@ -74,6 +79,36 @@ importWithEnvironment(
     OAUTH_ISSUER_URL: `http://idp.example.com/${sentinel}`,
   },
   /Invalid environment configuration\./u,
+);
+
+for (const invalidJwtAudience of [
+  { MCP_AUTH_JWT_AUDIENCE: "   " },
+  { MCP_AUTH_JWT_AUDIENCE: `group ${sentinel}` },
+  { MCP_AUTH_JWT_AUDIENCE: `${sentinel}\nline` },
+  { MCP_AUTH_JWT_AUDIENCE: `${sentinel}\u0085nextline` },
+  { MCP_AUTH_JWT_AUDIENCE: `${sentinel}${"a".repeat(512)}` },
+]) {
+  importWithEnvironment(
+    "./dist/config/index.js",
+    invalidJwtAudience,
+    /jwt_audience_invalid:/u,
+  );
+}
+
+const jwtAudienceMissingSecretOutput = importWithEnvironment(
+  "./dist/mcp-server/transports/auth/strategies/jwt/jwtMiddleware.js",
+  {
+    NODE_ENV: "development",
+    MCP_TRANSPORT_TYPE: "http",
+    MCP_AUTH_MODE: "jwt",
+    MCP_AUTH_JWT_AUDIENCE: `urn:optimike-mcp:${sentinel}`,
+    MCP_AUTH_SECRET_KEY: undefined,
+  },
+  /MCP_AUTH_SECRET_KEY must be set when MCP_AUTH_JWT_AUDIENCE is configured\./u,
+);
+assert.doesNotMatch(
+  jwtAudienceMissingSecretOutput,
+  /shared development identity/u,
 );
 
 console.log("HTTP startup configuration errors are value-free.");

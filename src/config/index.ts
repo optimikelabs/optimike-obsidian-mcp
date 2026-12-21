@@ -139,6 +139,22 @@ const EnvSchema = z
         "MCP_AUTH_SECRET_KEY must be at least 32 characters long for security",
       )
       .optional(),
+    MCP_AUTH_JWT_AUDIENCE: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .min(1, "Configure a non-empty audience identifier.")
+        .max(512, "Audience identifier must not exceed 512 characters.")
+        .regex(
+          /^\S+$/u,
+          "Configure an audience identifier without whitespace.",
+        )
+        .refine(
+          (value) => !/\p{Cc}/u.test(value),
+          "Audience identifier must not contain control characters.",
+        )
+        .optional(),
+    ),
     OAUTH_ISSUER_URL: z.string().url().optional(),
     OAUTH_AUDIENCE: z.string().optional(),
     OAUTH_JWKS_URI: z.string().url().optional(),
@@ -385,6 +401,9 @@ const EnvSchema = z
     // Seconds a headless primary search worker and the hybrid semantic worker
     // stay warm after their last search. Unset keeps 60; it can only lengthen it.
     OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: z.string().optional(),
+    // Estimated MiB budget for retained compact ranked lexical indexes in the
+    // headless primary search worker. Unset keeps 256.
+    OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     try {
@@ -429,6 +448,12 @@ const EnvSchema = z
             "OAUTH_ISSUER_URL must be an https:// URL (or http://127.0.0.1 / http://localhost / http://[::1] outside production) without credentials, query, or fragment when RFC 9728 Protected Resource Metadata is active.",
         });
       }
+    }
+    const lexicalCacheMb = env.OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB;
+    if (lexicalCacheMb !== undefined &&
+        !(/^[0-9]{1,4}$/u.test(lexicalCacheMb) && Number(lexicalCacheMb) >= 16 && Number(lexicalCacheMb) <= 1024)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB"],
+        message: "OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB must be an integer from 16 to 1024." });
     }
     if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" &&
         env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(value => value.trim()) &&
@@ -572,6 +597,10 @@ if (!parsedEnv.success) {
             ? issue.message
             : "OAUTH_ISSUER_URL must be a valid URL."),
       );
+    if (issue.path[0] === "MCP_AUTH_JWT_AUDIENCE")
+      console.error("jwt_audience_invalid: " + issue.message);
+    if (issue.path[0] === "OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB")
+      console.error("lexical_cache_budget_invalid: " + issue.message);
   }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
@@ -683,6 +712,7 @@ export const config = {
     .filter(Boolean),
   mcpAuthMode: env.MCP_AUTH_MODE,
   mcpAuthSecretKey: env.MCP_AUTH_SECRET_KEY,
+  mcpAuthJwtAudience: env.MCP_AUTH_JWT_AUDIENCE,
   oauthIssuerUrl:
     env.MCP_AUTH_MODE === "oauth" &&
     env.OAUTH_RESOURCE_URL !== undefined &&
@@ -720,6 +750,7 @@ export const config = {
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
   obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
   obsidianHeadlessSearchIdleMs: Number(env.OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS ?? 60) * 1000,
+  obsidianHeadlessLexicalCacheMaxMb: Number(env.OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB ?? 256),
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
   obsidianHeadlessBasesTarget: env.OBSIDIAN_HEADLESS_BASES_TARGET === "true",
