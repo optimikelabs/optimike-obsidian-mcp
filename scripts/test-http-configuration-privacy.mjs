@@ -66,4 +66,14 @@ importWithEnvironment(
   /Invalid environment configuration\./u,
 );
 
+importWithEnvironment(
+  "./dist/config/index.js",
+  {
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `http://idp.example.com/${sentinel}`,
+  },
+  /Invalid environment configuration\./u,
+);
+
 console.log("HTTP startup configuration errors are value-free.");

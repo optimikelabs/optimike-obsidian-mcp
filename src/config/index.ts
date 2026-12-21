@@ -11,7 +11,10 @@ import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
-import { validateOAuthResourceUrl } from "../mcp-server/transports/auth/strategies/oauth/protectedResourceMetadata.js";
+import {
+  validateOAuthIssuerUrl,
+  validateOAuthResourceUrl,
+} from "../mcp-server/transports/auth/strategies/oauth/protectedResourceMetadata.js";
 
 /** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
 function splitPathPrefixes(raw = "") {
@@ -405,7 +408,25 @@ const EnvSchema = z
           code: z.ZodIssueCode.custom,
           path: ["OAUTH_RESOURCE_URL"],
           message:
-            "OAUTH_RESOURCE_URL must be an https:// URL (or http://127.0.0.1 / http://localhost outside production) without credentials, query, or fragment.",
+            "OAUTH_RESOURCE_URL must be an https:// URL (or http://127.0.0.1 / http://localhost / http://[::1] outside production) without credentials, query, fragment, non-root trailing slash, or unsafe path segments.",
+        });
+      }
+    }
+    if (
+      env.MCP_AUTH_MODE === "oauth" &&
+      env.OAUTH_RESOURCE_URL !== undefined &&
+      env.OAUTH_ISSUER_URL !== undefined
+    ) {
+      try {
+        validateOAuthIssuerUrl(env.OAUTH_ISSUER_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        });
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["OAUTH_ISSUER_URL"],
+          message:
+            "OAUTH_ISSUER_URL must be an https:// URL (or http://127.0.0.1 / http://localhost / http://[::1] outside production) without credentials, query, or fragment when RFC 9728 Protected Resource Metadata is active.",
         });
       }
     }
@@ -544,6 +565,13 @@ if (!parsedEnv.success) {
       console.error("headless_search_idle_invalid: " + issue.message);
     if (issue.path[0] === "OAUTH_RESOURCE_URL")
       console.error("oauth_resource_url_invalid: " + issue.message);
+    if (issue.path[0] === "OAUTH_ISSUER_URL")
+      console.error(
+        "oauth_issuer_url_invalid: " +
+          (issue.code === z.ZodIssueCode.custom
+            ? issue.message
+            : "OAUTH_ISSUER_URL must be a valid URL."),
+      );
   }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
@@ -655,7 +683,14 @@ export const config = {
     .filter(Boolean),
   mcpAuthMode: env.MCP_AUTH_MODE,
   mcpAuthSecretKey: env.MCP_AUTH_SECRET_KEY,
-  oauthIssuerUrl: env.OAUTH_ISSUER_URL,
+  oauthIssuerUrl:
+    env.MCP_AUTH_MODE === "oauth" &&
+    env.OAUTH_RESOURCE_URL !== undefined &&
+    env.OAUTH_ISSUER_URL !== undefined
+      ? validateOAuthIssuerUrl(env.OAUTH_ISSUER_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        })
+      : env.OAUTH_ISSUER_URL,
   oauthAudience: env.OAUTH_AUDIENCE,
   oauthJwksUri: env.OAUTH_JWKS_URI,
   oauthResourceUrl:

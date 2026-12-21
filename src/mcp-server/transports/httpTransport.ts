@@ -849,6 +849,7 @@ export async function startHttpTransport(
       resourceUrl: config.oauthResourceUrl,
       issuerUrl: config.oauthIssuerUrl,
       requiredScopes: httpProtectionConfig.requiredScopes,
+      allowLoopbackHttp: config.environment !== "production",
     });
     const metadataHandler = (c: Context) => {
       c.header("Cache-Control", "public, max-age=300");

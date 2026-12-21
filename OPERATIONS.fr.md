@@ -581,25 +581,35 @@ contenant uniquement `azp` sont refusés en HTTP `401`. Si votre fournisseur
 d’identité émet `azp` par défaut, activer son profil d’access token RFC 9068.
 
 Pour activer la découverte native RFC 9728 (*Protected Resource Metadata*) des
-clients MCP OAuth, configurer aussi `OAUTH_RESOURCE_URL` (par exemple
-`https://mcp.example.com/mcp`) :
+clients MCP OAuth, configurer aussi `OAUTH_RESOURCE_URL` (utiliser la base
+`.../mcp`, par exemple `https://mcp.example.com/mcp`, pour couvrir tous les
+profils `/mcp/*` ; un suffixe de profil tel que
+`https://mcp.example.com/mcp/operational` ne rend découvrable que ce profil) :
 
 - `OAUTH_RESOURCE_URL` doit utiliser `https://` (`http://127.0.0.1`,
   `http://localhost` et `http://[::1]` ne sont autorisés que hors
   `NODE_ENV=production`) et ne doit contenir ni identifiants, ni paramètres de
-  requête, ni fragment, ni segments de chemin non canoniques. Une valeur
-  invalide arrête le démarrage avec `oauth_resource_url_invalid` sans
-  réafficher la valeur.
+  requête, ni fragment, ni slash final sur un chemin non racine, ni segments
+  non canoniques ou hors `[A-Za-z0-9._~-]` (comme la syntaxe de routage Hono
+  `:` ou `*`). Une valeur invalide arrête le démarrage avec
+  `oauth_resource_url_invalid` sans réafficher la valeur.
+- Lorsque la découverte RFC 9728 est active (`MCP_AUTH_MODE=oauth` avec
+  `OAUTH_RESOURCE_URL`), `OAUTH_ISSUER_URL` suit la même garde stricte
+  (`https://`, ou `http://` loopback hors `NODE_ENV=production`, sans
+  identifiants, requête ni fragment) ; une valeur invalide arrête le démarrage
+  avec `oauth_issuer_url_invalid` sans réafficher la valeur. Aligner
+  `OAUTH_AUDIENCE` sur `OAUTH_RESOURCE_URL` pour la compatibilité RFC 8707
+  (*Resource Indicators*, notamment pour ChatGPT et claude.ai).
 - Lorsque `MCP_AUTH_MODE=oauth` et `OAUTH_RESOURCE_URL` sont configurés, le
   serveur expose en lecture seule `GET /.well-known/oauth-protected-resource`
   et `GET /.well-known/oauth-protected-resource/mcp` (ainsi que la route
-  RFC 9728 insérée avant le chemin si `OAUTH_RESOURCE_URL` emploie un autre
-  suffixe) avec `resource`, `authorization_servers`,
-  `bearer_methods_supported: ["header"]` et `scopes_supported` (uniquement si
-  `MCP_AUTH_REQUIRED_SCOPES` est défini). Ces endpoints héritent du rate-limit
-  pré-authentification, de la politique `MCP_ALLOWED_ORIGINS` / CORS et des
-  en-têtes de sécurité du serveur HTTP, sans jamais exposer de secret ni de
-  chemin du coffre.
+  RFC 9728 insérée avant le chemin si `OAUTH_RESOURCE_URL` emploie un suffixe
+  de profil dédié tel que `/mcp/operational`) avec `resource`,
+  `authorization_servers`, `bearer_methods_supported: ["header"]` et
+  `scopes_supported` (uniquement si `MCP_AUTH_REQUIRED_SCOPES` est défini). Ces
+  endpoints héritent du rate-limit pré-authentification, de la politique
+  `MCP_ALLOWED_ORIGINS` / CORS et des en-têtes de sécurité du serveur HTTP,
+  sans jamais exposer de secret ni de chemin du coffre.
 - Les réponses OAuth `401` et `403` émettent `WWW-Authenticate: Bearer` avec
   `resource_metadata="<metadataUrl>"` (si `OAUTH_RESOURCE_URL` est défini) et
   `error="invalid_token"` ou `error="insufficient_scope"` selon RFC 6750 /

@@ -23,35 +23,29 @@ export type ProtectedResourceMetadata = {
   scopes_supported?: string[];
 };
 
-const MAX_OAUTH_RESOURCE_URL_LENGTH = 2048;
+const MAX_OAUTH_URL_LENGTH = 2048;
 const FORBIDDEN_URL_CHARS = /[\x00-\x1f\x7f\s"\\]/u;
+const SAFE_RESOURCE_PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/u;
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
 }
 
-/**
- * Strictly validates an RFC 9728 protected resource identifier URL.
- *
- * Rules:
- * - Non-empty string, no leading/trailing whitespace, control characters,
- *   double quotes, or backslashes (safe for quoted-string header emission).
- * - `https://` scheme; `http://` is accepted only for loopback hosts
- *   (`localhost`, `127.0.0.1`, `[::1]`) when `allowLoopbackHttp` is true.
- * - No credentials, no query string, no fragment, and no non-canonical or
- *   dot-segment paths.
- */
-export function validateOAuthResourceUrl(
+function validateStrictOAuthUrl(
   raw: string,
-  options: { allowLoopbackHttp?: boolean } = {},
+  settingName: "OAUTH_RESOURCE_URL" | "OAUTH_ISSUER_URL",
+  options: {
+    allowLoopbackHttp?: boolean;
+    strictResourcePath?: boolean;
+  } = {},
 ): string {
-  const invalid = () => new Error("Invalid OAUTH_RESOURCE_URL configuration.");
+  const invalid = () => new Error(`Invalid ${settingName} configuration.`);
 
   if (
     typeof raw !== "string" ||
     raw.length === 0 ||
-    raw.length > MAX_OAUTH_RESOURCE_URL_LENGTH ||
+    raw.length > MAX_OAUTH_URL_LENGTH ||
     raw !== raw.trim() ||
     FORBIDDEN_URL_CHARS.test(raw) ||
     raw.includes("#") ||
@@ -100,12 +94,70 @@ export function validateOAuthResourceUrl(
     if (rawPath.includes("//") || rawPath !== parsed.pathname) {
       throw invalid();
     }
+    if (options.strictResourcePath && rawPath !== "/") {
+      if (rawPath.endsWith("/")) {
+        throw invalid();
+      }
+      for (const segment of rawPath.slice(1).split("/")) {
+        if (
+          !SAFE_RESOURCE_PATH_SEGMENT.test(segment) ||
+          segment === "." ||
+          segment === ".."
+        ) {
+          throw invalid();
+        }
+      }
+    }
   }
 
   if (parsed.pathname === "/" && !raw.endsWith("/")) {
     return parsed.origin;
   }
   return `${parsed.origin}${parsed.pathname}`;
+}
+
+/**
+ * Strictly validates an RFC 9728 protected resource identifier URL.
+ *
+ * Rules:
+ * - Non-empty string, no leading/trailing whitespace, control characters,
+ *   double quotes, or backslashes (safe for quoted-string header emission).
+ * - `https://` scheme; `http://` is accepted only for loopback hosts
+ *   (`localhost`, `127.0.0.1`, `[::1]`) when `allowLoopbackHttp` is true.
+ * - No credentials, no query string, no fragment, no non-root trailing slash,
+ *   and every path segment must match `^[A-Za-z0-9._~-]+$` (rejecting Hono
+ *   routing syntax such as `:` and `*` as well as dot-segments).
+ */
+export function validateOAuthResourceUrl(
+  raw: string,
+  options: { allowLoopbackHttp?: boolean } = {},
+): string {
+  return validateStrictOAuthUrl(raw, "OAUTH_RESOURCE_URL", {
+    ...options,
+    strictResourcePath: true,
+  });
+}
+
+/**
+ * Strictly validates an OAuth 2.0 / OIDC issuer identifier URL when advertised
+ * through RFC 9728 Protected Resource Metadata.
+ *
+ * Rules:
+ * - Non-empty string, no leading/trailing whitespace, control characters,
+ *   double quotes, or backslashes.
+ * - `https://` scheme; `http://` is accepted only for loopback hosts
+ *   (`localhost`, `127.0.0.1`, `[::1]`) when `allowLoopbackHttp` is true.
+ * - No credentials, no query string, no fragment, and no non-canonical or
+ *   dot-segment paths.
+ */
+export function validateOAuthIssuerUrl(
+  raw: string,
+  options: { allowLoopbackHttp?: boolean } = {},
+): string {
+  return validateStrictOAuthUrl(raw, "OAUTH_ISSUER_URL", {
+    ...options,
+    strictResourcePath: false,
+  });
 }
 
 /**
@@ -154,10 +206,17 @@ export function buildProtectedResourceMetadata(input: {
   resourceUrl: string;
   issuerUrl: string;
   requiredScopes?: readonly string[];
+  allowLoopbackHttp?: boolean;
 }): ProtectedResourceMetadata {
+  const resource = validateOAuthResourceUrl(input.resourceUrl, {
+    allowLoopbackHttp: input.allowLoopbackHttp,
+  });
+  const issuer = validateOAuthIssuerUrl(input.issuerUrl, {
+    allowLoopbackHttp: input.allowLoopbackHttp,
+  });
   const metadata: ProtectedResourceMetadata = {
-    resource: input.resourceUrl,
-    authorization_servers: [input.issuerUrl],
+    resource,
+    authorization_servers: [issuer],
     bearer_methods_supported: ["header"],
   };
   if (input.requiredScopes && input.requiredScopes.length > 0) {

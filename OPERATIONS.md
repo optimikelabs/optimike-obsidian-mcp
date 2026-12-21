@@ -565,22 +565,34 @@ claim; `azp`-only tokens are rejected with HTTP `401`. If your identity
 provider emits `azp` by default, enable its RFC 9068 access token profile.
 
 To enable native RFC 9728 Protected Resource Metadata discovery for OAuth MCP
-clients, also configure `OAUTH_RESOURCE_URL` (for example
-`https://mcp.example.com/mcp`):
+clients, also configure `OAUTH_RESOURCE_URL` (use the base `.../mcp` URL, for
+example `https://mcp.example.com/mcp`, to cover all `/mcp/*` tool profiles; a
+profile suffix such as `https://mcp.example.com/mcp/operational` makes only
+that profile discoverable):
 
 - `OAUTH_RESOURCE_URL` must use `https://` (`http://127.0.0.1`,
   `http://localhost`, and `http://[::1]` are permitted only when
   `NODE_ENV` is not `production`) and must not contain credentials, query
-  parameters, fragments, or non-canonical path segments. Invalid values stop
-  startup with `oauth_resource_url_invalid` without echoing the value.
+  parameters, fragments, a trailing slash on a non-root path, non-canonical
+  segments, or characters outside `[A-Za-z0-9._~-]` (such as Hono route syntax
+  `:` or `*`). Invalid values stop startup with `oauth_resource_url_invalid`
+  without echoing the value.
+- When RFC 9728 Protected Resource Metadata is active (`MCP_AUTH_MODE=oauth`
+  with `OAUTH_RESOURCE_URL`), `OAUTH_ISSUER_URL` is subject to the same strict
+  guard (`https://`, or loopback `http://` outside `NODE_ENV=production`, with
+  no credentials, query, or fragment); invalid values stop startup with
+  `oauth_issuer_url_invalid` without echoing the value. Set `OAUTH_AUDIENCE` to
+  match `OAUTH_RESOURCE_URL` so RFC 8707 resource indicators (used by clients
+  such as ChatGPT and claude.ai) align with access token audience validation.
 - When `MCP_AUTH_MODE=oauth` and `OAUTH_RESOURCE_URL` are both configured, the
   server exposes read-only `GET /.well-known/oauth-protected-resource` and
   `GET /.well-known/oauth-protected-resource/mcp` (plus the RFC 9728
-  path-inserted route if `OAUTH_RESOURCE_URL` uses another path suffix) with
-  `resource`, `authorization_servers`, `bearer_methods_supported: ["header"]`,
-  and `scopes_supported` (only when `MCP_AUTH_REQUIRED_SCOPES` is set). The
-  endpoints inherit the HTTP server's pre-auth rate limit, `MCP_ALLOWED_ORIGINS`
-  / CORS policy, and security headers, and never expose secrets or vault paths.
+  path-inserted route if `OAUTH_RESOURCE_URL` uses a single profile suffix such
+  as `/mcp/operational`) with `resource`, `authorization_servers`,
+  `bearer_methods_supported: ["header"]`, and `scopes_supported` (only when
+  `MCP_AUTH_REQUIRED_SCOPES` is set). The endpoints inherit the HTTP server's
+  pre-auth rate limit, `MCP_ALLOWED_ORIGINS` / CORS policy, and security
+  headers, and never expose secrets or vault paths.
 - OAuth `401` and `403` responses emit `WWW-Authenticate: Bearer` with
   `resource_metadata="<metadataUrl>"` (when `OAUTH_RESOURCE_URL` is set) and
   `error="invalid_token"` or `error="insufficient_scope"` per RFC 6750 /

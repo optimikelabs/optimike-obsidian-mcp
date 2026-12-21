@@ -18,6 +18,7 @@ export {
   protectedResourceMetadataPath,
   protectedResourceMetadataRoutePaths,
   protectedResourceMetadataUrl,
+  validateOAuthIssuerUrl,
   validateOAuthResourceUrl,
   type OAuthChallengeErrorCode,
   type ProtectedResourceMetadata,

@@ -16,10 +16,10 @@ import {
   protectedResourceMetadataPath,
   protectedResourceMetadataRoutePaths,
   protectedResourceMetadataUrl,
+  validateOAuthIssuerUrl,
   validateOAuthResourceUrl,
 } from "../dist/mcp-server/transports/auth/strategies/oauth/protectedResourceMetadata.js";
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const jwtSecret = "oauth-rfc9728-jwt-mode-secret-must-be-at-least-32-chars";
 const noteSecret = "OAUTH-RFC9728-NOTE-CONTENT-MUST-NOT-LEAK";
 const configSentinel = "OAUTH-CONFIG-SENTINEL-MUST-NOT-ECHO-9a3f";
@@ -96,6 +96,13 @@ for (const invalidUrl of [
   "https://mcp.example.com/mcp/../other",
   "https://mcp.example.com/./mcp",
   "https://mcp.example.com//mcp",
+  "https://h.test/mcp/:id",
+  "https://h.test/*",
+  "https://h.test/mcp/*",
+  "https://h.test/mcp/{id}",
+  "https://h.test/mcp/%2f",
+  "https://h.test/mcp/",
+  "https://h.test/mcp/operational/",
   'https://mcp.example.com/mcp"injected',
   "https://mcp.example.com/mcp\\back",
   "https://mcp.example.com/mcp\r\nX-Injected: 1",
@@ -107,6 +114,70 @@ for (const invalidUrl of [
     `must reject invalid OAUTH_RESOURCE_URL: ${JSON.stringify(invalidUrl)}`,
   );
 }
+
+// Strict OAUTH_ISSUER_URL validation when RFC 9728 PRM is active
+assert.equal(
+  validateOAuthIssuerUrl("https://idp.example.com"),
+  "https://idp.example.com",
+);
+assert.equal(
+  validateOAuthIssuerUrl("https://idp.example.com/"),
+  "https://idp.example.com/",
+);
+assert.equal(
+  validateOAuthIssuerUrl("https://IDP.EXAMPLE.COM:443/realms/main"),
+  "https://idp.example.com/realms/main",
+);
+for (const loopbackIssuer of [
+  "http://127.0.0.1:8080",
+  "http://localhost:8080/realms/dev",
+  "http://[::1]:8080",
+]) {
+  assert.equal(
+    validateOAuthIssuerUrl(loopbackIssuer, { allowLoopbackHttp: true }),
+    loopbackIssuer,
+  );
+  assert.throws(
+    () => validateOAuthIssuerUrl(loopbackIssuer, { allowLoopbackHttp: false }),
+    /Invalid OAUTH_ISSUER_URL/u,
+    `production must reject loopback issuer ${loopbackIssuer}`,
+  );
+}
+for (const invalidIssuer of [
+  "",
+  "   ",
+  "not-a-url",
+  "http://idp.example.com",
+  "http://192.168.1.10:8080",
+  "https://user:pass@idp.example.com",
+  "https://user@idp.example.com",
+  "https://@idp.example.com",
+  "https://idp.example.com?foo=bar",
+  "https://idp.example.com?",
+  "https://idp.example.com#section",
+  "https://idp.example.com#",
+  "https://idp.example.com/realms/../other",
+  "https://idp.example.com//realms/main",
+  'https://idp.example.com/realms"injected',
+  "https://idp.example.com/realms\\back",
+]) {
+  assert.throws(
+    () => validateOAuthIssuerUrl(invalidIssuer, { allowLoopbackHttp: true }),
+    /Invalid OAUTH_ISSUER_URL/u,
+    `must reject invalid OAUTH_ISSUER_URL: ${JSON.stringify(invalidIssuer)}`,
+  );
+}
+assert.throws(
+  () =>
+    buildProtectedResourceMetadata({
+      resourceUrl: "https://mcp.example.com/mcp",
+      issuerUrl: `http://idp.example.com/${configSentinel}`,
+    }),
+  (error) =>
+    error instanceof Error &&
+    /Invalid OAUTH_ISSUER_URL/u.test(error.message) &&
+    !error.message.includes(configSentinel),
+);
 
 assert.equal(
   protectedResourceMetadataPath("https://mcp.example.com/mcp"),
@@ -191,7 +262,11 @@ assert.equal(
 // ---------------------------------------------------------------------------
 // 2. Startup fail-closed config rejection without echoing rejected values
 // ---------------------------------------------------------------------------
-function assertConfigRejected(envOverrides, label) {
+function assertConfigRejected(
+  envOverrides,
+  label,
+  expectedCode = /oauth_resource_url_invalid/u,
+) {
   const result = spawnSync(
     process.execPath,
     ["--input-type=module", "--eval", 'await import("./dist/config/index.js")'],
@@ -213,11 +288,11 @@ function assertConfigRejected(envOverrides, label) {
   );
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   assert.notEqual(result.status, 0, `${label}: startup must fail closed`);
-  assert.match(output, /oauth_resource_url_invalid/u, `${label}: expected diagnostic code`);
+  assert.match(output, expectedCode, `${label}: expected diagnostic code`);
   assert.equal(
     output.includes(configSentinel),
     false,
-    `${label}: startup diagnostics must never echo rejected OAUTH_RESOURCE_URL`,
+    `${label}: startup diagnostics must never echo rejected OAuth config value`,
   );
 }
 
@@ -238,8 +313,62 @@ assertConfigRejected(
   "URL with query",
 );
 assertConfigRejected(
+  { OAUTH_RESOURCE_URL: `https://h.test/${configSentinel}/` },
+  "non-root trailing slash",
+);
+assertConfigRejected(
+  { OAUTH_RESOURCE_URL: `https://h.test/${configSentinel}/:id` },
+  "Hono route param segment",
+);
+assertConfigRejected(
   { NODE_ENV: "production", OAUTH_RESOURCE_URL: `http://127.0.0.1:3010/${configSentinel}` },
   "loopback http in production",
+);
+assertConfigRejected(
+  {
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `http://idp.example.com/${configSentinel}`,
+  },
+  "non-https issuer when PRM active",
+  /oauth_issuer_url_invalid/u,
+);
+assertConfigRejected(
+  {
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `https://user:${configSentinel}@idp.example.com`,
+  },
+  "issuer with credentials when PRM active",
+  /oauth_issuer_url_invalid/u,
+);
+assertConfigRejected(
+  {
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `https://idp.example.com?secret=${configSentinel}`,
+  },
+  "issuer with query when PRM active",
+  /oauth_issuer_url_invalid/u,
+);
+assertConfigRejected(
+  {
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `https://idp.example.com#${configSentinel}`,
+  },
+  "issuer with fragment when PRM active",
+  /oauth_issuer_url_invalid/u,
+);
+assertConfigRejected(
+  {
+    NODE_ENV: "production",
+    MCP_AUTH_MODE: "oauth",
+    OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
+    OAUTH_ISSUER_URL: `http://127.0.0.1:8080/${configSentinel}`,
+  },
+  "loopback http issuer in production when PRM active",
+  /oauth_issuer_url_invalid/u,
 );
 
 // ---------------------------------------------------------------------------
@@ -354,23 +483,86 @@ async function protocolRequest({ baseUrl, route = "/mcp", token, body, sessionId
   return { response, payload, text };
 }
 
-async function waitForHealth(baseUrl, child) {
-  const deadline = Date.now() + 25_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`backend exited with ${child.exitCode}: ${child.stderrText}`);
-    }
+function hasListeningRecord(logs) {
+  return logs.split(/\r?\n/u).some((line) => {
     try {
-      const response = await fetch(new URL("/healthz", baseUrl));
-      if (response.ok) return;
-    } catch {}
-    await sleep(75);
-  }
-  throw new Error(`timed out waiting for ${baseUrl}/healthz: ${child.stderrText}`);
+      const entry = JSON.parse(line);
+      return (
+        entry.level === "info" &&
+        entry.operation === "startHttpServerWithRetry"
+      );
+    } catch {
+      return false;
+    }
+  });
 }
 
-async function startServer(vaultPath, envOverrides = {}) {
-  const port = await unusedPort();
+// Synchronizes on the server's persisted HTTP listening startup event (no
+// polling loop or sleep), then performs one /healthz check. The timer is only
+// a bounded watchdog to fail a hung child process.
+async function waitForServerStartup(watcher, logDir, baseUrl, child, timeoutMs = 25_000) {
+  try {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer;
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.off("exit", onExit);
+        child.off("error", onError);
+        watcher.off("change", check);
+        watcher.off("error", finish);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onExit = (code, signal) => {
+        finish(
+          new Error(
+            `backend exited before listening (code=${code}, signal=${signal}): ${child.stderrText}`,
+          ),
+        );
+      };
+      const onError = (error) => finish(error);
+      const check = () => {
+        if (settled) return;
+        readAllLogs(logDir).then((logs) => {
+          if (hasListeningRecord(logs)) finish();
+        }, finish);
+      };
+      timer = setTimeout(
+        () =>
+          finish(
+            new Error(
+              `timed out waiting for HTTP listening event at ${baseUrl}: ${child.stderrText}`,
+            ),
+          ),
+        timeoutMs,
+      );
+      child.once("exit", onExit);
+      child.once("error", onError);
+      if (child.exitCode !== null) {
+        onExit(child.exitCode, child.signalCode);
+        return;
+      }
+      watcher.on("change", check);
+      watcher.on("error", finish);
+      check();
+    });
+  } finally {
+    watcher.close();
+  }
+
+  const response = await fetch(new URL("/healthz", baseUrl));
+  assert.equal(
+    response.status,
+    200,
+    `single /healthz check after listening event failed with ${response.status}`,
+  );
+}
+
+async function startServer(vaultPath, envOverrides = {}, { port: explicitPort } = {}) {
+  const port = explicitPort ?? (await unusedPort());
   const logDir = path.join(process.cwd(), ".tmp", `oauth-rfc9728-${port}`);
   await mkdir(logDir, { recursive: true });
   const env = {
@@ -399,6 +591,7 @@ async function startServer(vaultPath, envOverrides = {}) {
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) delete env[k];
   }
+  const watcher = watch(logDir, { recursive: true });
   const child = spawn(process.execPath, ["dist/index.js"], {
     cwd: process.cwd(),
     env,
@@ -411,9 +604,10 @@ async function startServer(vaultPath, envOverrides = {}) {
   const baseUrl = new URL(`http://127.0.0.1:${port}`);
   const instance = { baseUrl, port, child, logDir };
   try {
-    await waitForHealth(baseUrl, child);
+    await waitForServerStartup(watcher, logDir, baseUrl, child);
     return instance;
   } catch (error) {
+    watcher.close();
     await stopServer(instance);
     throw error;
   }
@@ -421,15 +615,25 @@ async function startServer(vaultPath, envOverrides = {}) {
 
 async function stopServer(instance) {
   if (!instance) return;
-  if (instance.child.exitCode === null) instance.child.kill("SIGTERM");
-  await Promise.race([
-    new Promise((resolve) => {
+  if (instance.child.exitCode === null) {
+    const exit = new Promise((resolve) => {
       if (instance.child.exitCode !== null) return resolve();
       instance.child.once("exit", resolve);
-    }),
-    sleep(3000),
-  ]);
-  if (instance.child.exitCode === null) instance.child.kill("SIGKILL");
+    });
+    instance.child.kill("SIGTERM");
+    let timer;
+    await Promise.race([
+      exit,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 3000);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (instance.child.exitCode === null && instance.child.signalCode === null) {
+      instance.child.kill("SIGKILL");
+      await exit;
+    }
+  }
   await rm(instance.logDir, { recursive: true, force: true });
 }
 
@@ -576,27 +780,9 @@ try {
   const expectedMetadataUrl = `http://127.0.0.1:${oauthPort}/.well-known/oauth-protected-resource/mcp`;
   const allowedOrigin = "https://client.example.test";
 
-  const oauthLogDir = path.join(process.cwd(), ".tmp", `oauth-rfc9728-main-${oauthPort}`);
-  await mkdir(oauthLogDir, { recursive: true });
-  const oauthChild = spawn(process.execPath, ["dist/index.js"], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      NODE_ENV: "test",
-      OBSIDIAN_RUNTIME_MODE: "headless-readonly",
-      OBSIDIAN_VAULT: vaultPath,
-      OBSIDIAN_HEADLESS_DIRECT_READS: "true",
-      OBSIDIAN_HEADLESS_SEARCH: "true",
-      OBSIDIAN_CACHE_SOURCE: "filesystem",
-      OBSIDIAN_ENABLE_CACHE: "false",
-      MCP_WRITE_MODE: "readonly",
-      SEMANTIC_SEARCH_PREWARM: "false",
-      MCP_TRANSPORT_TYPE: "http",
-      MCP_HTTP_HOST: "127.0.0.1",
-      MCP_HTTP_PORT: String(oauthPort),
-      MCP_HTTP_PORT_RETRIES: "0",
-      MCP_LOG_LEVEL: "info",
-      LOGS_DIR: oauthLogDir,
+  oauthServer = await startServer(
+    vaultPath,
+    {
       MCP_AUTH_MODE: "oauth",
       OAUTH_ISSUER_URL: issuer,
       OAUTH_AUDIENCE: resourceUrl,
@@ -604,23 +790,9 @@ try {
       OAUTH_RESOURCE_URL: resourceUrl,
       MCP_AUTH_REQUIRED_SCOPES: "vault:read",
       MCP_ALLOWED_ORIGINS: allowedOrigin,
-      MCP_HTTP_LOOPBACK_POLICY: "shared",
-      MCP_HTTP_PREAUTH_RATE_LIMIT_MAX: "500",
-      MCP_HTTP_IDENTITY_RATE_LIMIT_MAX: "500",
     },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  oauthChild.stderrText = "";
-  oauthChild.stderr?.on("data", (chunk) => {
-    oauthChild.stderrText += String(chunk);
-  });
-  oauthServer = {
-    baseUrl: new URL(`http://127.0.0.1:${oauthPort}`),
-    port: oauthPort,
-    child: oauthChild,
-    logDir: oauthLogDir,
-  };
-  await waitForHealth(oauthServer.baseUrl, oauthChild);
+    { port: oauthPort },
+  );
 
   // 5a. RFC 9728 metadata endpoints (200) on both root and /mcp suffix
   for (const prmPath of [
