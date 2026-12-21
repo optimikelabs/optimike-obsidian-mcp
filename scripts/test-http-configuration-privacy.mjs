@@ -60,4 +60,10 @@ importWithEnvironment(
   /Invalid HTTP observability configuration\./u,
 );
 
+importWithEnvironment(
+  "./dist/config/index.js",
+  { OAUTH_RESOURCE_URL: `http://example.com/${sentinel}` },
+  /Invalid environment configuration\./u,
+);
+
 console.log("HTTP startup configuration errors are value-free.");

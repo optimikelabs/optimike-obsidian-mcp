@@ -61,6 +61,8 @@ export type HttpRequestState = {
   vaultInstructionsMode?: "off" | "advise" | "enforce";
   /** Opaque client reader context (validated shape), never an identity. */
   readerContext?: string;
+  /** RFC 6750 / RFC 9728 Bearer challenge header for OAuth 401/403 responses. */
+  wwwAuthenticate?: string;
 };
 
 export const VAULT_INSTRUCTIONS_MODE_HEADER = "x-optimike-vault-instructions";

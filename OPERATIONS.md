@@ -555,6 +555,43 @@ authenticated MCP runtime tools for:
 - semantic stats
 - optional SQLite integrity result
 
+### OAuth 2.1 Resource Server and RFC 9728 discovery
+
+When HTTP transport runs with `MCP_AUTH_MODE=oauth`, Optimike validates
+asymmetric JWT access tokens against the configured JWKS (`OAUTH_ISSUER_URL`,
+`OAUTH_AUDIENCE`, optional `OAUTH_JWKS_URI`). Following RFC 9068, access tokens
+must carry a non-empty `scope`/`scp` claim and a string `client_id` (or `cid`)
+claim; `azp`-only tokens are rejected with HTTP `401`. If your identity
+provider emits `azp` by default, enable its RFC 9068 access token profile.
+
+To enable native RFC 9728 Protected Resource Metadata discovery for OAuth MCP
+clients, also configure `OAUTH_RESOURCE_URL` (for example
+`https://mcp.example.com/mcp`):
+
+- `OAUTH_RESOURCE_URL` must use `https://` (`http://127.0.0.1`,
+  `http://localhost`, and `http://[::1]` are permitted only when
+  `NODE_ENV` is not `production`) and must not contain credentials, query
+  parameters, fragments, or non-canonical path segments. Invalid values stop
+  startup with `oauth_resource_url_invalid` without echoing the value.
+- When `MCP_AUTH_MODE=oauth` and `OAUTH_RESOURCE_URL` are both configured, the
+  server exposes read-only `GET /.well-known/oauth-protected-resource` and
+  `GET /.well-known/oauth-protected-resource/mcp` (plus the RFC 9728
+  path-inserted route if `OAUTH_RESOURCE_URL` uses another path suffix) with
+  `resource`, `authorization_servers`, `bearer_methods_supported: ["header"]`,
+  and `scopes_supported` (only when `MCP_AUTH_REQUIRED_SCOPES` is set). The
+  endpoints inherit the HTTP server's pre-auth rate limit, `MCP_ALLOWED_ORIGINS`
+  / CORS policy, and security headers, and never expose secrets or vault paths.
+- OAuth `401` and `403` responses emit `WWW-Authenticate: Bearer` with
+  `resource_metadata="<metadataUrl>"` (when `OAUTH_RESOURCE_URL` is set) and
+  `error="invalid_token"` or `error="insufficient_scope"` per RFC 6750 /
+  RFC 9728.
+- In `MCP_AUTH_MODE=jwt` or unauthenticated development mode, the
+  `/.well-known/oauth-protected-resource*` routes always return `404` and
+  `WWW-Authenticate` is not emitted.
+
+Verify locally with `npm run test:http-multiclient` (which runs
+`scripts/test-oauth-rfc9728.mjs`).
+
 ### Runtime log files
 
 Logs are JSON lines in `LOGS_DIR` (default `<release>/logs`). The `message` is always `Runtime <level> event.`: the text of a log call is never written, so the readable part of an event is its structured fields.

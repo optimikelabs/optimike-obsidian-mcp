@@ -11,6 +11,7 @@ import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
+import { validateOAuthResourceUrl } from "../mcp-server/transports/auth/strategies/oauth/protectedResourceMetadata.js";
 
 /** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
 function splitPathPrefixes(raw = "") {
@@ -138,6 +139,7 @@ const EnvSchema = z
     OAUTH_ISSUER_URL: z.string().url().optional(),
     OAUTH_AUDIENCE: z.string().optional(),
     OAUTH_JWKS_URI: z.string().url().optional(),
+    OAUTH_RESOURCE_URL: z.string().optional(),
     // --- Obsidian Specific Config ---
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
@@ -393,6 +395,20 @@ const EnvSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS"],
         message: "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS must be an integer from 60 to 3600." });
     }
+    if (env.OAUTH_RESOURCE_URL !== undefined) {
+      try {
+        validateOAuthResourceUrl(env.OAUTH_RESOURCE_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        });
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["OAUTH_RESOURCE_URL"],
+          message:
+            "OAUTH_RESOURCE_URL must be an https:// URL (or http://127.0.0.1 / http://localhost outside production) without credentials, query, or fragment.",
+        });
+      }
+    }
     if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" &&
         env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(value => value.trim()) &&
         !env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.every(prefix => prefix.split("/").every(part =>
@@ -526,6 +542,8 @@ if (!parsedEnv.success) {
       console.error("semantic_budget_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
+    if (issue.path[0] === "OAUTH_RESOURCE_URL")
+      console.error("oauth_resource_url_invalid: " + issue.message);
   }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
@@ -640,6 +658,12 @@ export const config = {
   oauthIssuerUrl: env.OAUTH_ISSUER_URL,
   oauthAudience: env.OAUTH_AUDIENCE,
   oauthJwksUri: env.OAUTH_JWKS_URI,
+  oauthResourceUrl:
+    env.OAUTH_RESOURCE_URL !== undefined
+      ? validateOAuthResourceUrl(env.OAUTH_RESOURCE_URL, {
+          allowLoopbackHttp: env.NODE_ENV !== "production",
+        })
+      : undefined,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
