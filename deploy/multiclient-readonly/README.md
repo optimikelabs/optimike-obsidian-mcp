@@ -14,7 +14,8 @@ read-only deployment template aligned with the
 - [`.env.group.example`](.env.group.example): single-group environment template
   setting `NODE_ENV=production`, unique `MCP_AUTH_SECRET_KEY`, unique
   `MCP_AUTH_JWT_AUDIENCE`, explicit out-of-vault cache/state paths, and a
-  confined `LOGS_DIR` inside `/usr/src/app/logs/<group>`.
+  confined `LOGS_DIR` set to `/usr/src/app/logs` (backed by one dedicated named
+  volume per group).
 
 ## Isolation checklist
 
@@ -25,9 +26,17 @@ read-only deployment template aligned with the
 - **Sync accounts:** use **one dedicated pull-only Obsidian Sync account (or
   isolated vault replica) per group**. Never share a vault mount or Sync
   credential between groups.
+- **Container user and volume ownership:** the image runs as non-root `appuser`
+  with fixed UID/GID `10001:10001` (`appgroup`). `/var/lib/optimike-mcp/cache`,
+  `/var/lib/optimike-mcp/state`, and `/usr/src/app/logs` are pre-created and
+  owned by `10001:10001` so new Docker named volumes inherit writable ownership.
+  If you substitute host bind mounts, `chown` writable paths to `10001:10001`
+  and ensure read-only vault mounts are readable by UID/GID `10001`.
 - **Log boundary:** `LOGS_DIR` must remain inside the application root
-  (`/usr/src/app/logs/<group>` in the image). Any absolute path outside
-  `projectRoot` (such as `/var/log/optimike-mcp`) causes a fatal startup exit.
+  (`/usr/src/app/logs` in the image, mounted directly as one named volume per
+  group rather than a nested `logs/<group>` subdirectory). Any absolute path
+  outside `projectRoot` (such as `/var/log/optimike-mcp`) causes a fatal startup
+  exit.
 - **OS lock root (future write modes):** `filesystemLockRoot()` derives from the
   OS user home directory and ignores `XDG_STATE_HOME`/`LOCALAPPDATA`. It is not
   used in `headless-readonly`, and containers isolate it per container. Before

@@ -107,6 +107,8 @@ async function readAllLogs(directory) {
   return chunks.join("\n");
 }
 
+const rawTokens = new Set();
+
 async function signToken(
   secret,
   clientId,
@@ -121,7 +123,9 @@ async function signToken(
   if (audience !== undefined) {
     jwt.setAudience(audience);
   }
-  return jwt.sign(new TextEncoder().encode(secret));
+  const signed = await jwt.sign(new TextEncoder().encode(secret));
+  rawTokens.add(signed);
+  return signed;
 }
 
 function parseProtocolPayload(text, contentType, expectedId) {
@@ -610,11 +614,36 @@ try {
       planId: "00000000-0000-4000-8000-000000000000",
       idempotencyKey: `isolation-${key}-extmove`,
     });
+    let extMovePayload = null;
+    try {
+      extMovePayload = JSON.parse(extMoveRefusal.text);
+    } catch {
+      // Handled by assertion below.
+    }
     check(
       extMoveRefusal.isError &&
-        !extMoveRefusal.text.includes("invalid_tool_arguments"),
-      `${key} external_move_apply fails closed`,
+        extMovePayload?.error === "unsupported" &&
+        extMovePayload?.details?.reasonCode === "EXTERNAL_ROOT_UNSUPPORTED",
+      `${key} external_move_apply fails closed with unsupported`,
       extMoveRefusal.text,
+    );
+
+    const extScanRefusal = await client.tool("external_references_scan", {
+      rootId: "nonexistent-root",
+      relativePath: "probe.txt",
+    });
+    let extScanPayload = null;
+    try {
+      extScanPayload = JSON.parse(extScanRefusal.text);
+    } catch {
+      // Handled by assertion below.
+    }
+    check(
+      extScanRefusal.isError &&
+        extScanPayload?.error === "capability_denied" &&
+        extScanPayload?.details?.reasonCode === "EXTERNAL_ROOT_CAPABILITY_DENIED",
+      `${key} external_references_scan fails closed with capability_denied`,
+      extScanRefusal.text,
     );
 
     // Cross-token, forged, empty-scope, missing-aud, wrong-aud, and aud-array checks.
@@ -782,7 +811,8 @@ try {
     "compat server (audience unset) accepts token with arbitrary aud",
   );
 
-  // 5b. Dev bypass must fail closed when MCP_AUTH_JWT_AUDIENCE is set without secret.
+  // 5b. Missing secret with MCP_AUTH_JWT_AUDIENCE must fail closed at startup
+  // even outside production (never announce dev bypass).
   const noSecretPort = await unusedPort();
   const noSecretLogDir = path.join(
     process.cwd(),
@@ -796,6 +826,7 @@ try {
     mkdir(noSecretStateDir, { recursive: true }),
     mkdir(noSecretCacheDir, { recursive: true }),
   ]);
+  const noSecretAudience = "urn:optimike-mcp:dev-guard";
   const noSecretEnv = {
     ...process.env,
     NODE_ENV: "development",
@@ -809,7 +840,7 @@ try {
     MCP_HTTP_PORT: String(noSecretPort),
     MCP_HTTP_PORT_RETRIES: "0",
     MCP_AUTH_MODE: "jwt",
-    MCP_AUTH_JWT_AUDIENCE: "urn:optimike-mcp:dev-guard",
+    MCP_AUTH_JWT_AUDIENCE: noSecretAudience,
     LOGS_DIR: noSecretLogDir,
     LOCALAPPDATA: noSecretStateDir,
     XDG_STATE_HOME: noSecretStateDir,
@@ -820,35 +851,31 @@ try {
     env: noSecretEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  noSecretChild.stderrText = "";
-  noSecretChild.stderr?.on("data", (chunk) => {
-    noSecretChild.stderrText += String(chunk);
+  let noSecretOutput = "";
+  noSecretChild.stdout?.on("data", (chunk) => {
+    noSecretOutput += String(chunk);
   });
-  const noSecretBaseUrl = new URL(`http://127.0.0.1:${noSecretPort}`);
+  noSecretChild.stderr?.on("data", (chunk) => {
+    noSecretOutput += String(chunk);
+  });
   const noSecretInst = {
     child: noSecretChild,
     logDir: noSecretLogDir,
     ownsLogDir: true,
   };
   running.push(noSecretInst);
-  await waitForEndpoint(new URL("/healthz", noSecretBaseUrl), 200, noSecretChild);
-  const devBypassRes = await rpc({
-    baseUrl: noSecretBaseUrl,
-    body: {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-03-26",
-        capabilities: {},
-        clientInfo: { name: "dev-bypass-probe", version: "0" },
-      },
-    },
-  });
+  const noSecretExit = await new Promise((resolve) =>
+    noSecretChild.once("exit", (code) => resolve(code)),
+  );
   check(
-    devBypassRes.response.status >= 500,
-    "dev bypass fails closed when MCP_AUTH_JWT_AUDIENCE is set without secret",
-    `status=${devBypassRes.response.status}`,
+    noSecretExit !== 0 &&
+      /MCP_AUTH_SECRET_KEY must be set when MCP_AUTH_JWT_AUDIENCE is configured\./u.test(
+        noSecretOutput,
+      ) &&
+      !/shared development identity/u.test(noSecretOutput) &&
+      !noSecretOutput.includes(noSecretAudience),
+    "MCP_AUTH_JWT_AUDIENCE without secret fails closed at startup",
+    `exit=${noSecretExit}`,
   );
 
   // 6. LOGS_DIR outside projectRoot must fail closed at startup.
@@ -886,18 +913,33 @@ try {
   );
 
   // 7. Disk invariants: unchanged vaults, clean logs, empty state dirs.
+  const vaultNeedleVariants = (vaultPath) => [
+    vaultPath,
+    vaultPath.replaceAll("\\", "/"),
+    JSON.stringify(vaultPath).slice(1, -1),
+  ];
   for (const key of ["alpha", "beta"]) {
     check(
       (await hashDirectory(vaults[key])) === vaultHashesBefore[key],
       `${key} vault unchanged after isolation run`,
     );
     const logs = await readAllLogs(instances[key].logDir);
+    const own = GROUPS[key];
     const foreign = GROUPS[otherOf(key)];
+    const leakedToken = [...rawTokens].some((tok) => logs.includes(tok));
+    const leakedVaultPath = [
+      ...vaultNeedleVariants(vaults[key]),
+      ...vaultNeedleVariants(vaults[otherOf(key)]),
+    ].some((needle) => logs.includes(needle));
     check(
       !logs.includes(foreign.marker) &&
         !logs.includes(secrets[key]) &&
-        !logs.includes(secrets[otherOf(key)]),
-      `${key} logs contain no foreign marker or JWT secrets`,
+        !logs.includes(secrets[otherOf(key)]) &&
+        !leakedToken &&
+        !logs.includes(own.audience) &&
+        !logs.includes(foreign.audience) &&
+        !leakedVaultPath,
+      `${key} logs contain no foreign marker, JWT secrets, raw tokens, audiences, or vault paths`,
     );
     const stateEntries = await readdir(instances[key].stateDir);
     check(

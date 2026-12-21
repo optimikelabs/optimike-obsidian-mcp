@@ -80,20 +80,30 @@ Key isolation constraints verified against the current code:
 - **`LOGS_DIR` is confined to the installation directory (`projectRoot`).**
   `ensureDirectory(env.LOGS_DIR, projectRoot, "logs")` rejects any absolute path
   outside the install tree (such as `/var/log/optimike-mcp`) and exits with
-  code `1`. Use a per-group subdirectory inside `projectRoot` (for example
+  code `1`. On a bare host sharing one installation tree, use a per-group
+  subdirectory inside `projectRoot` (for example
   `/opt/optimike-obsidian-mcp/logs/<group>`) or deploy one installation tree per
-  group.
+  group. In the Docker image, `appuser`/`appgroup` uses fixed UID/GID
+  `10001:10001` with `/var/lib/optimike-mcp/cache`,
+  `/var/lib/optimike-mcp/state`, and `/usr/src/app/logs` pre-created and owned
+  by `10001:10001`; mount each group's dedicated named log volume directly at
+  `/usr/src/app/logs` with `LOGS_DIR=/usr/src/app/logs`.
 - **State, cache, and OS lock paths.**
   - `OBSIDIAN_SHARED_CACHE_DB_PATH` defaults to
     `<vault>/.obsidian/optimike-mcp/shared-cache.sqlite` (inside the vault);
     always set it outside the vault, especially with `ReadOnlyPaths`.
   - Operation journals (`obsidian-note-replace`, `obsidian-base-formula`,
     `obsidian-canvas`, `vault-instructions`, `external-moves`) default under
-    `$XDG_STATE_HOME/optimike-obsidian-mcp/` on Linux (or
-    `%LOCALAPPDATA%\optimike-obsidian-mcp\` on Windows), scoped by a hash of
-    `(runtimeMode, baseUrl, vault)`. Read-only queries do not create them, but
-    setting `XDG_STATE_HOME` per group keeps writable state isolated (especially
-    with `ProtectHome=true`).
+    `$LOCALAPPDATA/optimike-obsidian-mcp/` if `LOCALAPPDATA` is set (even on
+    Linux!), then `$XDG_STATE_HOME/optimike-obsidian-mcp/`, then
+    `~/.local/state/optimike-obsidian-mcp/`. Leave `LOCALAPPDATA` unset on
+    Linux (or set both `LOCALAPPDATA` and `XDG_STATE_HOME` to the same
+    per-group directory). `obsidian-note-replace`, `obsidian-base-formula`,
+    `obsidian-canvas`, and `vault-instructions` are scoped by a hash of
+    `(runtimeMode, baseUrl, vault)`; `external-moves.sqlite` is **not** scoped
+    by that hash. Read-only queries do not create these journals, but setting
+    per-group state directories keeps writable state isolated (especially with
+    `ProtectHome=true`).
   - The headless write lock root (`filesystemLockRoot()` in
     `src/services/operations/headlessWriteAuthority.ts`) derives from
     `os.userInfo().homedir` (`~/.local/state/optimike-mcp/headless/locks/<binding>`

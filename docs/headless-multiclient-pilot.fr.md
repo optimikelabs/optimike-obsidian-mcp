@@ -81,20 +81,30 @@ Contraintes d’isolation vérifiées dans le code actuel :
 - **`LOGS_DIR` est confiné dans le dossier d’installation (`projectRoot`).**
   `ensureDirectory(env.LOGS_DIR, projectRoot, "logs")` refuse tout chemin absolu
   hors de l’arbre d’installation (comme `/var/log/optimike-mcp`) et termine le
-  processus avec le code `1`. Utiliser un sous-dossier par groupe sous
-  `projectRoot` (par exemple `/opt/optimike-obsidian-mcp/logs/<groupe>`) ou une
-  installation distincte par groupe.
+  processus avec le code `1`. Sur un hôte nu partageant une seule arborescence
+  d’installation, utiliser un sous-dossier par groupe sous `projectRoot` (par
+  exemple `/opt/optimike-obsidian-mcp/logs/<groupe>`) ou une installation
+  distincte par groupe. Dans l’image Docker, `appuser`/`appgroup` a l’UID/GID
+  fixe `10001:10001` avec `/var/lib/optimike-mcp/cache`,
+  `/var/lib/optimike-mcp/state` et `/usr/src/app/logs` pré-créés et détenus par
+  `10001:10001` ; monter directement un volume nommé de logs dédié par groupe
+  sur `/usr/src/app/logs` avec `LOGS_DIR=/usr/src/app/logs`.
 - **Chemins d’état, de cache et de verrou OS.**
   - `OBSIDIAN_SHARED_CACHE_DB_PATH` pointe par défaut dans le coffre
     (`<coffre>/.obsidian/optimike-mcp/shared-cache.sqlite`) ; toujours le fixer
     hors du coffre, surtout avec `ReadOnlyPaths`.
   - Les journaux d’opérations (`obsidian-note-replace`, `obsidian-base-formula`,
     `obsidian-canvas`, `vault-instructions`, `external-moves`) vont par défaut
-    sous `$XDG_STATE_HOME/optimike-obsidian-mcp/` (Linux) ou
-    `%LOCALAPPDATA%\optimike-obsidian-mcp\` (Windows), cloisonnés par un hachage
-    de `(runtimeMode, baseUrl, vault)`. Les lectures seules ne les créent pas,
-    mais définir `XDG_STATE_HOME` par groupe isole l’état (notamment avec
-    `ProtectHome=true`).
+    sous `$LOCALAPPDATA/optimike-obsidian-mcp/` si `LOCALAPPDATA` est défini
+    (**même sous Linux**), sinon sous `$XDG_STATE_HOME/optimike-obsidian-mcp/`,
+    sinon sous `~/.local/state/optimike-obsidian-mcp/`. Laisser `LOCALAPPDATA`
+    non défini sous Linux (ou pointer `LOCALAPPDATA` et `XDG_STATE_HOME` vers
+    le même dossier par groupe). `obsidian-note-replace`,
+    `obsidian-base-formula`, `obsidian-canvas` et `vault-instructions` sont
+    cloisonnés par un hachage de `(runtimeMode, baseUrl, vault)` ;
+    `external-moves.sqlite` n’est **pas** cloisonné par ce hachage. Les
+    lectures seules ne créent pas ces journaux, mais isoler le dossier d’état
+    par groupe reste recommandé (notamment avec `ProtectHome=true`).
   - La racine des verrous d’écriture headless (`filesystemLockRoot()` dans
     `src/services/operations/headlessWriteAuthority.ts`) est dérivée de
     `os.userInfo().homedir` (`~/.local/state/optimike-mcp/headless/locks/<binding>`

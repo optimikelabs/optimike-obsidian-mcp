@@ -146,7 +146,7 @@ const EnvSchema = z
           "Configure an audience identifier without whitespace.",
         )
         .refine(
-          (value) => !/[\x00-\x1f\x7f]/u.test(value),
+          (value) => !/\p{Cc}/u.test(value),
           "Audience identifier must not contain control characters.",
         )
         .optional(),
