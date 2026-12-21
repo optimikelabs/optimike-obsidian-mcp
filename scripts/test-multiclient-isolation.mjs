@@ -37,9 +37,8 @@ import {
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { SignJWT } from "jose";
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const GROUPS = {
   alpha: {
@@ -261,23 +260,110 @@ async function createSyntheticVault(sandbox, spec) {
   return vaultPath;
 }
 
-async function waitForEndpoint(url, expectedStatus, child, timeoutMs = 25_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `instance exited early with ${child.exitCode}: ${child.stderrText}`,
-      );
-    }
-    try {
-      const res = await fetch(url);
-      if (res.status === expectedStatus) return;
-    } catch {
-      // Server still starting.
-    }
-    await sleep(75);
+// Non-TTY production runs emit no stdout/stderr startup banner, and Windows
+// NTFS directory/file watchers do not fire for Winston's buffered open-handle
+// appends. Reuse the --import preload pattern from test-http-headless-multiclient
+// to passively observe the real `startHttpServerWithRetry` (listening) and
+// `startPeriodicRefresh` (post-cache-build) logger events over IPC, then check
+// /healthz and /readyz once.
+let startupObserverPathPromise;
+function getStartupObserverPath(sandbox) {
+  if (!startupObserverPathPromise) {
+    const loggerUrl = pathToFileURL(
+      path.join(process.cwd(), "dist", "utils", "internal", "logger.js"),
+    ).href;
+    const observerPath = path.join(sandbox, "startup-observer.mjs");
+    const source = [
+      `import { logger } from ${JSON.stringify(loggerUrl)};`,
+      `const originalInfo = logger.info.bind(logger);`,
+      `const originalError = logger.error.bind(logger);`,
+      `let listening = false;`,
+      `let cacheReady = false;`,
+      `let notified = false;`,
+      `const notify = (payload) => {`,
+      `  if (notified || typeof process.send !== "function") return;`,
+      `  notified = true;`,
+      `  logger.info = originalInfo;`,
+      `  logger.error = originalError;`,
+      `  process.send(payload);`,
+      `};`,
+      `logger.info = (msg, context, ...rest) => {`,
+      `  const result = originalInfo(msg, context, ...rest);`,
+      `  if (context?.operation === "startHttpServerWithRetry" && msg === "HTTP transport listening.") {`,
+      `    listening = true;`,
+      `  }`,
+      `  if (context?.operation === "startPeriodicRefresh") {`,
+      `    cacheReady = true;`,
+      `  }`,
+      `  if (listening && cacheReady) notify({ type: "ready" });`,
+      `  return result;`,
+      `};`,
+      `logger.error = (msg, context, ...rest) => {`,
+      `  const result = originalError(msg, context, ...rest);`,
+      `  const op = context?.operation ?? rest[0]?.operation;`,
+      `  if (op === "BackgroundCacheBuild" || op === "refreshCache") {`,
+      `    notify({ type: "error", operation: op });`,
+      `  }`,
+      `  return result;`,
+      `};`,
+      ``,
+    ].join("\n");
+    startupObserverPathPromise = writeFile(observerPath, source, "utf8").then(
+      () => observerPath,
+    );
   }
-  throw new Error(`timed out waiting for ${url}: ${child.stderrText}`);
+  return startupObserverPathPromise;
+}
+
+// The timeout is a hang watchdog only, not event synchronization.
+function waitForStartupReady(child, timeoutMs = 25_000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      child.off("error", onError);
+      if (child.connected) child.disconnect();
+      if (error) reject(error);
+      else resolve();
+    };
+    const onMessage = (message) => {
+      if (message?.type === "ready") {
+        finish();
+      } else if (message?.type === "error") {
+        finish(
+          new Error(
+            `instance reported ${message.operation} error during startup: ${child.stderrText}`,
+          ),
+        );
+      }
+    };
+    const onExit = (code) => {
+      finish(
+        new Error(
+          `instance exited early with ${code}: ${child.stderrText}`,
+        ),
+      );
+    };
+    const onError = (error) => finish(error);
+    const timer = setTimeout(() => {
+      finish(
+        new Error(
+          `timed out waiting for server startup events: ${child.stderrText}`,
+        ),
+      );
+    }, timeoutMs);
+    if (child.exitCode !== null) {
+      onExit(child.exitCode);
+      return;
+    }
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+    child.once("error", onError);
+  });
 }
 
 async function startInstance(
@@ -352,11 +438,16 @@ async function startInstance(
     delete env[key];
   }
 
-  const child = spawn(process.execPath, ["dist/index.js"], {
-    cwd: process.cwd(),
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const observerPath = await getStartupObserverPath(sandbox);
+  const child = spawn(
+    process.execPath,
+    ["--import", pathToFileURL(observerPath).href, "dist/index.js"],
+    {
+      cwd: process.cwd(),
+      env,
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    },
+  );
   child.stderrText = "";
   child.stderr?.on("data", (chunk) => {
     child.stderrText += String(chunk);
@@ -377,8 +468,19 @@ async function startInstance(
     ownsLogDir: logsDirOverride === undefined,
   };
   try {
-    await waitForEndpoint(new URL("/healthz", baseUrl), 200, child);
-    await waitForEndpoint(new URL("/readyz", baseUrl), 200, child);
+    await waitForStartupReady(child);
+    const healthRes = await fetch(new URL("/healthz", baseUrl));
+    assert.equal(
+      healthRes.status,
+      200,
+      `expected ${id} /healthz to return 200 after listening event, got ${healthRes.status}`,
+    );
+    const readyRes = await fetch(new URL("/readyz", baseUrl));
+    assert.equal(
+      readyRes.status,
+      200,
+      `expected ${id} /readyz to return 200 after cache build event, got ${readyRes.status}`,
+    );
     return instance;
   } catch (error) {
     await stopInstance(instance);
@@ -387,15 +489,22 @@ async function startInstance(
 }
 
 async function stopInstance(instance) {
-  if (instance.child.exitCode === null) instance.child.kill("SIGTERM");
-  await Promise.race([
-    new Promise((resolve) => {
-      if (instance.child.exitCode !== null) return resolve();
-      instance.child.once("exit", resolve);
-    }),
-    sleep(3000),
-  ]);
-  if (instance.child.exitCode === null) instance.child.kill("SIGKILL");
+  if (instance.child.exitCode === null) {
+    await new Promise((resolve) => {
+      const onExit = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        instance.child.off("exit", onExit);
+        if (instance.child.exitCode === null) instance.child.kill("SIGKILL");
+        resolve();
+      }, 3000);
+      timer.unref?.();
+      instance.child.once("exit", onExit);
+      instance.child.kill("SIGTERM");
+    });
+  }
   if (instance.ownsLogDir) {
     await rm(instance.logDir, { recursive: true, force: true });
   }
