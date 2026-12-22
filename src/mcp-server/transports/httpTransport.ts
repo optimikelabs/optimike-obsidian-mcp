@@ -48,7 +48,10 @@ import {
   RequestContext,
   requestContextService,
 } from "../../utils/index.js";
-import { installChatgptResultCompatTransport } from "./chatgptResultCompat.js";
+import {
+  installChatgptResultCompatTransport,
+  transformModernChatgptResultResponse,
+} from "./chatgptResultCompat.js";
 import { installShadowTransport, modernShadowObserver } from "./shadowTransport.js";
 import { withToolProfileContext } from "../toolProfileContext.js";
 import { TOOL_PROFILE_IDS, type ToolProfileId } from "../toolProfiles.js";
@@ -983,9 +986,16 @@ export async function startHttpTransport(
           },
         );
       }
-      return withActiveHttpRequestState(c.req.raw, () => {
+      return withActiveHttpRequestState(c.req.raw, async () => {
         const dispatch = () => modern.fetch(c.req.raw, { authInfo: state.authInfo, parsedBody: body });
-        return observeModernShadow ? observeModernShadow(body, c.req.raw.signal, dispatch) : dispatch();
+        const response = await (observeModernShadow
+          ? observeModernShadow(body, c.req.raw.signal, dispatch)
+          : dispatch());
+        return transformModernChatgptResultResponse(response, {
+          mode: config.mcpHttpChatgptResultCompat,
+          requestBody: body,
+          userAgent: c.req.header("user-agent"),
+        });
       });
     }
     const sessionId = c.req.header("mcp-session-id");

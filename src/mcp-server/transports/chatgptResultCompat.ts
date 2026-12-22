@@ -215,3 +215,149 @@ export function installChatgptResultCompatTransport(
     return send(message, sendOptions);
   };
 }
+
+function collectModernToolCallIds(requestBody: unknown): Set<string | number> {
+  const ids = new Set<string | number>();
+  const items = Array.isArray(requestBody) ? requestBody : [requestBody];
+  for (const item of items) {
+    if (
+      item &&
+      typeof item === "object" &&
+      "method" in item &&
+      item.method === "tools/call" &&
+      "id" in item &&
+      (typeof item.id === "string" || typeof item.id === "number")
+    ) {
+      ids.add(item.id);
+    }
+  }
+  return ids;
+}
+
+function transformJsonRpcMessage(
+  message: unknown,
+  toolCallIds: Set<string | number>,
+): { value: unknown; changed: boolean } {
+  if (
+    !message ||
+    typeof message !== "object" ||
+    Array.isArray(message) ||
+    !("id" in message) ||
+    (typeof message.id !== "string" && typeof message.id !== "number") ||
+    !toolCallIds.has(message.id) ||
+    !("result" in message) ||
+    !message.result ||
+    typeof message.result !== "object"
+  ) {
+    return { value: message, changed: false };
+  }
+  const transformed = chatgptCompatibleResult(
+    message.result as {
+      content?: unknown;
+      structuredContent?: unknown;
+      isError?: unknown;
+    },
+  );
+  if (transformed === message.result) {
+    return { value: message, changed: false };
+  }
+  return { value: { ...message, result: transformed }, changed: true };
+}
+
+function transformJsonRpcText(
+  rawJson: string,
+  toolCallIds: Set<string | number>,
+): { text: string; changed: boolean } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { text: rawJson, changed: false };
+  }
+  if (Array.isArray(parsed)) {
+    let anyChanged = false;
+    const mapped = parsed.map((item) => {
+      const res = transformJsonRpcMessage(item, toolCallIds);
+      if (res.changed) anyChanged = true;
+      return res.value;
+    });
+    return anyChanged
+      ? { text: JSON.stringify(mapped), changed: true }
+      : { text: rawJson, changed: false };
+  }
+  const res = transformJsonRpcMessage(parsed, toolCallIds);
+  return res.changed
+    ? { text: JSON.stringify(res.value), changed: true }
+    : { text: rawJson, changed: false };
+}
+
+/**
+ * Applies ChatGPT `"content"` → `"note_content"` result compatibility on the
+ * stateless modern (`2026-07-28`) Streamable HTTP response path, preserving
+ * shadow observation on the unmodified backend response.
+ */
+export async function transformModernChatgptResultResponse(
+  response: Response,
+  options: {
+    mode: HttpChatgptResultCompatMode;
+    requestBody: unknown;
+    userAgent?: string;
+  },
+): Promise<Response> {
+  if (
+    response.status !== 200 ||
+    !shouldApplyHttpChatgptResultCompat(options.mode, {
+      userAgent: options.userAgent,
+    })
+  ) {
+    return response;
+  }
+  const toolCallIds = collectModernToolCallIds(options.requestBody);
+  if (toolCallIds.size === 0) return response;
+
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("application/json")) {
+    const rawText = await response.text();
+    const { text, changed } = transformJsonRpcText(rawText, toolCallIds);
+    const headers = new Headers(response.headers);
+    if (changed) headers.delete("content-length");
+    return new Response(text, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+  if (contentType.includes("text/event-stream")) {
+    const rawSse = await response.text();
+    const sep = rawSse.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+    const lineSep = rawSse.includes("\r\n") ? "\r\n" : "\n";
+    let anyChanged = false;
+    const blocks = rawSse.split(/\r?\n\r?\n/u).map((block) => {
+      const lines = block.split(/\r?\n/u);
+      const dataLines: string[] = [];
+      const nonDataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        } else {
+          nonDataLines.push(line);
+        }
+      }
+      if (dataLines.length === 0) return block;
+      const joined = dataLines.join("\n");
+      if (!joined || joined === "[DONE]") return block;
+      const { text, changed } = transformJsonRpcText(joined, toolCallIds);
+      if (!changed) return block;
+      anyChanged = true;
+      return [...nonDataLines, `data: ${text}`].join(lineSep);
+    });
+    const headers = new Headers(response.headers);
+    if (anyChanged) headers.delete("content-length");
+    return new Response(anyChanged ? blocks.join(sep) : rawSse, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+  return response;
+}

@@ -10,6 +10,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { SignJWT } from "jose";
 import {
+  Client as ModernClient,
+  StreamableHTTPClientTransport as ModernStreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import {
   chatgptCompatibleResult,
   shouldApplyHttpChatgptResultCompat,
 } from "../dist/mcp-server/transports/chatgptResultCompat.js";
@@ -510,6 +514,76 @@ try {
   assert.equal(Object.hasOwn(alwaysClaude, "content"), false);
   assert.equal(Object.hasOwn(alwaysClaude, "note_content"), true);
   assert.equal(alwaysClaude.note_content, noteBody);
+  await stopServer(server);
+  server = undefined;
+
+  // Modern protocol (MCP_PROTOCOL_MODE=dual, 2026-07-28): auto & always
+  async function readNoteViaModernHttp({ baseUrl, clientId, userAgent }) {
+    const token = await signHs256Token(clientId);
+    const transport = new ModernStreamableHTTPClientTransport(
+      new URL("/mcp/standard", baseUrl),
+      {
+        requestInit: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "User-Agent": userAgent,
+          },
+        },
+      },
+    );
+    const client = new ModernClient(
+      { name: "modern-compat-client", version: "1" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+    );
+    await client.connect(transport);
+    try {
+      assert.equal(client.getProtocolEra(), "modern");
+      const result = await client.callTool({
+        name: "obsidian_read_note",
+        arguments: { filePath: "Sample.md" },
+      });
+      return JSON.parse(result.content[0].text);
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+  }
+
+  server = await startServer(sandbox, vaultPath, {
+    MCP_PROTOCOL_MODE: "dual",
+    MCP_HTTP_CHATGPT_RESULT_COMPAT: "auto",
+  });
+  const modernAutoChatgpt = await readNoteViaModernHttp({
+    baseUrl: server.baseUrl,
+    clientId: "client-modern-auto-chatgpt",
+    userAgent: "openai-mcp/1.0.0",
+  });
+  assert.equal(Object.hasOwn(modernAutoChatgpt, "content"), false);
+  assert.equal(Object.hasOwn(modernAutoChatgpt, "note_content"), true);
+  assert.equal(modernAutoChatgpt.note_content, noteBody);
+
+  const modernAutoClaude = await readNoteViaModernHttp({
+    baseUrl: server.baseUrl,
+    clientId: "client-modern-auto-claude",
+    userAgent: "claude-ai/1.0",
+  });
+  assert.equal(Object.hasOwn(modernAutoClaude, "content"), true);
+  assert.equal(Object.hasOwn(modernAutoClaude, "note_content"), false);
+  assert.equal(modernAutoClaude.content, noteBody);
+  await stopServer(server);
+  server = undefined;
+
+  server = await startServer(sandbox, vaultPath, {
+    MCP_PROTOCOL_MODE: "dual",
+    MCP_HTTP_CHATGPT_RESULT_COMPAT: "always",
+  });
+  const modernAlwaysClaude = await readNoteViaModernHttp({
+    baseUrl: server.baseUrl,
+    clientId: "client-modern-always-claude",
+    userAgent: "claude-ai/1.0",
+  });
+  assert.equal(Object.hasOwn(modernAlwaysClaude, "content"), false);
+  assert.equal(Object.hasOwn(modernAlwaysClaude, "note_content"), true);
+  assert.equal(modernAlwaysClaude.note_content, noteBody);
   await stopServer(server);
   server = undefined;
 
