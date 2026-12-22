@@ -73,6 +73,12 @@ importWithEnvironment(
 
 importWithEnvironment(
   "./dist/config/index.js",
+  { MCP_HTTP_CHATGPT_RESULT_COMPAT: sentinel },
+  /http_chatgpt_result_compat_invalid:/u,
+);
+
+importWithEnvironment(
+  "./dist/config/index.js",
   {
     MCP_AUTH_MODE: "oauth",
     OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",
