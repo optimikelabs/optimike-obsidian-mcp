@@ -135,6 +135,14 @@ export function activeHttpRequestSignal(): AbortSignal | undefined {
   return activeHttpRequest.getStore()?.request.signal;
 }
 
+export function activeHttpUserAgent(): string | undefined {
+  try {
+    return activeHttpRequest.getStore()?.request.headers?.get("user-agent") ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Vault-instructions hints of the Streamable HTTP request being dispatched:
  * the verified identity key (never a raw token), the client's mode choice and

@@ -604,6 +604,25 @@ that profile discoverable):
 Verify locally with `npm run test:http-multiclient` (which runs
 `scripts/test-oauth-rfc9728.mjs`).
 
+### ChatGPT direct HTTP result compatibility
+
+Direct HTTP connectors for ChatGPT can drop a root JSON `"content"` key from
+successful tool results (the same client behavior worked around in the stdio
+proxy by `MCP_PROXY_CHATGPT_RESULT_COMPAT=1`). Set
+`MCP_HTTP_CHATGPT_RESULT_COMPAT` to opt in:
+
+- `off` (default): no transformation is applied.
+- `auto`: renames a unique root `"content"` key to `"note_content"` on
+  successful `tools/call` responses only for sessions identified as ChatGPT /
+  OpenAI via `initialize` `clientInfo.name` or HTTP `User-Agent` (never for
+  `claude`, `anthropic`, `codex`, `antigravity`, or standard MCP clients).
+- `always`: applies the rename to all successful HTTP `tools/call` responses.
+
+Errors, collisions where `note_content` already exists, duplicate keys, nested
+keys, and non-JSON text remain untouched. Invalid values stop startup with
+`http_chatgpt_result_compat_invalid` without echoing the rejected value.
+Verify locally with `npm run test:http-chatgpt-result-compat`.
+
 ### Runtime log files
 
 Logs are JSON lines in `LOGS_DIR` (default `<release>/logs`). The `message` is always `Runtime <level> event.`: the text of a log call is never written, so the readable part of an event is its structured fields.

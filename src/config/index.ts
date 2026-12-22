@@ -130,6 +130,9 @@ const EnvSchema = z
     MCP_TRANSPORT_TYPE: z.enum(["stdio", "http"]).default("stdio"),
     MCP_HTTP_PORT: z.coerce.number().int().positive().default(3010),
     MCP_HTTP_HOST: z.string().default("127.0.0.1"),
+    MCP_HTTP_CHATGPT_RESULT_COMPAT: z
+      .enum(["off", "auto", "always"])
+      .default("off"),
     MCP_ALLOWED_ORIGINS: z.string().optional(),
     MCP_AUTH_MODE: z.enum(["jwt", "oauth"]).optional(),
     MCP_AUTH_SECRET_KEY: z
@@ -599,6 +602,10 @@ if (!parsedEnv.success) {
       );
     if (issue.path[0] === "MCP_AUTH_JWT_AUDIENCE")
       console.error("jwt_audience_invalid: " + issue.message);
+    if (issue.path[0] === "MCP_HTTP_CHATGPT_RESULT_COMPAT")
+      console.error(
+        "http_chatgpt_result_compat_invalid: MCP_HTTP_CHATGPT_RESULT_COMPAT must be off, auto, or always.",
+      );
     if (issue.path[0] === "OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB")
       console.error("lexical_cache_budget_invalid: " + issue.message);
   }
@@ -707,6 +714,7 @@ export const config = {
   mcpTransportType: env.MCP_TRANSPORT_TYPE,
   mcpHttpPort: env.MCP_HTTP_PORT,
   mcpHttpHost: env.MCP_HTTP_HOST,
+  mcpHttpChatgptResultCompat: env.MCP_HTTP_CHATGPT_RESULT_COMPAT,
   mcpAllowedOrigins: env.MCP_ALLOWED_ORIGINS?.split(",")
     .map((origin) => origin.trim())
     .filter(Boolean),

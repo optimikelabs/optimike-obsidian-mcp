@@ -621,6 +621,28 @@ profils `/mcp/*` ; un suffixe de profil tel que
 Vérification locale via `npm run test:http-multiclient` (qui exécute
 `scripts/test-oauth-rfc9728.mjs`).
 
+### Compatibilité des résultats HTTP directs avec ChatGPT
+
+Les connecteurs HTTP directs de ChatGPT peuvent supprimer une clé JSON racine
+`"content"` dans les résultats d’outils réussis (le même comportement client
+contourné dans le proxy stdio par `MCP_PROXY_CHATGPT_RESULT_COMPAT=1`). Définir
+`MCP_HTTP_CHATGPT_RESULT_COMPAT` pour activer le contournement :
+
+- `off` (défaut) : aucune transformation n’est appliquée.
+- `auto` : renomme une clé racine unique `"content"` en `"note_content"` dans
+  les réponses `tools/call` réussies uniquement pour les sessions identifiées
+  comme ChatGPT / OpenAI via `clientInfo.name` lors de `initialize` ou l’en-tête
+  HTTP `User-Agent` (jamais pour `claude`, `anthropic`, `codex`, `antigravity`
+  ni les clients MCP standards).
+- `always` : applique le renommage à toutes les réponses `tools/call` HTTP
+  réussies.
+
+Les erreurs, les collisions où `note_content` existe déjà, les clés
+dupliquées, les clés imbriquées et les textes non JSON restent inchangés. Une
+valeur invalide arrête le démarrage avec `http_chatgpt_result_compat_invalid`
+sans réafficher la valeur rejetée. Vérification locale via
+`npm run test:http-chatgpt-result-compat`.
+
 ### Fichiers de logs runtime
 
 Les logs sont des lignes JSON dans `LOGS_DIR` (par défaut `<release>/logs`). Le `message` vaut toujours `Runtime <niveau> event.` : le texte d’un appel de log n’est jamais écrit, la partie lisible d’un événement est donc faite de ses champs structurés.

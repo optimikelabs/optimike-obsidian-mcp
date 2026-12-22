@@ -48,6 +48,7 @@ import {
   RequestContext,
   requestContextService,
 } from "../../utils/index.js";
+import { installChatgptResultCompatTransport } from "./chatgptResultCompat.js";
 import { installShadowTransport, modernShadowObserver } from "./shadowTransport.js";
 import { withToolProfileContext } from "../toolProfileContext.js";
 import { TOOL_PROFILE_IDS, type ToolProfileId } from "../toolProfiles.js";
@@ -92,6 +93,7 @@ import {
   resolveClientAddress,
 } from "./httpProtection.js";
 import {
+  activeHttpUserAgent,
   getHttpRequestState,
   withActiveHttpRequestState,
   type HttpQuotaState,
@@ -1074,6 +1076,17 @@ export async function startHttpTransport(
         const server = await withActiveHttpRequestState(c.req.raw, () =>
           withToolProfileContext(toolProfile, () => createServerInstanceFn()),
         );
+        const clientInfo =
+          body && typeof body === "object" && "params" in body
+            ? (body as { params?: { clientInfo?: { name?: unknown } } }).params?.clientInfo
+            : undefined;
+        installChatgptResultCompatTransport(newTransport, {
+          mode: config.mcpHttpChatgptResultCompat,
+          initialClientName:
+            typeof clientInfo?.name === "string" ? clientInfo.name : undefined,
+          initialUserAgent: c.req.header("user-agent"),
+          getRequestUserAgent: activeHttpUserAgent,
+        });
         installShadowTransport(newTransport);
         await server.connect(newTransport);
         transport = newTransport;
