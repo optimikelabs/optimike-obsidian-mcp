@@ -53,11 +53,14 @@ import {
  *   unavailable, plan not sealed).
  */
 
+export type VaultInstructionsHttpReaderScope = "session" | "identity";
+
 export interface VaultInstructionsSettings {
   defaultMode: VaultInstructionsMode;
   minimumMode: VaultInstructionsMode;
   names: readonly string[];
   vaultId: string;
+  httpReaderScope?: VaultInstructionsHttpReaderScope;
 }
 
 export interface VaultInstructionsRuntime {
@@ -379,8 +382,13 @@ export function currentVaultInstructionsCall(
     parseVaultInstructionsMode(hints?.vaultInstructionsMode) ?? settings.defaultMode;
   const mode = stricterVaultInstructionsMode(settings.minimumMode, requested);
   const sessionId = typeof ctx?.sessionId === "string" ? ctx.sessionId : undefined;
+  const preferVerifiedIdentity = settings.httpReaderScope === "identity";
   let reader: VaultInstructionsReader;
-  if (sessionId) {
+  if (preferVerifiedIdentity && hints?.identityKey) {
+    reader = hints.readerContext
+      ? { key: `identity:${hints.identityKey}:reader:${hints.readerContext}`, scope: "reader-context" }
+      : { key: `identity:${hints.identityKey}`, scope: "identity" };
+  } else if (sessionId) {
     reader = { key: `session:${sessionId}`, scope: "session" };
   } else if (hints) {
     const identity = hints.identityKey ?? "unverified";

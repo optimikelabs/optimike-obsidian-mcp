@@ -20,6 +20,7 @@ What the server proves is that the agent received the applicable instructions, i
 | `MCP_VAULT_INSTRUCTIONS_MIN` | `off`, `advise`, `enforce` | `off` | Administrative minimum. No client can choose a lower mode. |
 | `MCP_VAULT_INSTRUCTIONS_FILES` | 1 to 8 file names, comma-separated | `AGENTS.md` | Instruction file names, for example `AGENTS.md,CLAUDE.md`. Plain Markdown names only (ending in `.md`, the agent reads them with `obsidian_read_note`), no folder; kept exactly as written, and both Unicode spellings (NFC, NFD) are looked up. |
 | `MCP_VAULT_INSTRUCTIONS_SOURCE` | `rest`, `verified-local` | `rest` | Source for instruction checks on a backend connected to Desktop. Set this on the backend. |
+| `MCP_VAULT_INSTRUCTIONS_HTTP_READER_SCOPE` | `session`, `identity` | `session` | Scope of the in-memory read ledger on Streamable HTTP. `session` (default) binds read proofs to the MCP session ID. `identity` binds authenticated HTTP read proofs to the verified OAuth/JWT identity (preserving `X-Optimike-Reader-Context` when sent) so direct HTTP clients that recreate sessions between calls (such as ChatGPT) keep their read proofs; unauthenticated HTTP requests always stay session-scoped. |
 | `MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH` | absolute path | machine-local state folder | SQLite journal of plan seals. Give an absolute path outside any synchronized vault: the server does not check this for you. |
 
 An invalid value stops the server at startup without echoing the value.

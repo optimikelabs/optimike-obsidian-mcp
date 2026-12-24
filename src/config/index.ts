@@ -247,6 +247,9 @@ const EnvSchema = z
     MCP_VAULT_INSTRUCTIONS: z.enum(["off", "advise", "enforce"]).default("advise"),
     MCP_VAULT_INSTRUCTIONS_SOURCE: z.enum(["rest", "verified-local"]).default("rest"),
     MCP_VAULT_INSTRUCTIONS_MIN: z.enum(["off", "advise", "enforce"]).default("off"),
+    MCP_VAULT_INSTRUCTIONS_HTTP_READER_SCOPE: z
+      .enum(["session", "identity"])
+      .default("session"),
     MCP_VAULT_INSTRUCTIONS_FILES: z
       .string()
       .default("AGENTS.md")
@@ -606,6 +609,10 @@ if (!parsedEnv.success) {
       console.error(
         "http_chatgpt_result_compat_invalid: MCP_HTTP_CHATGPT_RESULT_COMPAT must be off, auto, or always.",
       );
+    if (issue.path[0] === "MCP_VAULT_INSTRUCTIONS_HTTP_READER_SCOPE")
+      console.error(
+        "vault_instructions_http_reader_scope_invalid: MCP_VAULT_INSTRUCTIONS_HTTP_READER_SCOPE must be session or identity.",
+      );
     if (issue.path[0] === "OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB")
       console.error("lexical_cache_budget_invalid: " + issue.message);
   }
@@ -793,6 +800,7 @@ export const config = {
   vaultInstructionsSource: env.MCP_VAULT_INSTRUCTIONS_SOURCE,
   vaultInstructionsMode: env.MCP_VAULT_INSTRUCTIONS,
   vaultInstructionsMinimumMode: env.MCP_VAULT_INSTRUCTIONS_MIN,
+  vaultInstructionsHttpReaderScope: env.MCP_VAULT_INSTRUCTIONS_HTTP_READER_SCOPE,
   vaultInstructionsFiles: parseVaultInstructionFileNames(
     env.MCP_VAULT_INSTRUCTIONS_FILES,
   )!,
