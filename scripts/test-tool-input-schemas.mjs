@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import Ajv from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
@@ -24,13 +25,66 @@ function assertOnlyRecursiveRefs(schema, location, root = schema) {
     assertOnlyRecursiveRefs(value, `${location}.${key}`, root);
   }
 }
+const ajv2020 = new Ajv2020({ strict: false });
+
+function stripSchemaMeta(schema) {
+  const { $schema: _ignored, ...rest } = schema;
+  return rest;
+}
+
+// Negative self-test: prove Ajv 2020-12 rejects draft-07 array-form `items` tuples.
+assert.equal(
+  ajv2020.validateSchema({
+    type: "object",
+    properties: {
+      lines: {
+        type: "array",
+        minItems: 2,
+        maxItems: 2,
+        items: [{ type: "number" }, { type: "number" }],
+      },
+    },
+  }),
+  false,
+  "Ajv 2020-12 meta-schema must reject draft-07 array-form items tuples",
+);
+
+function assertValidJsonSchema2020_12(schema, location) {
+  assert.ok(schema && typeof schema === "object", `${location}: schema must be an object`);
+  const normalized = stripSchemaMeta(schema);
+  const valid = ajv2020.validateSchema(normalized);
+  assert.equal(
+    valid,
+    true,
+    `${location}: schema must be valid JSON Schema 2020-12: ${ajv2020.errorsText(ajv2020.errors)}`,
+  );
+  // Also compile under 2020-12 to ensure all subschemas and $refs compile cleanly.
+  ajv2020.compile(normalized);
+}
+
 function checkTools(tools, label) {
   assert.ok(tools.length > 0, `${label}: tools/list must not be empty`);
   for (const tool of tools) {
+    assertValidJsonSchema2020_12(
+      tool.inputSchema,
+      `${label}.${tool.name}.inputSchema`,
+    );
+    if (tool.outputSchema !== undefined) {
+      assertValidJsonSchema2020_12(
+        tool.outputSchema,
+        `${label}.${tool.name}.outputSchema`,
+      );
+    }
     assertOnlyRecursiveRefs(
       tool.inputSchema,
       `${label}.${tool.name}.inputSchema`,
     );
+    if (tool.outputSchema !== undefined) {
+      assertOnlyRecursiveRefs(
+        tool.outputSchema,
+        `${label}.${tool.name}.outputSchema`,
+      );
+    }
     const definitions = tool.inputSchema.definitions ?? {};
     function reaches(start, current, visited = new Set()) {
       if (visited.has(current)) return false;
@@ -49,7 +103,18 @@ function checkTools(tools, label) {
         `${label}.${tool.name}: ${name} must be recursive`,
       );
   }
-  console.log(`PASS no property $ref: ${label} (${tools.length} tools)`);
+  const semanticSearch = tools.find((tool) => tool.name === "smart_semantic_search");
+  if (semanticSearch) {
+    const linesSchema =
+      semanticSearch.outputSchema?.properties?.results?.items?.properties?.lines;
+    assert.ok(linesSchema, `${label}.smart_semantic_search: outputSchema.results[].lines must exist`);
+    assert.equal(linesSchema.type, "array");
+    assert.equal(linesSchema.minItems, 2);
+    assert.equal(linesSchema.maxItems, 2);
+    assert.deepEqual(linesSchema.items, { type: "number" });
+    assert.equal("additionalItems" in linesSchema, false);
+  }
+  console.log(`PASS no property $ref & 2020-12 schemas: ${label} (${tools.length} tools)`);
 }
 
 function checkRecursiveConstraints(tools) {
