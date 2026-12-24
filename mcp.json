@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "optimike-obsidian-mcp-stdio": {
-      "command": "npx",
-      "args": ["optimike-obsidian-mcp-proxy"],
+      "command": "node",
+      "args": ["/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js"],
       "env": {
         "OBSIDIAN_RUNTIME_MODE": "live",
         "OBSIDIAN_API_KEY": "YOUR_OBSIDIAN_API_KEY_HERE",
@@ -12,8 +12,8 @@
       }
     },
     "optimike-obsidian-mcp-headless-readonly-stdio": {
-      "command": "npx",
-      "args": ["optimike-obsidian-mcp-proxy"],
+      "command": "node",
+      "args": ["/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js"],
       "env": {
         "OBSIDIAN_RUNTIME_MODE": "headless-readonly",
         "OBSIDIAN_VAULT": "/path/to/vault",
@@ -24,8 +24,8 @@
       }
     },
     "optimike-obsidian-mcp-http": {
-      "command": "npx",
-      "args": ["optimike-obsidian-mcp"],
+      "command": "node",
+      "args": ["/path/to/optimike-obsidian-mcp/dist/index.js"],
       "env": {
         "OBSIDIAN_RUNTIME_MODE": "live",
         "OBSIDIAN_API_KEY": "YOUR_OBSIDIAN_API_KEY_HERE",
