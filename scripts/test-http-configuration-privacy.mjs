@@ -79,6 +79,12 @@ importWithEnvironment(
 
 importWithEnvironment(
   "./dist/config/index.js",
+  { MCP_VAULT_INSTRUCTIONS_HTTP_READER_SCOPE: sentinel },
+  /vault_instructions_http_reader_scope_invalid:/u,
+);
+
+importWithEnvironment(
+  "./dist/config/index.js",
   {
     MCP_AUTH_MODE: "oauth",
     OAUTH_RESOURCE_URL: "https://mcp.example.com/mcp",

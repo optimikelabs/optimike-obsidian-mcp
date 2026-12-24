@@ -94,6 +94,7 @@ export function defaultVaultInstructionsRuntime(
       minimumMode: config.vaultInstructionsMinimumMode,
       names: config.vaultInstructionsFiles,
       vaultId: config.vaultInstructionsVaultId,
+      httpReaderScope: config.vaultInstructionsHttpReaderScope,
     },
     source,
     ledger: new VaultInstructionsReadLedger(),
