@@ -393,10 +393,28 @@ assert.equal(
 );
 
 const mcpConfig = JSON.parse(await text("mcp.json"));
+for (const [serverName, serverDef] of Object.entries(mcpConfig.mcpServers)) {
+  assert.equal(
+    serverDef.command,
+    "node",
+    `mcp.json ${serverName} must invoke node with a local entrypoint instead of npx`,
+  );
+  assert.ok(
+    Array.isArray(serverDef.args) &&
+      serverDef.args.length === 1 &&
+      /\/dist\/(?:index|stdio-proxy)\.js$/u.test(serverDef.args[0]),
+    `mcp.json ${serverName} must point to dist/index.js or dist/stdio-proxy.js`,
+  );
+}
 const httpExample = mcpConfig.mcpServers["optimike-obsidian-mcp-http"].env;
 assert.equal(httpExample.DANGEROUSLY_OMIT_AUTH, "true");
 assert.equal(httpExample.MCP_HTTP_HANDOFF_ENABLED, "false");
 assert.equal("MCP_AUTH_SECRET_KEY" in httpExample, false);
+
+const smitheryConfig = await text("smithery.yaml");
+assert.match(smitheryConfig, /command:\s*'node'/u);
+assert.match(smitheryConfig, /args:\s*\['dist\/index\.js'\]/u);
+assert.doesNotMatch(smitheryConfig, /\bnpx\b/u);
 
 const bilingualPairs = [
   ["README.md", "README.fr.md"],

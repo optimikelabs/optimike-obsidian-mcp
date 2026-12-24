@@ -60,8 +60,8 @@ startCommand:
       if (config.smartEnvDir) env.SMART_ENV_DIR = config.smartEnvDir;
       if (config.mcpWriteMode) env.MCP_WRITE_MODE = config.mcpWriteMode;
       return {
-        command: 'npx',
-        args: ['optimike-obsidian-mcp'],
+        command: 'node',
+        args: ['dist/index.js'],
         env
       };
     }
