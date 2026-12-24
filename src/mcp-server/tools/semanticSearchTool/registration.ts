@@ -185,7 +185,7 @@ const Out = z.object({
       title: z.string().optional(),
       block_key: z.string().optional(),
       headings: z.array(z.string()).optional(),
-      lines: z.tuple([z.number(), z.number()]).optional(),
+      lines: z.array(z.number()).length(2).optional(),
       lines_verified: z.boolean().optional(),
       snippet: z.string().optional(),
       vector_provenance: z.object({

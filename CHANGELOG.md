@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `smart_semantic_search` `outputSchema` now emits JSON Schema 2020-12 compatible `results[].lines` (`z.array(z.number()).length(2).optional()`, producing `items: { type: "number" }` with `minItems: 2` / `maxItems: 2` instead of a draft-07 array `items` tuple), restoring compatibility with MCP clients that validate tool output schemas against JSON Schema 2020-12 (such as Claude Code 2.1.357+). `scripts/test-tool-input-schemas.mjs` now validates both `inputSchema` and `outputSchema` of every published tool across live and headless profiles with Ajv 2020-12.
+
 ### Added
 
 - `MCP_HTTP_CHATGPT_RESULT_COMPAT=off|auto|always` (default `off`) extracts the existing root `"content"` → `"note_content"` ChatGPT result compatibility transform into a shared helper (`src/mcp-server/transports/chatgptResultCompat.ts`) reused by both the stdio proxy (`MCP_PROXY_CHATGPT_RESULT_COMPAT=1`) and Streamable HTTP sessions, preserving `isError` responses, collisions, duplicate keys, nested keys, formatting, and non-JSON text. In `auto` mode it activates only for ChatGPT/OpenAI sessions (`clientInfo.name` or `User-Agent`) and never for `claude`, `anthropic`, `codex`, `antigravity`, or standard MCP clients; invalid values fail closed at startup with `http_chatgpt_result_compat_invalid` and no value echo. See [Operations](OPERATIONS.md#chatgpt-direct-http-result-compatibility).
