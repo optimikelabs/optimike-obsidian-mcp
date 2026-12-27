@@ -36,6 +36,8 @@ Le script télécharge l’archive Windows officielle et `SHA256SUMS.txt`, refus
 
 Construire Optimike. Le profil explicite `full` expose toute la surface live ; choisir un profil plus petit lorsqu’il suffit.
 
+Pour utiliser les opérations gouvernées, remplacer `full` par `operational` dans `--tool-profile` ou dans `MCP_TOOL_PROFILE` selon le lanceur. Le [profil d’outils](tool-surface-profiles.fr.md) ne garantit pas la lecture seule. Vérifier le mode et la politique du serveur avec `obsidian_runtime_status`.
+
 ```powershell
 npm install
 npm run build
@@ -56,9 +58,17 @@ $tunnelClient = Join-Path $env:LOCALAPPDATA "Optimike\tunnel-client\tunnel-clien
 & $tunnelClient run --profile optimike-full
 ```
 
-Créer ensuite une application en mode développeur dans ChatGPT, choisir **Tunnel** comme type de connexion et sélectionner le tunnel associé. Vérifier que le client local est live et ready avant de tester l’application.
+Dans [Plugins](https://chatgpt.com/plugins), ajouter un serveur MCP personnalisé, choisir **Tunnel** et sélectionner le tunnel associé à l’espace ChatGPT actif. Vérifier le client local avant de soumettre le formulaire.
 
 Définir `MCP_PROXY_CHATGPT_RESULT_COMPAT=1` **uniquement dans le lanceur du proxy ChatGPT** pour contourner le [problème tunnel #91](https://github.com/openai/tunnel-client/issues/91). Dans les résultats réussis du backend, une clé racine `content` d’un objet JSON dans un bloc texte devient `note_content` ; ordre, mise en forme, autres clés, textes non JSON, blocs non texte et erreurs sont conservés. Si `note_content` existe déjà ou si `content` est dupliqué, le bloc reste inchangé pour éviter une perte. Désactivé par défaut : ni le backend partagé ni les autres clients ne changent. Redémarrer le tunnel après modification de son lanceur. Ce contournement ne prouve pas à lui seul le résultat de bout en bout dans ChatGPT.
+
+## Distinguer une fermeture du lanceur d’une lecture vide
+
+Avec [tunnel-client 0.0.23](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/health.md), `/readyz` peut répondre 200 avant tout échange stdio. Utiliser le fichier de santé du profil actif comme indiqué ci-dessous. Sur un ancien client, une route absente ne prouve pas une panne MCP.
+
+- **`closed` ou `degraded`**. Avant de réessayer dans ChatGPT, relever `reason_code` et la première erreur du processus dans la console du client. Vérifier le chemin après `-File` dans la commande du canal `main`, une fois le YAML décodé. Le [parseur de commandes](https://github.com/openai/tunnel-client/blob/v0.0.23/pkg/runtimeconfig/config.go) traite `\` comme un échappement, même entre guillemets doubles. Utiliser `-File "C:/Mon dossier/start.ps1"` dans la commande et vérifier que le chemin reste un seul argument. Cette règle concerne la commande du tunnel, pas les chemins internes du script. Sauvegarder le profil avant correction. Comparer aussi le chemin de Node, le répertoire courant et les variables héritées avec le test local, sans afficher les secrets. Redémarrer uniquement ce profil.
+- **`running` et `not_observed`**. Le processus attend peut-être sa première requête. Comparer les observations horodatées avant et après un essai. Lire la santé ne déclenche pas la découverte. Vérifier `initialize` puis `tools_list`, ou `server_discover` selon le protocole.
+- **Outils visibles mais lecture vide (`{}`)**. Comparer la lecture d’une note fictive côté serveur et dans une nouvelle conversation. Si la clé racine `content` disparaît, utiliser le réglage du proxy stdio ci-dessus. Pour une connexion HTTP directe, consulter [la compatibilité HTTP](../OPERATIONS.fr.md#compatibilité-des-résultats-http-directs-avec-chatgpt) (`MCP_HTTP_CHATGPT_RESULT_COMPAT=auto` sur les versions compatibles). Ces réglages agissent sur les résultats après appel et ne relancent pas un processus fermé.
 
 ## Charger une configuration locale et des racines externes
 
@@ -120,7 +130,7 @@ $healthFile = Join-Path $env:TEMP "optimike-tunnel-health.url"
   --health.url-file $healthFile
 ```
 
-La commande `run` reste active au premier plan. La laisser tourner et ouvrir une seconde fenêtre PowerShell. Les variables de la première fenêtre ne sont pas héritées : redéfinir le chemin, puis contrôler les deux endpoints :
+La commande `run` reste active au premier plan. La laisser tourner et ouvrir une seconde fenêtre PowerShell. Les variables de la première fenêtre ne sont pas héritées : redéfinir le chemin, puis contrôler les endpoints :
 
 ```powershell
 $healthFile = Join-Path $env:TEMP "optimike-tunnel-health.url"
@@ -128,6 +138,10 @@ $healthBase = (Get-Content -LiteralPath $healthFile -Raw).Trim()
 
 Invoke-RestMethod -Uri ($healthBase + "/healthz")
 Invoke-RestMethod -Uri ($healthBase + "/readyz")
+# tunnel-client 0.0.23
+$mcp = Invoke-RestMethod -Uri ($healthBase + "/health/mcp")
+$mcp | Select-Object status, state, reason_code, observed_at
+$mcp.details | Select-Object child_state, initialize_epoch
 ```
 
 Appeler ensuite `external_roots_list`, `external_list` et `external_read` sur un petit fichier témoin. `Ctrl+C` arrête proprement le client dans la première fenêtre lorsque l’exploitation doit cesser. Avec un service ou un superviseur, redémarrer uniquement l’instance liée au profil Optimike ; ne pas tuer tous les processus `tunnel-client` de la machine.
