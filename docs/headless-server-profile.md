@@ -947,6 +947,12 @@ effect on the vault. The journal module is this repository's
   check needs Linux: on another system the identity cannot be read, every
   note is skipped (`identity-unavailable`), no loss is recorded and no
   publication is confirmed.
+- Each reconciliation reads every watched note again, so its cost grows with
+  the number of creations (laboratory measurement, 2 KiB notes: about 0.4 s at
+  1,000 creations). The journal keeps a copy of every version it records and
+  nothing is purged: about the size of the note plus 1 to 2 KiB each. At
+  `maxBytes` (512 MiB by default) it refuses new creations; raise `maxBytes` in
+  the journal's `settings.json` before that.
 - A note changed less than 2 seconds (mtime or ctime) before a
   reconciliation is not judged at it (`recent-write`): an in-place write can
   be caught half-way. A loss that happens less than 2 seconds before an event
