@@ -1089,6 +1089,86 @@ try {
     assert.equal(exchangesAt(carrier), 1);
   });
 
+  // The version a person saves between the last check and the exchange leaves the note: the save journal opens a loss
+  // that names it (its digest, never the agent's version), lasting and restorable, whether or not the worker stops there.
+  const displacedLosses = async (root, relative) => {
+    const instance = await server(root);
+    try {
+      const body = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
+      return await displacedLossesOf(instance, body, relative);
+    } finally { await instance.close(); }
+  };
+  const displacedLossesOf = async (instance, body, relative) => {
+    assert.ok(Array.isArray(body.losses), JSON.stringify(body));
+    const losses = body.losses.filter(loss => loss.path === relative);
+    return Promise.all(losses.map(async loss => ({ alertId: loss.alertId, sha256: loss.report.sha256, reasonCode: loss.reasonCode,
+      identicalContentAt: loss.report.identicalContentAt,
+      restored: (await call(instance, "obsidian_save_journal_alerts", { alertId: loss.alertId, includeBytes: true })).body.restored })));
+  };
+  const namesDisplaced = (losses, external) => {
+    assert.equal(losses.length, 1, "one alert names the displaced version: " + JSON.stringify(losses));
+    const [loss] = losses;
+    assert.match(loss.alertId, /^loss:[1-9]\d*:[1-9]\d*$/u);
+    assert.equal(loss.sha256, sha(external), "the alert names the person's version, not the agent's");
+    assert.equal(loss.reasonCode, "displaced-by-agent-write");
+    assert.equal(loss.identicalContentAt, undefined, "no note holds that version any more");
+    assert.equal(loss.restored?.verified, true, JSON.stringify(loss.restored));
+    assert.deepEqual(Buffer.from(loss.restored.base64, "base64"), Buffer.from(external), "restorable byte for byte");
+    return loss.alertId;
+  };
+
+  await check("D1 the version displaced by an exchange opens a lasting loss as soon as the apply answers", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d1");
+    const relative = "Allowed/D1.md", before = "Before D1.\n", after = "After D1.\n", external = "A person saved D1.\r\nExactly é.";
+    const instance = await server(root);
+    let alertId;
+    try {
+      const { planned: p, id } = await planned(instance, relative, before, after);
+      await writeFile(path.join(faults, "before-exchange"), external);
+      const answer = await apply(instance, p, id);
+      assert.equal(answer.body.refusal?.reasonCode, "displaced_version_kept", JSON.stringify(answer.body));
+      const open = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
+      alertId = namesDisplaced(await displacedLossesOf(instance, open, relative), external);
+      assert.equal((await status(instance, p)).body.outcome, "conflict");
+      // The next replacement of the note journals it again: the same loss, still open, and no second one.
+      await freshReceipt();
+      const next = key("D1-next");
+      const again = await plan(instance, relative, next, "After D1, again.\n", sha(after));
+      assert.equal((await apply(instance, again.body, next)).body.outcome, "committed");
+    } finally { await rm(path.join(faults, "before-exchange"), { force: true }); await instance.close(); }
+    assert.equal(namesDisplaced(await displacedLosses(root, relative), external), alertId, "the same alert after a restart");
+  });
+
+  await check("D2 the same loss opens at recovery when the worker stopped right after the exchange, once", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d2");
+    const relative = "Allowed/D2.md", external = "A person saved D2.\n";
+    await stopAfterExchange(root, relative, "Before D2.\n", "After D2.\n", external);
+    const alertId = namesDisplaced(await displacedLosses(root, relative), external);
+    assert.equal(namesDisplaced(await displacedLosses(root, relative), external), alertId, "the same alert after another restart");
+  });
+
+  await check("D3 no loss opens when the displaced bytes are the agent's own, or are back in the note at recovery", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d3");
+    const same = "Allowed/D3-same.md", back = "Allowed/D3-back.md", after = "After D3.\n", external = "A person saved D3.\n";
+    const instance = await server(root);
+    try {
+      const { planned: p, id } = await planned(instance, same, "Before D3.\n", after);
+      await writeFile(path.join(faults, "before-exchange"), after);
+      await apply(instance, p, id);
+      assert.equal(existsSync(path.join(faults, "before-exchange")), false, "the seam ran");
+      assert.deepEqual(await note(same), Buffer.from(after));
+    } finally { await rm(path.join(faults, "before-exchange"), { force: true }); await instance.close(); }
+    await stopAfterExchange(root, back, "Before D3, back.\n", after, external);
+    await writeFile(path.join(vault, back), external);
+    assert.deepEqual(await displacedLosses(root, same), []);
+    assert.deepEqual(await displacedLosses(root, back), []);
+    const judge = journalOf(root);
+    try { assert.deepEqual(judge.restore(sha(external)), Buffer.from(external), "that version is kept all the same"); } finally { judge.close(); }
+  });
+
   // What obsidian_save_journal_alerts says about the reconciliation must be what this server does now: replacements
   // reconcile only while they are published (option on, test vault marked, checked at each call). The marker of the
   // shared test vault is taken away for a moment and always put back; the cases run one after another.
