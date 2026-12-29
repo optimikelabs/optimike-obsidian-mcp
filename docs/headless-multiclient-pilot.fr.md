@@ -134,6 +134,27 @@ Contraintes d’isolation vérifiées dans le code actuel :
   d’encodage de requêtes (libéré après `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`,
   défaut `60`).
 
+## Mettre à niveau les volumes d’une ancienne image
+
+L’image s’exécute avec l’UID et le GID `10001:10001`. Jusqu’à la 3.23.5, les
+images utilisaient un identifiant choisi par Alpine. La nouvelle image peut ne
+pas pouvoir écrire dans un volume créé par une ancienne image.
+
+Arrêter le conteneur, puis lancer cette commande une fois par volume accessible
+en écriture (cache, état et logs) :
+
+```bash
+docker run --rm -u 0 -v <volume>:/data <nouvelle-image> chown -R 10001:10001 /data
+```
+
+Pour un dossier de l’hôte, remplacer `<volume>` par son chemin absolu. Ne pas
+lancer cette commande sur le coffre, qui doit seulement être lisible par
+`10001`.
+
+Si le volume de cache n’est pas accessible en écriture, le serveur s’arrête avec
+le code `1` et indique le chemin du cache sur stderr. Si le volume de logs ne
+l’est pas, le serveur démarre mais n’écrit aucun fichier de log.
+
 ## Règles d’isolation multi-groupes
 
 Pour héberger plusieurs groupes indépendants sur un même hôte Linux :

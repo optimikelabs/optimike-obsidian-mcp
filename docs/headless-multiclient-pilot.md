@@ -132,6 +132,26 @@ Key isolation constraints verified against the current code:
   own query encoder worker (released after
   `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`, default `60`).
 
+## Upgrading volumes from an older image
+
+The image runs as UID and GID `10001:10001`. Images up to 3.23.5 used an ID
+chosen by Alpine. The new image may not be able to write to a volume that an
+older image created.
+
+Stop the container, then run this once for each writable volume (cache, state
+and logs):
+
+```bash
+docker run --rm -u 0 -v <volume>:/data <new-image> chown -R 10001:10001 /data
+```
+
+For a bind mount, replace `<volume>` with the absolute host path. Do not run
+this command on the vault, which only needs to be readable by `10001`.
+
+If the cache volume is not writable, the server exits with code `1` and names
+the cache path on stderr. If the logs volume is not writable, the server starts
+but writes no log file.
+
 ## Multi-group isolation rules
 
 When hosting multiple independent groups on one Linux host:
