@@ -116,6 +116,13 @@ Copy `build/main.js` and `build/manifest.json` to:
 
 Enable Local REST API first, then enable Optimike Atomic Write Bridge.
 
+## Version 0.11.0 — vault root proof
+
+The status route can prove that the MCP server and Obsidian use the same vault
+directory. The server needs this proof to read instruction files from local
+disk (`MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`). With an older Bridge it
+keeps reading them through Local REST API. Write routes are unchanged.
+
 ## Version 0.10.1 — UTF-8 note byte proof
 
 The note read route (including completion reads) and date preparation preserve
