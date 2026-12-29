@@ -3122,6 +3122,15 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
       forgetUnreadable: name => forgetUnreadable.run(name),
+      // A server's run over its watched notes: one transaction for all of them, and none when nothing changed.
+      recordUnreadable({ unread, settled }) {
+        const known = new Set(unreadable.all().map(row => row.path));
+        const added = unread.filter(name => !known.has(name)), removed = settled.filter(name => known.has(name));
+        if (added.length || removed.length) transaction(db, () => {
+          for (const name of added) rememberUnreadable.run(name);
+          for (const name of removed) forgetUnreadable.run(name);
+        });
+      },
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
       nextDeletion: () => nextDeletion.get().readyMs,

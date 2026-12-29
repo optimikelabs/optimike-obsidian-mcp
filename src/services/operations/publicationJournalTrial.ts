@@ -18,6 +18,7 @@ type Journal = {
   abandonPublication(request: {planId:string}): unknown;
   watchedPaths(): Set<string>;
   reconcile(name: string, bytes: Buffer | null): void;
+  recordUnreadable(run: { unread: string[]; settled: string[] }): void;
   checkDisappearances(): unknown;
   directory: string;
   close(): void;
@@ -27,9 +28,15 @@ const require = createRequire(import.meta.url);
 const RECENT_WRITE_MS = 2_000;
 /** Same limit as MAX_CAPTURE_BYTES in plugins/optimike-save-journal/capture.cjs. */
 const MAX_READ_BYTES = 64 * 1024 * 1024;
-/** Why a watched note was not read now. Each is counted (ServerReconciliation.skipped), never silent. */
+/** Why a watched note was not read now. Each is counted (ServerReconciliation.skipped) and named, never silent. */
 export type SkipReason = "identity-unavailable" | "identity-mismatch" | "not-regular-file" | "link-count" | "too-large" |
   "recent-write" | "changed-while-read" | "unreadable";
+/** The skips of a note being written: the next run reads it. Any other lasts until someone changes the note's place,
+ * type or rights, so its path is also kept in the journal (retention_unreadable), across restarts. */
+const PASSING_SKIPS = new Set<SkipReason>(["recent-write", "changed-while-read"]);
+/** Skipped paths named in `last`; `unread` counts them all. */
+const NAMED_SKIPS = 50;
+export type UnreadPath = { path: string; reason: SkipReason };
 type GuardedRead = { bytes: Buffer | null } | { skipped: SkipReason };
 /** What this server's save journal reads of a watched note in the vault. One invariant: the bytes come from the file
  * whose path, as the kernel resolves it once opened (/proc/self/fd), is exactly the note's expected real path in the
@@ -131,8 +138,8 @@ export function abandonTrialPublication(plan: ObsidianNoteReplacePlan): void {
   finally { journal.close(); }
 }
 /** The journal after a reconciliation of this server's creations, or why it could not run. */
-/** `unread`: watched paths skipped this time; `skipped`: the same, counted by reason. */
-export type ServerReconciliation = { done: true; directory: string; unread: number; skipped: Partial<Record<SkipReason, number>> } |
+/** `unread`: watched paths skipped this time; `skipped`: the same, counted by reason; `unreadPaths`: the first NAMED_SKIPS. */
+export type ServerReconciliation = { done: true; directory: string; unread: number; skipped: Partial<Record<SkipReason, number>>; unreadPaths: UnreadPath[] } |
   { done: false; cause: string };
 /** What starts a reconciliation: server startup, a note-create plan or apply, or, while replacements are published
  * without Obsidian, a note-replace plan or apply (tools that already write). */
@@ -140,7 +147,7 @@ export type ReconciliationTrigger = "startup" | "obsidian_note_create_plan" | "o
   "obsidian_note_replace_plan" | "obsidian_note_replace_apply";
 /** The last reconciliation run by this server process since it started, as obsidian_save_journal_alerts reports it. */
 export type LastReconciliation = { at: string; trigger: ReconciliationTrigger } &
-  ({ done: true; unread: number; skipped: Partial<Record<SkipReason, number>> } | { done: false; cause: string });
+  ({ done: true; unread: number; skipped: Partial<Record<SkipReason, number>>; unreadPaths: UnreadPath[] } | { done: false; cause: string });
 let last: LastReconciliation | undefined;
 export function lastServerReconciliation(): LastReconciliation | undefined { return last; }
 /** The folder in which the save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR keeps this vault, resolved as the
@@ -161,12 +168,13 @@ export function serverJournalDirectory(): string {
  * only, never the vault. The store, its schema and the receipt are unchanged.
  * Never throws: a failure is logged and returned. A path that the guarded read does not read now (see SkipReason: not
  * provably the note, written within the last RECENT_WRITE_MS, changed while read, unreadable) is skipped, counted by
- * reason (unread, skipped), until the next run. */
+ * reason (unread, skipped) and named (unreadPaths), until the next run. A skip that lasts is also kept in the journal,
+ * until a run reads the note or finds it absent: not verified, which is neither a loss nor an alert. */
 export async function reconcileServerCreations(trigger: ReconciliationTrigger): Promise<ServerReconciliation | undefined> {
   if (!config.headlessCreateSaveJournalDirectory) return undefined;
   const result = await reconcile();
   last = { at: new Date(Date.now()).toISOString(), trigger,
-    ...(result.done ? { done: true, unread: result.unread, skipped: result.skipped } : result) };
+    ...(result.done ? { done: true, unread: result.unread, skipped: result.skipped, unreadPaths: result.unreadPaths } : result) };
   return result;
 }
 async function reconcile(): Promise<ServerReconciliation> {
@@ -175,7 +183,14 @@ async function reconcile(): Promise<ServerReconciliation> {
     journal = trial()!;
     let unread = 0;
     const skipped: Partial<Record<SkipReason, number>> = {};
-    const skip = (reason: SkipReason) => { unread++; skipped[reason] = (skipped[reason] ?? 0) + 1; };
+    const unreadPaths: UnreadPath[] = [];
+    const lasting: string[] = [], settled: string[] = [];
+    const skip = (name: string, reason: SkipReason) => {
+      unread++;
+      skipped[reason] = (skipped[reason] ?? 0) + 1;
+      if (unreadPaths.length < NAMED_SKIPS) unreadPaths.push({ path: name, reason });
+      if (!PASSING_SKIPS.has(reason)) lasting.push(name);
+    };
     // A path that moved, even one whose move file identity could prove, is recorded as it is now: its loss alert opens
     // and stays open until a person handles it (equal content found elsewhere is shown on it, unproven). Each path is
     // read and recorded in turn, so no more than one note is held at a time. Guarded read, and a note written within
@@ -187,18 +202,22 @@ async function reconcile(): Promise<ServerReconciliation> {
       let bytes: Buffer | null;
       try {
         const read = await guardedRead(name, true);
-        if ("skipped" in read) { skip(read.skipped); continue; }
+        if ("skipped" in read) { skip(name, read.skipped); continue; }
         bytes = read.bytes;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") { skip("unreadable"); continue; }
+        if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") { skip(name, "unreadable"); continue; }
         bytes = null;
       }
+      settled.push(name);
       try { journal.reconcile(name, bytes); } catch (error) { if (!failed) { failed = true; failure = error; } }
     }
+    // A trace that cannot be written (a full journal) keeps neither the loss check nor the answer from coming.
+    try { journal.recordUnreadable({ unread: lasting, settled }); }
+    catch (error) { logger.warning(`Save journal: the unread paths could not be recorded (${causeOf(error)}).`); }
     journal.checkDisappearances();
     if (failed) throw failure;
     if (unread) logger.info(`Save journal reconciliation skipped ${unread} path(s) until the next run: ${JSON.stringify(skipped)}.`);
-    return { done: true, directory: journal.directory, unread, skipped };
+    return { done: true, directory: journal.directory, unread, skipped, unreadPaths };
   } catch (error) {
     logger.warning(`Save journal reconciliation of this server's creations failed (${causeOf(error)}).`);
     return { done: false, cause: causeOf(error) };

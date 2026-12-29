@@ -1020,10 +1020,18 @@ configurable.
   version (périphérique, inode, taille, mtime et ctime en nanosecondes) ne
   doit pas changer pendant la lecture. Une note qui ne passe pas est sautée
   jusqu’au prochain événement, jamais lue ailleurs : `last.unread` compte les
-  chemins sautés et `last.skipped` les donne par raison (`identity-mismatch`,
+  chemins sautés, `last.unreadPaths` nomme les 50 premiers avec leur raison, et
+  `last.skipped` les compte par raison (`identity-mismatch`,
   `identity-unavailable`, `not-regular-file`, `link-count`, `too-large`,
-  `recent-write`, `changed-while-read`, `unreadable`). Une publication dont
-  la note est sautée reste non confirmée. Ce contrôle exige Linux : sur un
+  `recent-write`, `changed-while-read`, `unreadable`). Un saut qui dure (toute
+  raison sauf `recent-write` et `changed-while-read`) est aussi gardé dans le
+  magasin, d’un démarrage à l’autre, jusqu’à ce qu’un passage lise la note ou la
+  constate absente : chaque lecture des alertes liste ces chemins dans
+  `unreadNotes` (`total`, 50 premiers `paths`). Une telle note n’est pas
+  vérifiée : une perte n’y serait pas vue. C’est une incertitude, jamais comptée
+  comme une perte, et elle ne suspend pas les écritures d’agent. Rendez à la note
+  son dossier, son type ou ses droits, et l’événement suivant la lit. Une
+  publication dont la note est sautée reste non confirmée. Ce contrôle exige Linux : sur un
   autre système, l’identité ne peut pas être lue, chaque note est sautée
   (`identity-unavailable`), aucune perte n’est enregistrée et aucune
   publication n’est confirmée.
