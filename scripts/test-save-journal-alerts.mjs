@@ -712,6 +712,8 @@ if (file) {
     const probe = path.join(scratch, "cost-probe.mjs");
     await writeFile(probe, `import { createHook } from "node:async_hooks";
 const now = Date.now.bind(Date); Date.now = () => now() + 10_000;
+// The reconciliation pauses once a turn has lasted long enough: a clock of its own, whatever the speed of the machine.
+let clock = 0; performance.now = () => clock += 5;
 const { reconcileServerCreations } = await import(${JSON.stringify(new URL("../dist/services/operations/publicationJournalTrial.js", import.meta.url).href)});
 let requests = 0, turns = 0, running = true;
 const turn = () => { turns++; if (running) setImmediate(turn); };
