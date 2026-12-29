@@ -177,8 +177,8 @@ est `VALIDATION_ERROR`. Les tables de propriétés sont prises en charge à
 partir de Bases Bridge 1.3.1, avec `filterVersion: 1` dans la réponse REST.
 
 À partir du Bridge 1.3.2, les deux modes utilisent le moteur d’Obsidian
-pour appliquer les filtres globaux, les filtres de vue, le tri et la limite de
-la vue (`source: "engine"`). Le moteur évalue les formules nécessaires aux
+pour appliquer les filtres globaux, les filtres de vue et la limite de la vue
+(`source: "engine"`). Le moteur évalue les formules nécessaires aux
 filtres ou au tri de la vue. Le Bridge applique ensuite `filter` et `sort` de
 la requête, puis la pagination. `baseSnapshot` décrit les octets exacts de la
 Base fournis au moteur.
