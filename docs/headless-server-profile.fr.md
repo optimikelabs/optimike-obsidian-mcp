@@ -1430,6 +1430,13 @@ option.
   délai expire pendant une recherche sur l’autre worker s’arrête dès
   qu’aucune recherche ne tourne plus. Une recherche qui suit une inactivité
   plus longue que ce délai retokénise donc son périmètre.
+  `OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS` (entier à partir de 30, inférieur
+  au délai d’inactivité ; non défini par défaut) lance une recherche d’entretien au
+  démarrage, puis une par période, sauf si un client cherche, pour que les workers
+  ne s’arrêtent jamais. Leur mémoire reste alors allouée en permanence. Une
+  recherche faite plus de 60 secondes après la précédente relit quand même ses
+  notes. Une valeur invalide arrête le démarrage avec
+  `headless_search_keep_warm_invalid`, sans répéter la valeur.
 
 ### Fraîcheur de `smart_semantic_search`
 

@@ -271,6 +271,24 @@ export function headlessSearchEnabled(): boolean {
   return config.obsidianRuntimeMode === "headless-readonly" && config.obsidianHeadlessSearch;
 }
 
+/**
+ * Opt-in: one maintenance search at startup, then one per period, so that a
+ * client search does not find the workers stopped.
+ * It is skipped while a client searches, and a failure waits for the next one.
+ */
+export function keepHeadlessSearchWarm(): void {
+  const period = config.obsidianHeadlessSearchKeepWarmMs;
+  if (!period || !headlessSearchEnabled()) return;
+  const warmHeadlessSearch = async () => {
+    if (!runningSearches) {
+      await searchHeadless({ query: "warm", mode: "ranked", responseMode: "compact", page: 1, pageSize: 1,
+        maxMatchesPerFile: 1, contextLength: 0 } as ObsidianGlobalSearchInput, { sinceDate: null, untilDate: null }).catch(() => {});
+    }
+    setTimeout(warmHeadlessSearch, period).unref();
+  };
+  void warmHeadlessSearch();
+}
+
 export async function searchHeadless(
   params: ObsidianGlobalSearchInput,
   dates: { sinceDate: Date | null; untilDate: Date | null },

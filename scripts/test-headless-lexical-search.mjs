@@ -1526,6 +1526,40 @@ test("OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS accepts 60 to 3600 and keeps the pri
   });
 });
 
+test("OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS starts the workers without a client and renews them before they idle out", async () => {
+  const { OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: _idle, OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: _warm, ...environment } = process.env;
+  const warmMs = ([warm, idle]) => promisify(execFile)(process.execPath, ["--input-type=module", "--eval",
+    'const { config } = await import("./dist/config/index.js"); console.log(config.obsidianHeadlessSearchKeepWarmMs);'],
+  { env: { ...environment, OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_VAULT: vault,
+    ...(warm !== undefined && { OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: warm }),
+    ...(idle !== undefined && { OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: idle }) } })
+    .then(({ stdout }) => Number(stdout.trim()), error => error);
+  const accepted = [[[undefined], 0], [["30"], 30_000], [["59"], 59_000], [["599", "600"], 599_000]];
+  // A period that reaches the idle delay would let the workers stop between two searches.
+  const refused = [["29"], ["60"], ["600", "600"], ["77.5", "600"], [""]];
+  const outcomes = await Promise.all([...accepted.map(([values]) => values), ...refused].map(warmMs));
+  accepted.forEach(([values, ms], at) => assert.equal(outcomes[at], ms, String(values)));
+  refused.forEach((values, at) => assert.match(outcomes[accepted.length + at].stderr ?? "", /headless_search_keep_warm_invalid: /u, String(values)));
+  assert.equal(outcomes[accepted.length + 3].stderr.includes("77.5"), false, "the refused value is echoed");
+
+  const corpus = path.join(scratch, "keep-warm");
+  const clockFile = path.join(scratch, "keep-warm-clock.txt");
+  await writeIndexCorpus(corpus, ["Warm"], 4, 10);
+  await withClient(async () => {
+    const call = workerControl(clockFile);
+    for (let round = 1; round <= 3; round++) {
+      await call("timer", { name: "warmHeadlessSearch", armed: round });
+      const { workers } = await call("workers");
+      assert.deepEqual(workers.map(({ jobs, stopRequested }) => ({ jobs, stopRequested })), [{ jobs: round, stopRequested: false }]);
+      await call("advance", { ms: 500_000 });
+    }
+  }, {
+    vaultPath: corpus,
+    preload: workerClock,
+    env: { LEXICAL_CLOCK_FILE: clockFile, OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: "600", OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: "500" },
+  });
+});
+
 test("a ranked index above the budget evicts the least recently used indexes of other notes without changing results", async () => {
   // Each folder's estimated indexes fit the test budget alone, not together.
   const corpus = path.join(scratch, "index-eviction");

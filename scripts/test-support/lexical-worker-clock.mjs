@@ -17,7 +17,7 @@ import workerThreads, { isMainThread, threadId } from "node:worker_threads";
 if (isMainThread && process.env.LEXICAL_CLOCK_FILE) {
   let now = 0;
   const timers = new Set();
-  let virtual = new Set(["expireIdleSearchWorker", "expireIdleSemanticWorker"]);
+  let virtual = new Set(["expireIdleSearchWorker", "expireIdleSemanticWorker", "warmHeadlessSearch"]);
   // Named timers armed and cleared before they ran, virtual or not.
   const counts = new Map();
   const countWaiters = [];

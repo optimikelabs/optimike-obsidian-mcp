@@ -407,6 +407,7 @@ const EnvSchema = z
     // Seconds a headless primary search worker and the hybrid semantic worker
     // stay warm after their last search. Unset keeps 60; it can only lengthen it.
     OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: z.string().optional(),
+    OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: z.string().optional(),
     // Estimated MiB budget for retained compact ranked lexical indexes in the
     // headless primary search worker. Unset keeps 256.
     OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB: z.string().optional(),
@@ -422,6 +423,11 @@ const EnvSchema = z
     if (idle !== undefined && !(/^[0-9]{1,4}$/u.test(idle) && Number(idle) >= 60 && Number(idle) <= 3600)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS"],
         message: "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS must be an integer from 60 to 3600." });
+    }
+    const keepWarm = env.OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS;
+    if (keepWarm !== undefined && !(/^[0-9]{1,4}$/u.test(keepWarm) && Number(keepWarm) >= 30 && Number(keepWarm) < Number(idle ?? 60))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS"],
+        message: "OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS must be an integer from 30, below OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS." });
     }
     if (env.OAUTH_RESOURCE_URL !== undefined) {
       try {
@@ -594,6 +600,8 @@ if (!parsedEnv.success) {
       console.error("semantic_budget_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
+    if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS")
+      console.error("headless_search_keep_warm_invalid: " + issue.message);
     if (issue.path[0] === "OAUTH_RESOURCE_URL")
       console.error("oauth_resource_url_invalid: " + issue.message);
     if (issue.path[0] === "OAUTH_ISSUER_URL")
@@ -765,6 +773,8 @@ export const config = {
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
   obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
   obsidianHeadlessSearchIdleMs: Number(env.OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS ?? 60) * 1000,
+  /** Period of the maintenance search that keeps headless search warm; 0 when unset. */
+  obsidianHeadlessSearchKeepWarmMs: Number(env.OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS ?? 0) * 1000,
   obsidianHeadlessLexicalCacheMaxMb: Number(env.OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB ?? 256),
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
