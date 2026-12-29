@@ -1252,6 +1252,38 @@ try{return journal.preparePublication(request);}finally{DatabaseSync.prototype.e
     } finally { journal.close(); }
   });
 
+  // The worker answered, then synchronous work (the save journal on a slow disk) held the event loop past the execution
+  // lease: no heartbeat ran, but this runtime is alive and its answer stands. A refusal that wrote nothing is never
+  // recorded as uncertain, nor is a verified creation. Same rule as R-lease of the replacements; the clock is controlled.
+  if (wanted("journal-error")) await check("an answer the worker gives after the execution lease's nominal expiry is recorded as that answer", async () => {
+    const { applyHeadlessNoteCreate } = await import("../dist/services/operations/headlessNoteCreateApply.js");
+    const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+    const { VERDICT } = await import("../dist/services/operations/headlessNoteCreate.js");
+    const { BaseErrorCode, McpError } = await import("../dist/types-global/errors.js");
+    let now = Date.parse("2026-12-07T00:00:00.000Z");
+    const journal = new ObsidianNoteReplaceJournal(path.join(scratch, "journal-error", "lease-plans.sqlite"),
+      { now: () => now, executionLeaseMs: 1_000, executionSweepIntervalMs: 100 });
+    try {
+      const answers = {
+        refused: () => { throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Refused before any effect.",
+          { reasonCode: "save_journal_prepare_refused", mutationMayHaveApplied: false, retryable: false }); },
+        committed: plan => ({ operationId: plan.operationId, state: "settled", verdict: VERDICT.committed }),
+      };
+      const recorded = {};
+      for (const [name, answer] of Object.entries(answers)) {
+        const content = `Answered late: ${name}.\n`;
+        const planned = journal.create({ idempotencyKey: key("lease-" + name), requestDigest: sha("lease-" + name), path: `Agents/Lease-${name}.md`,
+          beforeSha256: sha(""), afterSha256: sha(content), nextContent: content, bindingFingerprint: sha("binding") });
+        const planner = { creationCommand: async () => ({ command: {} }), appliedDates: () => undefined,
+          createNote: async plan => { now += 2_000; return answer(plan); },
+          reconcileNote: async plan => ({ operationId: plan.operationId, state: "absent" }) };
+        const { status, failure } = await applyHeadlessNoteCreate(journal, planner, planned);
+        recorded[name] = [status, failure];
+      }
+      assert.deepEqual(recorded, { refused: ["rejected", "save_journal_prepare_refused"], committed: ["committed", undefined] });
+    } finally { journal.close(); }
+  });
+
 
   if (wanted("audit-control")) await check("the audit sees promise, callback and synchronous calls on vault paths", async () => {
     const canary = path.join(vault, "Outside/Canary.md");
