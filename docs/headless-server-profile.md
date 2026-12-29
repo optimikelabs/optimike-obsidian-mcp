@@ -933,7 +933,8 @@ effect on the vault. The journal module is this repository's
   it at the interval you accept, then read `obsidian_save_journal_alerts`.
 - Set, change or remove the variable only when no creation is in flight. First
   call `obsidian_note_create_status` on every plan already applied, until each
-  is `committed` or `rejected`. A creation published without the variable but not yet `committed` stays
+  is final: `committed`, `conflict`, `rejected` or `failed`. A creation published
+  without the variable but not yet `committed` stays
   `outcome_unknown` on a server that has it: the journal holds no copy of it and
   invents none. A creation prepared with the variable stays `outcome_unknown`
   (`save_journal_publication_pending`) on a server without it, until a server

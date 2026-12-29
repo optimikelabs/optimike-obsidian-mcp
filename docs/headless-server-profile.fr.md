@@ -1020,7 +1020,8 @@ configurable.
   `obsidian_save_journal_alerts`.
 - Ne posez, ne changez ou ne retirez la variable que si aucune création n’est en
   vol. Appelez d’abord `obsidian_note_create_status` sur chaque plan déjà
-  appliqué, jusqu’à ce que chacun soit `committed` ou `rejected`. Une création publiée sans la variable
+  appliqué, jusqu’à ce que chacun soit dans un état final : `committed`, `conflict`,
+  `rejected` ou `failed`. Une création publiée sans la variable
   mais pas encore `committed` reste `outcome_unknown` sur un serveur qui l’a : le
   magasin n’en garde aucune copie et n’en invente pas. Une création préparée avec
   la variable reste `outcome_unknown` (`save_journal_publication_pending`) sur un
