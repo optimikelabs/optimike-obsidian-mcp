@@ -1557,7 +1557,9 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit,
       sending.offset = end;
     }
     sending.awaiting = { field: index, offset: end };
-    port.postMessage({ type: "append-chunk", field: index, data }, field.text ? [] : [data.buffer]);
+    // Copied, never transferred: Electron's main process receives a message that transfers an ArrayBuffer
+    // from the renderer as null.
+    port.postMessage({ type: "append-chunk", field: index, data });
   }
 
   function receive(event) {
