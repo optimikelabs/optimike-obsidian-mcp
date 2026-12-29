@@ -1025,8 +1025,8 @@ configurable.
   `identity-unavailable`, `not-regular-file`, `link-count`, `too-large`,
   `recent-write`, `changed-while-read`, `unreadable`). Un saut qui dure (toute
   raison sauf `recent-write` et `changed-while-read`) est aussi gardé dans le
-  magasin, d’un démarrage à l’autre, jusqu’à ce qu’un passage lise la note ou la
-  constate absente : chaque lecture des alertes liste ces chemins dans
+  magasin, d’un démarrage à l’autre, jusqu’à ce qu’un passage lise la note, la
+  constate absente ou ne la surveille plus (son plan a été abandonné) : chaque lecture des alertes liste ces chemins dans
   `unreadNotes` (`total`, 50 premiers `paths`). Une telle note n’est pas
   vérifiée : une perte n’y serait pas vue. C’est une incertitude, jamais comptée
   comme une perte, et elle ne suspend pas les écritures d’agent. Rendez à la note

@@ -18,7 +18,7 @@ type Journal = {
   abandonPublication(request: {planId:string}): unknown;
   watchedPaths(): Set<string>;
   reconcile(name: string, bytes: Buffer | null): void;
-  recordUnreadable(run: { unread: string[]; settled: string[] }): void;
+  recordUnreadable(run: { watched: Set<string>; unread: string[]; settled: string[] }): void;
   checkDisappearances(): unknown;
   directory: string;
   close(): void;
@@ -169,7 +169,7 @@ export function serverJournalDirectory(): string {
  * Never throws: a failure is logged and returned. A path that the guarded read does not read now (see SkipReason: not
  * provably the note, written within the last RECENT_WRITE_MS, changed while read, unreadable) is skipped, counted by
  * reason (unread, skipped) and named (unreadPaths), until the next run. A skip that lasts is also kept in the journal,
- * until a run reads the note or finds it absent: not verified, which is neither a loss nor an alert. */
+ * until a run reads the note, finds it absent or no longer watches it: not verified, which is neither a loss nor an alert. */
 export async function reconcileServerCreations(trigger: ReconciliationTrigger): Promise<ServerReconciliation | undefined> {
   if (!config.headlessCreateSaveJournalDirectory) return undefined;
   const result = await reconcile();
@@ -198,7 +198,8 @@ async function reconcile(): Promise<ServerReconciliation> {
     // the next. One path that cannot be recorded never keeps the others, nor the loss check, from running.
     let failure: unknown;
     let failed = false;
-    for (const name of journal.watchedPaths()) {
+    const watched = new Set(journal.watchedPaths());
+    for (const name of watched) {
       let bytes: Buffer | null;
       try {
         const read = await guardedRead(name, true);
@@ -212,7 +213,7 @@ async function reconcile(): Promise<ServerReconciliation> {
       try { journal.reconcile(name, bytes); } catch (error) { if (!failed) { failed = true; failure = error; } }
     }
     // A trace that cannot be written (a full journal) keeps neither the loss check nor the answer from coming.
-    try { journal.recordUnreadable({ unread: lasting, settled }); }
+    try { journal.recordUnreadable({ watched, unread: lasting, settled }); }
     catch (error) { logger.warning(`Save journal: the unread paths could not be recorded (${causeOf(error)}).`); }
     journal.checkDisappearances();
     if (failed) throw failure;
