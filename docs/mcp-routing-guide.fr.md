@@ -42,14 +42,27 @@ surface complète et d’administration explicite. Voir
 ## Couverture de la recherche textuelle
 
 `obsidian_global_search` dispose de 40 secondes par appel en mode live et avec
-le cache partagé. En live, la recherche examine au plus 1 000 candidats dans le périmètre.
+le cache partagé.
+Si la recherche en direct n’a pu examiner aucune note après 30 secondes,
+elle utilise le temps restant pour interroger le cache partagé, quand
+celui-ci est configuré. Le champ `source` indique quel moteur a fourni
+les résultats.
+
+Si le délai expire avant l’examen du premier candidat, l’outil renvoie
+`TIMEOUT`. Si tous les candidats sont illisibles, il renvoie
+`SERVICE_UNAVAILABLE`. Réessayer plus tard ou limiter la recherche à un dossier.
+Une recherche complète sans correspondance reste un succès. Si
+`coverage.partial` vaut `true`, une page vide ne permet pas de conclure
+que le coffre ne contient aucune correspondance.
+
+En live, la recherche examine au plus 1 000 candidats dans le périmètre.
 Avec le cache partagé, elle examine les candidats dans le temps imparti et
 conserve au plus 1 000 notes correspondantes. Un cache vide ou en erreur peut
 relancer une actualisation partagée pendant la recherche. Cette actualisation
 peut se terminer après l’échéance de la requête.
 
-Le champ `source` indique le moteur utilisé. Si une limite est atteinte ou si
-un candidat est illisible, `coverage.partial` vaut `true`. `coverage` indique
+Si une limite est atteinte ou si un candidat est illisible,
+`coverage.partial` vaut `true`. `coverage` indique
 la raison, la phase et le nombre de candidats découverts et examinés. Les
 totaux, le tri et les pages portent alors sur les seuls résultats collectés.
 Si une limite est atteinte, préciser `searchInPath` ou la requête. L’inventaire

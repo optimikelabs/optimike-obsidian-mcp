@@ -307,6 +307,8 @@ const HEADLESS_SEARCH_MESSAGES = new Map([
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
+  "global_search_timeout",
+  "global_search_unreadable",
   "link_index_building",
   "link_index_refresh_failed",
   "link_index_version_newer",
@@ -853,6 +855,10 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown, retryable
 function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "global_search_unreadable")
+    return "None of the candidate notes could be read. Check vault availability and retry.";
+  if (reasonCode === "global_search_timeout")
+    return "The search timed out and no note was examined. Retry or narrow searchInPath or the query.";
   if (reasonCode === "semantic_index_unavailable")
     return "No usable Smart Connections index: SMART_ENV_DIR is not set, or its store (.smart-env) is missing, empty or unreadable. Let Smart Connections build its index in Obsidian, or set SMART_ENV_DIR, then retry. Use text search meanwhile.";
   if (reasonCode === "semantic_vectors_incompatible")
