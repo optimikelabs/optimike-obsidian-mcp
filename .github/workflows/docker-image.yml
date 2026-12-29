@@ -1,0 +1,43 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "Dockerfile"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "src/**"
+      - ".github/workflows/docker-image.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-image:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build the image
+        run: docker build -t optimike-obsidian-mcp:ci .
+      - name: Check the user, the writable folders and the compiled server
+        run: |
+          docker run --rm --network none optimike-obsidian-mcp:ci sh -ec '
+            test "$(id -u):$(id -g)" = "10001:10001"
+            test -w /var/lib/optimike-mcp/cache
+            test -w /var/lib/optimike-mcp/state
+            test -w /usr/src/app/logs
+            node --check dist/index.js
+            test ! -e node_modules/typescript
+          '
