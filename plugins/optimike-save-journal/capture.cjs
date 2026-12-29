@@ -17,8 +17,9 @@ const SYNC_PLUGINS = new Set(["obsidian-livesync", "remotely-save", "remotely-sa
 const SYNC_METHODS = ["_sync", "syncFileDown", "restoreVersion"];
 const PLUGIN_FRAME = /\bplugin:([\w-]+):\d+:\d+|app:\/\/obsidian\.md\/_plugin\/[^\s()]+\?id=([\w-]+):\d+:\d+/g;
 const CORE_WRITES = {
-  process: /\b(?:processFrontMatter|updateInternalLinks|renameProperty|saveFrontmatter|insertIntoFile)\b/,
-  create: /\bcreateNewFile\b/,
+  process: /\b(?:processFrontMatter|updateInternalLinks|renameProperty|renameTagInFile|saveFrontmatter|insertIntoFile|mergeInto)\b/,
+  // Obsidian 1.16 creates every new note from createFileAtPath.
+  create: /\b(?:createNewFile|createFileAtPath)\b/,
   modify: /\bselectSuggestion\b/,
 };
 
@@ -327,7 +328,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     }
     if (!CORE_WRITES[method]?.test(frame) || !/\bapp\.js:\d+:\d+\)?$/.test(frame)) return false;
     const coreGesture = method === "modify" ||
-      (method === "process" && /\b(?:updateInternalLinks|renameProperty|saveFrontmatter)\b/.test(frame));
+      (method === "process" && /\b(?:updateInternalLinks|renameProperty|renameTagInFile|saveFrontmatter)\b/.test(frame));
     if (coreGesture && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) return "intentional";
     return true;
   }

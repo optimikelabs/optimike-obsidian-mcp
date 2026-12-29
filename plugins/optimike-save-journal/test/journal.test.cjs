@@ -2643,6 +2643,13 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   assert.equal(submitted.intentionalLocal, true);
   assert.equal(submitted.personAction, undefined);
   assert.deepEqual(journal.checkDisappearances(), []);
+  // Obsidian 1.16 renames a tag in every note, and rewrites the links of a merged note, from new methods.
+  await native('return (function renameTagInFile() { return vault.process(file, s => s.replace("[[Nouveau]]", "#tag")); })();');
+  assert.equal(latest.localWrite, true);
+  assert.equal(submitted.intentionalLocal, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  await native('return (function mergeInto() { return vault.process(file, s => s + "Merged\\n"); })();');
+  assert.equal(latest.localWrite, true);
   await save("Paragraphe sauvegardé\n");
   await native('return (function selectSuggestion() { return vault.modify(file, "Paragraphe sauvegardé ^bloc1\\n"); })();');
   assert.equal(latest.localWrite, true);
