@@ -148,9 +148,10 @@ docker run --rm -u 0 -v <volume>:/data <new-image> chown -R 10001:10001 /data
 ```
 
 For a bind mount, replace `<volume>` with the absolute host path. On Linux, this
-changes the owner of the host files themselves. Do not run this command on the
-vault, which only needs to be readable by `10001`. Every note must be readable:
-one unreadable note makes search fail.
+changes the owner of the host files themselves, including any other file system
+mounted below that folder: use only a folder dedicated to this server. Do not
+run this command on the vault, which only needs to be readable by `10001`. Every
+note must be readable: one unreadable note makes search fail.
 
 If the cache volume is not writable, the server exits with code `1` and names
 the cache path on stderr. If the logs volume is not writable, the server starts
