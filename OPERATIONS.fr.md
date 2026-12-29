@@ -240,8 +240,18 @@ Les commandes complètes, états d’échec et gates de release vivent dans
 [Bundle des Bridges, mise à niveau et rollback](docs/bridge-packaging.fr.md).
 
 Mettre à niveau ensemble le MCP et le bundle des Bridges de la même release. Le
-MCP 3.23.2 livre Atomic Write Bridge 0.10.1, Operon Bridge 0.9.9 et Bases Bridge
-1.3.2. Avant de basculer ou de restaurer la paire, vider les opérations en
+bundle actuel livre Atomic Write Bridge 0.11.0, Operon Bridge 0.9.9 et Bases
+Bridge 1.3.3. Le serveur accepte encore Atomic Write Bridge 0.10.1 et Bases
+Bridge 1.3.2, avec deux différences :
+
+- Atomic Write Bridge 0.10.1 ne peut pas prouver la racine du coffre. Avec
+  `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`, le serveur journalise
+  `Vault instructions local binding failed (proof_rejected).` et lit les
+  fichiers d’instructions par Local REST API.
+- Bases Bridge 1.3.2 ignore le tri enregistré dans une vue. `bases_query` peut
+  renvoyer d’autres lignes pour une vue limitée, sans avertissement.
+
+Avant de basculer ou de restaurer la paire, vider les opérations en
 attente et les fences de préparation des dates
 ([Clore les opérations incertaines](#clore-les-opérations-incertaines)).
 
