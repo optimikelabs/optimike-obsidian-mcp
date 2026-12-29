@@ -902,13 +902,27 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
     version.click();
     const buttons = version.closest(".modal").querySelectorAll(".modal-setting-titlebar-actions button");
     if (buttons.length !== 2) throw new Error("Unexpected File Recovery buttons");
+    // A persistent alert notice can cover the button in this small window: the click must reach the button.
+    for (const notice of document.querySelectorAll(".notice-container, .notice")) notice.style.pointerEvents = "none";
     const box = buttons[1].getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    if (!buttons[1].contains(document.elementFromPoint(point.x, point.y))) throw new Error("Restore button is covered");
+    return point;
   }, { recovery, prior });
   // Only a person's click is a restore: element.click() is untrusted, CDP mouse input is trusted.
   for (const type of ["mousePressed", "mouseReleased"]) {
-    await send("Input.dispatchMouseEvent", { type, ...restoreButton, button: "left", clickCount: 1 });
+    // A frozen renderer never answers: fail on it by name rather than at the session's time limit.
+    let timer;
+    const frozen = new Promise((_, reject) => {
+      timer = setTimeout(reject, 15_000, new Error("Obsidian froze on a person's click (" + type + ")"));
+    });
+    try {
+      await Promise.race([send("Input.dispatchMouseEvent", { type, ...restoreButton, button: "left", clickCount: 1 }), frozen]);
+    } finally { clearTimeout(timer); }
   }
+  await evaluate(() => {
+    for (const notice of document.querySelectorAll(".notice-container, .notice")) notice.style.pointerEvents = "";
+  });
   await localReceipt(recovery, prior);
 
   const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
@@ -1277,11 +1291,13 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   });
   const hookStatus = await evaluate(id => {
     const plugin = app.plugins.plugins[id];
-    const wrapped = app.vault.modify;
     const notice = plugin.hookNotice;
-    return !plugin.checkCaptureHooks() && app.vault.modify === wrapped && plugin.hookNotice === notice;
+    const reported = plugin.checkCaptureHooks();
+    const top = app.vault.modify;
+    plugin.checkCaptureHooks();
+    return !reported && plugin.hookNotice === notice && app.vault.modify === top && plugin.nativeCapture.healthy();
   }, id);
-  assert.equal(hookStatus, true, "an intact inner hook stays in its chain without a notice");
+  assert.equal(hookStatus, true, "a wrapper over intact hooks raises no notice and nothing stacks");
   const scriptSave = await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
   await evaluate(() => window.fixtureScript(app.vault.getFileByPath("Script.md"), "A checked task\n- [x] Task\n"));
   await waitForAlert(scriptSave.seq);

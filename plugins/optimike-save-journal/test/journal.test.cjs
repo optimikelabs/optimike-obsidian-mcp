@@ -1430,7 +1430,7 @@ test("a full journal suspends agent writes with a visible reason, keeps human sa
   setLimit(128 * 1024);
   // Native capture is simulated as active; the gate, the worker and the journal are real.
   const { create } = pluginFixture(config, undefined, {
-    installCapture: () => ({ uninstall() {}, repair: () => false, duringEvent() {} }),
+    installCapture: () => ({ uninstall() {}, healthy: () => true, repair: () => false, duringEvent() {} }),
   });
   const keepAlive = setTimeout(() => {}, 60_000);
   const until = async (done, label) => {
