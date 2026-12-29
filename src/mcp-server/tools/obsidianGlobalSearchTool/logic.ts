@@ -354,7 +354,8 @@ export const processObsidianGlobalSearch = async (
 
   let reachedLimit: "candidate_limit" | "result_limit" | undefined;
   let skippedCandidate = false;
-  let examinedNote = false; // candidatesScanned also counts unreadable candidates
+  // A note within the date filter was read. candidatesScanned also counts the others.
+  let examinedNote = false;
 
   function respond(reason?: PartialSearchCoverage["reason"]) {
     allFilteredResults.sort((a, b) => {
@@ -397,12 +398,19 @@ export const processObsidianGlobalSearch = async (
   async function scan() {
     if (obsidianService) {
       const liveWindow = new AbortController();
-      const windowTimer = vaultCacheService && setTimeout(
-        () => { if (!examinedNote) liveWindow.abort(liveWindowExpired); },
-        Math.max(0, budgetMs * (1 - CACHE_FALLBACK_SHARE) - (performance.now() - startedAt)),
-      );
+      const liveSignal = AbortSignal.any([searchSignal, liveWindow.signal]);
+      const liveWindowMs = vaultCacheService ? budgetMs * (1 - CACHE_FALLBACK_SHARE) : Infinity;
+      const closeLiveWindow = () => { if (!examinedNote) liveWindow.abort(liveWindowExpired); };
+      const windowTimer = vaultCacheService &&
+        setTimeout(closeLiveWindow, Math.max(0, liveWindowMs - (performance.now() - startedAt)));
+      const checkLive = () => {
+        checkBudget();
+        // A blocked event loop can deliver a late read before the timer fires.
+        if (performance.now() - startedAt >= liveWindowMs) closeLiveWindow();
+        liveSignal.throwIfAborted();
+      };
       try {
-        await scanLive(obsidianService, AbortSignal.any([searchSignal, liveWindow.signal]));
+        await scanLive(obsidianService, liveSignal, checkLive);
         return;
       } catch (error) {
         checkBudget();
@@ -418,11 +426,7 @@ export const processObsidianGlobalSearch = async (
     await scanCache();
   }
 
-  async function scanLive(service: ObsidianRestApiService, liveSignal: AbortSignal) {
-    function checkLive(): void {
-      checkBudget();
-      liveSignal.throwIfAborted();
-    }
+  async function scanLive(service: ObsidianRestApiService, liveSignal: AbortSignal, checkLive: () => void) {
     const apiContext = { ...opContext, subOperation: "discoverLiveCandidates" };
     strategyMessage = `Attempting live API search with retries (timeout: ${API_SEARCH_TIMEOUT_MS / 1000}s per attempt). `;
 
@@ -485,7 +489,7 @@ export const processObsidianGlobalSearch = async (
     const fetchContext = { ...opContext, subOperation: "fetchStatsForApiResults" };
 
     for (const { filename } of candidates) {
-      checkBudget();
+      checkLive();
       if (progress.candidatesScanned === MAX_LIVE_SEARCH_CANDIDATES) {
         reachedLimit = "candidate_limit";
         break;
@@ -498,7 +502,7 @@ export const processObsidianGlobalSearch = async (
           service.getFileContent(filename, "json", fetchContext, { signal: liveSignal }),
           liveSignal,
         ) as NoteJson;
-        checkBudget();
+        checkLive();
         content = note.content;
         ({ mtime, ctime } = note.stat);
       } catch (error) {
@@ -512,8 +516,10 @@ export const processObsidianGlobalSearch = async (
         continue;
       }
 
-      if (matchesDateFilter(mtime)) collectMatches(filename, content, mtime, ctime, fetchContext);
-      examinedNote = true;
+      if (matchesDateFilter(mtime)) {
+        collectMatches(filename, content, mtime, ctime, fetchContext);
+        examinedNote = true;
+      }
       progress.candidatesScanned++;
     }
     strategyMessage += `Processed ${allFilteredResults.length} files matching all filters. `;
@@ -564,9 +570,7 @@ export const processObsidianGlobalSearch = async (
 
     for (const entry of entries) {
       checkBudget();
-      if (!matchesDateFilter(entry.mtime)) {
-        examinedNote = true;
-      } else {
+      if (matchesDateFilter(entry.mtime)) {
         try {
           const cached = await withSearchSignal(vaultCacheService.getEntry(entry.path), searchSignal);
           checkBudget();

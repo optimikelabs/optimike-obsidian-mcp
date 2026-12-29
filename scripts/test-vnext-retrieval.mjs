@@ -301,6 +301,52 @@ test("live: distinguish an unreadable result set from a complete search with no 
   assert.equal(empty.coverage, undefined);
 });
 
+test("live: a first read delivered after the live window goes to the cache even if the timer has not fired", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  let reads = 0;
+  const result = await processObsidianGlobalSearch(
+    schema.parse({ query: "needle" }), context, {
+      async searchSimple() { return largeVault; },
+      async getFileContent() {
+        assert.equal(++reads, 1, "no live read may start once the window is over");
+        now = 30_500; // the event loop was blocked past the window
+        return { ...syntheticNote, content: "other" };
+      },
+    }, syntheticCache(3, (i) => i === 2 ? "needle" : "other"),
+  );
+  assert.equal(result.source, "shared-cache");
+  assert.equal(result.coverage, undefined);
+  assert.deepEqual(result.results.map(({ path }) => path), ["Synthetic/Note-2.md"]);
+});
+
+for (const mode of ["live", "cache"]) {
+  test(`${mode}: a note excluded by date does not count as examined`, async () => {
+    const old = { path: "Old.md", content: "needle", mtime: 1_000, ctime: 1_000 };
+    const recent = { path: "Recent.md", content: "needle", mtime: 1_700_000_000_000, ctime: 1_700_000_000_000 };
+    const search = (notes) => processObsidianGlobalSearch(
+      schema.parse({ query: "needle", modified_since: "2020-01-01T00:00:00Z" }), context,
+      mode === "live" ? {
+        async searchSimple() { return notes.map(({ path }) => ({ filename: path })); },
+        async getFileContent(path) {
+          if (path === recent.path) throw new Error("unreadable");
+          return { content: old.content, stat: old };
+        },
+      } : undefined,
+      mode === "live" ? undefined : {
+        isReady: () => true,
+        getEntriesByPrefix: () => notes,
+        async getEntry(path) { return path === recent.path ? undefined : old; },
+      },
+    );
+    await assert.rejects(search([old, recent]), { code: "SERVICE_UNAVAILABLE" });
+    const allExcluded = await search([old]);
+    assert.equal(allExcluded.totalFilesFound, 0);
+    assert.equal(allExcluded.coverage, undefined, "a filter that excludes every note is a complete search");
+  });
+}
+
 test("live: a deadline reached with only unreadable candidates is an error, not an empty result", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let reads = 0;
