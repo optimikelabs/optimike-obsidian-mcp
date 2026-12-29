@@ -3,7 +3,7 @@ import { McpError } from "../../types-global/errors.js";
 import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
-import { SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
+import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
 import { stagingNameOf } from "./headlessReplacePublication.js";
 import type { FilesystemWriteResult } from "./headlessWriteAuthority.js";
@@ -20,16 +20,6 @@ const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 const NOT_STARTED_RETRY = "publication_not_started_retry";
 const SEAL_CONFLICTS = new Set(["headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates",
   "headless_operation_file_changed"]);
-
-/** This runtime is alive while it records an answer: its lease is renewed first, so that synchronous work after the
- * worker's answer (save journal, worker journal) cannot let the execution sweep erase that answer. */
-function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, work: () => ObsidianNoteReplacePlan) {
-  try { journal.renewExecutionLease(); } catch { /* The sweep may then leave the plan unknown, never committed. */ }
-  try { return work(); } catch (error) {
-    if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
-    return journal.get(plan.operationId) ?? plan;
-  }
-}
 
 /** Every move is decided on `plan`, the revision read: any change since refuses it, and the plan is read again. */
 function move(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan,

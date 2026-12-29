@@ -20,7 +20,10 @@ export const HEADLESS_NOTE_CREATE_OTHER_NAME = "headless-note-create-other-name"
 const CONFLICTS = new Set(["headless_create_target_exists", "headless_markdown_plan_changed", "note_name_case_collision",
   "path_normalization_collision", "headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates"]);
 
-function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, work: () => ObsidianNoteReplacePlan) {
+/** This runtime is alive while it records an answer: its lease is renewed first, so that synchronous work after the
+ * worker's answer (save journal, worker journal) cannot let the execution sweep erase that answer. */
+export function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, work: () => ObsidianNoteReplacePlan) {
+  try { journal.renewExecutionLease(); } catch { /* The sweep may then leave the plan unknown, never committed. */ }
   try { return work(); } catch (error) {
     if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
     return journal.get(plan.operationId) ?? plan;
