@@ -934,8 +934,9 @@ configurable.
   prépare la copie sous le verrou du coffre, une fois les octets datés ; si la
   réponse du magasin est incertaine, le worker abandonne cette copie et la
   création est `rejected` de la même façon : rien n’est écrit.
-- Un refus qu’expliquent la limite de taille du magasin ou la place libre du
-  disque prend fin de lui-même quand la place revient. Un refus que ni l’une
+- Une préparation refusée pour une raison qu’expliquent la limite de taille du
+  magasin ou la place libre du disque n’est plus refusée dès que la place
+  revient. Un refus que ni l’une
   ni l’autre n’explique (classe `error`) suspend toute écriture d’agent dans
   le magasin jusqu’à une preuve liée au plan refusé. Le serveur garde les
   octets exacts de son propre plan ainsi refusé (dans son journal
@@ -964,6 +965,25 @@ configurable.
   personne seulement sous un code connu (`accepted-unattested`), toute autre
   valeur sous `other`. Les reçus de plan, d’application et de statut ne
   changent pas.
+- Une version que le magasin n’a pas pu copier depuis le coffre à un
+  rapprochement (une capture refusée) ouvre un avis dans `losses` :
+  `loss:0:-<numéro>`, avec `suspendsAgentWrites: true`. Il refuse toute
+  écriture d’agent jusqu’à ce qu’une personne le ferme, même une fois la place
+  revenue : une version manque peut-être dans le magasin. Il en va de même de
+  `loss:0:-999999999999`, le compte des alertes qu’un magasin plein n’a pas pu
+  enregistrer en entier. Rendez la place, contrôlez les notes que l’avis
+  nomme, puis fermez-le sur l’hôte du magasin avec la commande que donne
+  l’outil (`operatorCommand`) :
+
+  ```sh
+  node plugins/optimike-save-journal/resolve.cjs ignore <dossier-journal> loss:0:-1 --reason "<raison>" --vault <chemin-du-coffre>
+  ```
+
+  La commande redemande l’`alertId` et ajoute une ligne à son registre.
+  `ignore` est la seule action : l’avis ne garde aucun octet. Elle refuse si un
+  refus de plus est arrivé depuis l’affichage, et ne lève aucune cause : un
+  magasin toujours plein, ou une cause `error` active, continue de refuser les
+  écritures d’agent. Rien ne ferme ces avis sans une personne.
 - Le serveur ne transmet aucun dossier synchronisé au magasin : celui-ci
   refuse un dossier dans le coffre, mais ne détecte pas les autres dossiers
   synchronisés. Ne placez pas le dossier dans un dossier synchronisé.

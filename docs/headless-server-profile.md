@@ -859,8 +859,8 @@ effect on the vault. The journal module is this repository's
   prepares the copy under the vault lock, once it dated the bytes; if the
   journal's answer is uncertain, the worker abandons that copy and the
   creation is `rejected` the same way: nothing is written.
-- A refusal the journal's size limit or the free disk space explains ends by
-  itself once there is room. A refusal neither explains (class `error`)
+- A refused preparation the journal's size limit or the free disk space
+  explains ends by itself once there is room. A refusal neither explains (class `error`)
   suspends every agent write in the journal until a proof tied to the refused
   plan ends it. The server keeps the exact bytes of its own plan the journal
   refused this way (in its operation journal, up to 1 MiB each and 4 plans at
@@ -885,6 +885,24 @@ effect on the vault. The journal module is this repository's
   person lifted it, and a person's `resolution` only as a known code
   (`accepted-unattested`), any other value as `other`. The receipts of plan,
   apply and status do not change.
+- A version the journal could not copy from the vault at a reconciliation (a
+  refused capture) opens a notice in `losses`: `loss:0:-<number>`, with
+  `suspendsAgentWrites: true`. It refuses every agent write until a person
+  closes it, even once there is room again: a version may be missing from the
+  journal. So does `loss:0:-999999999999`, the count of the alerts a full
+  journal could not record in full. Give the room back, check the notes the
+  notice names, then close it on the journal's host with the command the tool
+  gives (`operatorCommand`):
+
+  ```sh
+  node plugins/optimike-save-journal/resolve.cjs ignore <journal-dir> loss:0:-1 --reason "<reason>" --vault <vault-path>
+  ```
+
+  The command asks for the `alertId` again and adds one line to its registry.
+  `ignore` is the only action: the notice keeps no bytes. It refuses if one
+  more refusal arrived since it was shown, and it lifts no cause: a journal
+  still full, or an active `error` cause, keeps refusing agent writes. Nothing
+  closes these notices without a person.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.

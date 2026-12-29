@@ -169,7 +169,12 @@ function projectNotice(notice: Notice, open: boolean, directory: string): Record
   };
 }
 
-function projectLoss(loss: Loss, open: boolean): Record<string, unknown> {
+/** A refused capture (seq 0, triggerSeq -id) and the alerts a full journal could only count keep the journal saturated, so
+ * they refuse every agent write until a person closes them; the notice of an earlier journal file (below) does not. */
+const EARLIER_NOTICE = -1_000_000_000_000;
+const suspendsAgentWrites = (loss: Loss) => loss.seq === 0 && loss.triggerSeq < 0 && loss.triggerSeq > EARLIER_NOTICE;
+
+function projectLoss(loss: Loss, open: boolean, directory: string): Record<string, unknown> {
   const { seq, triggerSeq, notifiedAt, resolvedAt, resolution, ...report } = loss;
   const alertId = `loss:${seq}:${triggerSeq}`;
   return {
@@ -182,6 +187,11 @@ function projectLoss(loss: Loss, open: boolean): Record<string, unknown> {
     restoration: { bytes: { tool: "obsidian_save_journal_alerts", arguments: { alertId, includeBytes: true } } },
     report,
     notifiedAt,
+    ...(open && suspendsAgentWrites(loss) ? {
+      suspendsAgentWrites: true,
+      operatorAction: "A person on the journal's host closes this notice once room is back and the notes it names are checked; agent writes stay refused until then.",
+      operatorCommand: `node resolve.cjs ignore "${directory}" ${alertId} --reason "<reason>"`,
+    } : {}),
     ...(open ? {} : { resolution, resolvedAt }),
   };
 }
@@ -248,7 +258,7 @@ export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request
           section: `publications-${which}` as Section, key: keyOf(`publications-${which}`, notice),
           value: projectNotice(notice, which === "open", directory) }));
         const losses = (which: Which) => reader.losses(which).map(loss => ({
-          section: `losses-${which}` as Section, key: keyOf(`losses-${which}`, loss), value: projectLoss(loss, which === "open") }));
+          section: `losses-${which}` as Section, key: keyOf(`losses-${which}`, loss), value: projectLoss(loss, which === "open", directory) }));
         return {
           "publications-open": notices("open"), "publications-closed": notices("closed"),
           "losses-open": losses("open"), "losses-closed": losses("closed"),

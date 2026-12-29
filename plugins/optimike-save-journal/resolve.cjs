@@ -1,7 +1,7 @@
 "use strict";
-// Operator command: a person on the host of the journal closes one loss alert, with a reason, after typing its
-// alertId again. It is the only writing command beside reader.cjs, and it adds no power: it goes through the store's
-// operator handle (store.cjs openOperatorJournal), writes nothing in the vault, no SQLite schema, no MCP tool.
+// Operator command: a person on the host of the journal closes one loss alert, or one notice of refused captures, with a
+// reason, after typing its alertId again. It is the only writing command beside reader.cjs, and it adds no power: it goes
+// through the store's operator handle (store.cjs openOperatorJournal), writes nothing in the vault, no SQLite schema, no MCP tool.
 //   node resolve.cjs ignore|restored|confirm-deletion <journal-dir> <alertId> --reason "<reason>" [--vault <vault>]
 // <journal-dir> is the folder reader.cjs reads (the one holding the journal file, <root>/<vaultId>). The vault is
 // the one the journal belongs to (--vault, or OBSIDIAN_VAULT_PATH as the server reads it). Both are resolved once, to
@@ -19,7 +19,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
-const { DB_NAME, openOperatorJournal, OPERATOR_RESOLUTIONS } = require("./store.cjs");
+const { DB_NAME, openOperatorJournal, OPERATOR_RESOLUTIONS, EARLIER_ALERT } = require("./store.cjs");
 const { sha256, validateLocation, vaultIdFor } = require("./paths.cjs");
 
 const REGISTRY_NAME = "operator-resolutions.jsonl";
@@ -73,13 +73,18 @@ function parseArguments(argv) {
 
 // An alert recorded in the journal's disappearances (loss:<seq>:<triggerSeq>): seq positive, triggerSeq positive, or 0
 // for the first integrity occurrence of a blob (blob-integrity). Written exactly as obsidian_save_journal_alerts
-// writes it: decimal, no sign, no leading zero.
+// writes it: decimal, no sign, no leading zero. Two journal notices are closed too, because they alone keep a server's
+// journal refusing every agent write until a person handles them: a refused capture (loss:0:-<id>) and the alerts a full
+// journal could only count (loss:0:-999999999999). The notice of an earlier journal file suspends nothing: refused.
 function parseAlertId(alertId) {
   if (/^publication:/.test(alertId)) {
     refuse("A publication to verify closes when a server confirms or abandons its plan (obsidian_note_create_status); this command does not close it.");
   }
-  if (/^loss:0:-?\d+$/.test(alertId)) {
-    refuse("Alert " + shown(alertId) + " is a journal notice (refused capture, uncounted alerts or earlier journal file), not a loss; this command does not close it.");
+  const notice = /^loss:0:(-[1-9]\d{0,15})$/.exec(alertId);
+  if (notice) {
+    const triggerSeq = Number(notice[1]);
+    if (triggerSeq > EARLIER_ALERT) return { seq: 0, triggerSeq };
+    refuse("Alert " + shown(alertId) + " is the notice of an earlier journal file, which suspends nothing; this command does not close it.");
   }
   const match = /^loss:([1-9]\d{0,15}):(0|[1-9]\d{0,15})$/.exec(alertId);
   const [seq, triggerSeq] = match ? [Number(match[1]), Number(match[2])] : [NaN, NaN];
@@ -324,6 +329,7 @@ function show(say, file, request, seen, operator) {
   say("Kept bytes    " + (alert.keptSha256
     ? "readable: node reader.cjs get \"" + shown(path.dirname(file)) + "\" " + alert.keptSha256
     : "none this command can point to (" + (alert.reasonCode === "preimage-unknown" ? "the lost version's bytes are unknown"
+      : alert.notice ? "this version was refused, never copied"
       : "absent, or failing their SHA-256 check") + ")"));
   say("Nothing is written in the vault.");
 }
@@ -357,6 +363,9 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
     }
     if (request.action === "confirm-deletion" && !alert.confirmable) {
       refuse("Alert " + request.alertId + " is not a deletion the journal can confirm (no unconfirmed deletion at its trigger); use ignore or restored.");
+    }
+    if (alert.notice && request.action !== "ignore") {
+      refuse("Alert " + request.alertId + " keeps no version to restore and is no deletion; use ignore.");
     }
     const operator = operatorName();
     const file = path.join(located.folder, DB_NAME);
