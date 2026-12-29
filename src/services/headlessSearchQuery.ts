@@ -73,6 +73,13 @@ export enum SearchStop {
   Timeout,
 }
 
+// Shared by the semantic worker and its supervisor. ONNX Runtime loads and runs
+// a model synchronously on the worker's thread, and its Node binding aborts the
+// whole process when that thread is terminated inside such a call. Only a worker
+// that is not encoding is terminated; an encoding one leaves by itself on "stop",
+// which its event loop reads once the native call has returned.
+export enum SemanticPhase { Idle, Encoding, Stopping }
+
 export function searchStopError(reason: SearchStop) {
   return reason === SearchStop.Cancelled
     ? headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled")

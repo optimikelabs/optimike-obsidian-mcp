@@ -687,6 +687,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   // loads[0] counts generation loads; while loads[1] is 1 each load waits at that gate after announcing itself.
   const loads = new Int32Array(new SharedArrayBuffer(8));
   Atomics.store(loads, 1, 1);
+  // While native[0] is 1, an encoder call holds the semantic worker's thread. native[1] is 1 once inside, 2 once out.
+  const native = new Int32Array(new SharedArrayBuffer(8));
   const hold = new Int32Array(new SharedArrayBuffer(4));
   // The 150 ms semantic grace runs in the lexical worker. The test owns it: it never expires unless grace[0] is 1,
   // then it expires at once. grace[1] counts the grace timers armed, to show that the interception still matches.
@@ -728,7 +730,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       // The gates can delay a real vector read or model a stopped worker.
       super([
         "const { MessagePort, parentPort, workerData } = require('node:worker_threads');",
-        "const { hold, loads, crash, mode, url } = workerData;",
+        "const { hold, loads, crash, native, mode, url } = workerData;",
         "if (mode === 'crash' || mode === 'port-close' || mode === 'stall') {",
         "  parentPort.on('message', ({ port }) => {",
         "    if (mode === 'port-close') { port.close(); return; }",
@@ -744,12 +746,18 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
         "    if (message === 'loading') Atomics.add(loads, 0, 1);",
         "    const sent = post.call(this, message, ...args);",
         "    if (message === 'loading') Atomics.wait(loads, 1, 1);",
+        // Stands for a native call, which holds the thread: ONNX Runtime loads and runs a model that way.
+        "    if (message === 'encoding' && Atomics.load(native, 0)) {",
+        "      Atomics.store(native, 1, 1);",
+        "      Atomics.wait(native, 0, 1);",
+        "      Atomics.store(native, 1, 2);",
+        "    }",
         "    return sent;",
         "  };",
         "  import(url);",
         "}",
       ].join("\n"), { ...options, eval: true,
-        workerData: { hold, loads, crash, mode: semanticMode, url: url.href } });
+        workerData: { ...options.workerData, hold, loads, crash, native, mode: semanticMode, url: url.href } });
       active = this;
       this.semantic = true;
     }
@@ -1272,6 +1280,26 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     mode = "ok";
     await expectReady();
 
+    // An encoder call that holds its thread past the deadline ends before its worker does: terminating the
+    // worker inside a native ONNX Runtime call aborts the whole server.
+    Atomics.store(native, 0, 1);
+    Atomics.store(grace, 0, 1);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    Atomics.store(grace, 0, 0);
+    while (Atomics.load(native, 1) !== 1 || expireJob.ms !== 10_000) await delay(5);
+    const heldExit = workerExit().then(() => Atomics.load(native, 1));
+    const heldStarts = semanticStarts;
+    expireJob.callback();
+    assert.equal(await Promise.race([heldExit, delay(250, "running")]), "running", "the worker was terminated inside its encoder call");
+    advanceRetry();
+    await expectFailure(/encoder timed out/);
+    assert.equal(semanticStarts, heldStarts, "no second semantic worker starts next to the held one");
+    Atomics.store(native, 0, 0);
+    Atomics.notify(native, 0);
+    assert.equal(await heldExit, 2);
+    advanceRetry();
+    await expectReady();
+
     await stopIdle();
     semanticMode = "start-failure";
     await expectFailure(/could not start/);
@@ -1320,6 +1348,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     Atomics.notify(hold, 0);
     Atomics.store(loads, 1, 0);
     Atomics.notify(loads, 1);
+    Atomics.store(native, 0, 0);
+    Atomics.notify(native, 0);
     await active?.terminate();
     workerThreads.Worker = NativeWorker;
     syncBuiltinESMExports();

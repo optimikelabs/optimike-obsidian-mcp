@@ -1535,7 +1535,9 @@ son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
 10 secondes pour l’encodage et le calcul des scores. Il est arrêté en cas de
-dépassement, même si les requêtes continuent.
+dépassement, même si les requêtes continuent. S’il est dans un appel de
+l’encodeur, il s’arrête au retour de cet appel ; d’ici là, les recherches
+restent lexicales et aucun second worker sémantique ne démarre.
 
 `hybridSearch.freshness` indique `sha256` quand l’empreinte des octets publiée
 par le producteur correspond au texte observé. Les anciennes générations et les
