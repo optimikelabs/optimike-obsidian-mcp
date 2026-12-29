@@ -55,7 +55,8 @@ function harness(t, notes = { "Note.md": "Original.\n" }, under) {
     getFullPath: name => path.join(root, name),
     write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
   };
-  const vault = { adapter, configDir: ".obsidian", modify: (target, data) => adapter.write(target.path, data) };
+  const vault = { adapter, configDir: ".obsidian", modify: (target, data) => adapter.write(target.path, data),
+    create: (name, data) => adapter.write(name, data) };
   class View {
     constructor() { this.app = { vault }; this.file = file; this.data = ""; }
     setViewData(data) { this.data = data; }
@@ -413,3 +414,14 @@ test("a write that goes around the adapter hooks is captured with its preimage a
     ["capture", "Note.md", "external", "Bypassed.\n", "Original.\n"],
   ]);
 });
+
+// Obsidian writes a new note from createNewFile() up to 1.15 and from createFileAtPath() since 1.16. Taken for
+// an external write, a note a person creates and renames raises a false alert at the next plugin write.
+for (const caller of ["createNewFile", "createFileAtPath"]) {
+  test(`a note Obsidian creates from ${caller}() is a local write`, async t => {
+    const h = harness(t);
+    const create = `return (function ${caller}() { return view.create("New.md", text); })();`;
+    await h.as("app.js", create, h.vault, "New.\n");
+    assert.deepEqual((await h.journal()).at(-1), ["capture", "New.md", "local", "New.\n", "unlinked"]);
+  });
+}
