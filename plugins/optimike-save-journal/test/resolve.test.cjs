@@ -47,13 +47,15 @@ function twoAtOneDeletion({ put }) {
   put("Notes/Twice.md", null, { event: "delete" });
 }
 
-function fixture(t, populate = defaultAlerts) {
+function fixture(t, populate = defaultAlerts, maxBytes = null) {
   const parent = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "save-journal-resolve-"));
   const vault = path.join(dir, "vault");
   const root = path.join(dir, "local");
   fs.mkdirSync(path.join(vault, "Notes"), { recursive: true });
   fs.writeFileSync(path.join(vault, "Notes", "Present.md"), "A note of the vault.\n");
+  const limit = bytes => fs.writeFileSync(path.join(root, "settings.json"), JSON.stringify({ retentionDays: 30, maxBytes: bytes }));
+  if (maxBytes) { fs.mkdirSync(root); limit(maxBytes); }
   let clock = Date.now() - 3_600_000;
   let journal = null;
   const open = () => journal = openJournal({ root, vault, syncRoots: [], now: () => clock, monotonicNow: () => clock });
@@ -74,7 +76,7 @@ function fixture(t, populate = defaultAlerts) {
   const folder = j.directory;
   close();
   const id = name => "loss:" + alerts[name].seq + ":" + alerts[name].triggerSeq;
-  return { dir, vault, root, folder, file: path.join(folder, DB_NAME), alerts, all, id, open, close, put, save };
+  return { dir, vault, root, folder, file: path.join(folder, DB_NAME), alerts, all, id, open, close, put, save, limit };
 }
 
 // A stdin that delivers its input only after `during` ran: what happens while the person types.
@@ -291,7 +293,8 @@ test("unknown, malformed, non-canonical, publication and synthetic alertIds are 
     ["loss:1:-2", /Malformed/], ["loss:1:2:3", /Malformed/], ["loss:99999999999999999:1", /Malformed/], ["", /Malformed/],
     ["loss:01:02", /Malformed/], ["loss:0" + seq + ":" + triggerSeq, /Malformed/], ["loss:" + seq + ":0" + triggerSeq, /Malformed/],
     ["loss:+" + seq + ":" + triggerSeq, /Malformed/], [" loss:" + seq + ":" + triggerSeq, /Malformed/], ["LOSS:" + seq + ":" + triggerSeq, /Malformed/],
-    ["publication:plan-1", /obsidian_note_create_status/], ["loss:0:-5", /journal notice/], ["loss:0:-1000000000001", /journal notice/],
+    ["publication:plan-1", /obsidian_note_create_status/], ["loss:0:-1000000000001", /earlier journal file/],
+    ["loss:0:-5", /No open loss alert/], ["loss:0:-999999999999", /No open loss alert/], ["loss:0:-05", /Malformed/], ["loss:0:5", /Malformed/], ["loss:0:0", /Malformed/],
   ];
   for (const [alertId, pattern] of cases) {
     await unchanged(s, argsFor(s, "ignore", alertId), alertId + "\n", EXIT.refused, pattern);
@@ -962,4 +965,87 @@ test("R3-LOW-late-refusal: server closes alert while typing -> refused without c
   assert.equal(res.code, EXIT.refused, res.err);
   assert.match(res.err, /closed meanwhile/);
   assert.equal(fs.existsSync(path.join(s.folder, REGISTRY_NAME)), false, "no empty registry file created on late refusal");
+});
+
+// A full journal refuses captures. The refusal stays open, and agent writes stay refused, after room is back.
+const KIB = 1024, NO_ROOM = "Notes/No room.md";
+const refuse = (j, name) => assert.throws(() => j.append({ path: name, event: "create", origin: "external", observedMs: Date.now(),
+  bytes: Buffer.from("x".repeat(300 * KIB)) }), { code: "JOURNAL_CAPACITY" });
+const refusedCapture = ({ j }) => refuse(j, NO_ROOM);
+function refuseAgain(s, name) {
+  try { refuse(s.open(), name); } finally { s.close(); }
+}
+function capacity(s) {
+  try { return s.open().capacityStatus(); } finally { s.close(); }
+}
+
+test("ignore closes a refused capture, the only thing that kept the journal saturated once room is back", async t => {
+  const s = fixture(t, refusedCapture, 256 * KIB);
+  s.limit(8 * 1024 * KIB);
+  const before = capacity(s);
+  assert.deepEqual([before.saturated, before.causes.openRefusals, before.causes.refusedCapture], [true, 1, null], "only the open refusal is left");
+  if (fs.existsSync(SERVICE)) {
+    const { readSaveJournalAlerts } = await import(pathToFileURL(SERVICE).href);
+    const [loss] = readSaveJournalAlerts({ directory: s.folder, readerModule: path.join(PLUGIN, "reader.cjs"), vaultPath: s.vault },
+      { state: "open", limit: 50 }).losses;
+    assert.equal(loss.suspendsAgentWrites, true);
+    assert.match(loss.operatorCommand, /resolve\.cjs ignore .* loss:0:-1 --reason/);
+  }
+  const [notice] = lists(s.folder).open;
+  const { line, result } = await closes(t, s, "ignore", NO_ROOM, "ignored", notice);
+  assert.equal(line.reasonCode, "journal-capacity");
+  assert.match(result.out, /never copied/);
+  const after = capacity(s);
+  assert.deepEqual([after.saturated, after.causes.openRefusals], [false, 0]);
+});
+
+test("closing a refused capture lifts no cause that lasts: a journal still full stays saturated", async t => {
+  const s = fixture(t, refusedCapture, 256 * KIB);
+  assert.equal((await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n")).code, EXIT.done);
+  const status = capacity(s);
+  assert.deepEqual([status.saturated, status.causes.openRefusals, status.causes.refusedCapture], [true, 0, "limit"]);
+});
+
+test("a refused capture is closed only by ignore, once, and only as it was shown", async t => {
+  const s = fixture(t, refusedCapture, 256 * KIB);
+  for (const action of ["restored", "confirm-deletion"]) {
+    await unchanged(s, argsFor(s, action, "loss:0:-1"), "loss:0:-1\n", EXIT.refused, /use ignore/);
+  }
+  await unchanged(s, argsFor(s, "ignore", "loss:0:-1"), "loss:0:-2\n", EXIT.cancelled);
+  // The same note refused once more while the person types: another refusal than the one shown.
+  const again = () => refuseAgain(s, NO_ROOM);
+  const raced = await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n", { during: again });
+  assert.equal(raced.code, EXIT.refused);
+  assert.match(raced.err, /not the alert that was shown/);
+  assert.equal(lists(s.folder).open.length, 1);
+  assert.equal((await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n")).code, EXIT.done);
+  const twice = await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n");
+  assert.equal(twice.code, EXIT.refused);
+  assert.match(twice.err, /already closed/);
+  assert.equal(registryLines(s.folder).length, 1);
+});
+
+test("ignore closes the alerts a full journal could only count, and no more than the count shown", async t => {
+  const s = fixture(t, ({ j, put }) => {
+    // Refusals a person handled stay as history in the reserve, until it can hold no more.
+    for (let index = 0, counted = false; !counted; index++) {
+      assert.ok(index < 400, "the reserve filled");
+      try { put("Notes/" + String(index).padStart(4, "0") + "x".repeat(180) + ".md", "x".repeat(300 * KIB), { event: "create" }); }
+      catch (error) { assert.equal(error.code, "JOURNAL_CAPACITY"); counted = error.persisted === false; }
+      const own = j.openDisappearances().filter(alert => alert.unrecorded === undefined);
+      try { j.resolveDisappearances(own.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored"); }
+      catch (error) { if (error.code !== "JOURNAL_CAPACITY") throw error; }
+    }
+  }, 128 * KIB);
+  const id = "loss:0:-999999999999";
+  const before = capacity(s);
+  assert.equal(before.causes.unrecordedAlerts, 1);
+  const again = () => refuseAgain(s, "Notes/Later" + "x".repeat(180) + ".md");
+  const raced = await run(argsFor(s, "ignore", id), id + "\n", { during: again });
+  assert.equal(raced.code, EXIT.refused, raced.out);
+  assert.match(raced.err, /not the alert that was shown/);
+  assert.equal(capacity(s).causes.unrecordedAlerts, 2);
+  const closed = await run(argsFor(s, "ignore", id), id + "\n");
+  assert.equal(closed.code, EXIT.done, closed.err);
+  assert.equal(capacity(s).causes.unrecordedAlerts, 0);
 });
