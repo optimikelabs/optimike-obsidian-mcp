@@ -730,7 +730,7 @@ for the route and what it restores.
 Settings:
 
 - `MCP_SAVE_JOURNAL_DIR`: the journal folder of this machine (the folder that
-  holds `journal-format-4.sqlite`). Without it, the tool is not registered. A
+  holds `journal-generation-1.sqlite`). Without it, the tool is not registered. A
   folder without a journal gets an explicit `save_journal_absent` error, never
   an empty list.
 - `MCP_SAVE_JOURNAL_READER_MODULE` (optional): the `reader.cjs` to load. By

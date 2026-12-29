@@ -1031,6 +1031,24 @@ configurable.
   moment (le coffre de test encore marqué). La description de l’outil dans
   `tools/list` est figée à l’enregistrement du serveur et ne peut pas suivre un
   marqueur ajouté ou retiré ensuite sans `tools/list_changed`.
+- Aucune minuterie ne lance le rapprochement : le délai avant qu’une perte soit
+  signalée est donc le temps qui sépare du prochain de ces événements. Un serveur
+  dont le profil d’outils n’a pas la création de note (`tasks`), ou dont les
+  clients n’en planifient ni n’en appliquent aucune, ne consigne une perte qu’à
+  son prochain démarrage. Si un tel serveur doit signaler les pertes,
+  redémarrez-le à l’intervalle que vous acceptez, puis lisez
+  `obsidian_save_journal_alerts`.
+- Ne posez, ne changez ou ne retirez la variable que si aucune création n’est en
+  vol. Appelez d’abord `obsidian_note_create_status` sur chaque plan déjà
+  appliqué, jusqu’à ce que chacun soit `committed` ou `rejected`. Une création publiée sans la variable
+  mais pas encore `committed` reste `outcome_unknown` sur un serveur qui l’a : le
+  magasin n’en garde aucune copie et n’en invente pas. Une création préparée avec
+  la variable reste `outcome_unknown` (`save_journal_publication_pending`) sur un
+  serveur sans elle, jusqu’à ce qu’un serveur avec le même magasin la confirme.
+  Dans les deux cas, la note du coffre n’est pas touchée et la création n’est
+  jamais retentée.
+- Les créations `committed` avant la pose de la variable ne sont pas
+  surveillées : le magasin n’en a aucune copie et n’en signale aucune perte.
 - Ce qui entre dans le magasin depuis le coffre (à un rapprochement, ou à la
   confirmation d’une publication) vient seulement du fichier que le noyau,
   une fois la note ouverte, résout exactement comme le chemin réel de la note

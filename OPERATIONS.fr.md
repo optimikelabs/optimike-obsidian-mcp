@@ -779,7 +779,7 @@ pour la voie et ce qu'elle remet.
 Réglages :
 
 - `MCP_SAVE_JOURNAL_DIR` : le dossier du journal sur cette machine (celui qui
-  contient `journal-format-4.sqlite`). Sans lui, l’outil n’est pas enregistré.
+  contient `journal-generation-1.sqlite`). Sans lui, l’outil n’est pas enregistré.
   Un dossier sans journal reçoit une erreur explicite `save_journal_absent`,
   jamais une liste vide.
 - `MCP_SAVE_JOURNAL_READER_MODULE` (facultatif) : le `reader.cjs` à charger.

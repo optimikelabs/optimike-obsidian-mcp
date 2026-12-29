@@ -944,6 +944,21 @@ effect on the vault. The journal module is this repository's
   that moment (the test vault still marked). The description of the tool in
   `tools/list` is fixed when the server registers it and cannot follow a marker
   added or removed later without `tools/list_changed`.
+- No timer runs the reconciliation, so the delay before a loss is signalled is
+  the time until the next of these events. A server whose tool profile has no
+  note creation (`tasks`), or whose clients neither plan nor apply one, records
+  a loss at its next startup only. If such a server must signal losses, restart
+  it at the interval you accept, then read `obsidian_save_journal_alerts`.
+- Set, change or remove the variable only when no creation is in flight. First
+  call `obsidian_note_create_status` on every plan already applied, until each
+  is `committed` or `rejected`. A creation published without the variable but not yet `committed` stays
+  `outcome_unknown` on a server that has it: the journal holds no copy of it and
+  invents none. A creation prepared with the variable stays `outcome_unknown`
+  (`save_journal_publication_pending`) on a server without it, until a server
+  with the same journal confirms it. In both cases the note in the vault is
+  untouched and the creation is never attempted again.
+- Creations `committed` before the variable was set are not watched: the journal
+  has no copy of them, and signals no loss of them.
 - What enters the journal from the vault (at a reconciliation, or when a
   publication is confirmed) comes only from the file that the kernel, once
   the note is open, resolves as exactly the note's real path in the vault
