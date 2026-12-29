@@ -2251,10 +2251,6 @@ export async function initializeAndStartServer(
       context: context, // Pass the existing context
       critical: true, // This is a critical failure
     });
-    logger.info(
-      "Exiting process due to critical initialization error.",
-      context,
-    );
-    process.exit(1); // Exit with a non-zero code to indicate failure.
+    throw err; // The entrypoint reports the cause, closes its runtimes and exits.
   }
 }
