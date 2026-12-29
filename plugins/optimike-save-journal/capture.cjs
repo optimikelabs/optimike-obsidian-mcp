@@ -390,15 +390,25 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   // Sync passes the bytes it pulled to the Vault. Recognize them however late a plugin forwards them.
   function watchPulls(server) {
     if (typeof server?.pull !== "function" || watchedServers.has(server)) return;
+    const own = Object.getOwnPropertyDescriptor(server, "pull");
     const pull = server.pull;
+    async function watchedPull(...args) {
+      const data = await pull.apply(this, args);
+      if (enabled && typeof data === "object" && data !== null) syncedData.add(data);
+      return data;
+    }
     try {
-      server.pull = async function (...args) {
-        const data = await pull.apply(this, args);
-        if (typeof data === "object" && data !== null) syncedData.add(data);
-        return data;
-      };
+      server.pull = watchedPull;
       watchedServers.add(server);
-    } catch { /* A sealed server object: its Sync frames still identify it. */ }
+    } catch { return; /* A sealed server object: its Sync frames still identify it. */ }
+    // Sync makes a server object per connection: waiting for uninstall must not keep the old ones alive.
+    const watched = new WeakRef(server);
+    restore.push(() => {
+      const target = watched.deref();
+      if (target?.pull !== watchedPull) return;
+      if (own) Object.defineProperty(target, "pull", own);
+      else delete target.pull;
+    });
   }
 
   try {

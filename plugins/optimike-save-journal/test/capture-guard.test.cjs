@@ -401,6 +401,43 @@ test("the capture hooks never use an AsyncLocalStorage, which freezes Obsidian o
   assert.deepEqual([...new Set(used)], []);
 });
 
+test("disabling the plugin gives Sync its own pull back, and never removes a wrapper put over it", async t => {
+  const sync = { syncFileDown: async server => server.pull("uid") };
+  const adapter = { files: {}, fsPromises: { async writeFile() {} }, async write() {}, getBasePath: () => os.tmpdir(), getFullPath: name => name };
+  class View { save() {} getViewData() { return ""; } }
+  const install = () => installNativeCapture({ adapter, configDir: ".obsidian", async modify() {} }, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: null }), release() {} }),
+    submit: () => "capture", failed() {}, degraded() {}, repairHooks: () => false,
+  }, undefined, undefined, { sync });
+  class Server { async pull(uid) { return new Uint8Array([uid.length]); } }
+  const native = Server.prototype.pull;
+
+  // Obsidian defines pull on the class; another build could set it on the object.
+  const inherited = new Server();
+  const direct = new Server();
+  direct.pull = native;
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const hooks = install();
+    for (const server of [inherited, direct]) {
+      assert.deepEqual(await sync.syncFileDown(server), new Uint8Array([3]));
+      assert.notEqual(server.pull, native, "pull is watched while the plugin is on");
+    }
+    hooks.uninstall();
+    assert.equal(inherited.pull, native);
+    assert.equal(Object.hasOwn(inherited, "pull"), false);
+    assert.equal(direct.pull, native);
+  }
+
+  const wrapped = new Server();
+  const hooks = install();
+  await sync.syncFileDown(wrapped);
+  const watched = wrapped.pull;
+  const other = wrapped.pull = function (...args) { return watched.apply(this, args); };
+  hooks.uninstall();
+  assert.equal(wrapped.pull, other, "another plugin's wrapper stays");
+  assert.deepEqual(await wrapped.pull("uid"), new Uint8Array([3]));
+});
+
 // Between the bypass and the repair, the lowest hook still keeps the bytes and asks for the repair.
 test("a write that goes around the adapter hooks is captured with its preimage and asks for a repair", async t => {
   let write;
