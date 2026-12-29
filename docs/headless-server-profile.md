@@ -1410,7 +1410,9 @@ A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker
 has 30 seconds for index preparation and 10 seconds for encoding and scoring.
-A timed-out worker is terminated even while requests continue.
+A timed-out worker stops even while requests continue. If it is inside an
+encoder call, it stops when that call returns; until then searches stay lexical
+and no second semantic worker starts.
 
 `hybridSearch.freshness` reports `sha256` for producer byte digests matched to
 the search observation. Older generations and vectors imported using the 32-bit

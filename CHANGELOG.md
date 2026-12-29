@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A headless hybrid search no longer crashes the server when the local query encoder outlasts its 10-second limit. The supervisor terminated the semantic worker inside a synchronous ONNX Runtime call, whose Node binding then aborted the whole process (`terminate called after throwing an instance of 'Napi::Error'`, exit code 134). An encoding worker is now asked to leave and does so once the native call returns; until then, searches return lexical results with `semanticStatus: "unavailable"` and no second semantic worker starts. A native call that never returns keeps hybrid ranking off until the server restarts. Stopping the server itself during such a call can still end with code 134.
+
 - `smart_semantic_search` `outputSchema` now emits JSON Schema 2020-12 compatible `results[].lines` (`z.array(z.number()).length(2).optional()`, producing `items: { type: "number" }` with `minItems: 2` / `maxItems: 2` instead of a draft-07 array `items` tuple), restoring compatibility with MCP clients that validate tool output schemas against JSON Schema 2020-12 (such as Claude Code 2.1.357+). `scripts/test-tool-input-schemas.mjs` now validates both `inputSchema` and `outputSchema` of every published tool across live and headless profiles with Ajv 2020-12.
 
 ### Added
