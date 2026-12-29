@@ -1055,6 +1055,13 @@ configurable.
   autre système, l’identité ne peut pas être lue, chaque note est sautée
   (`identity-unavailable`), aucune perte n’est enregistrée et aucune
   publication n’est confirmée.
+- Chaque rapprochement relit toutes les notes surveillées : son coût croît avec
+  le nombre de créations (mesure de laboratoire, notes de 2 Kio : environ 0,4 s
+  à 1 000 créations). Le magasin garde une copie de chaque version qu’il
+  consigne et rien n’est purgé : environ la taille de la note plus 1 à 2 Kio
+  chacune. À `maxBytes` (512 Mio par défaut), il refuse les nouvelles
+  créations ; relevez `maxBytes` dans le `settings.json` du magasin avant d’en
+  arriver là.
 - Une note modifiée moins de 2 secondes (mtime ou ctime) avant un
   rapprochement n’y est pas jugée (`recent-write`) : une écriture sur place
   peut être prise à mi-chemin. Une perte survenue moins de 2 secondes avant

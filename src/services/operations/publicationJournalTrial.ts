@@ -4,9 +4,9 @@
 import { createRequire } from "node:module";
 import { config } from "../../config/index.js";
 import { logger } from "../../utils/internal/logger.js";
-import { constants } from "node:fs";
-import { open, readlink, realpath, type FileHandle } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import type { ReplacePublication } from "./headlessReplacePublication.js";
 
@@ -28,6 +28,9 @@ const require = createRequire(import.meta.url);
 const RECENT_WRITE_MS = 2_000;
 /** Same limit as MAX_CAPTURE_BYTES in plugins/optimike-save-journal/capture.cjs. */
 const MAX_READ_BYTES = 64 * 1024 * 1024;
+/** A read of the vault blocks the server at most for one chunk, a reconciliation about TURN_MS at a time. */
+const READ_CHUNK_BYTES = 1024 * 1024;
+const TURN_MS = 20;
 /** Why a watched note was not read now. Each is counted (ServerReconciliation.skipped) and named, never silent. */
 export type SkipReason = "identity-unavailable" | "identity-mismatch" | "not-regular-file" | "link-count" | "too-large" |
   "recent-write" | "changed-while-read" | "unreadable";
@@ -45,26 +48,27 @@ type GuardedRead = { bytes: Buffer | null } | { skipped: SkipReason };
  * through that descriptor; its version (dev, ino, size, mtime, ctime in ns) must not change during the read. With
  * `settled`, a note written within RECENT_WRITE_MS is not judged yet (an in-place write can be caught half-way). Outside
  * Linux, or without a readable /proc/self/fd, the identity cannot be checked: the note is skipped, never read at random.
- * `null` bytes: the note is absent. `skipped`: not read now, with why; the caller leaves it for a later run. */
+ * The calls are synchronous: eight thread-pool round trips for each note cost over ten times the read itself, at every
+ * plan and apply. `null` bytes: the note is absent. `skipped`: not read now, with why; the caller leaves it for a later run. */
 async function guardedRead(name: string, settled: boolean): Promise<GuardedRead> {
   const { notePath } = require(path.join(path.dirname(config.headlessCreateSaveJournalModule), "paths.cjs")) as { notePath(name: string): string };
-  const expected = path.join(await realpath(config.obsidianVaultPath!), ...notePath(name).split("/"));
+  const expected = path.join(realpathSync.native(config.obsidianVaultPath!), ...notePath(name).split("/"));
   if (process.platform !== "linux") return { skipped: "identity-unavailable" };
-  let file: FileHandle;
-  try { file = await open(expected, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+  let file: number;
+  try { file = openSync(expected, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return { bytes: null };
     if (code === "ELOOP") return { skipped: "identity-mismatch" };
     throw error;
   }
   try {
-    const identity = async (): Promise<SkipReason | undefined> => {
+    const identity = (): SkipReason | undefined => {
       let resolved: string;
-      try { resolved = await readlink(`/proc/self/fd/${file.fd}`); } catch { return "identity-unavailable"; }
+      try { resolved = readlinkSync(`/proc/self/fd/${file}`); } catch { return "identity-unavailable"; }
       return resolved === expected ? undefined : "identity-mismatch";
     };
-    const before = await file.stat({ bigint: true });
-    const opened = await identity();
+    const before = fstatSync(file, { bigint: true });
+    const opened = identity();
     if (opened) return { skipped: opened };
     if (!before.isFile()) return { skipped: "not-regular-file" };
     if (before.nlink !== 1n) return { skipped: "link-count" };
@@ -76,17 +80,18 @@ async function guardedRead(name: string, settled: boolean): Promise<GuardedRead>
     const bytes = Buffer.alloc(Number(before.size));
     let offset = 0;
     while (offset < bytes.length) {
-      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      const bytesRead = readSync(file, bytes, offset, Math.min(READ_CHUNK_BYTES, bytes.length - offset), offset);
       if (!bytesRead) break;
       offset += bytesRead;
+      if (offset < bytes.length) await nextTurn();
     }
-    const after = await file.stat({ bigint: true });
+    const after = fstatSync(file, { bigint: true });
     if (offset !== bytes.length || (["dev", "ino", "size", "mtimeNs", "ctimeNs", "nlink"] as const).some(key => before[key] !== after[key])) {
       return { skipped: "changed-while-read" };
     }
-    const closing = await identity();
+    const closing = identity();
     return closing ? { skipped: closing } : { bytes };
-  } finally { await file.close(); }
+  } finally { closeSync(file); }
 }
 function trial(): Journal | undefined {
   const testModule = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_R3_MODULE : undefined;
@@ -198,7 +203,12 @@ async function reconcile(): Promise<ServerReconciliation> {
     // the next. One path that cannot be recorded never keeps the others, nor the loss check, from running.
     let failure: unknown;
     let failed = false;
+    let turn = performance.now();
     for (const name of journal.watchedPaths()) {
+      if (performance.now() - turn >= TURN_MS) {
+        await nextTurn();
+        turn = performance.now();
+      }
       let bytes: Buffer | null;
       try {
         const read = await guardedRead(name, true);
