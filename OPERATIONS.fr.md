@@ -775,8 +775,8 @@ Réglages :
 - `MCP_SAVE_JOURNAL_READER_MODULE` (facultatif) : le `reader.cjs` à charger.
   Par défaut, celui de ce dépôt (`plugins/optimike-save-journal`). Un module
   situé dans le coffre est refusé (`save_journal_reader_in_vault`) : aucun code
-  n’est chargé depuis le coffre. Une installation npm ne contient pas le
-  dossier de l’extension : réglez ce chemin, sinon l’outil répond
+  n’est chargé depuis le coffre. Une installation npm jusqu’à la version
+  3.23.5 ne le contient pas : réglez ce chemin, sinon l’outil répond
   `save_journal_reader_unavailable`.
 
 Limite : le serveur ne voit le journal que s’il tourne sur la même machine que

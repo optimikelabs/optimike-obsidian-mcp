@@ -1042,8 +1042,11 @@ configurable.
   magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
   version que le serveur n’a jamais reçue (celle d’un autre appareil,
   remplacée avant d’atteindre cet appareil) ne peut pas être signalée ici.
-- Le paquet npm n’embarque pas `plugins/optimike-save-journal`. Avec cette
-  variable, un serveur installé depuis le paquet refuse toute création.
+- Le paquet npm embarque les fichiers du magasin que chargent le serveur et sa
+  commande opérateur (`store.cjs`, `reader.cjs`, `resolve.cjs` et leurs
+  modules), pas l’extension Obsidian elle-même. Jusqu’à la version 3.23.5, il
+  n’en embarquait aucun : avec cette variable, un serveur installé depuis un tel
+  paquet refuse toute création.
 
 **Également requis avec `linux-mount`.**
 
