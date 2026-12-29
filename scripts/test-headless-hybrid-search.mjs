@@ -749,6 +749,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
         // Stands for a native call, which holds the thread: ONNX Runtime loads and runs a model that way.
         "    if (message === 'encoding' && Atomics.load(native, 0)) {",
         "      Atomics.store(native, 1, 1);",
+        "      Atomics.notify(native, 1);",
         "      Atomics.wait(native, 0, 1);",
         "      Atomics.store(native, 1, 2);",
         "    }",
@@ -1282,21 +1283,27 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
 
     // An encoder call that holds its thread past the deadline ends before its worker does: terminating the
     // worker inside a native ONNX Runtime call aborts the whole server.
+    const held = notice(active, message => message === "encoding");
+    const inside = Atomics.waitAsync(native, 1, 0).value;
     Atomics.store(native, 0, 1);
     Atomics.store(grace, 0, 1);
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
     Atomics.store(grace, 0, 0);
-    while (Atomics.load(native, 1) !== 1 || expireJob.ms !== 10_000) await delay(5);
-    const heldExit = workerExit().then(() => Atomics.load(native, 1));
+    await Promise.all([held, inside]);
+    assert.equal(expireJob.ms, 10_000);
     const heldStarts = semanticStarts;
+    // The supervisor chooses between "stop" and terminate() inside this callback.
+    const terminate = t.mock.method(active, "terminate");
     expireJob.callback();
-    assert.equal(await Promise.race([heldExit, delay(250, "running")]), "running", "the worker was terminated inside its encoder call");
+    assert.equal(terminate.mock.callCount(), 0, "the worker was terminated inside its encoder call");
     advanceRetry();
     await expectFailure(/encoder timed out/);
     assert.equal(semanticStarts, heldStarts, "no second semantic worker starts next to the held one");
+    const heldExit = workerExit();
     Atomics.store(native, 0, 0);
     Atomics.notify(native, 0);
-    assert.equal(await heldExit, 2);
+    await heldExit;
+    assert.equal(Atomics.load(native, 1), 2, "the encoder call returned before its worker left");
     advanceRetry();
     await expectReady();
 
