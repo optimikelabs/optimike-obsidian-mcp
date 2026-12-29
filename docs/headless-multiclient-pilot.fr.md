@@ -150,9 +150,11 @@ docker run --rm -u 0 -v <volume>:/data <nouvelle-image> chown -R 10001:10001 /da
 ```
 
 Pour un dossier de l’hôte, remplacer `<volume>` par son chemin absolu. Sous
-Linux, la commande change le propriétaire des fichiers de l’hôte eux-mêmes. Ne
-pas la lancer sur le coffre, qui doit seulement être lisible par `10001`. Chaque
-note doit être lisible : une seule note illisible fait échouer la recherche.
+Linux, la commande change le propriétaire des fichiers de l’hôte eux-mêmes, y
+compris sur un autre disque monté sous ce dossier : n’utiliser qu’un dossier
+réservé à ce serveur. Ne pas la lancer sur le coffre, qui doit seulement être
+lisible par `10001`. Chaque note doit être lisible : une seule note illisible
+fait échouer la recherche.
 
 Si le volume de cache n’est pas accessible en écriture, le serveur s’arrête avec
 le code `1` et indique le chemin du cache sur stderr. Si le volume de logs ne
