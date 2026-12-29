@@ -42,13 +42,23 @@ explicit complete/admin surface. See [Tool Surface Profiles](tool-surface-profil
 
 Live and shared-cache text searches with `obsidian_global_search` have a
 40-second budget per call.
+With a shared cache configured, the search switches to the cache if it
+has yet to examine a note after 30 seconds of live work. The cache uses
+the remaining time. Check `source` to see which backend returned the results.
+
+If the deadline expires before any candidate can be checked, the tool
+returns `TIMEOUT`. If every candidate is unreadable, it returns
+`SERVICE_UNAVAILABLE`. Retry later or narrow the search to a folder.
+A completed search with no matches still succeeds. If `coverage.partial`
+is true, an empty page cannot establish that the vault contains no matches.
+
 Live search scans at most 1,000 in-scope candidates. Shared-cache search
 scans within the time budget and keeps at most 1,000 matching notes.
 An empty or failed cache can start a shared refresh within the request.
 The refresh can finish after the request deadline.
 
-The `source` field identifies the backend. A limit or an unreadable candidate
-sets `coverage.partial` to true. Coverage reports the reason, phase and counts
+A limit or an unreadable candidate sets `coverage.partial` to true.
+Coverage reports the reason, phase and counts
 of candidates discovered and scanned. Search counts, sorting and pagination
 then cover only the collected results. Narrow `searchInPath` or the query
 if a search reaches a limit. External-move inventory refuses partial results.

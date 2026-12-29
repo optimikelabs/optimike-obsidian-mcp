@@ -244,10 +244,13 @@ function findMatchesInContent(
 // ====================================================================================
 const API_SEARCH_TIMEOUT_MS = config.obsidianApiSearchTimeoutMs;
 const GLOBAL_SEARCH_BUDGET_MS = 40_000;
+// Share of the budget kept for the cache fallback while live search has examined nothing.
+const CACHE_FALLBACK_SHARE = 1 / 4;
 const MAX_LIVE_SEARCH_CANDIDATES = 1_000;
 const MAX_CACHE_MATCHING_FILES = 1_000;
 
 const budgetExpired = new Error("Global search time budget expired");
+const liveWindowExpired = new Error("Live search examined no note within its time window");
 
 function withSearchSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -351,6 +354,7 @@ export const processObsidianGlobalSearch = async (
 
   let reachedLimit: "candidate_limit" | "result_limit" | undefined;
   let skippedCandidate = false;
+  let examinedNote = false; // candidatesScanned also counts unreadable candidates
 
   function respond(reason?: PartialSearchCoverage["reason"]) {
     allFilteredResults.sort((a, b) => {
@@ -365,12 +369,26 @@ export const processObsidianGlobalSearch = async (
   try {
     checkBudget();
     await scan();
+    if (skippedCandidate && !examinedNote) {
+      throw new McpError(
+        BaseErrorCode.SERVICE_UNAVAILABLE,
+        "Global search could not read any of the candidate notes.",
+        { ...opContext, reasonCode: "global_search_unreadable" },
+      );
+    }
     return respond(reachedLimit ?? (skippedCandidate ? "file_scan_incomplete" : undefined));
   } catch (error) {
     if (signal?.aborted) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Global search cancelled.", { reasonCode: "cancelled" });
     }
-    if (budget.signal.aborted) return respond("time_budget");
+    if (budget.signal.aborted) {
+      if (examinedNote) return respond("time_budget");
+      throw new McpError(
+        BaseErrorCode.TIMEOUT,
+        "Global search reached its time budget before it could examine a note.",
+        { ...opContext, reasonCode: "global_search_timeout" },
+      );
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -378,8 +396,13 @@ export const processObsidianGlobalSearch = async (
 
   async function scan() {
     if (obsidianService) {
+      const liveWindow = new AbortController();
+      const windowTimer = vaultCacheService && setTimeout(
+        () => { if (!examinedNote) liveWindow.abort(liveWindowExpired); },
+        Math.max(0, budgetMs * (1 - CACHE_FALLBACK_SHARE) - (performance.now() - startedAt)),
+      );
       try {
-        await scanLive(obsidianService);
+        await scanLive(obsidianService, AbortSignal.any([searchSignal, liveWindow.signal]));
         return;
       } catch (error) {
         checkBudget();
@@ -388,18 +411,24 @@ export const processObsidianGlobalSearch = async (
           ...opContext,
           failureCategory: error instanceof McpError ? error.code : "unknown",
         });
+      } finally {
+        clearTimeout(windowTimer);
       }
     }
     await scanCache();
   }
 
-  async function scanLive(service: ObsidianRestApiService) {
+  async function scanLive(service: ObsidianRestApiService, liveSignal: AbortSignal) {
+    function checkLive(): void {
+      checkBudget();
+      liveSignal.throwIfAborted();
+    }
     const apiContext = { ...opContext, subOperation: "discoverLiveCandidates" };
     strategyMessage = `Attempting live API search with retries (timeout: ${API_SEARCH_TIMEOUT_MS / 1000}s per attempt). `;
 
     async function discoverCandidates(): Promise<SimpleSearchResult[]> {
       const attempt = new AbortController();
-      const attemptSignal = AbortSignal.any([searchSignal, attempt.signal]);
+      const attemptSignal = AbortSignal.any([liveSignal, attempt.signal]);
       const timeout = setTimeout(() => attempt.abort(new Error("API search timed out")), API_SEARCH_TIMEOUT_MS);
       progress.candidatesDiscovered = 0;
       try {
@@ -439,13 +468,13 @@ export const processObsidianGlobalSearch = async (
     try {
       candidates = await discoverCandidates();
     } catch (error) {
-      checkBudget();
+      checkLive();
       logger.warning("API search attempt failed. Retrying.", apiContext);
-      await delay(500, undefined, { signal: searchSignal });
-      checkBudget();
+      await delay(500, undefined, { signal: liveSignal });
+      checkLive();
       candidates = await discoverCandidates();
     }
-    checkBudget();
+    checkLive();
 
     progress.phase = "file_scan";
     progress.candidatesDiscovered = candidates.length;
@@ -466,14 +495,14 @@ export const processObsidianGlobalSearch = async (
       let ctime: number;
       try {
         const note = await withSearchSignal(
-          service.getFileContent(filename, "json", fetchContext, { signal: searchSignal }),
-          searchSignal,
+          service.getFileContent(filename, "json", fetchContext, { signal: liveSignal }),
+          liveSignal,
         ) as NoteJson;
         checkBudget();
         content = note.content;
         ({ mtime, ctime } = note.stat);
       } catch (error) {
-        checkBudget();
+        checkLive();
         skippedCandidate = true;
         progress.candidatesScanned++;
         logger.warning("Failed to fetch file stats. Skipping file.", {
@@ -484,6 +513,7 @@ export const processObsidianGlobalSearch = async (
       }
 
       if (matchesDateFilter(mtime)) collectMatches(filename, content, mtime, ctime, fetchContext);
+      examinedNote = true;
       progress.candidatesScanned++;
     }
     strategyMessage += `Processed ${allFilteredResults.length} files matching all filters. `;
@@ -499,6 +529,7 @@ export const processObsidianGlobalSearch = async (
     totalMatchesCount = 0;
     reachedLimit = undefined;
     skippedCandidate = false;
+    examinedNote = false;
     checkBudget();
     validateCacheOrHeadlessDates();
 
@@ -533,7 +564,9 @@ export const processObsidianGlobalSearch = async (
 
     for (const entry of entries) {
       checkBudget();
-      if (matchesDateFilter(entry.mtime)) {
+      if (!matchesDateFilter(entry.mtime)) {
+        examinedNote = true;
+      } else {
         try {
           const cached = await withSearchSignal(vaultCacheService.getEntry(entry.path), searchSignal);
           checkBudget();
@@ -545,6 +578,7 @@ export const processObsidianGlobalSearch = async (
             // Cache keys have a leading slash. Public search paths are vault-relative.
             const filePath = entry.path.replace(/^\//u, "");
             collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, true);
+            examinedNote = true;
           } else {
             skippedCandidate = true;
           }

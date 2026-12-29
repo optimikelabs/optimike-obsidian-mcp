@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { McpServer } from "@modelcontextprotocol/server";
 process.env.NODE_ENV = "test";
 process.env.MCP_LOG_LEVEL = "error";
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
@@ -11,6 +13,10 @@ const { processObsidianListNotes, ObsidianListNotesInputSchema } = await import(
 );
 const { processObsidianGlobalSearch, ObsidianGlobalSearchInputSchemaShape } =
   await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/logic.js");
+const { registerObsidianGlobalSearchTool } =
+  await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/registration.js");
+const { installMcpToolPublicErrorBoundary } =
+  await import("../dist/mcp-server/toolErrorBoundary.js");
 const { BackendVaultAdapter } =
   await import("../dist/services/externalReferences/backendVaultAdapter.js");
 const { z } = await import("zod/v3");
@@ -221,7 +227,10 @@ const syntheticNote = {
   stat: { mtime: 1700000000000, ctime: 1700000000000 },
 };
 
-test("live: the global deadline marks an interrupted file scan as partial", async (t) => {
+// Lets every pending promise continuation run; setImmediate is never mocked here.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("live: the global deadline keeps partial live results even when a cache is ready", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const secondReadStarted = Promise.withResolvers();
   const secondRead = Promise.withResolvers();
@@ -234,13 +243,16 @@ test("live: the global deadline marks an interrupted file scan as partial", asyn
         secondReadStarted.resolve();
         return secondRead.promise;
       },
-    }, undefined, undefined, 250,
+    }, syntheticCache(5, () => "needle"), undefined, 250,
   );
   await secondReadStarted.promise;
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(200);
+  await settle();
+  t.mock.timers.tick(50);
   secondRead.resolve(syntheticNote);
   const result = await resultPromise;
   t.diagnostic(JSON.stringify({ reads, files: result.totalFilesFound, coverage: result.coverage }));
+  assert.equal(result.source, "live");
   assert.equal(result.coverage?.partial, true);
   assert.equal(result.coverage.reason, "time_budget");
   assert.equal(result.coverage.candidatesScanned, 1);
@@ -249,6 +261,92 @@ test("live: the global deadline marks an interrupted file scan as partial", asyn
   assert.equal(result.totalMatchesFound, 2);
   assert.equal(reads, 2);
   assert.match(result.message, /Partial results/);
+});
+
+const never = () => new Promise(() => {});
+for (const [stall, service] of [
+  ["candidate discovery", { searchSimple: never, getFileContent: never }],
+  ["the first note read", { searchSimple: async () => largeVault, getFileContent: never }],
+]) {
+  test(`live: a stall in ${stall} leaves time to search a ready cache`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const search = processObsidianGlobalSearch(
+      schema.parse({ query: "needle" }), context, service,
+      syntheticCache(3, (i) => i === 2 ? "needle" : "other"), undefined, 400,
+    );
+    await settle();
+    // Three quarters of the budget, then the rest: the cache must answer in between.
+    t.mock.timers.tick(300);
+    await settle();
+    t.mock.timers.tick(100);
+    const result = await search;
+    assert.equal(result.source, "shared-cache");
+    assert.equal(result.coverage, undefined);
+    assert.deepEqual(result.results.map(({ path }) => path), ["Synthetic/Note-2.md"]);
+  });
+}
+
+test("live: distinguish an unreadable result set from a complete search with no candidates", async () => {
+  const params = schema.parse({ query: "needle" });
+  const service = {
+    async searchSimple() { return [{ filename: "Gone.md" }]; },
+    async getFileContent() { throw new Error("unreadable"); },
+  };
+  await assert.rejects(processObsidianGlobalSearch(params, context, service), {
+    code: "SERVICE_UNAVAILABLE",
+  });
+  const empty = await processObsidianGlobalSearch(params, context, live);
+  assert.equal(empty.success, true);
+  assert.equal(empty.totalFilesFound, 0);
+  assert.equal(empty.coverage, undefined);
+});
+
+test("live: a deadline reached with only unreadable candidates is an error, not an empty result", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const search = processObsidianGlobalSearch(
+    schema.parse({ query: "needle" }), context, {
+      async searchSimple() { return largeVault; },
+      async getFileContent() {
+        if (++reads === 1) throw new Error("unreadable");
+        return never();
+      },
+    }, undefined, undefined, 250,
+  );
+  const refused = assert.rejects(search, { code: "TIMEOUT" });
+  await settle();
+  assert.equal(reads, 2);
+  t.mock.timers.tick(250);
+  await refused;
+});
+
+test("MCP: a search that expires before examining a note returns a public timeout error", async (t) => {
+  const server = new McpServer({ name: "search-deadline-fixture", version: "1" });
+  installMcpToolPublicErrorBoundary(server);
+  const started = Promise.withResolvers();
+  await registerObsidianGlobalSearchTool(server, {
+    searchSimple() { started.resolve(); return never(); },
+  }, undefined);
+  const client = new Client({ name: "search-deadline-fixture", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const call = client.callTool({ name: "obsidian_global_search", arguments: { query: "needle" } });
+    await started.promise;
+    t.mock.timers.tick(40_000);
+    const result = await call;
+    assert.equal(result.isError, true);
+    const { error } = JSON.parse(result.content[0].text);
+    assert.equal(error.code, "TIMEOUT");
+    assert.equal(error.details.reasonCode, "global_search_timeout");
+    assert.match(error.message, /no note was examined/i);
+  } finally {
+    t.mock.timers.reset();
+    await client.close();
+    await server.close();
+  }
 });
 
 test("live: a broad query reports the candidate ceiling while a narrow query stays complete", async (t) => {
@@ -338,16 +436,20 @@ test("external move: complete shared-cache results use vault-relative paths", as
     ["Synthetic/Reference.md"]);
 });
 
-test("external move: a listed candidate that cannot be read leaves the inventory partial", async () => {
-  const fixture = syntheticCache(1, () => "link to file:///ext/source.pdf");
-  const backend = inventoryAdapter("headless-filesystem", undefined, {
-    ...fixture,
-    async getEntry() { return undefined; },
+for (const size of [1, 2]) {
+  test(`external move: one unreadable note blocks an inventory of ${size}`, async () => {
+    const fixture = syntheticCache(size, () => "link to file:///ext/source.pdf");
+    const backend = inventoryAdapter("headless-filesystem", undefined, {
+      ...fixture,
+      async getEntry(path) {
+        return path === "Synthetic/Note-0.md" ? undefined : fixture.getEntry(path);
+      },
+    });
+    await backend.refreshInventory();
+    await assert.rejects(backend.searchPaths("file:///ext/source.pdf", "", false),
+      size === 1 ? { code: "SERVICE_UNAVAILABLE" } : /external-move inventory.*partial/i);
   });
-  await backend.refreshInventory();
-  await assert.rejects(backend.searchPaths("file:///ext/source.pdf", "", false),
-    /external-move inventory.*partial/i);
-});
+}
 
 test("external move: live inventory accepts complete REST results and refuses cache results", async () => {
   const fixture = syntheticCache(101, () => "link to file:///ext/source.pdf");
@@ -422,9 +524,7 @@ test("cache: a stalled rebuild does not keep a search past its deadline", async 
   await Promise.race([buildStarted.promise, search]);
   t.mock.timers.tick(250);
   try {
-    const result = await search;
-    assert.equal(result.coverage?.reason, "time_budget");
-    assert.equal(result.coverage?.phase, "candidate_discovery");
+    await assert.rejects(search, { code: "TIMEOUT" });
   } finally {
     build.resolve();
   }
