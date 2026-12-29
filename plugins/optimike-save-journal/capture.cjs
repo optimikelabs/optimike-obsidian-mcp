@@ -6,6 +6,9 @@ const { inside, isNote, notePath } = require("./paths.cjs");
 
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 const PREIMAGE_BUDGET_MS = 100;
+const FOLDER_READS_MS = 1_000;
+// The note files being read now, by the promise that settles once each one is closed.
+const openReads = new Map();
 const JOURNAL_HOOKS = new WeakSet();
 const USER_EDIT_EVENTS = ["input", "delete", "move", "undo", "redo"];
 // The method each installed layer (capture hook or agent gate) calls, to walk down a chain of layers.
@@ -23,7 +26,25 @@ function diskVersion({ size, mtimeNs, ctimeNs, ino }) {
   return [size, mtimeNs, ctimeNs, ino].join(":");
 }
 
-async function readSnapshot(filename, reserve, includeMetadata = false, observe) {
+function readSnapshot(filename, ...args) {
+  const read = readOpenFile(filename, ...args);
+  const closed = read.then(() => {}, () => {}).finally(() => openReads.delete(closed));
+  openReads.set(closed, filename);
+  return read;
+}
+
+// Windows refuses to rename or delete a folder while a file below it is open. A read of ours that outlives
+// its budget would make the person's own operation fail (EPERM): let it close first. A read stuck longer
+// than this limit no longer holds Obsidian's queue; the operation then goes on, as without this wait.
+async function folderReadsClosed(folder) {
+  const reads = [...openReads].filter(([, name]) => name.startsWith(folder + path.sep)).map(([closed]) => closed);
+  if (!reads.length) return;
+  let timer;
+  await Promise.race([Promise.all(reads), new Promise(resolve => { timer = setTimeout(resolve, FOLDER_READS_MS); })]);
+  clearTimeout(timer);
+}
+
+async function readOpenFile(filename, reserve, includeMetadata = false, observe) {
   const file = await open(filename, "r");
   try {
     const before = await file.stat({ bigint: true });
@@ -66,7 +87,7 @@ async function readReconciliationSnapshot(vault, name, mode, { root, reserve = (
 
 // The adapter can wait for its own queue. Its journal work gets a single
 // budget once that queue starts the operation, regardless of folder size.
-async function boundedPreimages(capture, prepare, warn) {
+async function boundedPreimages(capture, prepare, warn, folder) {
   const controller = new AbortController();
   const { signal } = controller;
   const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
@@ -101,7 +122,10 @@ async function boundedPreimages(capture, prepare, warn) {
   } catch (error) {
     warn?.("Could not check the preimage. " + error.message);
     return false;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (folder) await folderReadsClosed(folder);
+  }
 }
 
 // The calls in progress of one kind. The extension runs in Obsidian's renderer, where a Node
@@ -811,7 +835,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               capture.failed("Could not check the preimage of " + name + ". " + error.message);
             }
           }
-        }, message => capture.failed(message + ": " + source));
+        }, message => capture.failed(message + ": " + source), folder && adapter.getFullPath(source));
         return operate({ action, localRename, prepare, renamed: source }, async () => {
           const finishSource = capture.beginWrite?.(folder ? source + "/" : source);
           const finishDestination = capture.beginWrite?.(folder ? destination + "/" : destination);
@@ -865,7 +889,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               deleted.set(child, staged);
             }
           }
-        }, message => capture.failed(message + ": " + name));
+        }, message => capture.failed(message + ": " + name), folder && adapter.getFullPath(name));
         const localDelete = !isRemote(stackFrames(adapterDelete)) && consumeCall("delete", name);
         return operate({ deleted, action, prepare, localDelete, deletionRoot: folder ? name + "/" : name },
           async () => {

@@ -2747,6 +2747,56 @@ test("file actions require matching file-manager, adapter and Vault events", asy
   ]);
 });
 
+// Windows refuses to rename or delete a folder while a file below it is open (EPERM): a preimage read that
+// outlives its budget must be closed before the person's own operation runs.
+for (const method of ["rename", "trashLocal"]) {
+  test("a folder " + method + " waits for its late preimage read to close, then succeeds", async t => {
+    const { installNativeCapture } = require("../capture.cjs");
+    const config = fixture(t);
+    const full = name => path.join(config.vault, name);
+    const folder = { path: "Folder", children: [{ path: "Folder/A.md" }] };
+    fs.mkdirSync(full("Folder"));
+    fs.writeFileSync(full("Folder/A.md"), "A");
+    let clock = 0;
+    t.mock.method(require("node:perf_hooks").performance, "now", () => clock);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let open = 0;
+    const move = destination => {
+      assert.equal(open, 0, "no file below the folder is still open");
+      fs.renameSync(full("Folder"), full(destination));
+    };
+    const adapter = {
+      files: { Folder: { type: "folder" } }, fsPromises: { writeFile() {} }, write() {},
+      getBasePath: () => config.vault, getFullPath: full,
+      async rename(_source, destination) { move(destination); },
+      async trashLocal() { move(".trash"); },
+      queue: run => Promise.resolve().then(run),
+    };
+    for (const name of ["rename", "trashLocal"]) {
+      const original = adapter[name];
+      adapter[name] = function (...args) { return this.queue(() => original.apply(this, args)); };
+    }
+    const vault = { adapter, modify() {}, getAbstractFileByPath: () => folder };
+    const manager = { renameFile: (item, name) => adapter.rename(item.path, name), trashFile: item => adapter.trashLocal(item.path) };
+    const warnings = [];
+    const hooks = installNativeCapture(vault, { save() {}, getViewData() {} }, {
+      snapshot(read) {
+        // The file is open once its size is known: the budget ends there.
+        const result = read(() => { open++; clock += 100; t.mock.timers.tick(100); })
+          .then(value => ({ value }), error => ({ error })).finally(() => { open--; });
+        return { result, release() {} };
+      },
+      submit() {},
+      failed: message => warnings.push(message),
+    }, manager);
+    try {
+      await (method === "rename" ? manager.renameFile(folder, "Renamed") : manager.trashFile(folder));
+      assert.equal(fs.existsSync(full("Folder")), false);
+      assert.deepEqual(warnings, ["Pre-write journal check timed out: Folder"]);
+    } finally { hooks.uninstall(); }
+  });
+}
+
 test("a folder deletion reads siblings and new children after one child moves during a snapshot", async t => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");
   const config = fixture(t);
