@@ -849,6 +849,38 @@ test("actor attribution survives restart and old entries remain readable", t => 
   } finally { journal.close(); }
 });
 
+test("a note larger than one transport block keeps its previous content and its save", async t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const receipts = [];
+  plugin.onload();
+  plugin.receipts.addEventListener("durable", event => receipts.push(event.detail.entry));
+  const until = async done => { while (!done()) await new Promise(resolve => setTimeout(resolve, 10)); };
+  try {
+    await until(() => plugin.directory && plugin.capacity);
+    const stopped = [];
+    const { workerStopped } = plugin;
+    plugin.workerStopped = function (generation, error, ...rest) {
+      stopped.push(error);
+      this.closing = true; // no restart: the test fails at once
+      return workerStopped.call(this, generation, error, ...rest);
+    };
+    for (const byte of [65, 66]) {
+      assert.ok(plugin.submit({ path: "Large.md", event: "modify", origin: "external", observedMs: Date.now() },
+        Buffer.alloc(300_000, byte)));
+    }
+    await until(() => plugin.pending.size === 0);
+    assert.deepEqual(stopped, []);
+    assert.equal(plugin.unconfirmedLosses, 0);
+    assert.deepEqual(receipts.map(entry => entry.sha256), [65, 66].map(byte => hex(Buffer.alloc(300_000, byte))));
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
 function pluginFixture(config, wrapWorker = startWorker => startWorker, {
   clock = performance, installCapture,
 } = {}) {
@@ -904,6 +936,9 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker, {
         start: () => port1.start(),
         close: () => port1.close(),
       };
+      // Electron delivers a message that transfers an ArrayBuffer from the renderer as null.
+      const post = port2.postMessage.bind(port2);
+      port2.postMessage = (data, transfer = []) => post(transfer.some(item => item instanceof ArrayBuffer) ? null : data);
       this.port2 = port2;
     }
   }
