@@ -952,10 +952,16 @@ effect on the vault. The journal module is this repository's
   regular file with a single link, and its version (device, inode, size,
   mtime and ctime in nanoseconds) must not change during the read. A note
   that does not pass is skipped until the next event, never read elsewhere:
-  `last.unread` counts the skipped paths and `last.skipped` gives them by
-  reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
+  `last.unread` counts the skipped paths, `last.unreadPaths` names the first 50
+  with their reason, and `last.skipped` counts them by reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
   `link-count`, `too-large`, `recent-write`, `changed-while-read`,
-  `unreadable`). A publication whose note is skipped stays unconfirmed. This
+  `unreadable`). A skip that lasts (every reason but `recent-write` and
+  `changed-while-read`) is also kept in the journal, across restarts, until a
+  run reads the note or finds it absent: each alerts read lists these paths in
+  `unreadNotes` (`total`, first 50 `paths`). Such a note is not verified: a loss
+  there would not be seen. It is an uncertainty, never counted as a loss, and it
+  does not suspend agent writes. Give the note back its folder, type or rights,
+  and the next event reads it. A publication whose note is skipped stays unconfirmed. This
   check needs Linux: on another system the identity cannot be read, every
   note is skipped (`identity-unavailable`), no loss is recorded and no
   publication is confirmed.
