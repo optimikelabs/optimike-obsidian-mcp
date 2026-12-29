@@ -95,6 +95,7 @@ import {
   type RateLimitDecision,
   resolveClientAddress,
 } from "./httpProtection.js";
+import { StartupFailure } from "../../utils/internal/startupFailure.js";
 import {
   activeHttpUserAgent,
   getHttpRequestState,
@@ -725,10 +726,10 @@ function startHttpServerWithRetry(
       }
     }
     reject(
-      new Error(
-        `Failed to bind HTTP transport at ${host}:${initialPort}${
+      new StartupFailure(
+        `HTTP port ${initialPort}${
           maxRetries > 0 ? ` through ${initialPort + maxRetries}` : ""
-        }.`,
+        } is already in use. Stop the other process or change MCP_HTTP_PORT.`,
       ),
     );
   });

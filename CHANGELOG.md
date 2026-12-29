@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A server that cannot start now says why on stderr before it exits with code 1. An unusable shared cache names the database path, the SQLite cause and `OBSIDIAN_SHARED_CACHE_DB_PATH`. An occupied HTTP port, an unwritable write journal and other startup failures name the failed step and an error code. These failures were silent. Stdout still carries only MCP messages in stdio mode.
+
 - `smart_semantic_search` `outputSchema` now emits JSON Schema 2020-12 compatible `results[].lines` (`z.array(z.number()).length(2).optional()`, producing `items: { type: "number" }` with `minItems: 2` / `maxItems: 2` instead of a draft-07 array `items` tuple), restoring compatibility with MCP clients that validate tool output schemas against JSON Schema 2020-12 (such as Claude Code 2.1.357+). `scripts/test-tool-input-schemas.mjs` now validates both `inputSchema` and `outputSchema` of every published tool across live and headless profiles with Ajv 2020-12.
 
 ### Added

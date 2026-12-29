@@ -12,6 +12,7 @@ import { closeShadow, initializeShadow } from "./mcp-server/transports/shadowTra
 import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
+import { failureCause, reportFatal, StartupFailure } from "./utils/internal/startupFailure.js";
 // Import Services
 import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "./services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService
@@ -222,6 +223,7 @@ const start = async () => {
     startupContext,
   );
 
+  let step = "Starting the Obsidian connection";
   try {
     // --- Instantiate Shared Services ---
     logger.debug("Instantiating shared services...", startupContext);
@@ -297,6 +299,7 @@ const start = async () => {
         { ...startupContext, runtimeMode: config.obsidianRuntimeMode },
       );
     } else if (startupBlocking) {
+      step = "Checking Obsidian Local REST API (OBSIDIAN_BASE_URL, OBSIDIAN_API_KEY)";
       try {
         await runInitialObsidianStatusCheck();
       } catch (statusError) {
@@ -334,7 +337,16 @@ const start = async () => {
     // --- End Status Check ---
 
     if (config.obsidianEnableCache) {
-      vaultCacheService = new VaultCacheService(obsidianService); // REST service is optional in headless-readonly.
+      step = "Opening the shared cache";
+      try {
+        vaultCacheService = new VaultCacheService(obsidianService); // REST service is optional in headless-readonly.
+      } catch (error) {
+        throw new StartupFailure(
+          `${failureCause(error)}. Cache database: ${config.obsidianSharedCacheDbPath}. ` +
+          "The server needs write access to this file and its folder (OBSIDIAN_SHARED_CACHE_DB_PATH).",
+          { cause: error },
+        );
+      }
       logger.info(
         "Vault cache is enabled and service is instantiated.",
         startupContext,
@@ -342,6 +354,7 @@ const start = async () => {
     } else {
       logger.info("Vault cache is disabled by configuration.", startupContext);
     }
+    step = "Opening the governed write journals";
     governedNoteReplaceRuntime = createGovernedNoteReplaceRuntime(
       obsidianService,
       vaultCacheService,
@@ -349,11 +362,9 @@ const start = async () => {
     try {
       await governedNoteReplaceRuntime?.checkStartup();
     } catch (error) {
-      // Stdio clients see only stderr when the server refuses to start.
       const reason = (error as { details?: { reasonCode?: unknown } })?.details?.reasonCode;
-      process.stderr.write(`Note creation without Obsidian is not configured correctly${typeof reason === "string" ? ` (${reason})` : ""}: ${
-        error instanceof Error ? error.message : String(error)}\n`);
-      throw error;
+      throw new StartupFailure(`Note creation without Obsidian is not configured correctly${typeof reason === "string" ? ` (${reason})` : ""}: ${
+        error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
     governedBaseFormulaRuntime =
       createGovernedBaseFormulaRuntime(obsidianService);
@@ -373,6 +384,7 @@ const start = async () => {
       startupContext,
     );
 
+    step = `Starting the ${transportType} transport`;
     // Start the server transport. Services are instantiated here and passed down.
     // For stdio, this returns the McpServer instance.
     // For http, it returns the http.Server instance.
@@ -501,6 +513,7 @@ const start = async () => {
         "Uncaught exception detected. Initiating shutdown...",
         errorContext,
       );
+      reportFatal("Server stopped by an uncaught exception", error);
       // Attempt graceful shutdown; shutdown() handles its own errors.
       await shutdown("uncaughtException");
       // If shutdown fails internally, it will call process.exit(1).
@@ -521,13 +534,15 @@ const start = async () => {
         "Unhandled promise rejection detected. Initiating shutdown...",
         rejectionContext,
       );
+      reportFatal("Server stopped by an unhandled rejection", reason);
       // Attempt graceful shutdown; shutdown() handles its own errors.
       await shutdown("unhandledRejection");
       // Similar logic as uncaughtException: shutdown handles its exit codes.
     });
   } catch (error) {
     // Handle critical startup errors (already logged by ErrorHandler or caught above)
-    // Log the final failure context, including error details, before exiting
+    // The file log may not be flushed before the exit, so stderr carries the cause.
+    reportFatal(`Server startup failed. ${step}`, error);
     logger.error("Critical error during startup, exiting.", {
       ...startupContext,
       finalErrorContext: "Startup Failure",
