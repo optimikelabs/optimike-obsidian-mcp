@@ -140,16 +140,19 @@ L’image s’exécute avec l’UID et le GID `10001:10001`. Jusqu’à la 3.23.
 images utilisaient un identifiant choisi par Alpine. La nouvelle image peut ne
 pas pouvoir écrire dans un volume créé par une ancienne image.
 
-Arrêter le conteneur, puis lancer cette commande une fois par volume accessible
-en écriture (cache, état et logs) :
+Arrêter le conteneur. Vérifier le nom exact des volumes avec `docker volume ls`
+(Compose ajoute un préfixe de projet) : si un nom est faux, Docker crée sans
+prévenir un nouveau volume vide. Lancer ensuite cette commande une fois par
+volume accessible en écriture (cache, état et logs) :
 
 ```bash
 docker run --rm -u 0 -v <volume>:/data <nouvelle-image> chown -R 10001:10001 /data
 ```
 
-Pour un dossier de l’hôte, remplacer `<volume>` par son chemin absolu. Ne pas
-lancer cette commande sur le coffre, qui doit seulement être lisible par
-`10001`.
+Pour un dossier de l’hôte, remplacer `<volume>` par son chemin absolu. Sous
+Linux, la commande change le propriétaire des fichiers de l’hôte eux-mêmes. Ne
+pas la lancer sur le coffre, qui doit seulement être lisible par `10001`. Chaque
+note doit être lisible : une seule note illisible fait échouer la recherche.
 
 Si le volume de cache n’est pas accessible en écriture, le serveur s’arrête avec
 le code `1` et indique le chemin du cache sur stderr. Si le volume de logs ne
