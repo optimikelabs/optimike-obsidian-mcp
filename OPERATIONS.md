@@ -736,8 +736,8 @@ Settings:
 - `MCP_SAVE_JOURNAL_READER_MODULE` (optional): the `reader.cjs` to load. By
   default, the one of this repository (`plugins/optimike-save-journal`). A
   module inside the vault is refused (`save_journal_reader_in_vault`): no code
-  is loaded from the vault. An npm installation does not ship the plugin
-  folder: set this path, or the tool answers `save_journal_reader_unavailable`.
+  is loaded from the vault. An npm installation up to 3.23.5 does not ship it:
+  set this path, or the tool answers `save_journal_reader_unavailable`.
 
 Limit: the server sees the journal only when it runs on the same machine as the
 Obsidian Desktop that keeps it. No export, copy or other channel brings the

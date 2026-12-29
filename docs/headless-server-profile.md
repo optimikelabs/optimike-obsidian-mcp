@@ -985,8 +985,10 @@ effect on the vault. The journal module is this repository's
   this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
   version the server never received (another device's version, replaced
   before it reached this device) cannot be signalled here.
-- The npm package does not include `plugins/optimike-save-journal`. With this
-  variable set, a server installed from the package refuses every creation.
+- The npm package includes the journal files the server and its operator command
+  load (`store.cjs`, `reader.cjs`, `resolve.cjs` and their modules), not the
+  Obsidian extension itself. Up to 3.23.5 it included none: with this variable
+  set, a server installed from such a package refuses every creation.
 
 **Also required with `linux-mount`.**
 
