@@ -13,8 +13,10 @@
 // identity, the alert, for a deletion its other open alerts and kept versions) and closes the alert; its receipt is
 // what that transaction changed. Each closure then adds one JSON line to operator-resolutions.jsonl, beside the
 // journal; once the journal has committed, any failure exits with code 3 and prints the line to keep.
+// The confirmation is typed in a terminal: an input that is not one (a pipe, a file, no input) is refused, and no
+// option or environment variable changes that.
 // Threat model: the typed confirmation is a deliberate act, not an authentication. Whoever has a shell as the
-// journal's owner can already write the database; this command gives that person a checked and traced way.
+// journal's owner can simulate a terminal, or write the database; this command gives a person a checked and traced way.
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -329,8 +331,11 @@ function show(say, file, request, seen, operator) {
   say("Kept bytes    " + (alert.keptSha256
     ? "readable: node reader.cjs get \"" + shown(path.dirname(file)) + "\" " + alert.keptSha256
     : "none this command can point to (" + (alert.reasonCode === "preimage-unknown" ? "the lost version's bytes are unknown"
-      : alert.notice ? "this version was refused, never copied"
+      : alert.notice ? (alert.reasonCode === "blob-integrity" ? "a stored copy failed its SHA-256 check" : "this version was refused, not copied then")
       : "absent, or failing their SHA-256 check") + ")"));
+  if (alert.notice) {
+    say("Not checked   whether a version this notice stands for was copied since, or still exists: check the notes before closing it.");
+  }
   say("Nothing is written in the vault.");
 }
 
@@ -343,6 +348,10 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
   let journal = null, lock = null, fd = null, registry = null, receipt = null, line = null;
   try {
     const request = parseArguments(argv);
+    if (stdin.isTTY !== true) {
+      refuse("The confirmation is typed by a person in a terminal, and this input is not one (a pipe, a file or no input). An agent asks " +
+        "that person to run this command in their own terminal (ssh -t, docker exec -it). Nothing was changed.");
+    }
     const identity = parseAlertId(request.alertId);
     const located = locate(request.directory, request.vault ?? env.OBSIDIAN_VAULT_PATH);
     ({ registry } = located);

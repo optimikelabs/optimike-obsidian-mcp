@@ -91,10 +91,16 @@ function typed(input, during) {
 async function run(argv, input, { during, hooks, io } = {}) {
   let out = "", err = "";
   const sink = append => new Writable({ write(chunk, _encoding, done) { append(chunk.toString()); done(); } });
-  const stdin = during ? typed(input, during) : Readable.from(input == null ? [] : [input]);
+  const stdin = Object.assign(during ? typed(input, during) : Readable.from(input == null ? [] : [input]), { isTTY: true });
   const code = await runResolve(argv, { stdin, stdout: sink(text => out += text), stderr: sink(text => err += text), env: {}, hooks, io });
   return { code, out, err };
 }
+// The same confirmation in another process: the function on an input that says it is a terminal (no pseudo-terminal here).
+const childResolve = (argv, input) => spawnSync(process.execPath, ["-e", `const { Readable } = require("node:stream");
+  const [argv, input] = JSON.parse(process.env.RESOLVE_TEST_INPUT);
+  require(${JSON.stringify(RESOLVE)}).runResolve(argv, { stdin: Object.assign(Readable.from([input]), { isTTY: true }) })
+    .then(code => { process.exitCode = code; });`],
+{ env: { ...process.env, RESOLVE_TEST_INPUT: JSON.stringify([argv, input]) }, encoding: "utf8", timeout: 60_000 });
 const argsFor = (s, action, alertId, reason = "r") => [action, s.folder, alertId, "--reason", reason, "--vault", s.vault];
 
 const journalBytes = folder => sha256(fs.readFileSync(path.join(folder, DB_NAME)));
@@ -349,7 +355,7 @@ test("H1: another process closes the alert just before the transaction: refused,
   const alertId = s.id("Notes/Restored.md");
   let child;
   const result = await run(argsFor(s, "restored", alertId, "mine"), alertId + "\n", { hooks: { beforeTransaction: () => {
-    child = spawnSync(process.execPath, [RESOLVE, ...argsFor(s, "ignore", alertId, "other")], { input: alertId + "\n", encoding: "utf8", timeout: 60_000 });
+    child = childResolve(argsFor(s, "ignore", alertId, "other"), alertId + "\n");
   } } });
   assert.equal(child.status, EXIT.done, child.stderr);
   assert.equal(result.code, EXIT.refused, result.err);
@@ -656,13 +662,27 @@ test("M3: a preimage-unknown alert announces no kept bytes, and closes like any 
   assert.equal(statusOf(s.folder, alert), "restored");
 });
 
-test("the real command: piped confirmation closes the alert while the server keeps its journal open; a wrong one cancels", t => {
+test("the real command refuses a confirmation that is not typed in a terminal, for every action and every kind of alert", async t => {
+  const s = fixture(t), full = fixture(t, refusedCapture, 256 * KIB);
+  for (const [at, action, alertId] of [[s, "ignore", s.id("Notes/Modified.md")], [s, "restored", s.id("Notes/Restored.md")],
+    [s, "confirm-deletion", s.id("Notes/Deleted.md")], [full, "ignore", "loss:0:-1"]]) {
+    const files = fs.readdirSync(at.folder), bytes = journalBytes(at.folder);
+    for (const input of [alertId + "\n", ""]) {
+      const result = spawnSync(process.execPath, [RESOLVE, ...argsFor(at, action, alertId)], { input, encoding: "utf8", timeout: 60_000 });
+      assert.equal(result.status, EXIT.refused, result.stdout + result.stderr);
+      assert.match(result.stderr, /typed by a person in a terminal/);
+      assert.equal(result.stdout, "", "nothing is asked");
+    }
+    assert.deepEqual([fs.readdirSync(at.folder), journalBytes(at.folder)], [files, bytes]);
+  }
+});
+
+test("another process closes the alert while the server keeps its journal open; a wrong confirmation cancels", t => {
   const s = fixture(t);
   const server = s.open();
   const alertId = s.id("Notes/Modified.md");
   const env = { ...process.env, OBSIDIAN_VAULT_PATH: s.vault };
-  const command = input => spawnSync(process.execPath, [RESOLVE, "ignore", s.folder, alertId, "--reason", "phone tidy-up"],
-    { input, env, encoding: "utf8", timeout: 60_000 });
+  const command = input => childResolve(argsFor(s, "ignore", alertId, "phone tidy-up"), input);
   const cancelled = command("not the id\n");
   assert.equal(cancelled.status, EXIT.cancelled, cancelled.stderr);
   assert.deepEqual(registryLines(s.folder), []);
@@ -751,7 +771,7 @@ test("R2-H2a: operator lock serializes concurrent resolutions and a 10-byte part
     const { Readable, Writable } = require("node:stream");
     const { runResolve } = require(${JSON.stringify(RESOLVE)});
     const argv = JSON.parse(process.env.K12_ARGV);
-    const input = Readable.from([process.env.K12_INPUT]);
+    const input = Object.assign(Readable.from([process.env.K12_INPUT]), { isTTY: true });
     const sink = () => new Writable({ write(_c, _e, cb) { cb(); } });
     runResolve(argv, {
       stdin: input, stdout: sink(), stderr: sink(), env: {},
@@ -989,12 +1009,15 @@ test("ignore closes a refused capture, the only thing that kept the journal satu
     const [loss] = readSaveJournalAlerts({ directory: s.folder, readerModule: path.join(PLUGIN, "reader.cjs"), vaultPath: s.vault },
       { state: "open", limit: 50 }).losses;
     assert.equal(loss.suspendsAgentWrites, true);
-    assert.match(loss.operatorCommand, /resolve\.cjs ignore .* loss:0:-1 --reason/);
+    assert.match(loss.operatorCommand, /resolve\.cjs ignore .* loss:0:-1 --reason .* --vault "<vault-path>"$/);
+    assert.match(loss.operatorAction, /ask them to run operatorCommand in their own terminal/);
+    assert.ok(!JSON.stringify(loss).includes(JSON.stringify(s.vault).slice(1, -1)), "the vault path stays private");
   }
   const [notice] = lists(s.folder).open;
   const { line, result } = await closes(t, s, "ignore", NO_ROOM, "ignored", notice);
   assert.equal(line.reasonCode, "journal-capacity");
-  assert.match(result.out, /never copied/);
+  assert.match(result.out, /this version was refused, not copied then/);
+  assert.match(result.out, /Not checked +whether a version this notice stands for was copied since/);
   const after = capacity(s);
   assert.deepEqual([after.saturated, after.causes.openRefusals], [false, 0]);
 });
@@ -1045,6 +1068,14 @@ test("ignore closes the alerts a full journal could only count, and no more than
   assert.equal(raced.code, EXIT.refused, raced.out);
   assert.match(raced.err, /not the alert that was shown/);
   assert.equal(capacity(s).causes.unrecordedAlerts, 2);
+  // The last alert it counted is a damaged stored copy: that version was copied, so it is not called refused.
+  const db = new DatabaseSync(s.file);
+  try {
+    db.prepare("UPDATE retention_clock SET unrecordedIntegrity = ? WHERE slot = 1").run(JSON.stringify({ n: 2, sha256: "a".repeat(64), path: "Notes/Damaged.md" }));
+  } finally { db.close(); }
+  const damaged = await run(argsFor(s, "ignore", id), "no\n");
+  assert.equal(damaged.code, EXIT.cancelled, damaged.err);
+  assert.match(damaged.out, /Kept bytes +none this command can point to \(a stored copy failed its SHA-256 check\)/);
   const closed = await run(argsFor(s, "ignore", id), id + "\n");
   assert.equal(closed.code, EXIT.done, closed.err);
   assert.equal(capacity(s).causes.unrecordedAlerts, 0);

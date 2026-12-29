@@ -901,8 +901,12 @@ effect on the vault. The journal module is this repository's
   The command asks for the `alertId` again and adds one line to its registry.
   `ignore` is the only action: the notice keeps no bytes. It refuses if one
   more refusal arrived since it was shown, and it lifts no cause: a journal
-  still full, or an active `error` cause, keeps refusing agent writes. Nothing
-  closes these notices without a person.
+  still full, or an active `error` cause, keeps refusing agent writes. It
+  does not check whether the refused version was copied since. No server tool
+  closes these notices, and the command refuses an input that is not a terminal
+  (a pipe, a file, no input): a person runs it in their own terminal (`ssh -t`,
+  `docker exec -it`). This is a deliberate act, not an authentication: an agent
+  with a shell on that host can simulate a terminal.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.
