@@ -7,7 +7,8 @@
 //
 // The journal is read with reader.cjs (openAlertReader) only: nothing is marked shown, handled or
 // confirmed, and nothing is written in the journal folder or the vault. The message never names a
-// note, a path, a vault, a hash or a machine, and neither does this command's own output.
+// note, a path, a vault, a hash or a machine, and neither does this command's own output: its errors
+// are fixed texts, and what the program prints is dropped (its exit code is reported).
 // An alert counts as announced only once the program exited 0: any other outcome is tried again at
 // the next run, so a message can arrive twice but is not dropped. See OPERATIONS.md for the setup.
 import { spawn } from "node:child_process";
@@ -32,7 +33,9 @@ const USAGE = `Usage: node notify-save-journal-alerts.mjs --journal <dir> --stat
   --test-message          send a message marked as a test; read no journal, change no state
 
 The program (absolute path) is started without a shell and gets the message on its standard input.
-It must exit 0 only when it accepted the message.
+It must exit 0 only when it accepted the message: this command trusts that code, and cannot tell
+that a program which exits 0 without reading the message did not send it. What it prints is dropped;
+the step that failed and its exit code are reported.
 
 Exit codes: 0 checked, and nothing was due or the message was accepted; 1 unexpected error;
 2 wrong usage; 3 the journal or the state could not be checked, and the owner was told now or earlier;
@@ -49,7 +52,9 @@ const REMINDER_SLACK_MS = 10 * 60_000;
 const PROBLEMS = {
   "reader-unavailable": "the journal reader (plugins/optimike-save-journal) could not be loaded",
   "journal-absent": "there is no save journal in the folder given with --journal",
-  "journal-newer": "the folder holds a journal of a later generation than this version knows",
+  "journal-other-generation": "another generation of the journal is installed than the one this version reads",
+  "journal-replaced": "the journal is not the one its generation authority registered, or that registration is missing",
+  "journal-wal": "the journal or its generation authority is in WAL mode, which the journal never uses; it was not opened",
   "journal-schema-unknown": "the journal has a schema this version does not know",
   "journal-unreadable": "the journal could not be read",
   "state-corrupt": "the state file is damaged; it is set aside as <state>.corrupt once the owner is told",
@@ -103,7 +108,12 @@ function parse(argv) {
       "mail-to": { type: "string" }, "dry-run": { type: "boolean" }, "test-message": { type: "boolean" },
       help: { type: "boolean" },
     } }));
-  } catch (error) { throw new UsageError(error.message); }
+  } catch (error) {
+    // Node's own text repeats the argument, which can be a path.
+    throw new UsageError({ ERR_PARSE_ARGS_UNKNOWN_OPTION: "Unknown option.",
+      ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL: "Unexpected argument before --: quote a path that holds a space." }[error.code] ??
+      "An option has no value, or one it does not take.");
+  }
   if (values.help) return { help: true };
   const whole = (name, max) => {
     const value = Number(values[name]);
@@ -150,9 +160,43 @@ function checkStateLocation(state, journal, { inside, vaultIdFor }) {
   }
 }
 
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** The journal's place, opaque: what the whole state belongs to, even when no journal can be read there. */
+function placeOf(directory) {
+  const real = realWithMissing(directory);
+  return digest(["place", process.platform === "linux" ? real : real.toLowerCase()]);
+}
+/** Reads the header without SQLite, which creates -shm and -wal files beside a WAL database even to read it. */
+function refuseWal(file) {
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, "r");
+  let size;
+  try { size = fs.readSync(fd, header, 0, 20, 0); } finally { fs.closeSync(fd); }
+  if (!size) return; // an empty file: its schema is refused below
+  if (size < 20 || header.toString("latin1", 0, 16) !== "SQLite format 3\0") throw new Problem("journal-unreadable");
+  if (header[18] !== 1 || header[19] !== 1) throw new Problem("journal-wal");
+}
+/** The journal's own identity (null in an older format), once it is the one the authority registered, as the store requires. */
+function registeredIdentity(db, store, attached) {
+  const tables = schema => new Set(db.prepare(`SELECT name FROM ${schema}.sqlite_schema WHERE type = 'table'`).all().map(row => row.name));
+  const journal = tables("main"), authority = attached ? tables("authority") : new Set();
+  if (!KNOWN_SCHEMAS.has(db.prepare("PRAGMA main.user_version").get().user_version) || !BASE_TABLES.every(name => journal.has(name))) {
+    throw new Problem("journal-schema-unknown");
+  }
+  if (authority.size && !authority.has("generations")) throw new Problem("journal-replaced");
+  if (authority.size && db.prepare("SELECT 1 FROM authority.generations WHERE generation <> ?").get(store.GENERATION)) {
+    throw new Problem("journal-other-generation");
+  }
+  const mine = journal.has("journal_identity") ? db.prepare("SELECT id FROM main.journal_identity WHERE slot = 1").get()?.id ?? null : null;
+  const registered = authority.has("journal_identities")
+    ? db.prepare("SELECT journal, id FROM authority.journal_identities WHERE generation = ?").get(store.GENERATION) : undefined;
+  if (mine !== (registered?.id ?? null) || (registered && registered.journal !== store.DB_NAME)) throw new Problem("journal-replaced");
+  return mine;
+}
+
 /** One opaque key for each thing to check: open alerts, active causes of refusal and unread notes. */
-function openAlerts(directory, { store, reader }) {
-  const file = path.join(directory, store.DB_NAME);
+function openAlerts(directory, place, { store, reader }) {
+  const file = path.join(directory, store.DB_NAME), authority = path.join(directory, store.AUTHORITY_NAME);
   let names;
   try {
     names = fs.readdirSync(directory);
@@ -160,17 +204,25 @@ function openAlerts(directory, { store, reader }) {
   } catch (error) {
     throw new Problem(error.code === "ENOENT" || error.code === "ENOTDIR" || error instanceof Problem ? "journal-absent" : "journal-unreadable");
   }
-  if (names.some(name => Number(/^journal-generation-(\d+)\.sqlite$/.exec(name)?.[1]) > store.GENERATION)) throw new Problem("journal-newer");
+  if (names.some(name => Number(/^journal-generation-(\d+)\.sqlite$/.exec(name)?.[1]) > store.GENERATION)) throw new Problem("journal-other-generation");
+  const attached = names.includes(store.AUTHORITY_NAME);
+  const files = attached ? [file, authority] : [file];
+  const identities = () => files.map(name => { const { dev, ino } = fs.statSync(name, { bigint: true }); return `${dev}:${ino}`; }).join();
   const opened = [];
   const open = connection => { opened.push(connection); return connection; };
   try {
+    const before = identities();
+    files.forEach(refuseWal);
     const db = open(new DatabaseSync(file, { readOnly: true }));
     db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
-    const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
-    if (!KNOWN_SCHEMAS.has(db.prepare("PRAGMA user_version").get().user_version) || !BASE_TABLES.every(name => tables.has(name))) {
-      throw new Problem("journal-schema-unknown");
-    }
-    const journalId = tables.has("journal_identity") ? db.prepare("SELECT id FROM journal_identity").get()?.id ?? null : null;
+    if (attached) db.prepare("ATTACH DATABASE ? AS authority").run(authority);
+    // Checked before and after the alerts are read, each time in one short view of both files. Never kept open
+    // meanwhile: a save of the extension would wait for this command, and the reader below for that save.
+    const checked = () => {
+      db.exec("BEGIN");
+      try { return registeredIdentity(db, store, attached) ?? place; } finally { db.exec("ROLLBACK"); }
+    };
+    const identity = checked();
     const alerts = open(reader.openAlertReader(directory));
     const found = alerts.read(() => [
       ...alerts.publicationNotices("open").map(notice => ["publication", notice.planId]),
@@ -181,7 +233,8 @@ function openAlerts(directory, { store, reader }) {
       ...alerts.unreadNotes().map(note => ["unread", note]),
     ]);
     for (const cause of open(reader.openReader(directory)).causes()) if (cause.active) found.push(["cause", cause.id]);
-    return [...new Set(found.map(item => createHash("sha256").update(JSON.stringify([journalId, ...item])).digest("hex")))];
+    if (checked() !== identity || identities() !== before) throw new Problem("journal-replaced");
+    return [...new Set(found.map(item => digest([identity, ...item])))];
   } catch (error) {
     throw error instanceof Problem ? error : new Problem("journal-unreadable");
   } finally {
@@ -189,19 +242,21 @@ function openAlerts(directory, { store, reader }) {
   }
 }
 
-const FRESH = { version: 1, announced: [], announcedAt: null, problem: null };
-function readState(file) {
+const freshState = place => ({ version: 1, journal: place, announced: [], announcedAt: null, problem: null });
+/** What was announced for the journal at this place: a state left by another journal says nothing about this one. */
+function readState(file, place) {
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch (error) {
-    if (error.code === "ENOENT") return FRESH;
+    if (error.code === "ENOENT") return freshState(place);
     throw new Problem("state-unavailable");
   }
   try {
-    const { version, announced, announcedAt, problem } = JSON.parse(text);
-    if (version !== 1 || !Array.isArray(announced) || !announced.every(key => /^[\da-f]{64}$/.test(key)) ||
+    const { version, journal, announced, announcedAt, problem } = JSON.parse(text);
+    const key = value => typeof value === "string" && /^[\da-f]{64}$/.test(value);
+    if (version !== 1 || !key(journal) || !Array.isArray(announced) || !announced.every(key) ||
       !(announcedAt === null ? !announced.length : Date.parse(announcedAt)) ||
       !(problem === null || (Object.hasOwn(PROBLEMS, problem.code) && Date.parse(problem.announcedAt)))) throw new Error();
-    return { version, announced, announcedAt, problem };
+    return journal === place ? { version, journal, announced, announcedAt, problem } : freshState(place);
   } catch { throw new Problem("state-corrupt"); }
 }
 function writeState(file, state) {
@@ -230,22 +285,26 @@ function lockState(file) {
   }
 }
 
-/** True only when the program took the whole message and exited 0 in time. */
+/** Null when the program accepted the message (it took it whole and exited 0 in time), else the step that failed.
+ * The exit code is the program's word: 0 from a program that never read the message counts as accepted. What the
+ * program prints can name an address or a path, and a scheduled task may keep it in a log, so it is dropped. */
 function deliver([program, ...args], message, timeoutMs) {
   return new Promise(resolve => {
+    const failedStart = error => ({ step: "start", code: /^E[A-Z0-9_]+$/.test(error?.code) ? error.code : "unknown" });
     let child;
-    try { child = spawn(program, args, { shell: false, windowsHide: true, stdio: ["pipe", "inherit", "inherit"] }); }
-    catch { resolve(false); return; }
+    try { child = spawn(program, args, { shell: false, windowsHide: true, stdio: ["pipe", "ignore", "ignore"] }); }
+    catch (error) { resolve(failedStart(error)); return; }
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       child.stdin.destroy();
       child.unref();
-      resolve(false);
+      resolve({ step: "timeout" });
     }, timeoutMs);
-    const settle = delivered => { clearTimeout(timer); resolve(delivered); };
-    child.on("error", () => settle(false));
+    const settle = failure => { clearTimeout(timer); resolve(failure); };
+    child.on("error", error => settle(failedStart(error)));
     child.stdin.on("error", () => { /* not finished: the exit below reports it */ });
-    child.on("exit", code => settle(code === 0 && child.stdin.writableFinished));
+    child.on("exit", (code, signal) => settle(code === null ? { step: "signal", code: signal }
+      : code !== 0 ? { step: "exit", code } : child.stdin.writableFinished ? null : { step: "input" }));
     child.stdin.end(message);
   });
 }
@@ -257,9 +316,9 @@ async function run(options) {
   const show = message => console.log("--- would send ---\n" + render(message, options.mailTo));
   if (options.test) {
     if (options.dryRun) { show(options.text.test); return EXIT.ok; }
-    const delivered = await send(options.text.test);
-    report({ result: delivered ? "test-sent" : "test-not-delivered" });
-    return delivered ? EXIT.ok : EXIT.undelivered;
+    const failure = await send(options.text.test);
+    report(failure ? { result: "test-not-delivered", program: failure } : { result: "test-sent" });
+    return failure ? EXIT.undelivered : EXIT.ok;
   }
 
   let modules = null;
@@ -274,15 +333,16 @@ async function run(options) {
   const at = Date.now();
   // Also due when the clock went back: a second message is better than none.
   const due = since => !(Date.parse(since) <= at && at - Date.parse(since) < options.remindMs - REMINDER_SLACK_MS);
-  let lock = null, state = FRESH, keys = [], problem = null;
+  const place = placeOf(options.journal);
+  let lock = null, state = freshState(place), keys = [], problem = null;
   try {
     try {
       // Without the reader the location was not checked, so nothing is written there.
       if (!modules) throw new Problem("reader-unavailable");
       if (!options.dryRun) lock = lockState(options.state);
       if (lock === "busy") { report({ result: "busy" }); return EXIT.busy; }
-      state = readState(options.state);
-      keys = openAlerts(options.journal, modules);
+      state = readState(options.state, place);
+      keys = openAlerts(options.journal, place, modules);
     } catch (error) {
       if (!(error instanceof Problem)) throw error;
       problem = error.code;
@@ -303,13 +363,14 @@ async function run(options) {
       return checked;
     }
 
-    if (wanted && !await send(message)) {
-      report({ result: "not-delivered", ...summary });
+    const failure = wanted ? await send(message) : null;
+    if (failure) {
+      report({ result: "not-delivered", ...summary, program: failure });
       return problem ? EXIT.unverifiableUndelivered : EXIT.undelivered;
     }
     // Only now is it announced. While the check is impossible, what was announced before is kept.
     const next = problem ? { ...state, problem: wanted ? { code: problem, announcedAt: stamp } : state.problem }
-      : { version: 1, announced: keys, announcedAt: !keys.length ? null : wanted ? stamp : state.announcedAt, problem: null };
+      : { ...freshState(place), announced: keys, announcedAt: !keys.length ? null : wanted ? stamp : state.announcedAt };
     if (lock && problem !== "state-unavailable" && JSON.stringify(next) !== JSON.stringify(state)) {
       try {
         if (problem === "state-corrupt") fs.renameSync(options.state, `${options.state}.corrupt`);

@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const plugin = path.join(fileURLToPath(new URL("..", import.meta.url)), "plugins", "optimike-save-journal");
-const { openJournal, DB_NAME, GENERATION, journalName } = require(path.join(plugin, "store.cjs"));
+const { openJournal, DB_NAME, GENERATION, AUTHORITY_NAME, journalName } = require(path.join(plugin, "store.cjs"));
 const { vaultIdFor, sha256 } = require(path.join(plugin, "paths.cjs"));
 const command = fileURLToPath(new URL("./notify-save-journal-alerts.mjs", import.meta.url));
 const HOUR = 3_600_000;
@@ -29,7 +29,7 @@ const [log, mode, port] = process.argv.slice(2);
 const text = fs.readFileSync(0, "utf8");
 if (mode === "wait") { const socket = net.connect(Number(port), "127.0.0.1"); await new Promise(done => socket.once("data", done)); socket.destroy(); }
 if (mode === "hang") { setInterval(() => {}, 1000); await new Promise(() => {}); }
-if (mode === "fail") process.exit(75);
+if (mode === "fail") { console.log("Cannot deliver " + log); console.error("Cannot deliver " + log); process.exit(75); }
 fs.appendFileSync(log, JSON.stringify(text) + "\\n");`;
 
 function setup(t) {
@@ -85,6 +85,11 @@ function setup(t) {
     sql(statement, ...values) {
       const db = new DatabaseSync(path.join(directory, DB_NAME));
       try { return db.prepare(statement).run(...values); } finally { db.close(); }
+    },
+    /** Several statements, on the journal or on the authority file beside it. */
+    exec(statements, file = DB_NAME) {
+      const db = new DatabaseSync(path.join(directory, file));
+      try { db.exec(statements); } finally { db.close(); }
     },
   };
 }
@@ -165,14 +170,15 @@ describe("notify-save-journal-alerts", { concurrency: 3 }, () => {
     const s = setup(t);
     oneLoss(s);
     const failures = [
-      [[], { mode: "fail" }],
-      [["--timeout-seconds", "1"], { mode: "hang" }],
-      [[], { program: [path.join(s.base, "no-such-program")] }],
+      [[], { mode: "fail" }, { step: "exit", code: 75 }],
+      [["--timeout-seconds", "1"], { mode: "hang" }, { step: "timeout" }],
+      [[], { program: [path.join(s.base, "no-such-program")] }, { step: "start", code: "ENOENT" }],
     ];
-    for (const [options, sending] of failures) {
+    for (const [options, sending, program] of failures) {
       const failed = await s.run(options, sending);
       assert.equal(failed.code, 4, failed.output);
       assertNeutral(s, failed.output);
+      assert.ok(failed.output.includes(`"program":${JSON.stringify(program)}`), failed.output);
       assert.ok(!fs.existsSync(s.state), "nothing is recorded as announced");
     }
     assert.equal((await s.run()).code, 0);
@@ -184,18 +190,31 @@ describe("notify-save-journal-alerts", { concurrency: 3 }, () => {
     "journal-unreadable": s => fs.writeFileSync(path.join(s.directory, DB_NAME), `${CANARY} is not a database. `.repeat(500)),
     "journal-schema-unknown": s => s.sql("PRAGMA user_version = 99"),
   };
+  const refusedByStore = (s, code) => assert.throws(() => s.journal(() => {}), { code });
   for (const [name, problem, damage] of [
     ["no journal", "journal-absent", damages["journal-absent"]],
     ["not a database", "journal-unreadable", damages["journal-unreadable"]],
     ["a damaged alert", "journal-unreadable", s => s.sql("UPDATE disappearances SET report = ?", `{"path": "${CANARY}`)],
     ["another schema", "journal-schema-unknown", damages["journal-schema-unknown"]],
     ["an empty file", "journal-schema-unknown", s => fs.writeFileSync(path.join(s.directory, DB_NAME), "")],
-    ["a later generation beside it", "journal-newer", s => fs.writeFileSync(path.join(s.directory, journalName(GENERATION + 1)), "")],
+    ["another journal put in its place", "journal-replaced", (s, t) => {
+      const other = setup(t);
+      other.journal(() => {});
+      fs.copyFileSync(path.join(other.directory, DB_NAME), path.join(s.directory, DB_NAME));
+      refusedByStore(s, "GENERATION_JOURNAL_REPLACED");
+    }],
+    ["its generation authority is missing", "journal-replaced", s => fs.rmSync(path.join(s.directory, AUTHORITY_NAME))],
+    ["a later generation registered without its file", "journal-other-generation", s => {
+      s.exec(`INSERT INTO generations (generation, journal, installedMs) VALUES (${GENERATION + 1}, '${journalName(GENERATION + 1)}', 1)`, AUTHORITY_NAME);
+      refusedByStore(s, "GENERATION_TRANSITION_UNQUALIFIED");
+    }],
+    ["WAL mode", "journal-wal", s => s.exec("PRAGMA journal_mode = WAL")],
+    ["a later generation beside it", "journal-other-generation", s => fs.writeFileSync(path.join(s.directory, journalName(GENERATION + 1)), "")],
   ]) {
     test(`a journal that cannot be checked is never an all-clear: ${name}`, async t => {
       const s = setup(t);
       oneLoss(s);
-      damage(s);
+      damage(s, t);
       const failed = await s.run([], { mode: "fail" });
       assert.equal(failed.code, 5, failed.output);
       const told = await s.run();
@@ -225,6 +244,25 @@ describe("notify-save-journal-alerts", { concurrency: 3 }, () => {
     s.journal(({ lose }) => lose("LostToo"));
     await s.run();
     assert.match(s.sent()[2], /2 alerts/);
+  });
+
+  test("a state file left by another journal silences neither its alerts nor its problems", async t => {
+    const [a, b, c, d] = [setup(t), setup(t), setup(t), setup(t)];
+    for (const s of [a, b]) {
+      oneLoss(s);
+      // As a build older than the generations left it: no identity in the journal, no authority beside it.
+      s.exec("DROP TABLE journal_identity; PRAGMA user_version = 4");
+      fs.rmSync(path.join(s.directory, AUTHORITY_NAME));
+    }
+    for (const [first, second, code] of [[a, b, 0], [c, d, 3]]) { // c and d have no journal at all
+      assert.equal((await first.run()).code, code);
+      assert.equal((await first.run()).code, code);
+      assert.equal(first.sent().length, 1);
+      fs.mkdirSync(path.dirname(second.state));
+      fs.copyFileSync(first.state, second.state);
+      assert.equal((await second.run()).code, code);
+      assert.equal(second.sent().length, 1);
+    }
   });
 
   test("a damaged or unusable state file is told as a check that was impossible", async t => {
@@ -277,7 +315,15 @@ describe("notify-save-journal-alerts", { concurrency: 3 }, () => {
     assert.equal(shown.code, 0, shown.output);
     assert.match(shown.output, /Le journal de sauvegarde a 1 alerte ouverte à vérifier\./);
     assert.deepEqual(fingerprint(s.base), before);
-    damages["journal-schema-unknown"](s);
+    // SQLite creates files beside a database in WAL mode as soon as it is read.
+    for (const [file, statements] of [[AUTHORITY_NAME, "PRAGMA journal_mode = WAL"], [DB_NAME, "PRAGMA journal_mode = WAL"], [DB_NAME, "PRAGMA user_version = 99"]]) {
+      s.exec(statements, file);
+      const wal = fingerprint(s.base);
+      assert.equal((await s.run(["--dry-run"])).code, 3);
+      assert.deepEqual(fingerprint(s.base), wal);
+    }
+    s.exec("PRAGMA journal_mode = DELETE");
+    s.exec("PRAGMA journal_mode = DELETE", AUTHORITY_NAME);
     const impossible = await s.run(["--dry-run"], { program: [] });
     assert.equal(impossible.code, 3);
     assert.match(impossible.output, /check impossible/);
@@ -294,6 +340,15 @@ describe("notify-save-journal-alerts", { concurrency: 3 }, () => {
     assert.ok(!fs.existsSync(path.dirname(s.state)));
     assert.equal((await s.start(["--test-message"], { mode: "fail" })).code, 4);
     assert.equal((await s.start(["--test-message", "--mail-to", "a@example.invalid\nBcc: b@example.invalid"])).code, 2);
+  });
+
+  test("a mistyped command line is refused without repeating it", async t => {
+    const s = setup(t);
+    for (const extra of [path.join(s.vault, "Note.md"), `--${CANARY}=1`]) {
+      const refused = await s.start([...s.here, extra]);
+      assert.equal(refused.code, 2);
+      assertNeutral(s, refused.output);
+    }
   });
 
   test("the state file is refused in the vault and in the journal's storage", async t => {

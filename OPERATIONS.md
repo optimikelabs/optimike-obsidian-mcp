@@ -764,12 +764,21 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 - A new alert is announced once, then repeated every `--remind-hours` (24 by
   default) while any alert stays open. Nothing is sent once all are handled.
 - The program is started without a shell and gets the message on its standard
-  input. It must exit `0` only when it accepted the message. After any other
-  outcome, the next run sends again: a message can arrive twice.
-- A journal that is missing, unreadable or of an unknown version, or a damaged
-  state file, sends "check impossible" instead of staying silent.
-- `--state` is a small file of the command's own. It is refused inside the vault or
-  the journal's storage.
+  input. After any outcome other than exit code `0`, the next run sends again: a
+  message can arrive twice.
+- **The program must exit `0` only when it accepted the message.** The command trusts
+  that code: a program that exits `0` without reading the message counts as having
+  sent it. Do not use a wrapper that hides the exit code.
+- A journal that is missing, unreadable, of an unknown version, in WAL mode, or not
+  the one its generation authority registered sends "check impossible" instead of
+  staying silent. So does a damaged state file.
+- `--state` is a small file of the command's own, one for each journal. It is refused
+  inside the vault or the journal's storage. After the journal folder moves, open
+  alerts are announced again.
+- The command's own errors are fixed texts, and what the program prints is dropped:
+  a log keeps no path or address. When a message is not delivered, the output gives
+  the step that failed (`start`, `input`, `exit`, `signal`, `timeout`) and its code.
+  To see the program's own explanation, run the program by hand in a terminal.
 - `--dry-run` prints what would be sent, and starts and writes nothing.
   `--test-message` sends a message marked TEST and reads no journal.
   `--lang fr` writes in French. `--help` lists the other options.
@@ -786,6 +795,18 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 
 The command ships in the npm package and in the repository. It is not in the Docker
 image, which holds only the server: run it on the host that keeps the journal.
+
+**A private folder for the state.** The state file holds opaque keys and dates, no
+note name. Keep it, with the log, in a folder only your account can read:
+
+- macOS and Linux: `mkdir -p -m 700 /path/to/notifier`. The state file is created
+  with mode `0600`.
+- Windows: the file takes the rights of its folder. A folder under `%LOCALAPPDATA%`
+  normally gives access to your account, `SYSTEM` and administrators only. Elsewhere,
+  remove the inherited rights:
+  `icacls "C:\path\to\notifier" /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F"`
+  in PowerShell. Check with `icacls "C:\path\to\notifier"` that no other user or
+  group, such as `Users` or `Everyone`, is listed.
 
 **E-mail with msmtp.** The command contains no mail code. [msmtp](https://marlam.de/msmtp/)
 is one standard program that fits, with this `~/.msmtprc` (`chmod 600`):
@@ -868,7 +889,9 @@ Register-ScheduledTask -TaskName 'Save journal alerts' -Action $action -Trigger 
 Limits: nobody is told while the computer is off or asleep, its user is logged out,
 or it has no network. The task cannot report its own absence, so look at its
 last run now and then. It tells what the journal recorded: it does not check
-that Obsidian and the extension are running.
+that Obsidian and the extension are running. It compares one run with the next: a
+note that becomes readable and then unreadable again between two runs is not
+announced again before the next reminder.
 
 ### Closing uncertain operations
 

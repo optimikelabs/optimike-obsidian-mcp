@@ -814,13 +814,23 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 - Une alerte nouvelle est annoncée une fois, puis rappelée toutes les
   `--remind-hours` (24 par défaut) tant qu’une alerte reste ouverte. Rien ne part
   quand tout est traité.
-- Le programme est lancé sans shell et reçoit le message sur son entrée standard. Il
-  doit sortir avec `0` seulement s’il a accepté le message. Après toute autre issue,
-  le passage suivant renvoie : un message peut arriver deux fois.
-- Un journal absent, illisible ou d’une version inconnue, ou un fichier d’état abîmé,
-  envoie « vérification impossible » au lieu de rester silencieux.
-- `--state` est un petit fichier propre à la commande. Il est refusé dans le coffre et
-  dans le stockage du journal.
+- Le programme est lancé sans shell et reçoit le message sur son entrée standard.
+  Après toute issue autre que le code de sortie `0`, le passage suivant renvoie : un
+  message peut arriver deux fois.
+- **Le programme doit sortir avec `0` seulement s’il a accepté le message.** La
+  commande se fie à ce code : un programme qui sort avec `0` sans lire le message est
+  compté comme l’ayant envoyé. N’utilisez pas d’enveloppe qui masque le code de sortie.
+- Un journal absent, illisible, d’une version inconnue, en mode WAL, ou qui n’est pas
+  celui que son registre de générations a inscrit, envoie « vérification impossible »
+  au lieu de rester silencieux. Un fichier d’état abîmé aussi.
+- `--state` est un petit fichier propre à la commande, un par journal. Il est refusé
+  dans le coffre et dans le stockage du journal. Si le dossier du journal est déplacé,
+  les alertes ouvertes sont annoncées de nouveau.
+- Les erreurs de la commande sont des textes fixes, et ce que le programme affiche est
+  écarté : un fichier de log ne garde ni chemin ni adresse. Quand un message n’est pas
+  remis, la sortie donne l’étape en échec (`start`, `input`, `exit`, `signal`,
+  `timeout`) et son code. Pour lire l’explication du programme lui-même, lancez-le à la
+  main dans un terminal.
 - `--dry-run` affiche ce qui partirait, sans rien lancer ni écrire. `--test-message`
   envoie un message marqué TEST et ne lit aucun journal. `--lang fr` écrit en
   français. `--help` liste les autres options.
@@ -838,6 +848,19 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 La commande est livrée dans le paquet npm et dans le dépôt. Elle n’est pas dans
 l’image Docker, qui ne contient que le serveur : lancez-la sur l’hôte qui tient le
 journal.
+
+**Un dossier privé pour l’état.** Le fichier d’état contient des clés opaques et des
+dates, aucun nom de note. Gardez-le, avec le log, dans un dossier que seul votre compte
+peut lire :
+
+- macOS et Linux : `mkdir -p -m 700 /path/to/notifier`. Le fichier d’état est créé en
+  mode `0600`.
+- Windows : le fichier prend les droits de son dossier. Un dossier sous
+  `%LOCALAPPDATA%` ne donne normalement accès qu’à votre compte, à `SYSTEM` et aux
+  administrateurs. Ailleurs, retirez les droits hérités :
+  `icacls "C:\path\to\notifier" /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F"`
+  dans PowerShell. Vérifiez avec `icacls "C:\path\to\notifier"` qu’aucun autre
+  utilisateur ni groupe, comme `Utilisateurs` ou `Tout le monde`, n’apparaît.
 
 **E-mail avec msmtp.** La commande ne contient aucun code d’envoi.
 [msmtp](https://marlam.de/msmtp/) est un programme standard qui convient, avec ce
@@ -923,7 +946,9 @@ Register-ScheduledTask -TaskName 'Save journal alerts' -Action $action -Trigger 
 Limites : personne n’est prévenu si l’ordinateur est éteint ou en veille, si sa
 session est fermée ou s’il n’a pas de réseau. La tâche ne peut pas signaler sa propre
 absence : regardez de temps en temps son dernier passage. Elle dit ce que le
-journal a enregistré : elle ne vérifie pas qu’Obsidian et l’extension tournent.
+journal a enregistré : elle ne vérifie pas qu’Obsidian et l’extension tournent. Elle
+compare un passage au suivant : une note redevenue lisible puis de nouveau illisible
+entre deux passages n’est pas annoncée de nouveau avant le prochain rappel.
 
 ### Journaux d’opérations orphelins
 
