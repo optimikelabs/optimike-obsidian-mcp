@@ -465,6 +465,9 @@ function hasBoundedSettlementObservationDelays(
   );
 }
 
+/** The Bridge that answered an unattended observation serves another vault: that says nothing about this row. */
+class ForeignTargetError extends Error {}
+
 function sameBackendTarget(
   plan: ObsidianNoteReplacePlan,
   read: z.infer<typeof ReadSchema>,
@@ -924,15 +927,39 @@ export class ObsidianNoteReplaceOperationAdapter
     );
   }
 
-  async status(reference: string): Promise<OperationReceipt> {
+  /**
+   * `status` for a row nobody asked about. An explicit caller may learn that the target changed; here the open vault
+   * is incidental, so another vault leaves the row as it is. `conclusive` is true once the note was read after its
+   * sealed delay: observing the same row again would teach nothing more.
+   */
+  async observeUnattended(reference: string): Promise<{ receipt: OperationReceipt; conclusive: boolean }> {
+    const plan = this.required(reference);
+    const remaining = this.modifiedTimeSettlementObservationRemainingMs(plan);
+    const tokenLive = plan.settlementDeferred?.completionToken !== undefined && !this.completionTokenExpired(plan);
+    // An infinite delay was never sealed: no later moment is worth waiting for.
+    const due = !tokenLive && (remaining === 0 || !Number.isFinite(remaining));
+    try {
+      return { receipt: await this.status(reference, true), conclusive: due };
+    } catch (error) {
+      if (!due || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+      return { receipt: receipt(this.profile, this.required(reference)), conclusive: true };
+    }
+  }
+
+  private completionTokenExpired(plan: ObsidianNoteReplacePlan): boolean {
+    return (this.options.now ?? Date.now)() - (plan.settlementObservationStartedAtEpochMs ?? 0) >= 300_000;
+  }
+
+  async status(reference: string, unattended = false): Promise<OperationReceipt> {
     const plan = this.required(reference);
     if (plan.headlessMarkdown?.family === "note-replace" && this.options.headlessPlanner) {
       return receipt(this.profile, await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan));
     }
     if (plan.status === "applying" || plan.status === "outcome_unknown") {
       try {
-        return receipt(this.profile, await this.reconcile(plan));
+        return receipt(this.profile, await this.reconcile(plan, undefined, undefined, unattended));
       } catch (error) {
+        if (error instanceof ForeignTargetError) throw error;
         const started = plan.settlementObservationStartedAtEpochMs;
         if (plan.status === "applying" && plan.settlementDeferred && started !== undefined &&
             (this.options.now ?? Date.now)() - started >= 300_000) {
@@ -1329,11 +1356,13 @@ export class ObsidianNoteReplaceOperationAdapter
     plan: ObsidianNoteReplacePlan,
     executionAttemptId: string,
     recoveredFromUnknown: boolean,
+    unattended = false,
   ): Promise<ObsidianNoteReplacePlan> {
     const read = ReadSchema.parse(
       await this.backend.read({ contractVersion: 1, path: plan.path }),
     );
     const matchesTarget = sameBackendTarget(plan, read);
+    if (!matchesTarget && unattended) throw new ForeignTargetError();
     if (
       matchesTarget &&
       this.modifiedTimeSettlementObservationRemainingMs(plan) > 0
@@ -1413,13 +1442,14 @@ export class ObsidianNoteReplaceOperationAdapter
     plan: ObsidianNoteReplacePlan,
     executionAttemptId?: string,
     completionRead?: z.infer<typeof ReadSchema>,
+    unattended = false,
   ): Promise<ObsidianNoteReplacePlan> {
     // The sealed delay cannot yield terminal proof yet. Avoid redundant backend reads.
     const early = plan.modifiedTimeSettlementPolicy && this.modifiedTimeSettlementObservationRemainingMs(plan) > 0;
     const token = plan.settlementDeferred?.kind === 'postflight' ? plan.settlementDeferred.completionToken : undefined;
     // The Bridge forgets a completion token after this lifetime. The token can prove nothing more, but the note still
     // can: fall through to the sealed-hash comparison instead of giving up without reading it.
-    const tokenExpired = !!token && (this.options.now ?? Date.now)() - (plan.settlementObservationStartedAtEpochMs ?? 0) >= 300000;
+    const tokenExpired = !!token && this.completionTokenExpired(plan);
     if ((early || token) && !tokenExpired && !completionRead) {
       if (!token) return plan;
       try {
@@ -1443,8 +1473,9 @@ export class ObsidianNoteReplaceOperationAdapter
               plan,
               attemptId,
               plan.settlementDeferred.recoveredFromUnknown,
+              unattended,
             )
-          : await this.reconcile(plan, attemptId, completionRead);
+          : await this.reconcile(plan, attemptId, completionRead, unattended);
       if (reconciled.status !== "applying") return reconciled;
       return plan.settlementDeferred.kind === "cas_conflict"
         ? this.transitionOrReload(
@@ -1467,6 +1498,7 @@ export class ObsidianNoteReplaceOperationAdapter
       plan.status === "applying" && executionAttemptId === undefined;
     if (!sameBackendTarget(plan, read)) {
       if (observesLiveExecutor) return plan;
+      if (unattended) throw new ForeignTargetError();
       return this.transitionOrReload(
         plan,
         [plan.status],

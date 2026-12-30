@@ -1,19 +1,24 @@
 import { logger } from "../../utils/internal/logger.js";
 import { requestContextService } from "../../utils/internal/requestContext.js";
+import type { ClosureKindProfile } from "./administrativeClosure.js";
 import type { ObsidianNoteReplaceJournal, UnsettledOperation } from "./obsidianNoteReplaceJournal.js";
 
-/** One `status` call for an operation family: it reads the note and may settle the journal row, never the vault. */
-export type OperationObserver = (operationId: string) => Promise<unknown>;
+/** One operation family: its `reconcile` reads the note and may settle the journal row, never the vault. */
+export type ObservedFamily = Pick<ClosureKindProfile, "binding" | "reconcile">;
 
 export type UnsettledOperationObserverOptions = {
   intervalMs?: number;
   /** Operations observed in one pass: a long history is worked through without a burst of reads. */
   batchSize?: number;
+  /** In [0, 1): spreads the first pass, so that servers started together do not all read the history at once. */
+  random?: () => number;
 };
 
 const DEFAULT_INTERVAL_MS = 30_000;
 const DEFAULT_BATCH_SIZE = 10;
 const MAX_SKIPPED_PASSES = 20;
+/** The first pass comes one interval after the start, plus a random share of this. */
+const MAX_FIRST_PASS_SPREAD_MS = 120_000;
 
 /**
  * Asks `status` for the operations nobody came back for.
@@ -21,14 +26,16 @@ const MAX_SKIPPED_PASSES = 20;
  * A deferred write is settled by a later `status`. When the agent never calls it, or the server restarts first, the
  * row stayed unsettled although the note held exactly the sealed content. This observer makes that same read-only
  * call: the row becomes `committed` only on the family's own sealed proof, and stays `outcome_unknown` otherwise.
- * It never plans, applies, recovers or closes anything.
+ * It never plans, applies, recovers or closes anything. The open vault may not be the one a row was sealed for: such a
+ * row is left exactly as it is, for the day its own vault answers.
  */
 export class UnsettledOperationObserver {
-  /** Revision of each uncertain row already observed by this process: it is read again only if the row changes. */
+  /** Revision of each uncertain row this process has read after its sealed delay: read again only if the row changes. */
   private readonly observed = new Map<string, string>();
   private readonly lastPass = new Map<string, number>();
   private readonly batchSize: number;
   private readonly intervalMs: number;
+  private readonly random: () => number;
   private timer: NodeJS.Timeout | undefined;
   private running = false;
   private stopped = false;
@@ -40,22 +47,27 @@ export class UnsettledOperationObserver {
     private readonly journal: Pick<ObsidianNoteReplaceJournal, "listUnsettledOperations" | "get">,
     /** Rejects while Obsidian cannot answer: an unreachable Bridge says nothing about a note. */
     private readonly probe: () => Promise<unknown>,
-    private readonly families: ReadonlyMap<string, OperationObserver>,
+    private readonly families: ReadonlyMap<string, ObservedFamily>,
     options: UnsettledOperationObserverOptions = {},
   ) {
     this.intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.random = options.random ?? Math.random;
   }
 
   start(): void {
     if (this.timer || this.stopped) return;
-    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.timer = setTimeout(() => {
+      this.timer = setInterval(() => void this.tick(), this.intervalMs);
+      this.timer.unref();
+      void this.tick();
+    }, this.intervalMs + Math.floor(this.random() * MAX_FIRST_PASS_SPREAD_MS));
     this.timer.unref();
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.timer) clearInterval(this.timer);
+    clearTimeout(this.timer); // also clears an interval
     this.timer = undefined;
   }
 
@@ -86,21 +98,25 @@ export class UnsettledOperationObserver {
     try {
       const batch = this.next(this.journal.listUnsettledOperations());
       if (batch.length === 0) return 0;
-      await this.probe();
+      const bridge = await this.probe();
       this.passes += 1;
       let observed = 0;
       for (const row of batch) {
         if (this.stopped) break;
         this.lastPass.set(row.operationId, this.passes);
-        if (row.status === "outcome_unknown") this.observed.set(row.operationId, row.updatedAt);
         const plan = this.journal.get(row.operationId);
         // An executor may still own an `applying` row until its write attempt has returned: leave it alone.
         if (!plan || (plan.status === "applying" && !plan.settlementDeferred)) continue;
-        const observe = this.families.get(plan.projection?.kind ?? "obsidian.note.replace");
-        if (!observe) continue;
-        try { await observe(row.operationId); }
-        catch { /* Unreadable note or damaged row: it keeps its state, and the next rows still get their turn. */ }
+        const family = this.families.get(plan.projection?.kind ?? "obsidian.note.replace");
+        // Another vault answers on this port, or this Bridge lacks the family: nothing it says concerns this row.
+        if (!family || family.binding(bridge) !== plan.bindingFingerprint) continue;
         observed += 1;
+        try {
+          // Not read, or read too early: the row comes back in a later pass. The vault may also have been switched
+          // during the read, so its identity is checked again before the row is put aside.
+          if (await family.reconcile(row.operationId) !== true || row.status !== "outcome_unknown") continue;
+          if (family.binding(await this.probe()) === plan.bindingFingerprint) this.observed.set(row.operationId, row.updatedAt);
+        } catch { /* Unreadable note or damaged row: it keeps its state, and the next rows still get their turn. */ }
       }
       return observed;
     } finally {

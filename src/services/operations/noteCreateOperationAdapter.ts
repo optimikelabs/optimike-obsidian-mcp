@@ -236,18 +236,23 @@ export class NoteCreateOperationAdapter {
     return receipt;
   }
   async status(ref: string) {
-    let row = this.require(ref);
+    return (await this.observe(ref)).receipt;
+  }
+
+  /** `conclusive`: the note, or its absence, was read after the sealed delay. Reading again would teach nothing more. */
+  async observe(ref: string) {
+    let row = this.require(ref), conclusive = false;
     if (row.headlessMarkdown && this.headlessPlanner) {
       row = await reconcileHeadlessNoteCreate(this.journal, this.headlessPlanner, row);
-      return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
+      return { receipt: this.receipt(row, row.status === "committed" ? "verified" : "unverified"), conclusive };
     }
-    if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
+    if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return { receipt: this.receipt(row), conclusive };
     const plan = this.sealed(row), delay = observationDelay(plan), inspectStartedAt = this.now();
     const hadObservationWindow = row.settlementObservationStartedAtEpochMs !== undefined;
     // Before checkAfter, return durable metadata without rereading or certifying pre-deadline bytes.
     if (row.status !== "committed" && delay > 0 && hadObservationWindow &&
         inspectStartedAt < row.settlementObservationStartedAtEpochMs! + delay) {
-      return this.receipt(row, "pending");
+      return { receipt: this.receipt(row, "pending"), conclusive };
     }
     let postflight: CreatePostflightStatus = "unverified";
     try {
@@ -262,12 +267,13 @@ export class NoteCreateOperationAdapter {
         postflight = observation.exists && observation.sha256 === row.effectProof?.digest ? "verified" : "unverified";
       } else if (observation.exists) {
         const start = row.executionStartedAtEpochMs;
-        if (start === undefined) bad("create_execution_timestamp_missing");
+        if (start === undefined) { conclusive = true; bad("create_execution_timestamp_missing"); }
         if (row.settlementObservationStartedAtEpochMs === undefined) {
           row = this.journal.beginModifiedTimeSettlementObservation(row.operationId,
             ["applying", "outcome_unknown"], row.executionOwner?.attemptId);
         }
         const settled = delay === 0 || (hadObservationWindow && inspectStartedAt - row.settlementObservationStartedAtEpochMs! >= delay);
+        conclusive = settled;
         const match = settled ? observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now()) : undefined;
         if (match) {
           row = this.journal.commitAfterVerifiedProof(row.operationId, ["applying", "outcome_unknown"], {
@@ -282,13 +288,18 @@ export class NoteCreateOperationAdapter {
           row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown",
             "create_postflight_unverified", row.executionOwner?.attemptId);
         }
-      } else if (row.status === "applying" && row.settlementDeferred) {
-        // The created note was observed, then disappeared before it settled: nothing left can prove it.
-        row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown",
-          "create_postflight_note_absent", row.executionOwner?.attemptId);
+      } else {
+        // After a lost reply the note may still appear until the delay has passed.
+        const from = row.settlementObservationStartedAtEpochMs ?? row.executionStartedAtEpochMs;
+        conclusive = from === undefined || inspectStartedAt >= from + delay;
+        if (row.status === "applying" && row.settlementDeferred) {
+          // The created note was observed, then disappeared before it settled: nothing left can prove it.
+          row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown",
+            "create_postflight_note_absent", row.executionOwner?.attemptId);
+        }
       }
     } catch { row = this.require(ref); }
-    return this.receipt(row, postflight);
+    return { receipt: this.receipt(row, postflight), conclusive };
   }
   private receipt(row: ObsidianNoteReplacePlan, postflight: CreatePostflightStatus = "unverified") {
     const plan = this.sealed(row);

@@ -9,6 +9,7 @@ import { hermeticApiKey } from "./test-support/hermetic-api-key.mjs";
 // The adapter loads the configuration when imported (live mode needs a key): a hermetic key for that import only.
 const restoreApiKey = hermeticApiKey("fdm-completion-test-only");
 const { ObsidianNoteReplaceOperationAdapter, markAtomicWritePreDispatchError } = await import("../dist/services/operations/obsidianNoteReplaceOperationAdapter.js");
+const { UnsettledOperationObserver } = await import("../dist/services/operations/unsettledOperationObserver.js");
 restoreApiKey();
 function sha256(content) {
   return createHash("sha256").update(content, "utf8").digest("hex");
@@ -291,6 +292,64 @@ try {
       assert.equal((await f.adapter.apply(p.planRef, 'test', 'verified')).outcome, 'committed');
     }
     assert.equal(f.backend.replaceCalls, 1, scenario); assert.ok(sleeps.length);
+  }
+  const observe = (f, probe = () => f.backend.status()) => new UnsettledOperationObserver(f.journal, probe, new Map([["obsidian.note.replace", {
+    binding: status => status.backend.bindingFingerprint,
+    reconcile: async id => (await f.adapter.observeUnattended(`obsidian-note-replace:v1:${id}`)).conclusive,
+  }]]));
+  const lost = f => { f.backend.loseResponseAfterWriteOnce = true; };
+  const raced = f => { f.backend.beforeWrite = () => { f.backend.content += "edited meanwhile"; }; };
+  for (const [state, prepare] of [["outcome_unknown", lost], ["applying", () => {}], ["applying", raced]]) {
+    for (const switched of ["before the pass", "between the probe and the read"]) {
+      // Another vault answers on the same port and has a note at the same path: the row waits for its own vault.
+      const f = fixture(); prepare(f);
+      const p = await f.plan(), own = f.backend.bindingFingerprint, name = `${state}, vault switched ${switched}`;
+      await f.adapter.apply(p.planRef, "test", "deferred");
+      const before = f.journal.get(p.operationId), sealed = f.backend.content;
+      assert.equal(before.status, state, name); assert.ok(before.nextContent);
+      f.advance(400_000);
+      const other = () => { f.backend.bindingFingerprint = sha256("another vault"); f.backend.content = "someone else's note"; };
+      if (switched === "before the pass") other(); else f.backend.afterStatus = other;
+      const observer = observe(f);
+      for (let pass = 0; pass < 2; pass++) { await observer.pass(); assert.deepEqual(f.journal.get(p.operationId), before, name); }
+      f.backend.bindingFingerprint = own; f.backend.content = sealed;
+      assert.equal(await observer.pass(), 1, `${name}: its own vault is back`);
+      assert.equal(f.journal.get(p.operationId).status, prepare === raced ? "conflict" : "committed", name);
+      assert.equal(f.backend.replaceCalls, 1);
+    }
+  }
+  {
+    // Neither a pass before the sealed delay nor a failed read uses up the one look an uncertain row gets.
+    const f = fixture(); lost(f);
+    const p = await f.plan(), read = f.backend.read, observer = observe(f);
+    await f.adapter.apply(p.planRef, "test", "deferred");
+    f.advance(10_000); assert.equal(await observer.pass(), 1);
+    assert.equal(f.journal.get(p.operationId).status, "outcome_unknown", "too early to decide");
+    f.advance(27_250); f.backend.read = async () => { throw new Error("offline"); };
+    assert.equal(await observer.pass(), 1);
+    f.backend.read = read; assert.equal(await observer.pass(), 1);
+    assert.equal(f.journal.get(p.operationId).status, "committed"); assert.equal(f.backend.replaceCalls, 1);
+  }
+  for (const end of ["drifted", "deleted"]) {
+    const f = fixture(); lost(f);
+    const p = await f.plan(), observer = observe(f);
+    await f.adapter.apply(p.planRef, "test", "deferred"); f.advance(37_250);
+    if (end === "drifted") f.backend.content += "written by the user";
+    else f.backend.read = async () => { throw new McpError(BaseErrorCode.NOT_FOUND, "Fixture note absent."); };
+    assert.equal(await observer.pass(), 1); assert.equal(await observer.pass(), 0, `${end}: read once, then left alone`);
+    assert.equal(f.journal.get(p.operationId).status, "outcome_unknown");
+  }
+  {
+    // Servers started together do not all read the history at the same moment; the spread is bounded.
+    const real = globalThis.setTimeout, delays = [];
+    globalThis.setTimeout = (_run, ms) => { delays.push(ms); return real(() => {}, 0); };
+    try {
+      for (const random of [0, 0.5, 0.999999]) {
+        const observer = new UnsettledOperationObserver({}, async () => {}, new Map(), { intervalMs: 30_000, random: () => random });
+        observer.start(); observer.start(); observer.stop();
+      }
+    } finally { globalThis.setTimeout = real; }
+    assert.deepEqual(delays, [30_000, 90_000, 149_999]);
   }
   console.log('PASS FDM completion: deferred and blocking proofs, bounded pending, restart/replay, concurrent status, date/drift, invalid signals and legacy fallback');
 } finally { for(const journal of journals)journal.close();rmSync(root,{recursive:true,force:true}); }

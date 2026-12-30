@@ -14,6 +14,8 @@ const { NOTE_CREATE_PREFIX, createPolicyDigest, noteCreateHash } = await import(
 const root = mkdtempSync(path.join(os.tmpdir(), "durable-note-create-"));
 const input = { path: "Notes/Exact.md", content: "---\ntitle: Test\n---\n# Exact\nPrivate prose.\n", idempotencyKey: "create-once" };
 let cases = 0;
+const createFamily = (adapter, binding = () => "a".repeat(64)) => new Map([["obsidian.note.create", {
+  binding, reconcile: async id => (await adapter.observe(NOTE_CREATE_PREFIX + id)).conclusive }]]);
 function fixture(name, dateFields = []) {
   let now = Date.parse("2026-09-20T10:00:00Z"), allowed = true, binding = "a".repeat(64), calls = 0, stalled = false;
   let policy = { version: 1, utcOffsetMinutes: 0, fields: dateFields };
@@ -316,7 +318,7 @@ try {
     if (scenario === "restart-absent") f.files.delete(input.path);
     let reachable = false;
     const observer = new UnsettledOperationObserver(journal, async () => { if (!reachable) throw new Error("Obsidian closed"); },
-      new Map([["obsidian.note.create", id => adapter.status(NOTE_CREATE_PREFIX + id)]]));
+      createFamily(adapter));
     try {
       assert.equal(journal.get(p.operationId).status, "applying", "a returned creation is not an interrupted one");
       f.tick(2250);
@@ -341,6 +343,39 @@ try {
     } finally { journal.close(); }
     cases++;
   }
+  for (const state of ["outcome_unknown", "applying"]) {
+    for (const switched of ["before the pass", "between the probe and the read"]) {
+      // Another vault answers and has a note at the same path: the row stays as it is.
+      const f = fixture(`observer-other-vault-${state}-${switched.length}`, updated), create = f.backend.create;
+      if (state === "outcome_unknown") f.backend.create = async request => { await create(request); throw new Error("reply lost"); };
+      const p = await f.adapter.plan(input);
+      await f.adapter.apply(p.planRef, input.idempotencyKey);
+      const before = f.journal.get(p.operationId);
+      assert.equal(before.status, state); assert.ok(before.nextContent);
+      f.tick(400_000); f.files.set(input.path, "someone else's note"); f.rebind();
+      const observer = new UnsettledOperationObserver(f.journal, async () => {},
+        createFamily(f.adapter, () => (switched === "before the pass" ? "b" : "a").repeat(64)));
+      for (let pass = 0; pass < 2; pass++) { await observer.pass(); assert.deepEqual(f.journal.get(p.operationId), before); }
+      f.journal.close(); cases++;
+    }
+  }
+  {
+    // A lost reply: an early pass and a failed read both leave the row to a later one, which settles it.
+    const f = fixture("observer-lost-reply", updated), inspect = f.backend.inspect;
+    withPluginDate(f); const create = f.backend.create;
+    f.backend.create = async request => { await create(request); throw new Error("reply lost"); };
+    const p = await f.adapter.plan(input);
+    await f.adapter.apply(p.planRef, input.idempotencyKey);
+    const observer = new UnsettledOperationObserver(f.journal, async () => {}, createFamily(f.adapter));
+    f.files.delete(input.path); assert.equal(await observer.pass(), 1, "not there yet"); f.files.set(input.path, dated);
+    f.backend.inspect = async () => { throw new Error("offline"); }; assert.equal(await observer.pass(), 1);
+    f.backend.inspect = inspect; assert.equal(await observer.pass(), 1, "opens the observation window");
+    f.tick(1000); assert.equal(await observer.pass(), 1, "too early");
+    assert.equal(f.journal.get(p.operationId).status, "outcome_unknown");
+    f.tick(1250); assert.equal(await observer.pass(), 1);
+    assert.equal(f.journal.get(p.operationId).status, "committed"); assert.equal(f.calls(), 1);
+    f.journal.close(); cases++;
+  }
   {
     // A row that cannot settle takes its turn, and a row whose executor has not returned is never touched.
     const f = fixture("observer-turns", updated), seen = [], ids = [];
@@ -351,7 +386,7 @@ try {
     const live = await f.adapter.plan({ ...input, path: "Notes/live.md", idempotencyKey: "live" });
     f.journal.transition(live.operationId, ["planned"], "applying");
     const observer = new UnsettledOperationObserver(f.journal, async () => {},
-      new Map([["obsidian.note.create", async id => { seen.push(id); throw new Error("unreadable"); }]]), { batchSize: 2 });
+      new Map([["obsidian.note.create", { binding: () => "a".repeat(64), reconcile: async id => { seen.push(id); throw new Error("unreadable"); } }]]), { batchSize: 2 });
     for (let pass = 0; pass < 4; pass++) await observer.pass();
     assert.deepEqual([...new Set(seen)].sort(), [...ids].sort(), "every returned creation, never the live one");
     assert.ok(seen.length > ids.length, "then the first ones again");

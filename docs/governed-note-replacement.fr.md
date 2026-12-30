@@ -324,18 +324,26 @@ certification. Les API Base-row, Canvas et Base-formula conservent leurs défaut
 Tant qu’Obsidian répond, le serveur appelle lui-même le `status` correspondant
 pour les écritures différées et les opérations `outcome_unknown` qu’aucun
 appelant n’a réglées : 10 opérations au plus toutes les 30 secondes, les plus
-récentes d’abord. C’est la même observation en lecture seule que pour un
-appelant. Elle n’inscrit `committed` que sur la preuve scellée et laisse sinon
-`outcome_unknown` ; elle n’écrit jamais dans le coffre, ne rejoue, ne récupère
-et ne clôt aucune opération. Chaque opération incertaine est relue une fois par
-exécution du serveur, sauf si sa ligne de journal change. L’appelant doit
-toujours appeler `status` pour obtenir son propre reçu. Les journaux des
-modifications de configuration de Base, de formules de Base et de Canvas, ainsi
-que les serveurs sans Obsidian, ne sont pas couverts.
+récentes d’abord. La première passe vient 30 à 150 secondes après le démarrage,
+au hasard, pour que plusieurs serveurs ne lisent pas ensemble. C’est la même
+observation en lecture seule que pour un appelant. Elle n’inscrit `committed`
+que sur la preuve scellée et laisse sinon `outcome_unknown` ; elle n’écrit
+jamais dans le coffre, ne rejoue, ne récupère et ne clôt aucune opération. Une
+opération scellée pour un autre coffre que celui qui répond reste inchangée. Une
+opération incertaine lue après son délai scellé n’est plus relue pendant la même
+exécution du serveur, sauf si sa ligne de journal change ; une lecture en échec
+ou trop précoce ne compte pas. L’observateur reste actif avec
+`MCP_WRITE_MODE=readonly` et n’y met à jour, là aussi, que le journal des
+opérations. L’appelant doit toujours appeler `status` pour obtenir son propre
+reçu. Les journaux des modifications de configuration de Base, de formules de
+Base et de Canvas, ainsi que les serveurs sans Obsidian, ne sont pas couverts.
 
 Passé cinq minutes, le signal de fin du gestionnaire de dates a expiré : status
-compare alors la note à la preuve scellée. Une correspondance exacte ou une
-seule variation de date admissible donne `committed`, tout le reste
+compare alors la note à la preuve scellée. Pour un remplacement, seuls les
+octets exacts donnent encore `committed` : une simple variation de date n’est
+admise que dans les cinq minutes qui suivent le début de l’écriture, puis donne
+`outcome_unknown`. Une création accepte toujours ses dates automatiques après ce
+délai, car leur fenêtre est ancrée à l’écriture. Tout le reste donne
 `outcome_unknown`.
 
 Un refus confirmé par les contrôles internes avant tout envoi CAS reste immédiat : il ne démarre pas une fenêtre de dates pour une écriture non envoyée. Une erreur réseau ou une indication fournie par un client ne prouve pas cette absence d’envoi.

@@ -850,7 +850,7 @@ export class GovernedNoteReplaceRuntime {
     this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal) : undefined;
     const profiles = this.closureProfiles(noteCreateBackend, fileCreateBackends);
     this.unsettledObserver = new UnsettledOperationObserver(journal, () => backend.status(),
-      new Map(profiles.map((profile) => [profile.operationKind, profile.reconcile])));
+      new Map(profiles.map((profile) => [profile.operationKind, profile])));
     this.closure = new AdministrativeClosureService(journal, backend, profiles,
       ["obsidian-canvas-patch:v1:", "obsidian-base-formula-patch:v1:", "obsidian-base-config-patch:v1:", "oasset:"]);
     if (
@@ -950,7 +950,13 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     };
     const replaceFamily = (operationKind: string, planRefPrefix: string): ClosureKindProfile => ({
       operationKind, planRefPrefix, binding: atomicBinding, observe: observeNote,
-      reconcile: (operationId) => this.status(PLAN_REF_PREFIX + operationId),
+      reconcile: async (operationId) => {
+        const reference = PLAN_REF_PREFIX + operationId;
+        let conclusive = false;
+        await this.refreshCacheAfterCommit(this.required(reference), this.adapter.observeUnattended(reference)
+          .then((observed) => { conclusive = observed.conclusive; return observed.receipt; }));
+        return conclusive;
+      },
     });
     return [
       replaceFamily("obsidian.note.replace", PLAN_REF_PREFIX),
@@ -960,7 +966,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       {
         operationKind: "obsidian.note.create", planRefPrefix: NOTE_CREATE_PREFIX,
         binding: (status) => statusField(status, "noteCreate"),
-        reconcile: async (operationId) => this.noteCreate?.status(NOTE_CREATE_PREFIX + operationId),
+        reconcile: async (operationId) => (await this.noteCreate?.observe(NOTE_CREATE_PREFIX + operationId))?.conclusive,
         observe: async (row) => {
           const observed = await noteCreateBackend?.inspect(row.path) as { exists?: unknown; sha256?: unknown } | undefined;
           if (observed?.exists === false) return { kind: "note-absent" as const };
@@ -975,7 +981,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         return {
           operationKind: profile.operationKind, planRefPrefix: profile.planRefPrefix,
           binding: (status) => statusField(status, profile.statusField),
-          reconcile: async (operationId) => runtime()?.status(profile.planRefPrefix + operationId),
+          reconcile: async (operationId) => (await runtime()?.observe(profile.planRefPrefix + operationId))?.conclusive,
           observe: async (row) => {
             const observed = await fileBackend.inspect(row.path) as { exists?: unknown; sha256?: unknown } | undefined;
             if (observed?.exists === false) return { kind: "note-absent" as const };
@@ -988,13 +994,13 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       {
         operationKind: "obsidian.note.move", planRefPrefix: NATIVE_MOVE_PREFIX,
         binding: (status) => statusField(status, "nativeMove"),
-        reconcile: async (operationId) => this.nativeMove?.status(NATIVE_MOVE_PREFIX + operationId),
+        reconcile: async (operationId) => (await this.nativeMove?.observe(NATIVE_MOVE_PREFIX + operationId))?.conclusive,
         observe: async () => ({ kind: "unavailable" as const }),
       },
       {
         operationKind: "obsidian.note.delete", planRefPrefix: NOTE_DELETE_PREFIX,
         binding: (status) => statusField(status, "noteDelete"),
-        reconcile: async (operationId) => this.noteDelete?.status(NOTE_DELETE_PREFIX + operationId),
+        reconcile: async (operationId) => (await this.noteDelete?.observe(NOTE_DELETE_PREFIX + operationId))?.conclusive,
         observe: async () => ({ kind: "unavailable" as const }),
       },
     ];
