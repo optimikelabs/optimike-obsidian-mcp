@@ -1252,7 +1252,7 @@ try {
   const staleUnknown = await service.query({ statuses: ["Brand New"] });
   assert.equal(staleUnknown.source, "operon-cache");
   assert.equal(staleUnknown.total, 0);
-  assert.match(staleUnknown.limitations.join("\n"), /statuses: .*"Brand New"/u);
+  assert.match(staleUnknown.limitations.join("\n"), /statuses: unknown value "Brand New".*"Project\.InProgress"/u);
   const staleKnown = await service.query({ statuses: ["InProgress"] });
   assert.equal(staleKnown.total, 2);
   assert.doesNotMatch(staleKnown.limitations.join("\n"), /statuses/u);
@@ -2968,8 +2968,10 @@ try {
       status: "Project.Retired", statusId: null, statusLabel: null, pipeline: null, pipelineId: null,
     });
     state.generation += 1;
-    const retired = await legacyService.query({ statuses: ["project.retired"] });
-    assert.deepEqual(retired.tasks.map((task) => task.operonId), ["bcd2345"]);
+    for (const value of ["project.retired", "Retired"]) {
+      const retired = await legacyService.query({ statuses: [value] });
+      assert.deepEqual(retired.tasks.map((task) => task.operonId), ["bcd2345"], value);
+    }
     tasks[1] = current;
     state.generation += 1;
   }

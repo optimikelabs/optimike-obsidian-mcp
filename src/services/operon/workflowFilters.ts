@@ -1,6 +1,7 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import {
-  normalizeNeedle,
+  normalizeWorkflowName,
+  operonStatusLabel,
   type OperonConfiguration,
   type OperonQuery,
   type OperonTask,
@@ -37,8 +38,9 @@ const shorten = (values: readonly string[], limit: number) =>
 /**
  * Tells a status or pipeline that does not exist from one that has no task.
  * A value is known when the Operon configuration declares it or when a task
- * still carries it. `authoritative` means that `workflow` is the configuration
- * these tasks were read with; without it, an unknown value is only reported.
+ * still carries it. `authoritative` means that `workflow` is Operon's live
+ * configuration. A cached or synchronized copy may be late, so an unknown value
+ * is then reported and never refused.
  * Returns the warnings to add to the answer.
  */
 export function checkWorkflowFilters(
@@ -55,14 +57,14 @@ export function checkWorkflowFilters(
     pipelines: [...pipelines.map((pipeline) => pipeline.name), ...tasks.map((task) => task.pipeline)],
     pipelineIds: [...pipelines.map((pipeline) => pipeline.id), ...tasks.map((task) => task.pipelineId)],
   };
-  const labels = [...statuses.map((status) => status.label), ...tasks.map((task) => task.statusLabel)];
+  const labels = [...statuses.map((status) => status.label), ...tasks.map(operonStatusLabel)];
   const requested = (Object.keys(known) as WorkflowFilter[]).filter((filter) => query[filter]?.length);
   const refused: UnknownWorkflowFilter[] = [];
   for (const filter of requested) {
     const names = [...new Set(known[filter].filter((name): name is string => Boolean(name?.trim())))];
-    const accepted = new Set([...names, ...(filter === "statuses" ? labels : [])].map(normalizeNeedle));
+    const accepted = new Set([...names, ...(filter === "statuses" ? labels : [])].map(normalizeWorkflowName));
     // A blank value keeps selecting the tasks without a status or pipeline.
-    const unknown = (query[filter] ?? []).filter((value) => value.trim() && !accepted.has(normalizeNeedle(value)));
+    const unknown = (query[filter] ?? []).filter((value) => value.trim() && !accepted.has(normalizeWorkflowName(value)));
     if (unknown.length === 0) continue;
     refused.push(Object.freeze({
       filter,
@@ -79,10 +81,14 @@ export function checkWorkflowFilters(
       { reasonCode: "operon_unknown_workflow_value", unknownFilters: refused },
     );
   }
-  const warnings = refused.map(({ filter, unknown }) =>
-    `${filter}: no task or available Operon setting has ${unknown.map((value) => JSON.stringify(value)).join(", ")}. ` +
-      "The current Operon configuration could not be checked, so this value may be misspelled or newer than this data.");
+  const quote = (values: readonly string[]) => values.map((value) => JSON.stringify(value)).join(", ");
+  const warnings = refused.map(({ filter, unknown, known, knownTruncated }) =>
+    `${filter}: unknown value ${quote(unknown)}. It may be misspelled, or newer than this copy of the Operon configuration. ` +
+      `Known values: ${quote(known) || "none"}${knownTruncated ? ", and more" : ""}.`);
   if (!workflow && query.statuses?.length)
-    warnings.push("The Operon workflow configuration is unavailable. statuses may miss tasks when given a label; prefer the full stored value.");
+    warnings.push("The Operon workflow configuration is unavailable. A status stored under a renamed property is not read, so the total may be too low.");
+  if (!authoritative && (query.pipelines?.length || query.pipelineIds?.length) &&
+      tasks.some((task) => task.status?.trim() && !task.pipeline))
+    warnings.push("Some tasks have a status that this copy of the Operon configuration does not know. They belong to no pipeline here, so the total may be too low.");
   return warnings;
 }

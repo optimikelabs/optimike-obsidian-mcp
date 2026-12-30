@@ -454,8 +454,11 @@ et les éventuelles lacunes du cache. La copie synchronisée peut être en retar
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées. Un filtre
-`statuses` répond quand même, par valeur exacte seulement, avec un avertissement
-dans `limitations`.
+`statuses` répond quand même, d’après les valeurs stockées, avec un avertissement
+dans `limitations`. `statusIds`, `pipelines` et `pipelineIds` sont refusés sans
+ces réglages. Quand les réglages sont présents mais ne connaissent pas un statut
+ou un pipeline demandé, la requête répond avec un avertissement, car la copie peut
+être plus ancienne que les notes.
 Les listes, requêtes, lectures unitaires et relations renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
 construction du cache ou lorsqu’il change pendant la lecture. Une note que le
 cache n’a pas pu lire renvoie `operon_filesystem_note_unreadable`

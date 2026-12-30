@@ -470,6 +470,7 @@ export class FilesystemOperonService {
     });
     const search = Boolean(query.search?.trim());
     this.checkFileDates(candidates, requested, search);
+    // statuses compares stored values. IDs and pipelines exist only in the settings.
     const needsWorkflow = query.statusIds?.length || query.pipelines?.length || query.pipelineIds?.length ||
       query.checkboxes?.length || query.tiers?.length || query.priorities?.length ||
       query.sort?.some(sort => ["status", "pipeline", "priority", "tier"].includes(sort.field));
@@ -532,7 +533,8 @@ export class FilesystemOperonService {
     if (!single) this.checkDuplicates(view.snapshot.tasks);
     const projectedSnapshot = { ...view.snapshot, tasks: view.snapshot.tasks.map(filesystemTaskForRead) };
     const workflow = view.snapshot.capabilities.configuration && !view.legacyWithoutPipelines ? view.configuration.workflow : null;
-    const warnings = checkWorkflowFilters(projectedSnapshot.tasks, query, workflow, true);
+    // The synchronized settings may be older than the notes: never authoritative.
+    const warnings = checkWorkflowFilters(projectedSnapshot.tasks, query, workflow, false);
     const page = queryOperonSnapshot(projectedSnapshot, query);
     return {
       ...page,

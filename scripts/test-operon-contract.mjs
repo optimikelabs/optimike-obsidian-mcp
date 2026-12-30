@@ -820,7 +820,7 @@ assert.equal("properties" in stripped.tasks[0], false);
 }
 
 // statuses matches the full value or the visible label, in every pipeline that
-// has it. A retired status has no label and keeps its exact value.
+// has it. A status the configuration does not know is read from its stored value.
 {
   const withStatus = (operonId, status, statusLabel) => ({ ...task, operonId, status, statusLabel });
   const envelope = {
@@ -830,7 +830,8 @@ assert.equal("properties" in stripped.tasks[0], false);
     tasks: [
       withStatus("proj001", "Project.Planned", "Planned"),
       withStatus("cont001", "Content.Planned", "Planned"),
-      withStatus("retire1", "Old.Planned", null),
+      withStatus("retire1", "Old.Shelved", null),
+      withStatus("accent1", "Project.Planifie\u0301", null),
       withStatus("nostat1", null, null),
     ],
   };
@@ -838,7 +839,9 @@ assert.equal("properties" in stripped.tasks[0], false);
     [["Planned"], ["proj001", "cont001"]],
     [["pLANNED"], ["proj001", "cont001"]],
     [["content.planned"], ["cont001"]],
-    [["Old.Planned"], ["retire1"]],
+    [["Old.Shelved"], ["retire1"]],
+    [["shelved"], ["retire1"]],
+    [["Planifi\u00e9"], ["accent1"]],
     [[""], ["nostat1"]],
   ]) {
     const result = queryOperonSnapshot(envelope, { statuses });

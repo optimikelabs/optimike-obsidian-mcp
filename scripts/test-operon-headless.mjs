@@ -295,13 +295,16 @@ try {
             }
           }
         }
-        // Statuses: label or full value, and an unknown value is not an empty result.
+        // Statuses: label or full value, and an unknown value is not a silent empty
+        // result: refused live, reported from a synchronized copy that may be late.
         for (const [mode, client] of [["live", liveClient], ["filesystem", fs]]) {
           for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
             for (const [query, ids] of [
               [{ statuses: ["Planifié"] }, ["child01"]],
               [{ statuses: ["planifié"] }, ["child01"]],
               [{ statuses: ["CN.Planifié"] }, ["child01"]],
+              [{ statuses: ["Planifié".normalize("NFD")] }, ["child01"]],
+              [{ statuses: ["CN.Planifié".normalize("NFD")] }, ["child01"]],
               [{ statuses: ["Planifié", "CN.Open"] }, ["child01", "root001"]],
               [{ statuses: ["Waiting"] }, []],
               [{ statusIds: ["status5"] }, []],
@@ -320,6 +323,13 @@ try {
             ]) {
               const refused = await callOperon(client, name, query, true);
               const label = `${mode} ${name} ${JSON.stringify(query)}`;
+              if (mode === "filesystem") {
+                assert.equal(refused.total, query.statuses ? 1 : 0, label);
+                const warning = refused.limitations.find(text => text.startsWith(Object.keys(query)[0] + ": unknown value"));
+                for (const value of [...unknown, ...known]) assert.ok(warning?.includes(JSON.stringify(value)), label + value);
+                assert.match(warning, /misspelled, or newer than this copy/u, label);
+                continue;
+              }
               assert.equal(refused.error?.code, "VALIDATION_ERROR", label);
               assert.equal(refused.error.details.reasonCode, "operon_unknown_workflow_value", label);
               assert.equal(refused.error.details.nextAction, "fix_request", label);
@@ -440,6 +450,16 @@ try {
         await writeFile(invalidStatus, "- [ ] Retired {{operonId:: wrong01}} {{status:: CN.Retired}}", "utf8");
         const retired = await read("query_tasks", { statuses: ["cn.retired"], forceRefresh: true });
         assert.deepEqual(retired.tasks.map(task => task.operonId), ["wrong01"]);
+        // The settings copy may be older than the notes: a status it does not know
+        // is found by its label too, and its pipeline total says it may be too low.
+        await writeFile(invalidStatus, "- [ ] New {{operonId:: wrong01}} {{status:: CN.Nouveau}}", "utf8");
+        for (const value of ["CN.Nouveau", "Nouveau"]) {
+          const recent = await read("query_tasks", { statuses: [value], forceRefresh: true });
+          assert.deepEqual(recent.tasks.map(task => task.operonId), ["wrong01"], value);
+        }
+        const pipelinePage = await read("query_tasks", { pipelines: ["CN"] });
+        assert.equal(pipelinePage.tasks.some(task => task.operonId === "wrong01"), false);
+        assert.match(pipelinePage.limitations.join("\n"), /belong to no pipeline here, so the total may be too low/u);
         await rm(invalidStatus);
         await rm(path.join(vault, notesPath));
         assert.equal((await read("list_tasks", { forceRefresh: true })).total, 1);
@@ -1251,8 +1271,13 @@ try {
         assert.equal(degraded.tasks[0].statusId, null);
         assert.match(degraded.limitations.join("\n"), /Legacy Operon data has no pipeline list/u);
         assert.match(degraded.limitations.join("\n"), /synchronization created the local copy/u);
-        // Without pipelines a label cannot be resolved: answer with a warning, never a refusal.
-        for (const [value, total] of [["CN.Open", 1], ["Open", 0]]) {
+        // Without pipelines, statuses compares stored values and warns. IDs and
+        // pipelines exist only in the settings: refused, never a misleading 0.
+        for (const query of [{ statusIds: ["status0"] }, { pipelines: ["CN"] }, { pipelineIds: ["pipeline_cn"] }]) {
+          await assert.rejects(synchronized.query(query), error =>
+            error.details.reasonCode === "operon_filesystem_filter_unsupported", JSON.stringify(query));
+        }
+        for (const [value, total] of [["CN.Open", 1], ["Open", 1], ["Unheard", 0]]) {
           const page = await synchronized.query({ statuses: [value] });
           assert.equal(page.total, total, value);
           assert.match(page.limitations.join("\n"), /workflow configuration is unavailable/u, value);

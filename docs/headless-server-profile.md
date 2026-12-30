@@ -415,7 +415,10 @@ Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused. A
-`statuses` filter still answers, by exact value only, with a warning in `limitations`.
+`statuses` filter still answers from the stored values, with a warning in
+`limitations`. `statusIds`, `pipelines` and `pipelineIds` are refused without them.
+When the settings are present but do not know a requested status or pipeline, the
+query answers with a warning, because the copy may be older than the notes.
 Task lists, queries, single-task reads and relationships return
 `operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
 building or changes during the read. A note the cache failed to read returns

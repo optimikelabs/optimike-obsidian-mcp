@@ -117,7 +117,9 @@ packs.
 
 The cached metadata also stores the configuration used for that snapshot. Tasks project `statusId` and `pipelineId`, and queries accept `statusIds` / `pipelineIds`. Agents must prefer those stable IDs and canonical key names from `operon_get_configuration`; visible French or English labels are presentation values, not durable API identifiers.
 
-`statuses` accepts the full value (`Project.Planned`) or the visible label (`Planned`, in every pipeline that has it), case-insensitively. An unknown value in `statuses`, `statusIds`, `pipelines` or `pipelineIds` returns `VALIDATION_ERROR` with `reasonCode: "operon_unknown_workflow_value"`; `unknownFilters` gives, per filter, the `unknown` values and the `known` ones (at most 200, then `knownTruncated: true`). A value that a task still carries is known even if the configuration no longer has it. When the configuration is missing or comes from the stale fallback, the query answers and `limitations` carries the warning.
+`statuses` accepts the full value (`Project.Planned`) or the visible label (`Planned`, in every pipeline that has it), case-insensitively. With the live configuration, an unknown value in `statuses`, `statusIds`, `pipelines` or `pipelineIds` returns `VALIDATION_ERROR` with `reasonCode: "operon_unknown_workflow_value"`; `unknownFilters` gives, per filter, the `unknown` values and the `known` ones (at most 200, then `knownTruncated: true`). A status that a task carries but the configuration does not have is still found, by its full value or by the label in it (`Planned` in `Old.Planned`).
+
+A stale fallback or a synchronized copy may be older than the tasks. The query then answers instead of refusing, and `limitations` names the unknown values and lists the known ones. A `pipelines` or `pipelineIds` total also warns when tasks have a status that this copy does not know. In local filesystem reads without any Operon pipeline configuration, `statuses` compares stored values and warns, while `statusIds`, `pipelines` and `pipelineIds` return `operon_filesystem_filter_unsupported`: IDs and pipelines exist only in that configuration.
 
 ## Mutations
 

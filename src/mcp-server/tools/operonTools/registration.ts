@@ -147,7 +147,7 @@ const RECOVERY_BLOCKED_NOTICE =
 
 /** Shared by the two task-list tools, with and without Obsidian. */
 const TASK_COUNT_GUIDANCE =
-  " Use this tool to count or list tasks by status, date or priority: total is the count, even when the page is shorter. A text search in notes does not count tasks correctly. statuses accepts the full value (\"Project.Planned\") or the visible label (\"Planned\", in every pipeline that has it); an unknown status is refused with the known ones.";
+  " Use this tool to count or list tasks by status, date or priority: total is the count, even when the page is shorter. A text search in notes does not count tasks correctly. statuses accepts the full value (\"Project.Planned\") or the visible label (\"Planned\", in every pipeline that has it); an unknown status is named in the answer with the known ones, never a silent 0.";
 
 export async function registerOperonTools(server: McpServer, cache?: VaultCacheService, readsOnly = false): Promise<void> {
   const filesystem = configuredFilesystemOperonReads() ? filesystemOperonService(cache) : undefined;

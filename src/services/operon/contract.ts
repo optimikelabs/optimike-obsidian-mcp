@@ -1704,10 +1704,28 @@ export interface OperonTaskPage {
   tasks: OperonTask[];
 }
 
-export function normalizeNeedle(value: unknown): string {
+function normalizeNeedle(value: unknown): string {
   return String(value ?? "")
     .trim()
     .toLocaleLowerCase();
+}
+
+/**
+ * Status and pipeline names compare in one Unicode form: the same accented name
+ * may be stored composed or decomposed. Paths, tags and search keep their form.
+ */
+export function normalizeWorkflowName(value: unknown): string {
+  return normalizeNeedle(String(value ?? "").normalize("NFC"));
+}
+
+/**
+ * The visible label of a task's status. A status the configuration does not
+ * know has no declared label: it is read from the stored "Pipeline.Label".
+ */
+export function operonStatusLabel(task: Pick<OperonTask, "status" | "statusLabel">): string | null {
+  if (task.statusLabel) return task.statusLabel;
+  const dot = task.status?.indexOf(".") ?? -1;
+  return dot < 0 ? null : task.status!.slice(dot + 1).trim() || null;
 }
 
 function fieldValueIncludes(
@@ -1799,10 +1817,10 @@ export function filterOperonTasks(
   const ids = new Set(query.operonIds ?? []);
   const sources = new Set(query.sources ?? []);
   const checkboxes = new Set(query.checkboxes ?? []);
-  const statuses = new Set((query.statuses ?? []).map(normalizeNeedle));
-  const statusIds = new Set((query.statusIds ?? []).map(normalizeNeedle));
-  const pipelines = new Set((query.pipelines ?? []).map(normalizeNeedle));
-  const pipelineIds = new Set((query.pipelineIds ?? []).map(normalizeNeedle));
+  const statuses = new Set((query.statuses ?? []).map(normalizeWorkflowName));
+  const statusIds = new Set((query.statusIds ?? []).map(normalizeWorkflowName));
+  const pipelines = new Set((query.pipelines ?? []).map(normalizeWorkflowName));
+  const pipelineIds = new Set((query.pipelineIds ?? []).map(normalizeWorkflowName));
   const priorities = new Set((query.priorities ?? []).map(normalizeNeedle));
   const tiers = new Set(query.tiers ?? []);
   const search = normalizeNeedle(query.search);
@@ -1812,19 +1830,17 @@ export function filterOperonTasks(
     if (sources.size > 0 && !sources.has(task.source)) return false;
     if (checkboxes.size > 0 && !checkboxes.has(task.checkbox)) return false;
     // The full value ("Project.Planned") or the visible label ("Planned").
-    if (
-      statuses.size > 0 &&
-      !statuses.has(normalizeNeedle(task.status)) &&
-      !(task.statusLabel && statuses.has(normalizeNeedle(task.statusLabel)))
-    )
+    if (statuses.size > 0 && !statuses.has(normalizeWorkflowName(task.status))) {
+      const label = operonStatusLabel(task);
+      if (!label || !statuses.has(normalizeWorkflowName(label))) return false;
+    }
+    if (statusIds.size > 0 && !statusIds.has(normalizeWorkflowName(task.statusId)))
       return false;
-    if (statusIds.size > 0 && !statusIds.has(normalizeNeedle(task.statusId)))
-      return false;
-    if (pipelines.size > 0 && !pipelines.has(normalizeNeedle(task.pipeline)))
+    if (pipelines.size > 0 && !pipelines.has(normalizeWorkflowName(task.pipeline)))
       return false;
     if (
       pipelineIds.size > 0 &&
-      !pipelineIds.has(normalizeNeedle(task.pipelineId))
+      !pipelineIds.has(normalizeWorkflowName(task.pipelineId))
     )
       return false;
     if (priorities.size > 0 && !priorities.has(normalizeNeedle(task.priority)))
