@@ -4,7 +4,7 @@
 // through the store's operator handle (store.cjs openOperatorJournal), writes nothing in the vault, no SQLite schema, no MCP tool.
 //   node resolve.cjs ignore|restored|confirm-deletion <journal-dir> <alertId> --reason "<reason>" [--vault <vault>]
 // <journal-dir> is the folder reader.cjs reads (the one holding the journal file, <root>/<vaultId>). The vault is
-// the one the journal belongs to (--vault, or OBSIDIAN_VAULT_PATH as the server reads it). Both are resolved once, to
+// the one the journal belongs to (--vault, or OBSIDIAN_VAULT as the server reads it). Both are resolved once, to
 // their physical paths, before the question; nothing is resolved again after it. A folder of another vault is
 // refused, and the operator handle opens only an existing journal of this schema: this command creates no file in
 // the journal folder but its registry, and migrates nothing.
@@ -14,7 +14,7 @@
 // what that transaction changed. Each closure then adds one JSON line to operator-resolutions.jsonl, beside the
 // journal; once the journal has committed, any failure exits with code 3 and prints the line to keep.
 // The confirmation is typed in a terminal: an input that is not one (a pipe, a file, no input) is refused, and no
-// option or environment variable changes that.
+// option or variable of this command changes that.
 // Threat model: the typed confirmation is a deliberate act, not an authentication. Whoever has a shell as the
 // journal's owner can simulate a terminal, or write the database; this command gives a person a checked and traced way.
 const fs = require("node:fs");
@@ -124,7 +124,7 @@ function checkRegistry(registry) {
 // and the vault it belongs to: its folder name is the vault's id, so another vault's path is refused. Both are fixed
 // here to their physical paths; the vault is never resolved again.
 function locate(directory, vault) {
-  if (!vault) refuse("The vault path is required (--vault, or OBSIDIAN_VAULT_PATH as the server uses it): it names the journal's vault.");
+  if (!vault) refuse("The vault path is required (--vault, or OBSIDIAN_VAULT as the server uses it): it names the journal's vault.");
   let physicalVault, vaultId;
   try {
     physicalVault = fs.realpathSync.native(vault);
@@ -353,7 +353,7 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
         "that person to run this command in their own terminal (ssh -t, docker exec -it). Nothing was changed.");
     }
     const identity = parseAlertId(request.alertId);
-    const located = locate(request.directory, request.vault ?? env.OBSIDIAN_VAULT_PATH);
+    const located = locate(request.directory, request.vault ?? env.OBSIDIAN_VAULT);
     ({ registry } = located);
     // Strict read-only inspection (SQLite mode=ro) before the question, then closed: nothing is held or recovered
     // while the person types.
