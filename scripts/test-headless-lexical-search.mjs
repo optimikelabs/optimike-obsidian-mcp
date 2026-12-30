@@ -167,6 +167,14 @@ test("opt-in is inert by default in five modes and ignored outside headless-read
       assert.equal(readCapability.available, true);
       assert.deepEqual(readCapability.preferredTools, ["obsidian_global_search"]);
     });
+    await withClient(async client => {
+      const status = await client.callTool({ name: "obsidian_runtime_status", arguments: {} });
+      const { headlessSearch, semanticCache } = JSON.parse(status.content[0].text);
+      assert.equal(semanticCache.enabled, false);
+      assert.equal(headlessSearch.semanticIndex.configured, true);
+      assert.equal(status.content[0].text.includes("private-index-pointer"), false);
+    }, { env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true",
+      SMART_ENV_GENERATION_POINTER: path.resolve("private-index-pointer") } });
   }
 });
 
