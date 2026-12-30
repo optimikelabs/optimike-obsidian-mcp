@@ -1249,8 +1249,8 @@ node --input-type=module -e 'const { realpathSync } = await import("node:fs"); c
 Copy its 64 characters into the setting. The server never prints the identity
 or the vault's path at startup.
 
-With the setting and `note-replace` published, the server refuses to start,
-and changes nothing in the vault's notes, unless all of these hold:
+With the setting and `note-replace` published, the server refuses to start
+unless all of these hold. These checks write nothing in the vault:
 
 | Checked at startup | Reason of the refusal |
 | --- | --- |
@@ -1259,16 +1259,22 @@ and changes nothing in the vault's notes, unless all of these hold:
 | The allowed directories are named | `headless_replace_directories_unset` |
 | The Sync receipt and its maximum age are configured | `headless_replace_sync_receipt_unset` |
 | The save journal is configured | `headless_replace_save_journal_unset` |
-| It opens, accepts a write and is not saturated | `headless_replace_save_journal_unavailable` |
-| Two files really exchange in each allowed directory | `headless_atomic_exchange_unavailable` |
+| It opens and accepts a write | `headless_replace_save_journal_unavailable` |
+| The system has the native exchange call (Linux `renameat2`) | `headless_atomic_exchange_unavailable` |
 
-The last check creates two hidden files, `.optimike-exchange-check-<uuid>-a`
-and `-b`, exchanges them and removes them: only the vault's own filesystem can
-answer. A server killed at that moment can leave them; they hold only their own
-name. A stale Sync receipt does not prevent the start: it refuses each write.
+The start does not prove that the vault's filesystem can exchange two files. The
+first replacement does, or is refused with
+`headless_atomic_exchange_unavailable`: the note is not changed and no file is
+left in the vault. Every later one is refused the same way. After enabling the
+setting, make a first replacement on a note without value.
+
+Two conditions do not prevent the start, but refuse each write while they last:
+a stale Sync receipt, and a saturated save journal. The server then starts,
+settles an interrupted replacement, and `obsidian_save_journal_alerts` shows
+what a person has to close.
 
 The identity covers the vault's path, device number, inode and birth time. A
-moved or restored vault, or a disk that comes back under another device number,
+moved vault, one restored into a new directory, or a disk that comes back under another device number,
 has another identity, and the server refuses to start until a person computes it
 again. Restarting or recreating a container over the same mount keeps it. A
 restart of the machine or of the virtual machine can change the device number.
@@ -1277,14 +1283,18 @@ Before relying on the setting, run the command above and
 compare. The worker state is named after the same identity: if it changes,
 earlier interrupted operations are not found again.
 
-To stop publishing replacements, empty the setting and restart. The tools
-disappear. A replacement interrupted just before is neither written nor
-settled: each start reports it on stderr (`headless_replace_unsettled`) with the
-file kept next to the note, and the save journal still holds the version before
-and the replacement. Put the setting back and restart to settle it without
-writing the note again. Then empty the setting and remove `note-replace` from
-both family lists. If both lists are empty from the first restart, that report
-does not appear.
+To stop publishing replacements, empty this setting only, and restart. The tools
+disappear. Keep `note-replace` and both directory lists until a start prints no
+`headless_replace_unsettled`. That line means a replacement was interrupted
+just before: it is neither written nor settled, the line names the file kept
+next to the note, and the save journal still holds the version before and the
+replacement. Put the setting back and restart to settle it without writing the
+note again, then empty the setting once more. After a start without that line,
+remove `note-replace` from both family lists. When no family is left in either
+list, no start can print it. While the authorization is removed, a call to
+`obsidian_note_replace_apply` or `obsidian_note_replace_recover` may answer that
+the tool requires Obsidian Desktop: opening Obsidian does not settle that
+replacement. Restore the authorization and restart the server.
 
 #### Reverting a note to a save journal version
 

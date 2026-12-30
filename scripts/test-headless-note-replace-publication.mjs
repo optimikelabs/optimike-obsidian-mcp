@@ -111,20 +111,23 @@ const exchangesAt = relative => (existsSync(exchanges) ? readFileSync(exchanges,
   .filter(line => line === path.join(vault, relative)).length;
 const newRoot = async name => { const root = path.join(scratch, "r3-" + name); await mkdir(root, { recursive: true }); return root; };
 
-/** A save journal left saturated by a full disk, before a server starts. */
-async function saturatedRoot(name) {
-  const root = await newRoot(name);
+/** The save journal's next write transaction fails as on a full disk; the ones after it work again. */
+async function refusedOnce(journal, attempt) {
   const { DatabaseSync } = await import("node:sqlite");
-  const journal = openJournal({ root, vault, syncRoots: [] });
   const exec = DatabaseSync.prototype.exec;
   try {
     DatabaseSync.prototype.exec = function (sql) {
       if (sql === "BEGIN IMMEDIATE") { DatabaseSync.prototype.exec = exec; throw Object.assign(new Error("database or disk is full"), { errcode: 13 }); }
       return exec.call(this, sql);
     };
-    assert.throws(() => journal.append({ path: "Big.md", event: "create", origin: "editor-save", bytes: Buffer.from("y".repeat(60_000)), observedMs: Date.now() }),
-      { code: "JOURNAL_CAPACITY" });
+    assert.throws(attempt, { code: "JOURNAL_CAPACITY" });
   } finally { DatabaseSync.prototype.exec = exec; journal.close(); }
+}
+/** A save journal left saturated by a full disk, before a server starts. */
+async function saturatedRoot(name) {
+  const root = await newRoot(name);
+  const journal = openJournal({ root, vault, syncRoots: [] });
+  await refusedOnce(journal, () => journal.append({ path: "Big.md", event: "create", origin: "editor-save", bytes: Buffer.from("y".repeat(60_000)), observedMs: Date.now() }));
   return root;
 }
 
@@ -1445,7 +1448,6 @@ try {
       for (const text of [instance.diagnostics(), ...texts]) assert.ok(!text.includes(vaultIdentity(vault)), "the logs show the identity");
       await rm(logs, { recursive: true, force: true });
       assert.ok(!instance.diagnostics().includes(vault), "stderr shows the vault's path");
-      assert.deepEqual((await readdir(path.join(vault, "Allowed"))).filter(name => name.startsWith(".optimike-exchange-check-")), [], "the startup check left no file");
     });
   });
 
@@ -1520,17 +1522,15 @@ try {
     });
   });
 
-  await check("V4 each guarantee removed, one at a time, refuses to start with its own reason; a stale Sync receipt refuses the write only", async () => {
+  await check("V4 each guarantee removed, one at a time, refuses to start with its own reason; a stale Sync receipt, a saturated save journal or a filesystem without the exchange refuses the write only", async () => {
     if (linuxOnly()) return;
     await withoutMarker(async () => {
       const root = await newRoot("v4"), file = path.join(scratch, "v4-not-a-directory");
       await writeFile(file, "");
       const saturated = await saturatedRoot("v4-saturated");
       await refusesToStart("no exchange", root, { OPTIMIKE_TEST_HEADLESS_NO_EXCHANGE: "1" }, "headless_atomic_exchange_unavailable");
-      await refusesToStart("a filesystem that refuses the exchange", root, { OPTIMIKE_TEST_HEADLESS_EXCHANGE_ERRNO: "EINVAL" }, "headless_atomic_exchange_unavailable");
       await refusesToStart("no save journal", undefined, {}, "headless_replace_save_journal_unset");
       await refusesToStart("a save journal that cannot open", file, {}, "headless_replace_save_journal_unavailable");
-      await refusesToStart("a saturated save journal", saturated, {}, "headless_replace_save_journal_unavailable");
       await refusesToStart("a save journal inside the vault", path.join(vault, "journal-in-vault"), {}, "headless_replace_save_journal_unavailable");
       for (const name of ["OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES", "OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS"]) {
         await refusesToStart("no directory in " + name, root, { [name]: "" }, "headless_replace_directories_unset");
@@ -1538,6 +1538,30 @@ try {
       for (const name of ["OBSIDIAN_SYNC_HEARTBEAT_FILE", "OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS"]) {
         await refusesToStart("no " + name, root, { [name]: undefined }, "headless_replace_sync_receipt_unset");
       }
+      const full = await server(saturated, authorized);
+      try {
+        const relative = "Allowed/V4-saturated.md", before = "Before V4 saturated.\n";
+        const { planned: p, id } = await planned(full, relative, before, "After V4 saturated.\n");
+        const answer = await apply(full, p, id);
+        assert.equal(reasonOf(answer), "save_journal_prepare_refused", JSON.stringify(answer.body));
+        await refusedBeforeEffect(answer, relative, before, saturated, operationId(p));
+        assert.ok((await full.client.listTools()).tools.some(item => item.name === "obsidian_save_journal_alerts"), "the alerts stay readable");
+      } finally { await full.close(); }
+      // Nothing at startup proves that the vault's filesystem exchanges files: the first write finds out, and so does the next.
+      const unable = await server(root, { ...authorized, OPTIMIKE_TEST_HEADLESS_EXCHANGE_ERRNO: "EINVAL" });
+      try {
+        for (const attempt of ["first", "next"]) {
+          const relative = `Allowed/V4-${attempt}.md`, before = `Before V4 ${attempt}.\n`;
+          const { planned: p, id } = await planned(unable, relative, before, `After V4 ${attempt}.\n`);
+          const untouched = await snapshot(vault);
+          const answer = await apply(unable, p, id);
+          assert.equal(reasonOf(answer), "headless_atomic_exchange_unavailable", attempt + " " + JSON.stringify(answer.body));
+          assert.notEqual(answer.body.outcome, "committed");
+          assert.deepEqual(await snapshot(vault), untouched, attempt + ": the note is intact and nothing is left in the vault");
+          assert.equal(exchangesAt(relative), 0);
+          assert.equal(await pendingReservations(), 0, attempt + ": nothing stays to settle");
+        }
+      } finally { await unable.close(); }
       const instance = await server(root, authorized);
       try {
         const relative = "Allowed/V4.md", before = "Before V4.\n";
@@ -1554,7 +1578,7 @@ try {
     });
   });
 
-  await check("V5 an authorized vault still refuses a note outside the directories or behind a link, and its startup check never follows one", async () => {
+  await check("V5 an authorized vault still refuses a note outside the directories or behind a link, and creates nothing there", async () => {
     if (linuxOnly()) return;
     await withoutMarker(async () => {
       const root = await newRoot("v5"), outside = path.join(scratch, "v5-outside");
@@ -1596,7 +1620,8 @@ try {
       const { p } = way === "setting" ? await withoutMarker(interrupted) : await interrupted();
       await withoutMarker(async () => {
         const left = await snapshot(vault);
-        for (const [step, overrides] of [["the authorization removed", {}], ["note-replace also out of the apply list", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "" }]]) {
+        for (const [step, overrides] of [["the authorization removed", {}], ["note-replace also out of the apply list", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "" }],
+          ["the apply directories emptied too", { OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "", OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "" }]]) {
           const started = startup(root, overrides);
           assert.equal(started.status, 0, step + "\n" + started.output.slice(-1500));
           assert.match(started.output, /headless_replace_unsettled: /u, step + "\n" + started.output.slice(-1500));
@@ -1619,6 +1644,43 @@ try {
       });
     });
   }
+
+  await check("V7 a person's version displaced, refused by the save journal for a passing error, then a stop: the authorized server starts, records it and says how to go on", async () => {
+    if (linuxOnly()) return;
+    await withoutMarker(async () => {
+      const root = await newRoot("v7"), relative = "Allowed/V7.md", after = "After V7.\n", external = "A person saved V7.\n";
+      const { p } = await stopAfterExchange(root, relative, "Before V7.\n", after, external, authorized);
+      // What the worker does with the displaced version, refused once by a full disk: a cause only that capture lifts.
+      const journal = openJournal({ root, vault, syncRoots: [] });
+      await refusedOnce(journal, () => journal.recordDisplacement({ planId: operationId(p), path: relative, bytes: Buffer.from(external), published: Buffer.from(after) }));
+      const next = "Allowed/V7-next.md", before = "Before V7 next.\n", instance = await server(root, authorized);
+      try {
+        const answer = await status(instance, p);
+        assert.equal(answer.body.outcome, "conflict", JSON.stringify(answer.body) + "\n" + instance.diagnostics());
+        assert.equal(answer.body.refusal?.reasonCode, "displaced_version_kept");
+        assert.equal(await pendingReservations(), 0, "the interrupted replacement is settled");
+        const alerts = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
+        const displaced = { ...alerts, losses: alerts.losses.filter(loss => loss.reasonCode === "displaced-by-agent-write") };
+        namesDisplaced(await displacedLossesOf(instance, displaced, relative), external, p);
+        assert.equal(alerts.losses.filter(loss => loss.path === relative).length, 2, "with the refused capture: " + JSON.stringify(alerts.losses));
+        // The refused-capture alert is still open: the journal stays saturated and no note is replaced.
+        const { planned: refused, id } = await planned(instance, next, before, "After V7 next.\n");
+        const blocked = await apply(instance, refused, id);
+        assert.equal(reasonOf(blocked), "save_journal_prepare_refused", JSON.stringify(blocked.body));
+        await refusedBeforeEffect(blocked, next, before, root, operationId(refused));
+        // A person closes that alert (what resolve.cjs ignore does): replacements work again, without a restart.
+        const person = openJournal({ root, vault, syncRoots: [] });
+        try {
+          for (let notice = 1; notice <= 5; notice++) person.resolveDisappearance(0, -notice, "ignored");
+          assert.equal(person.capacityStatus().saturated, false, JSON.stringify(person.capacityStatus()));
+        } finally { person.close(); }
+        const again = await planned(instance, next, before, "After V7 next.\n");
+        assert.equal((await apply(instance, again.planned, again.id)).body.outcome, "committed");
+      } finally { await instance.close(); }
+      assert.equal(exchangesAt(relative), 1, "never written again");
+      for (const name of await stagesHolding(external)) await rm(path.join(vault, name));
+    });
+  });
 
   // Last: it erases the worker's journal of this vault.
   await check("Z4 a stop right after the exchange, then the worker's journal is lost (plan journal kept): every answer stays uncertain, nothing is written again", async () => {
