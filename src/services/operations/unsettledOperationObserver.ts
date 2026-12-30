@@ -22,8 +22,10 @@ const MAX_SKIPPED_PASSES = 20;
  * than any sealed delay or completion proof.
  */
 const UNSPACED_READS = 20;
-/** Then the row waits twice as long each time, up to about two hours. */
-const MAX_ROW_WAIT_PASSES = 240;
+/** Then an uncertain row waits twice as long each time, up to about two hours. */
+const MAX_UNCERTAIN_WAIT_PASSES = 240;
+/** Someone may still be waiting for a returned write: ten minutes at most. */
+const MAX_APPLYING_WAIT_PASSES = 20;
 /** The first pass comes one interval after the start, plus a random share of this. */
 const MAX_FIRST_PASS_SPREAD_MS = 120_000;
 
@@ -42,6 +44,8 @@ export class UnsettledOperationObserver {
   private readonly lastPass = new Map<string, number>();
   /** Rows read without a conclusion: how often at this revision, and the first pass that may read them again. */
   private readonly inconclusive = new Map<string, { updatedAt: string; reads: number; due: number }>();
+  /** Rows sealed for another vault when they last had their turn: they never take the place of a recent write. */
+  private readonly foreign = new Set<string>();
   private readonly batchSize: number;
   private readonly intervalMs: number;
   private readonly random: () => number;
@@ -118,7 +122,11 @@ export class UnsettledOperationObserver {
         if (!plan || (plan.status === "applying" && !plan.settlementDeferred)) continue;
         const family = this.families.get(plan.projection?.kind ?? "obsidian.note.replace");
         // Another vault answers on this port, or this Bridge lacks the family: nothing it says concerns this row.
-        if (!family || family.binding(bridge) !== plan.bindingFingerprint) continue;
+        if (!family || family.binding(bridge) !== plan.bindingFingerprint) {
+          this.foreign.add(row.operationId);
+          continue;
+        }
+        this.foreign.delete(row.operationId);
         observed += 1;
         let concluded = false;
         try {
@@ -141,7 +149,8 @@ export class UnsettledOperationObserver {
   private postpone(row: UnsettledOperation): void {
     const last = this.inconclusive.get(row.operationId);
     const reads = last?.updatedAt === row.updatedAt ? last.reads + 1 : 1;
-    const wait = reads < UNSPACED_READS ? 1 : Math.min(2 ** (reads - UNSPACED_READS + 1), MAX_ROW_WAIT_PASSES);
+    const longest = row.status === "applying" ? MAX_APPLYING_WAIT_PASSES : MAX_UNCERTAIN_WAIT_PASSES;
+    const wait = reads < UNSPACED_READS ? 1 : Math.min(2 ** (reads - UNSPACED_READS + 1), longest);
     this.inconclusive.set(row.operationId, { updatedAt: row.updatedAt, reads, due: this.passes + wait });
   }
 
@@ -157,13 +166,14 @@ export class UnsettledOperationObserver {
    */
   private next(rows: UnsettledOperation[]): UnsettledOperation[] {
     const present = new Set(rows.map((row) => row.operationId));
-    for (const map of [this.observed, this.lastPass, this.inconclusive]) {
+    for (const map of [this.observed, this.lastPass, this.inconclusive, this.foreign]) {
       for (const id of map.keys()) if (!present.has(id)) map.delete(id);
     }
     // The journal lists the newest row first.
     const due = rows.filter((row) => this.isDue(row));
-    const newest = due.splice(0, Math.floor(this.batchSize / 2));
-    due.sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0));
-    return [...newest, ...due.slice(0, this.batchSize - newest.length)];
+    const newest = due.filter((row) => !this.foreign.has(row.operationId)).slice(0, Math.floor(this.batchSize / 2));
+    const others = due.filter((row) => !newest.includes(row));
+    others.sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0));
+    return [...newest, ...others.slice(0, this.batchSize - newest.length)];
   }
 }

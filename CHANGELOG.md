@@ -14,7 +14,9 @@ Update the MCP server, then reinstall the Bridge bundle. This release includes A
 ### Fixed
 
 - A note, Base or Canvas creation whose folder was later moved or deleted is now observed as absent. Atomic Write Bridge answered HTTP 500 (404 for a Base or a Canvas), so the server read the same operation again every 30 seconds and logged an error each time. Creating a file in a missing folder is still refused. (#476)
-- The server spaces out its own reads of an uncertain operation that teach nothing: after 20 reads of an unchanged journal row, it waits longer each time, up to about two hours. This also applies with an older Bridge. (#476)
+- The server spaces out its own reads of an uncertain operation that teach nothing: after 20 reads of an unchanged journal row, it waits longer each time, up to about two hours, or ten minutes for a write that is still settling. This also applies with an older Bridge. (#476)
+- Unsettled operations of another vault no longer take the place of a recent write in the server's own checks. With five or more of them, a recent write could be read again after its completion proof had expired. (PR #477)
+- `obsidian_operation_close` records what it read of a created note, Base or Canvas only when the answer comes from the vault, path and kind of the operation. (PR #477)
 
 ## [4.0.0] - 2026-12-30
 

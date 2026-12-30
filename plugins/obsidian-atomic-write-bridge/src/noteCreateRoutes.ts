@@ -37,7 +37,7 @@ export function createNoteCreateRoutes(app: App, options: {
     nativeNotePath(path);
     // Status reconciliation observes filesystem evidence only. Current date
     // settings may change or become unsupported after the sealed apply.
-    return { contractVersion: 1, path, bindingFingerprint, ...files.inspect(path) };
+    return { contractVersion: 1, path, bindingFingerprint, ...files.observe(path) };
   }
   function apply(request: NoteCreateApply & { fence?: EffectFenceToken }) {
     const common = { contractVersion: 1, operationId: request.operationId, path: request.path,

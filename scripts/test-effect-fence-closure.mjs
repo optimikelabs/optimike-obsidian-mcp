@@ -463,7 +463,7 @@ try {
       operationKind: "obsidian.note.create", planRefPrefix: NOTE_CREATE_PREFIX,
       binding: (status) => status?.noteCreate?.bindingFingerprint,
       reconcile: (id) => creates.status(NOTE_CREATE_PREFIX + id),
-      observe: async () => ({ kind: "unavailable" }),
+      observe: async (row) => closureModule.createdFileObservation(row, await createBackend.inspect(row.path)),
     }], [], () => f.clock.now);
     const planned = await creates.plan({ path: createdPath, content: "Bonjour\n", idempotencyKey: "create" });
     const applied = await creates.apply(planned.planRef, "create");
@@ -478,6 +478,19 @@ try {
     assert.equal(closed.result, "closed");
     assert.equal(closed.evidence.priorEffect, "may_have_occurred");
     assert.equal(closed.evidence.reasonCode, "historical_cleanup");
+    assert.equal(closed.evidence.observation.kind, "note-sha256");
+    assert.equal(closed.evidence.observation.matches, "neither");
+    // The vault may be switched after the fence proof: the other vault's answer never enters the evidence.
+    const row = { path: createdPath, bindingFingerprint: "a", afterSha256: "f" }, answer = { path: createdPath, bindingFingerprint: "a" };
+    const observe = closureModule.createdFileObservation, unavailable = { kind: "unavailable" };
+    assert.deepEqual(observe(row, { ...answer, exists: false }), { kind: "note-absent" });
+    assert.deepEqual(observe(row, { ...answer, exists: true, sha256: "f" }), { kind: "note-sha256", sha256: "f", matches: "after" });
+    assert.deepEqual(observe(row, { ...answer, kind: "base", exists: false }, "base"), { kind: "note-absent" });
+    for (const other of [{ bindingFingerprint: "b" }, { path: "Fixture/Autre.md" }, { kind: "canvas" }]) {
+      assert.deepEqual(observe(row, { ...answer, exists: false, ...other }), unavailable);
+      assert.deepEqual(observe(row, { ...answer, kind: "base", exists: false, ...other }, "base"), unavailable);
+    }
+    assert.deepEqual(observe(row, undefined), unavailable);
     const receipt = await creates.status(planned.planRef);
     assert.equal(receipt.outcome, "reviewed_unverified");
     assert.equal(receipt.nextAction, "none");

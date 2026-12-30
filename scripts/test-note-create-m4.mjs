@@ -427,6 +427,44 @@ try {
     observer.stop(); cases++;
   }
   {
+    // A returned creation still waits for its receipt: after a long failure, it is read again within ten minutes.
+    const f = fixture("observer-applying-wait", updated), inspect = f.backend.inspect;
+    withPluginDate(f);
+    const p = await f.adapter.plan(input);
+    await f.adapter.apply(p.planRef, input.idempotencyKey);
+    f.tick(2250); f.backend.inspect = async () => { throw new Error("offline"); };
+    const observer = new UnsettledOperationObserver(f.journal, async () => {}, createFamily(f.adapter));
+    for (let pass = 0; pass < 275; pass++) await observer.pass();
+    assert.equal(f.journal.get(p.operationId).status, "applying");
+    f.backend.inspect = inspect;
+    let waited = 0;
+    while (f.journal.get(p.operationId).status === "applying" && waited < 300) { await observer.pass(); waited++; }
+    assert.equal(f.journal.get(p.operationId).status, "committed");
+    assert.ok(waited <= 20, `${waited} passes`);
+    f.journal.close(); cases++;
+  }
+  {
+    // Newer rows of another vault never take the place of a recent write, whose proof expires after five minutes.
+    const rows = Array.from({ length: 300 }, (_, i) => ({ operationId: `old-${i}`, status: "outcome_unknown", updatedAt: "2026-01-01" }));
+    const foreign = Array.from({ length: 5 }, (_, i) => ({ operationId: `foreign-${i}`, status: "outcome_unknown", updatedAt: "2026-03-01" }));
+    const reads = [];
+    let pass = 0, open = "vault";
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => [...foreign, { operationId: "recent", status: "applying", updatedAt: "2026-02-01" }, ...rows],
+      get: operationId => ({ operationId, status: "applying", settlementDeferred: true, projection: { kind: "obsidian.note.create" },
+        bindingFingerprint: operationId.startsWith("foreign") ? "other" : "vault" }),
+    }, async () => open, new Map([["obsidian.note.create", { binding: status => status,
+      reconcile: async id => { reads.push([pass, id]); return false; } }]]));
+    for (; pass < 11; pass++) await observer.pass();
+    const recent = reads.filter(([, id]) => id === "recent").map(([at]) => at);
+    assert.ok(recent.length >= 10, `read at passes ${recent}`);
+    assert.ok(recent.every((at, i) => i === 0 || at - recent[i - 1] === 1), "at every pass from its first turn");
+    assert.ok(!reads.some(([, id]) => id.startsWith("foreign")), "the other vault's rows are not read");
+    open = "other"; for (; pass < 80; pass++) await observer.pass();
+    assert.equal(new Set(reads.map(([, id]) => id).filter(id => id.startsWith("foreign"))).size, 5, "until their own vault is back");
+    observer.stop(); cases++;
+  }
+  {
     const f = fixture("verified-settles", updated), p = await f.adapter.plan(input);
     try {
       withPluginDate(f);

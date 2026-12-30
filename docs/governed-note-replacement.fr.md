@@ -335,7 +335,8 @@ opération incertaine lue après son délai scellé n’est plus relue pendant l
 exécution du serveur, sauf si sa ligne de journal change ; une lecture en échec
 ou trop précoce ne compte pas. Après 20 lectures de ce type sur une ligne
 inchangée, le serveur attend de plus en plus longtemps avant la suivante,
-jusqu’à deux heures environ. L’observateur reste actif avec
+jusqu’à deux heures environ, ou dix minutes tant que l’écriture est
+`applying`. L’observateur reste actif avec
 `MCP_WRITE_MODE=readonly` et n’y met à jour, là aussi, que le journal des
 opérations. L’appelant doit toujours appeler `status` pour obtenir son propre
 reçu. Les journaux des modifications de configuration de Base, de formules de

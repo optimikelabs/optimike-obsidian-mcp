@@ -5,6 +5,7 @@ import { hasFoldedNameCollision } from "../../../src/services/noteNameRules.js";
 import { NOTE_CREATE_MAX_BYTES, noteCreateHash } from "../../../src/services/noteCreateContract.js";
 
 export class NoteCreateExists extends Error {}
+type Inspection = { exists: false } | { exists: true; content: string; sha256: string };
 
 /** Local filesystem only. Parent directories must already exist and remain ordinary. */
 export class ExclusiveNoteCreateFiles {
@@ -15,7 +16,8 @@ export class ExclusiveNoteCreateFiles {
   /** `undefined` when a parent folder is missing: nothing can exist at that path. Unsafe parents still throw. */
   private find(logical: string): string | undefined {
     this.validatePath(logical);
-    if (realpathSync(this.configuredRoot) !== this.root) throw new Error("create_root_changed");
+    // Windows answers ENOENT below a file: a replaced root must not pass for a missing folder.
+    if (realpathSync(this.configuredRoot) !== this.root || !lstatSync(this.root).isDirectory()) throw new Error("create_root_changed");
     const parts = logical.split("/");
     let current = this.root;
     for (const part of parts.slice(0, -1)) {
@@ -43,10 +45,13 @@ export class ExclusiveNoteCreateFiles {
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
     return hasFoldedNameCollision(path.basename(filename), names);
   }
-  /** Observation only: a note whose folder was moved or deleted since is absent, not unreadable. */
-  inspect(logical: string): { exists: false } | { exists: true; content: string; sha256: string } {
-    const filename = this.find(logical);
-    if (filename === undefined) return { exists: false };
+  /** After the fact: a note whose folder was moved or deleted since is absent, not unreadable. */
+  observe(logical: string): Inspection {
+    return this.find(logical) === undefined ? { exists: false } : this.inspect(logical);
+  }
+  /** Before a creation: a missing parent folder is an error. */
+  inspect(logical: string): Inspection {
+    const filename = this.location(logical);
     let stat;
     try { stat = lstatSync(filename); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false }; throw error; }
