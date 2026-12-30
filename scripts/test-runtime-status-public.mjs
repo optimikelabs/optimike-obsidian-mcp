@@ -118,6 +118,17 @@ assert.equal(
 );
 assert.equal(status.sharedCache.lastRefreshFailed, true);
 assert.equal(status.semanticCache.manifest?.dominantDimension, 1536);
+assert.equal(status.semanticCache.source, "smart-connections");
+assert.equal("note" in status.semanticCache, false);
+const withoutSmartConnections = projectPublicRuntimeStatus({
+  ...internalStatus,
+  semanticCache: { enabled: false },
+});
+assert.match(
+  withoutSmartConnections.semanticCache.note,
+  /Smart Connections.*dbSemanticVectorCount.*obsidian_global_search/u,
+  "an absent Smart Connections cache must not read as a broken search index",
+);
 assert.equal(status.degradedMode.readOnlyToolCount, 2);
 assert.equal(status.writePolicy.protectedFrontmatterKeyCount, 1);
 assert.equal(status.assetPolicy.contractVersion, 1);

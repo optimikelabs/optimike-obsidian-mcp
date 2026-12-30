@@ -278,6 +278,8 @@ type PublicSharedCacheStatus = {
 };
 
 type PublicSemanticCacheStatus = {
+  source: "smart-connections";
+  note?: string;
   enabled: boolean;
   ttlMs?: number;
   manifest: null | {
@@ -455,6 +457,9 @@ function projectPublicSharedCacheStatus(
   };
 }
 
+const SMART_CONNECTIONS_CACHE_ABSENT =
+  "Only the Obsidian Smart Connections cache used by smart_semantic_search is not configured (SMART_ENV_DIR). sharedCache.dbSemanticVectorCount counts that same cache. Neither describes the index behind ranked obsidian_global_search.";
+
 function projectPublicSemanticCacheStatus(
   value: unknown,
 ): PublicSemanticCacheStatus {
@@ -462,8 +467,12 @@ function projectPublicSemanticCacheStatus(
   const manifestValue = semanticCache.manifest;
   const manifest = asRecord(manifestValue);
 
+  const enabled = booleanOr(semanticCache.enabled);
+
   return {
-    enabled: booleanOr(semanticCache.enabled),
+    source: "smart-connections",
+    enabled,
+    ...(!enabled && { note: SMART_CONNECTIONS_CACHE_ABSENT }),
     ttlMs: optionalNumber(semanticCache.ttlMs),
     manifest:
       manifestValue && typeof manifestValue === "object"

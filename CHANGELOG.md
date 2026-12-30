@@ -79,6 +79,7 @@ The [headless server profile](docs/headless-server-profile.md#creating-new-notes
 
 ### Fixed
 
+- `obsidian_runtime_status` names the store it describes. `semanticCache` is the Smart Connections cache, and a note says that its absence does not describe the index behind ranked search. With hybrid ranking on, `headlessSearch.semanticIndex.configured` reports whether that index is configured.
 - `docker build` works again from a clean checkout. The build stage inherited `NODE_ENV=production`, so `npm ci` left out TypeScript and the build stopped with `tsc: not found`, also in 3.23.5. CI now builds the image and starts it. (PR #461)
 - A server that cannot start says why on stderr before it exits with code 1. An unusable shared cache names the database path, the SQLite cause and `OBSIDIAN_SHARED_CACHE_DB_PATH`. An occupied HTTP port, an unwritable write journal and other startup failures name the failed step and a known error code. An `MCP_HTTP_PORT` above 65535 names the setting. The text of a system or dependency error is never printed, because it can hold a private path or a credential. These failures were silent. An uncaught exception or an unhandled rejection now exits with code 1 after a clean shutdown; it exited with 0. `SIGTERM` and `SIGINT` still exit with 0. Stdout still carries only MCP messages in stdio mode. (PR #459)
 - Bases Bridge 1.3.3 applies the sort saved in a view when its column is visible. A view with a limit can therefore return other rows. Bridge 1.3.2 ignores that sort without a warning. (PR #314)
