@@ -82,6 +82,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node .github/scripts/check-workflow-npm-ci.mjs
       - if: env.RUN_SUITE == 'true'
+        run: node scripts/check-test-state-isolation.mjs
+      - if: env.RUN_SUITE == 'true'
         run: npm run test:log-privacy
       - if: env.RUN_SUITE == 'true'
         run: npm run test:audit-suite
@@ -159,6 +161,9 @@ jobs:
         run: npm run test:launchers
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
+      # Last: a journal in the runner's default state directory means a suite above is not isolated.
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/check-test-state-isolation.mjs --after-tests
 
   semantic-cache-sqlite-lifetime:
     needs: changes

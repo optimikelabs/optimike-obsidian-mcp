@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import "./test-support/isolated-state.mjs";
 // End to end through the real server process (dist/index.js, stdio,
 // headless-filesystem) on temporary vaults: server instructions, a refused
 // direct write, read proofs through obsidian_read_note, a rule edited on disk

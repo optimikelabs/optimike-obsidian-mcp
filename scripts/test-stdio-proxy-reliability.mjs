@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -499,6 +500,7 @@ try {
     cwd: fixtureVault,
     stderr: "pipe",
     env: {
+      ...isolatedStateEnv(),
       OBSIDIAN_RUNTIME_MODE: "headless-readonly",
       OBSIDIAN_VAULT: fixtureVault,
       OBSIDIAN_ENABLE_CACHE: "false",

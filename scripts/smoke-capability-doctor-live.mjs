@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";

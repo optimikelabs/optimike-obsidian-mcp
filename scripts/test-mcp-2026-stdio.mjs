@@ -1,3 +1,4 @@
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { assertHeadlessProfileNames } from "./test-support/assert-headless-profile-names.mjs";
 import { spawn } from "node:child_process";

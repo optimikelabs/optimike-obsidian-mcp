@@ -1,3 +1,4 @@
+import './test-support/isolated-state.mjs';
 import assert from 'node:assert/strict';
 import { assertHeadlessProfileNames } from "./test-support/assert-headless-profile-names.mjs";
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';

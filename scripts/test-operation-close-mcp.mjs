@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 // Run with: node --experimental-strip-types scripts/test-operation-close-mcp.mjs
 // Real MCP stdio server against an HTTP Bridge fixture that uses the real
 // Atomic Write Bridge effect fence. A write is held inside the "Bridge" before
@@ -118,7 +119,7 @@ const transcripts = [];
 
 function serverEnv(writeMode) {
   return {
-      NODE_ENV: "test", MCP_TRANSPORT_TYPE: "stdio", MCP_LOG_LEVEL: "error", LOGS_DIR: logsPath, MCP_WRITE_MODE: writeMode,
+      ...isolatedStateEnv(), MCP_TRANSPORT_TYPE: "stdio", MCP_LOG_LEVEL: "error", LOGS_DIR: logsPath, MCP_WRITE_MODE: writeMode,
       MCP_GUARDED_MAX_WRITE_CHARS: "100000", MCP_PROTECTED_FRONTMATTER_KEYS: "création,modification",
       MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: journalPath, MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000",
       OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "fixture-api-key", OBSIDIAN_BASE_URL: bridge.baseUrl,
