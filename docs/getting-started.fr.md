@@ -3,8 +3,9 @@
 Version anglaise : [getting-started.md](getting-started.md)
 
 De rien à une première note vérifiée, avec Obsidian ouvert sur le même
-ordinateur. Faites d’abord l’essai sur une copie de votre coffre ou sur un petit
-coffre de test.
+ordinateur. Commencez par un petit coffre de test, neuf. Une copie de votre
+coffre garde ses extensions, sa clé API et son port : si les deux sont ouverts,
+le serveur peut atteindre le mauvais.
 
 Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent, Git et Obsidian
 Desktop. Les commandes ci-dessous marchent dans PowerShell et dans un terminal
@@ -17,69 +18,72 @@ macOS ou Linux.
    (affichée « Local REST API with MCP »).
 2. Dans ses réglages, activez **Enable non-encrypted (HTTP) server**. Il est
    coupé par défaut, et la configuration plus bas utilise son adresse,
-   `http://127.0.0.1:27123`. Il ne répond que sur votre propre ordinateur.
+   `http://127.0.0.1:27123`. Gardez cette adresse : elle ne répond que sur votre
+   propre ordinateur.
 3. Copiez la **clé API** affichée dans les mêmes réglages.
 
 ## 2. Installer le serveur
 
+Ouvrez la [dernière version publiée](https://github.com/optimikelabs/optimike-obsidian-mcp/releases/latest).
+Notez son numéro et téléchargez `optimike-bridge-bundle-v<version>.zip` depuis la
+même page : l’étape 3 en a besoin.
+
+Remplacez `v4.0.2` par ce numéro :
+
 ```bash
-git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
+git clone --branch v4.0.2 https://github.com/optimikelabs/optimike-obsidian-mcp.git
 cd optimike-obsidian-mcp
-git describe --tags --abbrev=0
-```
-
-La dernière commande affiche la version publiée la plus récente, par exemple
-`v4.0.1`. Utilisez-la ici :
-
-```bash
-git checkout v4.0.1
 npm install
 npm run build
+git rev-parse HEAD
 ```
+
+La dernière commande affiche 40 caractères : le commit de la version. Gardez-les
+pour l’étape 3.
 
 ## 3. Installer les extensions Obsidian de la même version
 
 Lire et chercher dans les notes marche sans cette étape. Les Bases, les
-écritures vérifiées et les tâches Operon ont besoin des trois extensions livrées
-avec la version, appelées Bridges.
+écritures vérifiées et les tâches Operon ont besoin des extensions livrées avec
+la version, appelées Bridges.
 
-1. Téléchargez `optimike-bridge-bundle-v<version>.zip` depuis la
-   [page de la version](https://github.com/optimikelabs/optimike-obsidian-mcp/releases/latest)
-   et décompressez-le hors de votre coffre.
-2. Affichez le commit de la version, depuis le dossier du serveur :
-
-   ```bash
-   git rev-parse HEAD
-   ```
-
-3. Fermez complètement Obsidian, puis lancez l’installateur depuis le dossier
-   décompressé :
+1. Décompressez le zip hors de votre coffre, et ouvrez un terminal dans le
+   dossier qui contient `install-bridge-bundle.mjs`.
+2. Fermez complètement Obsidian, puis lancez cette commande avec le chemin de
+   votre coffre et les 40 caractères de l’étape 2 :
 
    ```bash
-   node install-bridge-bundle.mjs install --vault "/chemin/vers/coffre" --bundle . --expected-commit <commit> --confirm-obsidian-closed
+   node install-bridge-bundle.mjs install --vault "/chemin/vers/coffre" --bundle . --expected-commit "REMPLACER_PAR_LES_40_CARACTERES" --confirm-obsidian-closed
    ```
 
-4. Ouvrez Obsidian. Dans **Paramètres → Modules complémentaires**, activez
-   **Bases Bridge (REST)** et **Optimike Atomic Write Bridge**. N’activez le
-   Bridge Operon que si vous utilisez Operon.
+3. Ouvrez Obsidian. Dans **Paramètres → Modules complémentaires**, activez ceux
+   dont vous avez besoin : **Optimike Atomic Write Bridge** pour les écritures
+   vérifiées, **Bases Bridge (REST)** pour les Bases, le Bridge Operon seulement
+   si vous utilisez Operon. L’installateur copie les trois ; ceux que vous
+   laissez désactivés ne font rien.
 
 L’installateur contrôle chaque fichier et garde une sauvegarde. Empreintes,
 mises à jour et retour arrière : [Paquet de Bridges](bridge-packaging.fr.md).
 
 ## 4. Choisir ce qu’un agent peut écrire
 
-Chaque écriture est coupée tant que vous ne l’activez pas dans les réglages
-d’**Optimike Atomic Write Bridge** :
+Les écritures vérifiées sur les notes restent coupées tant que vous ne les
+activez pas dans les réglages d’**Optimike Atomic Write Bridge** :
 
-| Réglage                                        | Ce qu’il permet                                                        |
-| ---------------------------------------------- | ---------------------------------------------------------------------- |
-| Autoriser les écritures atomiques              | Modifier le texte et les propriétés d’une note existante               |
-| Autoriser la création exclusive de notes       | Créer une note, jamais par-dessus une autre                            |
-| Autoriser les déplacements natifs gouvernés    | Déplacer ou renommer une note par Obsidian, qui met ses liens à jour   |
-| Autoriser les suppressions gouvernées de notes | Envoyer une note à la corbeille                                        |
+| Réglage                                        | Ce qu’il permet                                                                                                                                                              |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Autoriser les écritures atomiques              | Modifier le texte et les propriétés d’une note existante                                                                                                                     |
+| Autoriser la création exclusive de notes       | Créer une note, jamais par-dessus une autre                                                                                                                                  |
+| Autoriser les déplacements natifs gouvernés    | Déplacer ou renommer une note par Obsidian. Activez **Mettre à jour les liens internes automatiquement** dans Obsidian (Fichiers et liens) ; sinon une note liée est refusée |
+| Autoriser les suppressions gouvernées de notes | Envoyer une note à la corbeille                                                                                                                                              |
 
-Activez les deux premiers pour commencer. Pour un agent qui lit seulement,
-laissez tout coupé et réglez `MCP_WRITE_MODE` sur `readonly` à l’étape suivante.
+Activez les deux premiers pour commencer.
+
+**Pour interdire toute écriture**, réglez `MCP_WRITE_MODE` sur `readonly` à
+l’étape suivante. C’est ce réglage qui verrouille : les interrupteurs ci-dessus ne
+couvrent que les écritures vérifiées, et d’autres
+[profils](tool-surface-profiles.fr.md) contiennent des outils d’écriture qui ne
+passent pas par eux.
 
 ## 5. Brancher votre IA
 
@@ -98,7 +102,8 @@ redémarrez Claude.
         "OBSIDIAN_VAULT": "/chemin/vers/coffre",
         "OBSIDIAN_RUNTIME_MODE": "live",
         "OBSIDIAN_BASE_URL": "http://127.0.0.1:27123",
-        "OBSIDIAN_API_KEY": "<cle-local-rest-api>"
+        "OBSIDIAN_API_KEY": "<cle-local-rest-api>",
+        "MCP_WRITE_MODE": "full"
       }
     }
   }
@@ -113,8 +118,10 @@ dossier où vous lancez Claude. Ne publiez pas ce fichier : il contient votre cl
 **Codex** : ajoutez le bloc du [README](../README.fr.md#démarrage-rapide) à
 `~/.codex/config.toml`.
 
-**ChatGPT** : il ne peut pas lancer un programme local. Suivez
-[ChatGPT via Secure MCP Tunnel](chatgpt-secure-tunnel.fr.md).
+**ChatGPT, et Claude sur le web ou au téléphone** : ils ne peuvent pas lancer un
+programme sur votre ordinateur. Si vous le pouvez, terminez d’abord l’étape 6
+avec un client local, puis suivez
+[Utiliser son coffre depuis ChatGPT et Claude](connect-from-anywhere.fr.md).
 
 Le profil par défaut, `standard`, montre 32 outils. Pour modifier des Bases et
 des Canvas ou gérer des tâches Operon, choisissez un autre
@@ -124,22 +131,31 @@ des Canvas ou gérer des tâches Operon, choisissez un autre
 
 Gardez Obsidian ouvert sur le coffre et demandez à votre IA, dans cet ordre :
 
-1. « Appelle `obsidian_runtime_status`. » `local-rest`, `vault-read` et
-   `governed-note-write` doivent être `ready`. Ce que vous n’avez pas installé ou
-   activé est annoncé `unavailable` ou `blocked`, c’est normal.
-2. « Liste les notes à la racine de mon coffre. »
-3. « Crée une note `MCP test.md` qui dit bonjour, puis vérifie son statut. » La
-   dernière réponse doit dire `committed`, et la note est dans Obsidian.
+1. « Appelle `obsidian_runtime_status`. » `local-rest` et `vault-read` doivent
+   être `ready`. Si vous avez activé les écritures, `governed-note-write` et
+   `governed-note-create` doivent l’être aussi. Ce que vous n’avez pas installé
+   ou activé est annoncé `unavailable` ou `blocked`, c’est normal.
+2. « Liste les notes à la racine de mon coffre. » Vous devez les reconnaître.
+   En `readonly`, arrêtez-vous ici : tout marche.
+3. « Crée la note `MCP test.md` qui dit bonjour, avec
+   `obsidian_note_create_plan`, puis `apply`. Appelle ensuite `status`, pas avant
+   l’heure de `checkAfter` s’il y en a une, jusqu’à ce que la réponse dise
+   `committed` et `verified`. » Les deux mots comptent : `committed` seul veut
+   dire que le dernier contrôle n’est pas fini. Ne demandez jamais une seconde
+   création ; redemandez le statut.
 
-| Si vous voyez                                                   | Regardez                                                                                         |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `local-rest` n’est pas prêt, ou « temporarily unavailable »     | Obsidian est ouvert, le serveur HTTP de l’étape 1 est actif, la clé est la bonne                  |
-| La lecture marche mais les écritures sont refusées              | Le Bridge est activé (étape 3) et le réglage aussi (étape 4)                                      |
-| L’installateur refuse le commit                                 | Le zip et le serveur viennent de la même version (étapes 2 et 3)                                  |
-| Autre chose                                                     | [Diagnostic des capacités](capability-doctor.fr.md)                                               |
+| Si vous voyez                                                    | Regardez                                                                                                                                                                                                     |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| L’IA ne montre pas le serveur, ou dit que `node` est introuvable | Une application de bureau ne voit pas toujours les réglages de votre terminal. Lancez `node -p "process.execPath"` et mettez le chemin complet affiché dans `command`, avec des barres obliques sous Windows |
+| `local-rest` n’est pas prêt                                      | Obsidian est ouvert sur ce coffre, le serveur HTTP de l’étape 1 est actif, l’adresse et la clé sont les bonnes                                                                                               |
+| Votre IA liste les notes d’un autre coffre                       | Deux coffres utilisent le même port. Fermez l’autre, ou changez son port dans Local REST API                                                                                                                 |
+| La lecture marche mais les écritures sont refusées               | Le Bridge est activé (étape 3), le réglage aussi (étape 4), et `MCP_WRITE_MODE` n’est pas `readonly`. Déplacer et supprimer demandent `full`                                                                 |
+| L’installateur refuse le commit                                  | Le zip et le serveur viennent de la même version (étapes 2 et 3)                                                                                                                                             |
+| Autre chose                                                      | [Diagnostic des capacités](capability-doctor.fr.md)                                                                                                                                                          |
 
 ## Ensuite
 
+- [Utiliser son coffre depuis ChatGPT et Claude, loin de cet ordinateur](connect-from-anywhere.fr.md)
 - [Ce qu’un agent peut faire, par profil](tool-surface-profiles.fr.md)
 - [Donner les règles de votre coffre à tous les agents](vault-instructions.fr.md)
 - [Recherche sémantique](../README_EMBEDDERS.md)
