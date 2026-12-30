@@ -140,7 +140,7 @@ function fixture() {
         f.closure = new closureModule.AdministrativeClosureService(f.journal, bridge, [{
           operationKind: "obsidian.note.replace", planRefPrefix: REF,
           binding: (status) => status?.backend?.bindingFingerprint,
-          reconcile: (id) => f.adapter.status(REF + id),
+          reconcile: async (id) => (await f.adapter.observeUnattended(REF + id)).conclusive,
           observe: async (row) => ({ kind: "note-sha256", sha256: sha256(bridge.content),
             matches: sha256(bridge.content) === row.afterSha256 ? "after" : sha256(bridge.content) === row.beforeSha256 ? "before" : "neither" }),
         }], ["obsidian-canvas-patch:v1:"], () => clock.now);
@@ -386,6 +386,14 @@ try {
     const statusBefore = f.bridge.status.bind(f.bridge);
     f.bridge.status = async () => ({ ...(await statusBefore()), backend: { ...(await statusBefore()).backend, bindingFingerprint: otherBinding } });
     assert.equal((await f.close(planned.planRef)).reasonCode, "closure_binding_mismatch");
+    // The other vault also has a note at this path: the refusal must come before any verdict on the row.
+    const readBefore = f.bridge.read, unsettled = f.journal.get(planned.planRef.slice(REF.length));
+    f.bridge.read = async (payload) => ({ ...(await readBefore.call(f.bridge, payload)), bindingFingerprint: otherBinding });
+    for (const dryRun of [true, false]) {
+      assert.equal((await f.close(planned.planRef, dryRun)).reasonCode, "closure_binding_mismatch");
+      assert.deepEqual(f.journal.get(planned.planRef.slice(REF.length)), unsettled);
+    }
+    f.bridge.read = readBefore;
     f.bridge.status = async () => { throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "down"); };
     assert.equal((await f.close(planned.planRef)).reasonCode, "closure_bridge_unavailable");
     assert.equal(f.journal.get(planned.planRef.slice(REF.length)).status, "outcome_unknown");

@@ -201,8 +201,13 @@ export class NoteDeleteOperationAdapter {
   }
 
   async status(reference: string) {
+    return (await this.observe(reference)).receipt;
+  }
+
+  /** `conclusive`: the Bridge answered for this exact operation. */
+  async observe(reference: string) {
     let row = this.require(reference);
-    if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
+    if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return { receipt: this.receipt(row), conclusive: false };
     let observed: NoteDeleteObservation | undefined;
     try {
       observed = this.observation(await this.backend.status(row.operationId, row.requestDigest), row);
@@ -217,7 +222,7 @@ export class NoteDeleteOperationAdapter {
       row = this.require(reference);
       observed = undefined;
     }
-    return this.receipt(row, observed);
+    return { receipt: this.receipt(row, observed), conclusive: observed !== undefined };
   }
 
   private receipt(row: ObsidianNoteReplacePlan, observed?: NoteDeleteObservation) {
