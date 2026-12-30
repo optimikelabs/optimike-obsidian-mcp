@@ -5,7 +5,7 @@ import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
 import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_FILE_MISSING, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, PREVIOUS_UNSETTLED, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
-import { stagingNameOf } from "./headlessReplacePublication.js";
+import { stagingNameOf, VAULT_UNMARKED, VAULT_UNMARKED_MESSAGE } from "./headlessReplacePublication.js";
 import type { FilesystemWriteResult } from "./headlessWriteAuthority.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
@@ -160,7 +160,7 @@ const MESSAGES: Record<string, string> = {
   save_journal_prepare_refused: "The save journal could not keep both versions of the note (absent, full, misplaced, closed for maintenance or another generation), so the note was not changed.",
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
   headless_before_image_capacity: "The note exceeds the 2 MiB recovery limit, so it was not changed.",
-  headless_replace_vault_unmarked: "Note replacements are published only in a test vault whose root holds .optimike-headless-test-vault with that vault's own identity, so the note was not changed.",
+  [VAULT_UNMARKED]: VAULT_UNMARKED_MESSAGE,
   [DISPLACED_VERSION_KEPT]: "Another version of the note was saved while it was being replaced, so the operation is not committed. That version is kept, exactly, in the save journal and in keptFile next to the note. If the note no longer holds it, obsidian_save_journal_alerts lists it as a loss until a person closes that alert. Check the note and that file before any other change.",
   [DISPLACED_VERSION_ON_DISK]: "Another version of the note was saved while it was being replaced, so the operation is not committed. The save journal has not recorded that version: treat keptFile next to the note as its only copy, and do not change or remove it. While the outcome is unknown, no other replacement starts: once the save journal works again, obsidian_note_replace_recover, the next replacement or a restart of the server records that version and opens its alert.",
   [DISPLACED_FILE_MISSING]: "The note holds this replacement, but the file that held the version it took out of the note was removed by someone else before the server settled it, so the operation is not committed. If another version of the note was saved just before the replacement, that file held it, and the save journal may not have it. Look for the file where it was moved, in a trash or in the Sync history before any other change. Nothing was written again.",
