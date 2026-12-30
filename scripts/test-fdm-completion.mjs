@@ -241,7 +241,11 @@ try {
       const replay=await f.adapter.apply(p.planRef,'test','deferred');assert.equal(replay.outcome,'committed');
     }else if(scenario==='drift')assert.equal(status.outcome,'outcome_unknown');
     else assert.equal(status.phase,'applying',scenario);
-    if(scenario==='pending'){f.advance(40000);assert.equal((await f.adapter.status(p.planRef)).phase,'applying','Known pending effect after original delay');f.advance(300000);assert.equal((await f.adapter.status(p.planRef)).outcome,'outcome_unknown');assert.equal((await f.adapter.status(p.planRef)).outcome,'outcome_unknown');}
+    if(scenario==='pending'){f.advance(40000);assert.equal((await f.adapter.status(p.planRef)).phase,'applying','Known pending effect after original delay');const sealed=f.backend.content;
+      // After the token lifetime the note itself decides: a drift stays unknown, the sealed bytes settle it, in that order.
+      f.advance(300000);f.backend.content=sealed+'unauthorized';
+      for(let i=0;i<2;i++)assert.equal((await f.adapter.status(p.planRef)).outcome,'outcome_unknown');
+      f.backend.content=sealed;assert.equal((await f.adapter.status(p.planRef)).outcome,'committed');}
     assert.equal(f.backend.replaceCalls,1);
     assert.ok(!JSON.stringify(status).includes(token),'Private token/epoch must not leak (epoch is evidence, token must differ)');
   }
@@ -277,7 +281,7 @@ try {
     const applied = await f.adapter.apply(p.planRef, 'test', 'verified');
     if (['blocking-pending','blocking-probe-fails'].includes(scenario)) {
       assert.equal(applied.phase, 'applying'); assert.equal(f.now() - start, 37250);
-      f.advance(300000); assert.equal((await f.adapter.status(p.planRef)).outcome, 'outcome_unknown');
+      f.advance(300000); assert.equal((await f.adapter.status(p.planRef)).outcome, 'committed');
     } else if (scenario === 'blocking-drift' || scenario === 'blocking-owner-interrupted') {
       assert.equal(applied.outcome, 'outcome_unknown'); assert.equal(f.now() - start, 750);
     } else {

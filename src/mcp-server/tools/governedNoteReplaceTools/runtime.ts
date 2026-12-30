@@ -72,6 +72,7 @@ import {
   type ClosureItemResult,
   type ClosureKindProfile,
 } from "../../../services/operations/administrativeClosure.js";
+import { UnsettledOperationObserver } from "../../../services/operations/unsettledOperationObserver.js";
 import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
 import { NATIVE_MOVE_PREFIX } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
@@ -823,6 +824,7 @@ export class GovernedNoteReplaceRuntime {
   readonly noteDelete: NoteDeleteOperationAdapter | undefined;
   private closed = false;
   private readonly closure: AdministrativeClosureService;
+  private readonly unsettledObserver: UnsettledOperationObserver;
   private readonly leaseHeartbeat: NodeJS.Timeout;
   private leaseRenewalFailureReported = false;
 
@@ -846,7 +848,10 @@ export class GovernedNoteReplaceRuntime {
     this.canvasCreate = fileCreate("canvas");
     this.noteDelete = noteDeleteBackend ? new NoteDeleteOperationAdapter(noteDeleteBackend, journal) : undefined;
     this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal) : undefined;
-    this.closure = new AdministrativeClosureService(journal, backend, this.closureProfiles(noteCreateBackend, fileCreateBackends),
+    const profiles = this.closureProfiles(noteCreateBackend, fileCreateBackends);
+    this.unsettledObserver = new UnsettledOperationObserver(journal, () => backend.status(),
+      new Map(profiles.map((profile) => [profile.operationKind, profile.reconcile])));
+    this.closure = new AdministrativeClosureService(journal, backend, profiles,
       ["obsidian-canvas-patch:v1:", "obsidian-base-formula-patch:v1:", "obsidian-base-config-patch:v1:", "oasset:"]);
     if (
       !backend.headlessPlanner && config.assetImportEnabled &&
@@ -907,6 +912,12 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       }
     }, leaseHeartbeatMs);
     this.leaseHeartbeat.unref();
+  }
+
+  /** Read-only `status` calls for the operations no agent came back for. Not used without Obsidian: headless
+   * publication settles under the vault lock and keeps its own reconciliation. */
+  startUnsettledObserver(): void {
+    if (!this.planningOnly) this.unsettledObserver.start();
   }
 
   /** Administrative closure: Bridge fence first, then one compare-and-set; never a note write. */
@@ -1237,6 +1248,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.leaseHeartbeat);
+    this.unsettledObserver.stop();
     this.journal.close();
   }
 

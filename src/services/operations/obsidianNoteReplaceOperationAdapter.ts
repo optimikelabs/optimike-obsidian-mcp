@@ -1417,19 +1417,16 @@ export class ObsidianNoteReplaceOperationAdapter
     // The sealed delay cannot yield terminal proof yet. Avoid redundant backend reads.
     const early = plan.modifiedTimeSettlementPolicy && this.modifiedTimeSettlementObservationRemainingMs(plan) > 0;
     const token = plan.settlementDeferred?.kind === 'postflight' ? plan.settlementDeferred.completionToken : undefined;
-    if (token && (this.options.now ?? Date.now)() - (plan.settlementObservationStartedAtEpochMs ?? 0) >= 300000)
-      return plan.status === 'applying'
-        ? this.uncertain(plan, 'FDM completion exceeded its bounded observation lifetime.', this.requiredExecutionAttemptId(plan)) : plan;
-    if ((early || token) && !completionRead) {
+    // The Bridge forgets a completion token after this lifetime. The token can prove nothing more, but the note still
+    // can: fall through to the sealed-hash comparison instead of giving up without reading it.
+    const tokenExpired = !!token && (this.options.now ?? Date.now)() - (plan.settlementObservationStartedAtEpochMs ?? 0) >= 300000;
+    if ((early || token) && !tokenExpired && !completionRead) {
       if (!token) return plan;
       try {
         const read = ReadSchema.parse(await this.backend.read({contractVersion: 1, path: plan.path, completionToken: token}));
         if (!sameBackendTarget(plan, read) || read.sha256 !== createHash('sha256').update(read.content, 'utf8').digest('hex')) return plan;
-        if (read.completion?.token === token && read.completion.state === 'pending') {
-          if ((this.options.now ?? Date.now)() - (plan.settlementObservationStartedAtEpochMs ?? 0) >= 300000)
-            return this.uncertain(plan, 'FDM completion remained pending beyond its bounded observation lifetime.', this.requiredExecutionAttemptId(plan));
-          return plan; // A known outstanding effect never becomes safe merely because the old delay elapsed.
-        }
+        // A known outstanding effect never becomes safe merely because the old delay elapsed.
+        if (read.completion?.token === token && read.completion.state === 'pending') return plan;
         if (read.completion?.token === token && read.completion.state === 'complete') completionRead = read;
         else if (early) return plan;
       } catch { return plan; } // Probe failure retains the original bounded wait; never retries a write.
