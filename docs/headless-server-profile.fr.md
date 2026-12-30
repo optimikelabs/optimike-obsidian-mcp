@@ -1430,9 +1430,12 @@ option.
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
   taille et les dates de naissance, de modification et de changement d’une
   version plus ancienne (c’est possible sous Windows) peut laisser un texte
-  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une nouvelle vérification
-  échoue après un changement, la recherche renvoie
-  `headless_search_snapshot_changed`. Les notes sont observées individuellement
+  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une note ou un
+  dossier change pendant la recherche, y compris la date d’un dossier modifiée
+  par Obsidian Sync, le serveur refait un seul parcours dans les mêmes
+  30 secondes. Si ce parcours rencontre aussi un changement, la recherche
+  renvoie `headless_search_snapshot_changed`. Une recherche annulée n’est pas
+  relancée. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
 - Le champ `createdTime` de la recherche provient du même relevé local que
@@ -1614,7 +1617,9 @@ Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
-10 secondes pour l’encodage et le calcul des scores. Il est arrêté en cas de
+30 secondes pour l’encodage et le calcul des scores. Le premier encodage charge
+aussi le modèle ; pendant ce temps, les recherches répondent avec les résultats
+lexicaux. Il est arrêté en cas de
 dépassement, même si les requêtes continuent. S’il est dans un appel de
 l’encodeur, il s’arrête au retour de cet appel ; d’ici là, les recherches
 restent lexicales et aucun second worker sémantique ne démarre.

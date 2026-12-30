@@ -1312,8 +1312,10 @@ setting.
   preserves an older version's size, birthtime, modification time and change
   time (possible on Windows) can leave stale text eligible for reuse for up to
   60 seconds from the read.
-  A detected change during the search
-  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  When a note or folder changes during the search, including a folder date moved
+  by Obsidian Sync, the server scans once more within the same 30 seconds. If
+  that scan also meets a change, the search returns
+  `headless_search_snapshot_changed`. A cancelled search is not scanned again.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
@@ -1479,7 +1481,9 @@ change that starts the overflow worker, remain unverified.
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker
-has 30 seconds for index preparation and 10 seconds for encoding and scoring.
+has 30 seconds for index preparation and 30 seconds for encoding and scoring.
+The first encoding also loads the model. Searches answer from lexical results
+meanwhile.
 A timed-out worker stops even while requests continue. If it is inside an
 encoder call, it stops when that call returns; until then searches stay lexical
 and no second semantic worker starts.
