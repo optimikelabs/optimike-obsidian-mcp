@@ -134,6 +134,11 @@ assert.doesNotMatch(
   /^Only/u,
   "the hybrid index can be missing too, so the note must not say otherwise",
 );
+assert.doesNotMatch(
+  withoutSmartConnections.semanticCache.note,
+  /smart_semantic_search|obsidian_[a-z_]+/u,
+  "the note must not name a tool that this server may hide",
+);
 assert.equal(status.degradedMode.readOnlyToolCount, 2);
 assert.equal(status.writePolicy.protectedFrontmatterKeyCount, 1);
 assert.equal(status.assetPolicy.contractVersion, 1);
