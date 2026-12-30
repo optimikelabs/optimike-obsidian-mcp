@@ -207,11 +207,15 @@ async function stagesHolding(bytes) {
   }
   return found;
 }
-/** The worker's pending reservations (R2), read only. */
-async function pendingReservations() {
+/** The worker's journal (R2). */
+async function workerJournal(readOnly) {
   const file = (await readdir(state, { recursive: true })).find(name => path.basename(name) === vaultIdentity(vault) + ".sqlite");
   const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(path.join(state, file), { readOnly: true });
+  return new DatabaseSync(path.join(state, file), { readOnly });
+}
+/** The worker's pending reservations, read only. */
+async function pendingReservations() {
+  const db = await workerJournal(true);
   try { return db.prepare("SELECT operation_id FROM headless_file_reservations").all().length; } finally { db.close(); }
 }
 /** Sets the bytes the save journal keeps under `hash` (a damaged copy, then the copy back); no server runs. */
@@ -360,7 +364,7 @@ try {
   await check("B5 a stop after the exchange (before settle), then after settle (before confirmation), commits without a second write", async () => {
     if (linuxOnly()) return;
     const root = await newRoot("b5");
-    for (const [point, relative] of [["after_exchange", "Allowed/B5-exchange.md"], ["after_publication", "Allowed/B5-confirm.md"]]) {
+    for (const [point, relative] of [["after_exchange", "Allowed/B5-exchange.md"], ["after_stage_removed", "Allowed/B5-removed.md"], ["after_publication", "Allowed/B5-confirm.md"]]) {
       const before = "Before " + point + ".\n", after = "After " + point + ".\n";
       let p;
       const stopping = await server(root, { OPTIMIKE_TEST_R3_CRASH: point });
@@ -1233,6 +1237,82 @@ try {
       assert.deepEqual(await note(next), Buffer.from("Before D5.\n"));
     } finally { await rm(path.join(faults, "before-exchange"), { force: true }); await instance.close(); }
     namesDisplaced(await displacedLosses(root, own), external, p);
+  });
+
+  // The staging file is the only trace of a displaced version the save journal has not recorded. Taken away by someone
+  // else, it leaves a note that holds the plan's version, exactly as this server's own removal does.
+  const missingFile = async (instance, p, id, relative, after) => {
+    const settled = await recover(instance, p, id);
+    assert.equal(settled.body.outcome, "conflict", JSON.stringify(settled.body));
+    assert.equal(settled.body.refusal?.reasonCode, "displaced_file_missing", JSON.stringify(settled.body));
+    assert.equal(settled.body.refusal?.mutationMayHaveApplied, true);
+    assert.equal(await pendingReservations(), 0, "nothing stays blocked");
+    assert.deepEqual(await note(relative), Buffer.from(after), "the note is not written again");
+    const next = await planned(instance, relative.replace(".md", "-next.md"), "Before.\n", "After.\n");
+    assert.equal((await apply(instance, next.planned, next.id)).body.outcome, "committed", "replacements start again");
+  };
+
+  await check("D6 a staging file someone removed while its version waited for the save journal is never read as a committed replacement", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d6");
+    const relative = "Allowed/D6.md", after = "After D6.\n", external = "A person saved D6.\n";
+    const instance = await server(root);
+    try {
+      const { planned: p, id } = await planned(instance, relative, "Before D6.\n", after);
+      await writeFile(path.join(faults, "fail-capture"), "");
+      await writeFile(path.join(faults, "before-exchange"), external);
+      const answer = await apply(instance, p, id);
+      assert.equal(answer.body.refusal?.reasonCode, "displaced_version_kept_on_disk", JSON.stringify(answer.body));
+      await rm(path.join(vault, answer.body.refusal.keptFile));
+      await rm(path.join(faults, "fail-capture"));
+      await missingFile(instance, p, id, relative, after);
+    } finally {
+      await rm(path.join(faults, "fail-capture"), { force: true });
+      await rm(path.join(faults, "before-exchange"), { force: true });
+      await instance.close();
+    }
+    // The save journal lists the plan once its preparation is older than 15 minutes: the clock is advanced, not waited.
+    const control = path.join(scratch, "clock-d6.json");
+    await writeFile(control, JSON.stringify({ offset: 20 * 60_000 }));
+    const later = await server(root, { OPTIMIKE_TEST_CLOCK_CONTROL: control,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + clockModule].filter(Boolean).join(" ") });
+    try {
+      const { publicationsToVerify } = (await call(later, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
+      assert.equal(publicationsToVerify.filter(notice => notice.path === relative).length, 1, JSON.stringify(publicationsToVerify));
+    } finally { await later.close(); }
+  });
+
+  await check("D7 a save journal lost for good: its replacement is settled once a person moves the kept file out of the vault", async () => {
+    if (linuxOnly()) return;
+    const relative = "Allowed/D7.md", after = "After D7.\n", external = "A person saved D7.\n";
+    const { p, id } = await stopAfterExchange(await newRoot("d7-lost"), relative, "Before D7.\n", after, external);
+    // An earlier recovery marked its removal, then found another version in the file: that mark must not outlive it.
+    const db = await workerJournal(false);
+    try { db.exec("INSERT INTO headless_file_staged SELECT operation_id || ':removing' FROM headless_file_reservations"); } finally { db.close(); }
+    const instance = await server(await newRoot("d7-new"));
+    try {
+      const blocked = (await recover(instance, p, id)).body;
+      assert.equal(blocked.outcome, "outcome_unknown", JSON.stringify(blocked));
+      assert.equal(blocked.refusal?.reasonCode, "displaced_version_kept_on_disk", JSON.stringify(blocked));
+      const kept = path.join(vault, blocked.refusal.keptFile), moved = path.join(scratch, "d7-kept.md");
+      await copyFile(kept, moved);
+      await rm(kept);
+      await missingFile(instance, p, id, relative, after);
+      assert.deepEqual(await readFile(moved), Buffer.from(external));
+    } finally { await instance.close(); }
+  });
+
+  await check("D8 a stop right after a recovery removed the staging file itself still ends committed", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d8"), relative = "Allowed/D8.md", before = "Before D8.\n", after = "After D8.\n";
+    const { p } = await stopAfterExchange(root, relative, before, after);
+    assert.equal((await stagesHolding(before)).length, 1);
+    await (await server(root, { OPTIMIKE_TEST_R3_CRASH: "after_stage_removed" })).close();
+    assert.deepEqual(await stagesHolding(before), [], "the recovery removed it");
+    assert.equal(await pendingReservations(), 1, "and stopped before settling the replacement");
+    const restarted = await server(root);
+    try { assert.equal((await status(restarted, p)).body.outcome, "committed"); } finally { await restarted.close(); }
+    assert.deepEqual(await note(relative), Buffer.from(after));
   });
 
   // What obsidian_save_journal_alerts says about the reconciliation must be what this server does now: replacements
