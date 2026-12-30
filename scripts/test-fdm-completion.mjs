@@ -340,6 +340,25 @@ try {
     assert.equal(f.journal.get(p.operationId).status, "outcome_unknown");
   }
   {
+    // A write made while a long history is worked through is read at every pass until its sealed delay is over: its
+    // proof expires after five minutes. The history, unreadable here, still gets the rest of every pass.
+    const rows = Array.from({ length: 300 }, (_, i) => ({ operationId: `old-${i}`, status: "outcome_unknown", updatedAt: "2026-01-01" }));
+    const reads = [], recent = { operationId: "recent", status: "applying", updatedAt: "2026-02-01" };
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => rows,
+      get: operationId => ({ operationId, status: "applying", settlementDeferred: true, bindingFingerprint: "vault" }),
+    }, async () => "vault", new Map([["obsidian.note.replace", { binding: status => status,
+      reconcile: async id => { reads.push(id); if (id === "recent") return false; throw new Error("unreadable"); } }]]));
+    await observer.pass(); rows.unshift(recent);
+    for (let pass = 1; pass <= 3; pass++) {
+      await observer.pass();
+      assert.equal(reads.filter(id => id === "recent").length, pass, "a recent write never waits behind the history");
+    }
+    for (let pass = 0; pass < 60; pass++) await observer.pass();
+    assert.equal(new Set(reads).size, 301, "every row of the history is read in turn");
+    assert.equal(reads.length, 64 * 10, "the number of reads in one pass stays bounded");
+  }
+  {
     // Servers started together do not all read the history at the same moment; the spread is bounded.
     const real = globalThis.setTimeout, delays = [];
     globalThis.setTimeout = (_run, ms) => { delays.push(ms); return real(() => {}, 0); };

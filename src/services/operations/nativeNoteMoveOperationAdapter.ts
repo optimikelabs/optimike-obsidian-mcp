@@ -190,7 +190,7 @@ export class NativeNoteMoveOperationAdapter {
     return (await this.observe(reference)).receipt;
   }
 
-  /** `conclusive`: the Bridge answered for this exact operation. */
+  /** `conclusive`: the Bridge answered for this exact operation, and is no longer running it. */
   async observe(reference: string) {
     let row = this.require(reference);
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return { receipt: this.receipt(row), conclusive: false };
@@ -209,7 +209,7 @@ export class NativeNoteMoveOperationAdapter {
       row = this.require(reference);
       observed = undefined;
     }
-    return { receipt: this.receipt(row, observed), conclusive: observed !== undefined };
+    return { receipt: this.receipt(row, observed), conclusive: observed !== undefined && observed.reason !== "in_flight" };
   }
   private receipt(row: ObsidianNoteReplacePlan, observed?: NativeMoveObservation) {
     const sealed = this.sealed(row);
