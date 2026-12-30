@@ -126,8 +126,13 @@ const withoutSmartConnections = projectPublicRuntimeStatus({
 });
 assert.match(
   withoutSmartConnections.semanticCache.note,
-  /Smart Connections.*dbSemanticVectorCount.*obsidian_global_search/u,
+  /Smart Connections.*dbSemanticVectorCount.*Neither.*separate index/u,
   "an absent Smart Connections cache must not read as a broken search index",
+);
+assert.doesNotMatch(
+  withoutSmartConnections.semanticCache.note,
+  /^Only/u,
+  "the hybrid index can be missing too, so the note must not say otherwise",
 );
 assert.equal(status.degradedMode.readOnlyToolCount, 2);
 assert.equal(status.writePolicy.protectedFrontmatterKeyCount, 1);

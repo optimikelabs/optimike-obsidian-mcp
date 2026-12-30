@@ -1549,8 +1549,10 @@ La valeur `freshness: "approximate"` signale une observation datée. Le `hash32`
 `obsidian_runtime_status` décrit deux stockages distincts. `semanticCache` est le
 cache Smart Connections lu par `smart_semantic_search` ; sans Obsidian, il n’est
 en général pas configuré et `sharedCache.dbSemanticVectorCount` vaut alors `0`.
-`headlessSearch.semanticIndex.configured` indique si le classement hybride a son
-propre index. Son état figure dans `hybridSearch`, à chaque réponse de recherche classée.
+`headlessSearch.semanticIndex.configured` indique seulement que le réglage qui
+nomme l’index séparé du classement hybride est présent, pas que cet index existe
+ou fonctionne. Quand le classement hybride est activé, `hybridSearch` le dit à
+chaque réponse de recherche classée.
 
 Activer `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` en plus de la recherche sur
 disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
