@@ -124,15 +124,19 @@ export class UnsettledOperationObserver {
     }
   }
 
-  /** Never observed first, then the least recently observed, so a row that cannot settle never blocks the others. */
+  /**
+   * Half a pass for the newest rows, because the proof of a recent write expires; the rest for the least recently
+   * observed ones, so that a row that cannot settle never blocks the others.
+   */
   private next(rows: UnsettledOperation[]): UnsettledOperation[] {
     const present = new Set(rows.map((row) => row.operationId));
     for (const map of [this.observed, this.lastPass]) {
       for (const id of map.keys()) if (!present.has(id)) map.delete(id);
     }
-    return rows
-      .filter((row) => row.status === "applying" || this.observed.get(row.operationId) !== row.updatedAt)
-      .sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0))
-      .slice(0, this.batchSize);
+    // The journal lists the newest row first.
+    const due = rows.filter((row) => row.status === "applying" || this.observed.get(row.operationId) !== row.updatedAt);
+    const newest = due.splice(0, Math.floor(this.batchSize / 2));
+    due.sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0));
+    return [...newest, ...due.slice(0, this.batchSize - newest.length)];
   }
 }
