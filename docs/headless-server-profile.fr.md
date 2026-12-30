@@ -1351,8 +1351,8 @@ node --input-type=module -e 'const { realpathSync } = await import("node:fs"); c
 Copier ses 64 caractères dans le réglage. Le serveur n'affiche jamais
 l'identité ni le chemin du coffre au démarrage.
 
-Avec ce réglage et `note-replace` publié, le serveur refuse de démarrer, sans
-rien changer aux notes du coffre, sauf si tout ceci est vrai :
+Avec ce réglage et `note-replace` publié, le serveur refuse de démarrer, sauf si
+tout ceci est vrai. Ces contrôles n'écrivent rien dans le coffre :
 
 | Vérifié au démarrage | Motif du refus |
 | --- | --- |
@@ -1362,15 +1362,13 @@ rien changer aux notes du coffre, sauf si tout ceci est vrai :
 | Le reçu Sync et son âge maximal sont configurés | `headless_replace_sync_receipt_unset` |
 | Le journal de sauvegarde est configuré | `headless_replace_save_journal_unset` |
 | Il s'ouvre et accepte une écriture | `headless_replace_save_journal_unavailable` |
-| Deux fichiers s'échangent vraiment là où des notes seraient remplacées | `headless_atomic_exchange_unavailable` |
+| Le système possède l'appel natif d'échange (`renameat2` de Linux) | `headless_atomic_exchange_unavailable` |
 
-Le dernier contrôle crée deux fichiers cachés,
-`.optimike-exchange-check-<uuid>-a` et `-b`, les échange et les supprime : seul
-le système de fichiers du coffre peut répondre. Il a lieu dans chaque dossier
-autorisé ou, tant qu'un dossier n'existe pas, dans son plus proche parent
-existant. Un dossier atteint par un lien n'est pas contrôlé : tout remplacement
-y est refusé. Un serveur tué à cet instant
-peut les laisser ; ils ne contiennent que leur propre nom.
+Le démarrage ne prouve pas que le système de fichiers du coffre sait échanger
+deux fichiers. Le premier remplacement le prouve, ou il est refusé avec
+`headless_atomic_exchange_unavailable` : la note n'est pas changée et aucun
+fichier ne reste dans le coffre. Les suivants sont refusés de la même façon.
+Après activation, faire un premier remplacement sur une note sans valeur.
 
 Deux états n'empêchent pas le démarrage, mais refusent chaque écriture tant
 qu'ils durent : un reçu Sync périmé et un journal de sauvegarde saturé. Le
@@ -1397,7 +1395,10 @@ contient toujours la version d'avant et le remplacement. Remettre le réglage et
 redémarrer le règle sans réécrire la note ; vider ensuite le réglage de nouveau.
 Après un démarrage sans cette ligne, retirer `note-replace` des deux listes de
 familles. Quand il ne reste aucune famille dans les deux listes, aucun démarrage
-ne peut l'afficher.
+ne peut l'afficher. Tant que l'autorisation est retirée, un appel à
+`obsidian_note_replace_apply` ou à `obsidian_note_replace_recover` peut répondre
+que l'outil exige Obsidian Desktop : ouvrir Obsidian ne règle pas ce
+remplacement. Rendre l'autorisation et redémarrer le serveur.
 
 #### Revenir à une version du journal de sauvegarde
 

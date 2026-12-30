@@ -1448,7 +1448,6 @@ try {
       for (const text of [instance.diagnostics(), ...texts]) assert.ok(!text.includes(vaultIdentity(vault)), "the logs show the identity");
       await rm(logs, { recursive: true, force: true });
       assert.ok(!instance.diagnostics().includes(vault), "stderr shows the vault's path");
-      assert.deepEqual((await readdir(path.join(vault, "Allowed"))).filter(name => name.startsWith(".optimike-exchange-check-")), [], "the startup check left no file");
     });
   });
 
@@ -1523,14 +1522,13 @@ try {
     });
   });
 
-  await check("V4 each guarantee removed, one at a time, refuses to start with its own reason; a stale Sync receipt or a saturated save journal refuses the write only", async () => {
+  await check("V4 each guarantee removed, one at a time, refuses to start with its own reason; a stale Sync receipt, a saturated save journal or a filesystem without the exchange refuses the write only", async () => {
     if (linuxOnly()) return;
     await withoutMarker(async () => {
       const root = await newRoot("v4"), file = path.join(scratch, "v4-not-a-directory");
       await writeFile(file, "");
       const saturated = await saturatedRoot("v4-saturated");
       await refusesToStart("no exchange", root, { OPTIMIKE_TEST_HEADLESS_NO_EXCHANGE: "1" }, "headless_atomic_exchange_unavailable");
-      await refusesToStart("a filesystem that refuses the exchange", root, { OPTIMIKE_TEST_HEADLESS_EXCHANGE_ERRNO: "EINVAL" }, "headless_atomic_exchange_unavailable");
       await refusesToStart("no save journal", undefined, {}, "headless_replace_save_journal_unset");
       await refusesToStart("a save journal that cannot open", file, {}, "headless_replace_save_journal_unavailable");
       await refusesToStart("a save journal inside the vault", path.join(vault, "journal-in-vault"), {}, "headless_replace_save_journal_unavailable");
@@ -1549,20 +1547,21 @@ try {
         await refusedBeforeEffect(answer, relative, before, saturated, operationId(p));
         assert.ok((await full.client.listTools()).tools.some(item => item.name === "obsidian_save_journal_alerts"), "the alerts stay readable");
       } finally { await full.close(); }
-      // The exchange is checked where a replacement would run: a directory whose accents the disk encodes another way, and
-      // the nearest parent of one that does not exist yet. Only a change there moves the directory's own mtime.
-      const accented = path.join(vault, "Agents-e\u0301te\u0301");
-      await mkdir(accented);
+      // Nothing at startup proves that the vault's filesystem exchanges files: the first write finds out, and so does the next.
+      const unable = await server(root, { ...authorized, OPTIMIKE_TEST_HEADLESS_EXCHANGE_ERRNO: "EINVAL" });
       try {
-        for (const allowed of ["Agents-\u00e9t\u00e9", "Agents-\u00e9t\u00e9/Later/Deeper"]) {
-          const [was, wasRoot] = await Promise.all([accented, vault].map(directory => stat(directory, { bigint: true })));
-          const started = startup(root, { ...authorized, OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: allowed, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: allowed });
-          assert.equal(started.status, 0, allowed + "\n" + started.output.slice(-1500));
-          assert.notEqual((await stat(accented, { bigint: true })).mtimeNs, was.mtimeNs, allowed + ": checked in that directory");
-          assert.equal((await stat(vault, { bigint: true })).mtimeNs, wasRoot.mtimeNs, allowed + ": not at the root");
-          assert.deepEqual(await readdir(accented), [], allowed + ": the check left no file");
+        for (const attempt of ["first", "next"]) {
+          const relative = `Allowed/V4-${attempt}.md`, before = `Before V4 ${attempt}.\n`;
+          const { planned: p, id } = await planned(unable, relative, before, `After V4 ${attempt}.\n`);
+          const untouched = await snapshot(vault);
+          const answer = await apply(unable, p, id);
+          assert.equal(reasonOf(answer), "headless_atomic_exchange_unavailable", attempt + " " + JSON.stringify(answer.body));
+          assert.notEqual(answer.body.outcome, "committed");
+          assert.deepEqual(await snapshot(vault), untouched, attempt + ": the note is intact and nothing is left in the vault");
+          assert.equal(exchangesAt(relative), 0);
+          assert.equal(await pendingReservations(), 0, attempt + ": nothing stays to settle");
         }
-      } finally { await rm(accented, { recursive: true, force: true }); }
+      } finally { await unable.close(); }
       const instance = await server(root, authorized);
       try {
         const relative = "Allowed/V4.md", before = "Before V4.\n";
@@ -1579,7 +1578,7 @@ try {
     });
   });
 
-  await check("V5 an authorized vault still refuses a note outside the directories or behind a link, and its startup check never follows one", async () => {
+  await check("V5 an authorized vault still refuses a note outside the directories or behind a link, and creates nothing there", async () => {
     if (linuxOnly()) return;
     await withoutMarker(async () => {
       const root = await newRoot("v5"), outside = path.join(scratch, "v5-outside");

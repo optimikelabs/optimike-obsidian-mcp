@@ -1237,8 +1237,8 @@ node --input-type=module -e 'const { realpathSync } = await import("node:fs"); c
 Copy its 64 characters into the setting. The server never prints the identity
 or the vault's path at startup.
 
-With the setting and `note-replace` published, the server refuses to start,
-and changes nothing in the vault's notes, unless all of these hold:
+With the setting and `note-replace` published, the server refuses to start
+unless all of these hold. These checks write nothing in the vault:
 
 | Checked at startup | Reason of the refusal |
 | --- | --- |
@@ -1248,14 +1248,13 @@ and changes nothing in the vault's notes, unless all of these hold:
 | The Sync receipt and its maximum age are configured | `headless_replace_sync_receipt_unset` |
 | The save journal is configured | `headless_replace_save_journal_unset` |
 | It opens and accepts a write | `headless_replace_save_journal_unavailable` |
-| Two files really exchange where notes would be replaced | `headless_atomic_exchange_unavailable` |
+| The system has the native exchange call (Linux `renameat2`) | `headless_atomic_exchange_unavailable` |
 
-The last check creates two hidden files, `.optimike-exchange-check-<uuid>-a`
-and `-b`, exchanges them and removes them: only the vault's own filesystem can
-answer. It runs in each allowed directory or, while one does not exist, in its
-nearest existing parent. A directory reached through a link is not checked:
-every replacement there is refused. A server killed at that moment can leave them; they hold only their own
-name.
+The start does not prove that the vault's filesystem can exchange two files. The
+first replacement does, or is refused with
+`headless_atomic_exchange_unavailable`: the note is not changed and no file is
+left in the vault. Every later one is refused the same way. After enabling the
+setting, make a first replacement on a note without value.
 
 Two conditions do not prevent the start, but refuse each write while they last:
 a stale Sync receipt, and a saturated save journal. The server then starts,
@@ -1280,7 +1279,10 @@ next to the note, and the save journal still holds the version before and the
 replacement. Put the setting back and restart to settle it without writing the
 note again, then empty the setting once more. After a start without that line,
 remove `note-replace` from both family lists. When no family is left in either
-list, no start can print it.
+list, no start can print it. While the authorization is removed, a call to
+`obsidian_note_replace_apply` or `obsidian_note_replace_recover` may answer that
+the tool requires Obsidian Desktop: opening Obsidian does not settle that
+replacement. Restore the authorization and restart the server.
 
 #### Reverting a note to a save journal version
 

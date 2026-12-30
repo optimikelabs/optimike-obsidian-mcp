@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { PUBLICATION_SCOPE } from "./headlessPublicationScope.js";
 import { constants, existsSync, type BigIntStats } from "node:fs";
-import { lstat, open, readdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
@@ -16,7 +16,7 @@ import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
-import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
+import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import { describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite, type SealedDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
@@ -419,10 +419,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
    * setting, its root holds the test vault marker. The worker asks the same function again under the lock. */
   testVaultMarked() { return replacementAuthorized(this.authority.root, this.authority.binding, config.headlessReplaceVaultIdentity); }
 
-  /** Startup of a vault authorized by its identity in the configuration: every guarantee a replacement needs is checked
-   * now, and a missing one refuses to start. A stale Sync receipt or a saturated save journal does not: each replacement is
+  /** Startup of a vault authorized by its identity in the configuration: every guarantee a replacement needs that can
+   * be checked without writing in the vault is checked now, and a missing one refuses to start. A stale Sync receipt or a saturated save journal does not: each replacement is
    * refused while it lasts, and the recovery that follows may be what lifts the saturation. The messages name settings, never the identity nor the vault's path. */
-  private async checkAuthorizedVault(journalRoot: string) {
+  private checkAuthorizedVault(journalRoot: string) {
     const refuse = (reasonCode: string, message: string) => new StartupFailure(`${reasonCode}: ${message}`);
     if (!this.testVaultMarked()) throw refuse("headless_replace_vault_identity_mismatch",
       "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY is not the identity of this server's vault: another vault, a copy, a moved vault, or a disk whose number changed. Compute it again only if this is the vault you mean to authorize.");
@@ -433,47 +433,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const cause = saveJournalFailure({ planId: "startup-check", journalRoot, journalModule: config.headlessCreateSaveJournalModule }, this.authority.root);
     if (cause) throw refuse("headless_replace_save_journal_unavailable",
       `The save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR cannot keep both versions of a note now (${cause}): it must open and accept a write.`);
-    const failure = await this.exchangeFailure();
-    if (failure) throw refuse(ATOMIC_EXCHANGE_UNAVAILABLE,
-      `The allowed directories of this vault cannot atomically exchange two files (${failure}): Linux renameat2 and a filesystem that supports RENAME_EXCHANGE are required.`);
-  }
-
-  /** Whether the exchange really answers where notes would be replaced: only the vault's own filesystem can tell, so two
-   * private hidden files are created, exchanged and removed in each allowed directory, found on disk as a replacement finds
-   * it (whatever the encoding of its accents), or in its nearest existing parent while it does not exist. */
-  private async exchangeFailure(): Promise<string | undefined> {
-    const exchange = nativeFilesystemExchange();
-    if (!exchange) return "UNAVAILABLE";
-    const { root } = this.authority;
-    const directories = new Set<string>();
-    for (const prefix of config.headlessMarkdownApplyAllowedPathPrefixes) {
-      for (const parts = prefix.split("/"); ; parts.pop()) {
-        try {
-          const directory = parts.length ? await resolveUniqueVaultDiskPath(root, parts.join("/"), { directoryAliases: true }) : root;
-          if ((await lstat(directory)).isDirectory()) directories.add(directory);
-          break;
-        } catch (error) {
-          // Any other refusal (a link, two names for one directory) also refuses every replacement there: nothing to check.
-          if (!(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) break;
-        }
-      }
-    }
-    for (const directory of directories.size ? directories : [root]) {
-      const id = randomUUID();
-      const pair = ["a", "b"].map(name => path.join(directory, `.optimike-exchange-check-${id}-${name}`));
-      const created: string[] = [];
-      try {
-        for (const file of pair) { created.push(file); await writeFile(file, path.basename(file), { flag: "wx", mode: 0o600 }); }
-        exchange(pair[0], pair[1]);
-        if (await readFile(pair[0], "utf8") !== path.basename(pair[1]) || await readFile(pair[1], "utf8") !== path.basename(pair[0])) return "NOT_EXCHANGED";
-      } catch (error) {
-        const code = error instanceof McpError ? error.details?.reasonCode : (error as NodeJS.ErrnoException)?.code;
-        return code === ATOMIC_EXCHANGE_UNAVAILABLE ? "UNSUPPORTED" : typeof code === "string" ? code : "UNKNOWN";
-      } finally {
-        for (const file of created) await unlink(file).catch(() => {});
-      }
-    }
-    return undefined;
+    // Only the native call: this start writes nothing in the vault, so its filesystem answers at the first replacement, which
+    // the worker refuses without touching the note when it cannot exchange.
+    if (!nativeFilesystemExchange()) throw refuse(ATOMIC_EXCHANGE_UNAVAILABLE,
+      "This system has no native call to atomically exchange two files (Linux renameat2 is required).");
   }
 
   /** A replacement interrupted before its settlement, in a vault where replacements are no longer authorized or published:
@@ -514,7 +477,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
       if (config.headlessReplaceVaultIdentity) {
         // A refusal still names the staging files an interrupted replacement left: no later step of this start would.
-        try { await this.checkAuthorizedVault(root); } catch (error) { await this.reportStagingFiles(); throw error; }
+        try { this.checkAuthorizedVault(root); } catch (error) { await this.reportStagingFiles(); throw error; }
       }
       // Without authorization (setting emptied, marker removed), an interrupted replacement is reported, never settled.
       if (!this.testVaultMarked()) this.reportUnsettledReplacement();
