@@ -65,12 +65,12 @@ SQLite cache state lives in `operon_task_snapshot` and `operon_snapshot_meta`. M
 
 A compact answer is JSON without indentation that starts with `responseMode: "compact"`:
 
-- `capabilities` is left out, except in `operon_status`, which names only the unavailable ones in `unavailableCapabilities`;
+- wherever the full answer has `capabilities`, `unavailableCapabilities` names the ones that are not available. Any other capability is available;
 - four fixed Bridge notices are left out of `limitations`, except in `operon_status`. Any other limitation is a warning and is always returned;
 - in `task`, null values and empty lists are omitted. `fields` and `properties` are never filtered;
 - in `operon_get_configuration`, a status or key flag that is absent is `false`, except `enabled`: an absent `enabled` is `true`. An absent `visiblePropertyName` equals `canonicalKey`. Null values and priority colors are left out;
 - in `operon_status`, `live.taxonomy` is left out (read `operon_get_configuration`), and snapshot versions appear only when they differ from the live ones;
-- an `operon_update_task` receipt gives `task` (identity and current revision) and `changes`: `before` / `requested` for a dry-run, `before` / `after` for an apply, including changes nobody requested. `plan` keeps its simple values, such as `requiresConsent` and `riskLevel`, and its predicted effects; `plan.omitted` names the rest. A verified `nativeProof` keeps its status and postflight.
+- an `operon_update_task` receipt gives `task` (identity and current revision) and `changes`: `before` / `requested` for a dry-run, `before` / `after` for an apply, including changes nobody requested. A missing `before` means that the value did not exist, a missing `after` that it was removed; `null` is a real null value. `beforeUnread: true` means that the current value was not read. `plan` keeps its simple values, such as `requiresConsent` and `riskLevel`, its predicted effects, truncations and limitations (without the four fixed notices); `plan.omitted` names the rest. A verified `nativeProof` keeps its status and postflight.
 
 Refusals, conflicts and uncertain outcomes keep every field. `source`, `stale` and snapshot age are always returned. `responseMode` is not part of the mutation request: repeating the same call with the same `idempotencyKey` and `responseMode: detailed` returns the full stored receipt without a second mutation.
 
