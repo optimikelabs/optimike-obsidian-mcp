@@ -35,6 +35,9 @@ export const KILLED_LIVE = { "failed-without-kill": "INCOMPLETE" };
 /** Faults on identical versions (rules.mjs, COUNTED_BY_EXCHANGE and EXCHANGES), played on a tranche that displaced one text three times:
  * the other note's alert is missing, the new alert after a closed one is missing, one loss has two alerts. */
 export const IDENTICAL_DAMAGE = { "identical-other-note-omitted": "unsignalled:displaced", "identical-second-time-omitted": "unsignalled:displaced", "loss-alerted-twice": "duplicate-alert" };
+/** Faults on an agent's version whose disappearance is not required (rules.mjs, NOT_REQUIRED): its alert, or a second one, names
+ * a head that still holds all its lines. */
+export const SUPERSEDED_DAMAGE = { "superseded-alert-too-early": "false-alert", "superseded-alert-twice": "false-alert" };
 export const DAMAGE = {
   "silent-loss": "unrecoverable",             // the replaced version is no longer in the journal
   "altered-same-length": "altered-bytes",     // one byte of a kept version differs, same length
@@ -124,6 +127,14 @@ export function addDisplacedAlerts(directory, violations) {
     });
   } finally { db.close(); }
 }
+/** The confirmed version a later unconfirmed write took lines from, the rewrite that kept them all, and the one that did not. */
+const superseded = directory => { const [first, keeper, dropper] = registryOf(directory).filter(save => save.by === "agent" && / then lines dropped$/u.test(save.scenario)); return { first, keeper, dropper }; };
+const alertsOn = (db, save) => db.prepare("SELECT seq, triggerSeq, report FROM disappearances").all().filter(row => { const value = JSON.parse(row.report); return value.path === save.path && value.sha256 === save.sha256; });
+/** The alert a product may open on that version, where it opened none: the controls are about that alert. */
+export function addSupersededAlert(directory) {
+  const { first, dropper } = superseded(directory), db = new DatabaseSync(journalFile(path.join(directory, "save-journal")));
+  try { if (!alertsOn(db, first).length) addAlert(directory, db, first, dropper.sha256, 666_666, null); } finally { db.close(); }
+}
 export function damage(directory, name) {
   const file = journalFile(path.join(directory, "save-journal")), saves = registryOf(directory);
   const note = save => path.join(directory, "vault", save.path);
@@ -164,6 +175,11 @@ export function damage(directory, name) {
     case "identical-other-note-omitted": return forget(open(false));
     case "identical-second-time-omitted": return forget(open(true));
     case "loss-alerted-twice": { const { report } = open(false); return sql(db => addAlert(directory, db, report, report.headSha256 ?? null, 777_777, report.displacedByPlanId)); }
+    case "superseded-alert-too-early": return sql(db => {
+      const { first, keeper } = superseded(directory), row = need(alertsOn(db, first)[0], "alert on the confirmed version");
+      db.prepare("UPDATE disappearances SET report = json_set(report, '$.headSha256', ?) WHERE seq = ? AND triggerSeq = ?").run(keeper.sha256, row.seq, row.triggerSeq);
+    });
+    case "superseded-alert-twice": return sql(db => { const { first, keeper } = superseded(directory); need(alertsOn(db, first)[0], "alert on the confirmed version"); addAlert(directory, db, first, keeper.sha256, 777_777, null); });
     case "pending-notice-omitted": return notices(items => items.filter(item => !isNotice(item)));
     case "pending-notice-names-another-note": return notices(items => items.map(item => isNotice(item) ? { ...item, path: "Agents/Brut/Autre note.md" } : item));
     case "silent-loss": return sql(db => db.prepare("DELETE FROM blobs WHERE sha256 = ?").run(replaced().sha256));

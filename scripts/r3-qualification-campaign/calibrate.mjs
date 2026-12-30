@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DAMAGE, IDENTICAL_DAMAGE, KILLED_DAMAGE, KILLED_LIVE, LIVE, PENDING_DAMAGE, PENDING_LIVE, STOP_FAULTS, UNREADABLE, addDisplacedAlerts, damage } from "./faults.mjs";
+import { DAMAGE, IDENTICAL_DAMAGE, KILLED_DAMAGE, KILLED_LIVE, LIVE, PENDING_DAMAGE, PENDING_LIVE, STOP_FAULTS, SUPERSEDED_DAMAGE, UNREADABLE, addDisplacedAlerts, addSupersededAlert, damage } from "./faults.mjs";
 import { fingerprints } from "./fingerprint.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -53,7 +53,7 @@ async function stopOf(key) {
 const stopKeys = [...controls, ...STOP_FAULTS.map(fault => STOPPED + "|" + fault)];
 await each([undefined, ...Object.keys(LIVE)], live);
 await each(stopKeys, stopOf);
-await each(["identical", "pending", "killed", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name === "identical" ? "displaced" : name, name));
+await each(["identical", "pending", "killed", "superseded", "neighbour", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name === "identical" ? "displaced" : name, name));
 // The product under test may not signal every displaced version of a person yet. The judge must say so, and the calibration
 // goes on from the same tranche with the alerts a correct product would store. It says nothing good about the product.
 async function control(name, what) {
@@ -102,6 +102,23 @@ const identicalProven = identical.verdict === "GREEN" && identicalPassages === 2
 console.log(`${identicalProven ? "vert    " : "INVALIDE"}  contrôle versions identiques : ${show(identical)} ${identicalPassages}/2 cas atteints ${JSON.stringify(identical.disappearances ?? {})}`);
 if (identicalProven) await each(Object.keys(IDENTICAL_DAMAGE), name => damaged(name, "identical"));
 for (const [name, wanted] of Object.entries(identicalProven ? IDENTICAL_DAMAGE : {})) row("jumelles", name, wanted, results.get(name));
+// An alert that is right and not required: on a confirmed version two unconfirmed writes later, and on the older of two
+// confirmed versions that shared the lost line. Both stay green; an alert whose head kept every line does not.
+let supersededProven = true;
+for (const [name, what] of [["superseded", "version confirmée, puis deux écritures non confirmées"], ["neighbour", "deux versions confirmées, puis une écriture non confirmée"]]) {
+  let { result } = await control(name, "la version humaine déplacée");
+  if (result.verdict === "GREEN" && !result.neutralAlerts) {
+    console.log(`à noter   le produit jugé n’ouvre pas d’alerte sur cette version d’agent (${name}), et rien ne l’y oblige : le contrôle continue avec cette alerte ajoutée.`);
+    addSupersededAlert(path.join(work, name));
+    await node([path.join(here, "judge.mjs"), path.join(work, name), "--json", path.join(work, name, "control.json")]);
+    result = JSON.parse(readFileSync(path.join(work, name, "control.json"), "utf8"));
+  }
+  const proven = result.verdict === "GREEN" && result.neutralAlerts === 1 && result.disappearances.causes.displaced === (name === "superseded" ? 2 : 1);
+  supersededProven &&= proven;
+  console.log(`${proven ? "vert    " : "INVALIDE"}  contrôle ${what} : ${show(result)} ${result.neutralAlerts} alerte juste non exigée ${JSON.stringify(result.disappearances ?? {})}`);
+}
+if (supersededProven) await each(Object.keys(SUPERSEDED_DAMAGE), name => damaged(name, "superseded"));
+for (const [name, wanted] of Object.entries(supersededProven ? SUPERSEDED_DAMAGE : {})) row("tolérée", name, wanted, results.get(name));
 const stopsReached = controls.every(name => results.get(name).reached === true);
 for (const name of controls) console.log(`${results.get(name).reached ? "vert    " : "INVALIDE"}  arrêt    ${name} : ${JSON.stringify(results.get(name))}`);
 for (const fault of STOP_FAULTS) {
@@ -109,9 +126,9 @@ for (const fault of STOP_FAULTS) {
   rows.push({ family: "arrêt", name: fault, wanted: "not reached", caught, passage });
   console.log(`${caught ? "pris    " : "NON PRIS"}  arrêt    ${fault.padEnd(28)} attendu non atteint      -> ${JSON.stringify(passage)}`);
 }
-const caught = rows.filter(entry => entry.caught).length, planned = Object.keys(LIVE).length + Object.keys(DAMAGE).length + UNREADABLE.length + STOP_FAULTS.length + Object.keys(PENDING_DAMAGE).length + Object.keys(PENDING_LIVE).length + Object.keys(IDENTICAL_DAMAGE).length + Object.keys(KILLED_DAMAGE).length + Object.keys(KILLED_LIVE).length;
-const valid = reached && stopsReached && pendingProven && killedProven && identicalProven && caught === planned;
-console.log(`\nÉtalonnage : ${caught}/${planned} défauts pris, contrôles ${reached && stopsReached && pendingProven && killedProven && identicalProven ? "verts" : "invalides"} -> juge ${valid ? "VALIDE" : "NON VALIDE"}`);
+const caught = rows.filter(entry => entry.caught).length, planned = Object.keys(LIVE).length + Object.keys(DAMAGE).length + UNREADABLE.length + STOP_FAULTS.length + Object.keys(PENDING_DAMAGE).length + Object.keys(PENDING_LIVE).length + Object.keys(IDENTICAL_DAMAGE).length + Object.keys(KILLED_DAMAGE).length + Object.keys(KILLED_LIVE).length + Object.keys(SUPERSEDED_DAMAGE).length;
+const valid = reached && stopsReached && pendingProven && killedProven && identicalProven && supersededProven && caught === planned;
+console.log(`\nÉtalonnage : ${caught}/${planned} défauts pris, contrôles ${reached && stopsReached && pendingProven && killedProven && identicalProven && supersededProven ? "verts" : "invalides"} -> juge ${valid ? "VALIDE" : "NON VALIDE"}`);
 const json = option("json", path.join(work, "calibration.json"));
 writeFileSync(json, JSON.stringify({ valid, caught, planned, productSignalsDisplaced, productSignalsIdentical, seed, ...fingerprints(repo), healthy, rows }, null, 2));
 process.exitCode = valid ? 0 : 1;

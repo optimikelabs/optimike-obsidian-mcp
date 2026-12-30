@@ -92,6 +92,13 @@ every campaign already started.
   the campaign stays `INCOMPLET`. The report gives the number out of the creations killed.
 - **Not required.** Some disappearances of an agent's version cannot be asked of the server (replaced again before it had
   any occasion to look). Their bytes are still required, and the report prints how many there were.
+- **Made precise before the freeze (2026-12-30), after a red pilot; not the original text.** On `670ee358`, a confirmed agent
+  version was rewritten twice without confirmation: the first rewrite kept its lines, the second dropped some. The server
+  rightly opened an alert on the confirmed version; the judge only looked at the agent's previous write and called it false.
+  An alert on a confirmed agent version that is not required is now tolerated only if the head it names really lost one of
+  that version's lines: if that head kept them all, it is a `false-alert`. It is tolerated too on an older confirmed version
+  that already carried the lost lines, since the journal reports a line under the version that first held it. No alert that
+  was required stops being so.
 - **Stop.** The first blocking defect stops the campaign and gives back its cause. Any correction of the server, the
   journal or the judge starts the count again. If the same family of defect comes back on a corrected version, the
   launcher refuses to start: the owner decides, and `--arbitrated` records that decision.
@@ -103,13 +110,15 @@ every campaign already started.
 - `judge.mjs` runs in its own process while no server runs. It imports nothing of the product. It looks for every expected
   version itself, on the disk and in a private copy of the journal's SQLite files, and recomputes every digest. An answer
   of the server is a claim to check, never a proof. What it cannot read makes the run invalid, never green.
-- `calibrate.mjs` proves the judge before any measure. 42 faults must each be caught **for its own reason**: 7 faulty
-  servers, 20 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of an
-  unknown outcome, 1 unknown outcome without its race, 3 on identical versions, 3 on a creation answered `failed`. The
-  untouched system, the real stop points, one proven unknown outcome, the identical versions and one creation killed too
-  early must be green. One fault missed, and the launcher does not start. When the product does not raise the alert on a
-  displaced version, or opens it under another plan, the control stores the alert a correct product would store, says so, and records
-  `productSignalsDisplaced: false`: the judge is then proven, and the campaign will be red.
+- `calibrate.mjs` proves the judge before any measure. 44 faults must each be caught **for its own reason**: 7 faulty
+  servers, 20 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of
+  an unknown outcome, 1 unknown outcome without its race, 3 on identical versions, 3 on a creation answered `failed`, 2
+  alerts opened on an agent's version whose lines were all still there. The untouched system, the real stop points, one
+  proven unknown outcome, the identical versions, one creation killed too early, and a right alert that is not required
+  (one confirmed version, then two) must be green. One fault missed, and the launcher does not start. When the product
+  does not raise the alert on a displaced version, or opens it under another plan, the control stores the alert a
+  correct product would store, says so, and records `productSignalsDisplaced: false`: the judge is then proven, and the
+  campaign will be red.
 - `faults.mjs` holds those faults, `system.mjs` drives the server, `fingerprint.mjs` binds a result to the exact server,
   journal and judge, `run.mjs` plays and reports, `launch.mjs` chains everything.
 - `reproduce-displaced.mjs` shows in four short cases which signal a person can see for a displaced version.

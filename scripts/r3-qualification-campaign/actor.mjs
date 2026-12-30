@@ -535,14 +535,30 @@ async function calibrationRound(random) {
   // On a note of its own, without server dates: the control must depend on the displaced version alone.
   const name = freshName(random, false);
   await apply(await seal("create", name, fresh(random, { eol: "\n" }), null));
+  await displacedOnce(random, name, base => rewrite(random, base));
+}
+/** An agent's replacement during which a person saves, right before the exchange: that agent's write is never confirmed. */
+async function displacedOnce(random, name, textOf) {
   const base = look(name), bytes = Buffer.from(append(random, String(base)), "utf8");
-  const plan = await seal("replace", name, rewrite(random, String(base)), base);
+  const plan = await seal("replace", name, textOf(String(base)), base);
   const person = intend("human", name, bytes, { inPlace: true });
   durable(path.join(dirs.root, "seams", "before-exchange"), bytes);
   await apply(plan, { during: true });
   if (existsSync(path.join(dirs.root, "seams", "before-exchange"))) rmSync(path.join(dirs.root, "seams", "before-exchange"));
   else record({ t: "done", id: person });
   look(name, { id: plan.id });
+}
+
+/** For calibration (rules.mjs, NOT_REQUIRED): a confirmed agent version, a rewrite that keeps its lines, then an unconfirmed
+ * one that drops one of them. The rewrite in the middle is not confirmed either, or, in the neighbour case, it is. */
+async function supersededRound(random, neighbour) {
+  await up({ NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_FAULT_DIR: path.join(dirs.root, "seams") });
+  scenario = neighbour ? "two confirmed versions, then lines dropped" : "one confirmed version, kept, then lines dropped";
+  const name = freshName(random, false), first = fresh(random, { eol: "\n" });
+  await apply(await seal("create", name, first, null));
+  if (neighbour) { const base = look(name); await apply(await seal("replace", name, append(random, String(base)), base)); }
+  else await displacedOnce(random, name, base => append(random, base));
+  await displacedOnce(random, name, base => drop(random, base, first));
 }
 
 /** Fills a small filesystem to its last byte, and gives the function that empties it again. */
@@ -623,7 +639,7 @@ async function main() {
     serial = nonce = created = 0;
     const random = stream(seed, tranche, round), startedAt = Date.now();
     record({ t: "round", round, resumed });
-    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, displaced: displacedRound, killed: killedRound, full: fullRound })[profile](random);
+    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, displaced: displacedRound, killed: killedRound, superseded: supersededRound, neighbour: random => supersededRound(random, true), full: fullRound })[profile](random);
     scenario = "checkpoint"; await settle(); await reconcile(random);
     await lists();
     await down();

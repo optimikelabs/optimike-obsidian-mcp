@@ -161,6 +161,7 @@ export function judge(directory) {
       if (after && matches(first.save, after.sha256) && !matches(second.save, after.sha256)) { items[i] = second; items[i + 1] = first; }
     }
     let current = null, agent = null, confirmed = null;
+    const committed = [];
     items.forEach((item, position) => {
       const next = items[position + 1];
       if (item.save?.by === "agent") {
@@ -170,8 +171,13 @@ export function judge(directory) {
         if (current?.save?.by === "human" && !base) needSignal.set(current.save.id, { save: current.save, cause: "displaced", plan: save.planRef.split(":").at(-1), why: "displaced by " + save.id });
         // The agent's last committed version replaced by an effect that was never committed, even after others that kept its
         // lines: an alert on it is right, not required.
-        if (confirmed && !save.committed && !keeps(bytesOf.get(save.id), bytesOf.get(confirmed.id))) transient.add(confirmed.id);
-        if (save.committed) confirmed = save;
+        // So is an alert on an earlier committed version whose lines the last one had taken over: the journal reports a
+        // line under the version that first held it.
+        if (confirmed && !save.committed) {
+          const left = linesOf(bytesOf.get(save.id)), gone = [...linesOf(bytesOf.get(confirmed.id))].filter(line => !left.has(line));
+          for (const earlier of committed) if (gone.some(line => linesOf(bytesOf.get(earlier.id)).has(line))) transient.add(earlier.id);
+        }
+        if (save.committed) { confirmed = save; committed.push(save); }
         agent = save; current = item;
         return;
       }
@@ -275,7 +281,11 @@ export function judge(directory) {
     if (alert.open && !lastList.ids.includes(alert.id)) violate("alert-not-shown", null, `${alert.id} (${alert.path}) is stored but obsidian_save_journal_alerts does not list it`);
     const save = [...saves.values()].find(candidate => names(alert, candidate));
     if (save && needSignal.has(save.id)) continue;
-    if (save && (save.by === "human" || transient.has(save.id) || !save.committed)) { neutralAlerts++; continue; }
+    // An alert whose own head still holds every line of the version it names reports no loss, whatever came after it.
+    const head = !save || !alert.head ? null : observed.has(alert.head) ? observedBytes(alert.head)
+      : [...saves.values()].filter(other => other.path === save.path && other.sha256 === alert.head).map(other => bytesOf.get(other.id))[0] ?? null;
+    const early = Boolean(head) && keeps(head, bytesOf.get(save.id));
+    if (save && (save.by === "human" || (transient.has(save.id) && !early) || !save.committed)) { neutralAlerts++; continue; }
     // Right too: a person's change, or a removal, that really took lines of this version away, even after an agent's
     // later version of the note had taken them over.
     const by = !save ? undefined : alert.head === null ? (steps.some(step => step.path === save.path && step.sha256 === null) ? null : undefined)
