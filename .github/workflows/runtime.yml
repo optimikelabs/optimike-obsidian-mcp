@@ -247,6 +247,10 @@ jobs:
       # being listed here.
       - name: Test the save journal on Node ${{ matrix.journal-node }}
         run: node --test "plugins/optimike-save-journal/test/*.test.cjs"
+      # The command a scheduled task runs to tell the owner about open alerts, on
+      # journals written by the real store and with a local program instead of a mail.
+      - name: Test the save journal alert notifier on Node ${{ matrix.journal-node }}
+        run: node --test scripts/test-save-journal-alert-notifier.mjs
       # The R3 judge fails unless the real journal loses no accepted version,
       # and unless each deliberately faulty journal fails for its own cause.
       # Bash stops at the first failing command; PowerShell would keep going.
