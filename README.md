@@ -75,11 +75,9 @@ Unqualified `/mcp` now uses `standard`; `/mcp/full` remains the explicit complet
 
 ## Quick start
 
-Requirements:
+**First installation? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude, Codex or ChatGPT, and a first verified note.
 
-- Node.js `>=22.13.0`;
-- Obsidian Desktop only for live features;
-- capability-specific plugins listed below.
+In short, with Node.js `>=22.13.0`:
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
@@ -96,7 +94,7 @@ optimike-obsidian-mcp
 optimike-obsidian-mcp-proxy
 ```
 
-Minimal Codex configuration:
+Codex configuration (`OBSIDIAN_BASE_URL` needs the HTTP server of Local REST API, off by default):
 
 ```toml
 [mcp_servers.optimike-obsidian-mcp-stdio]
@@ -122,7 +120,7 @@ Enable only the surfaces you use:
 
 - [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) for live note, metadata and tag operations;
 - bundled **Bases Bridge** for live Bases and governed formula CAS;
-- bundled **Optimike Atomic Write Bridge** for governed Note replacement, body text patch, Frontmatter and Canvas `plan → apply → status → recover`, governed note deletion, and governed Base and Canvas creation. MCP 3.19.x ships Atomic Write Bridge 0.9.2 (Base and Canvas creation need 0.9.0 or later, dating a note with Frontmatter Date Manager before a plan needs 0.9.2; the other governed families accept 0.8.4 or later): deploy and roll back both as one pair;
+- bundled **Optimike Atomic Write Bridge** for governed Note replacement, body text patch, Frontmatter and Canvas `plan → apply → status → recover`, governed note deletion, and governed Base and Canvas creation. Install the Bridges of the same release as the server ([minimum versions](docs/installation-options.md));
 - **Smart Connections** for the local semantic index;
 - **Operon Developer API V1** and bundled **Optimike Operon Bridge 0.9.9** for governed task operations. Optimike MCP `3.9.1` certifies official Operon `3.9.3` against Developer API V1 with Operon CLI `1.2.0` and Local REST API `5.1.0`; release admission follows the [proportionate qualification policy](docs/bridge-packaging.md#proportionate-release-qualification), with the exact-SHA Pilot 2 gate for changed or unqualified paths. The public Developer API contract and additive workflow boundary did not drift from `3.6.2`; Pilot 2 verifies native preview/apply, idempotent replay, stale-revision rejection, typed media, exact restoration and zero pending recovery. Future non-denied releases remain `compatible-provisional` until separately evidenced. The three bundled Bridges [recover their Local REST routes after late startup or reload](docs/bridge-lifecycle.md) without restarting the MCP or changing write authorization. Their [single verified release bundle](docs/bridge-packaging.md) preserves plugin settings and supports fenced rollback.
 - **Obsidian Tasks** for Tasks-compatible Markdown parsing.
