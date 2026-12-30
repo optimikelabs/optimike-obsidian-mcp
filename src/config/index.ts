@@ -427,7 +427,7 @@ const EnvSchema = z
     const keepWarm = env.OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS;
     if (keepWarm !== undefined && !(/^[0-9]{1,4}$/u.test(keepWarm) && Number(keepWarm) >= 30 && Number(keepWarm) < Number(idle ?? 60))) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS"],
-        message: "OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS must be an integer from 30, below OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS." });
+        message: "OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS must be an integer from 30, below OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS (60 when unset)." });
     }
     if (env.OAUTH_RESOURCE_URL !== undefined) {
       try {

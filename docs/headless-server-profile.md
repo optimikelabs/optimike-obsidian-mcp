@@ -1386,10 +1386,16 @@ setting.
   retokenizes its scope.
   `OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS` (an integer from 30, below the
   idle delay; unset by default) runs one maintenance search at startup and then
-  one per period, skipped while a client searches, so that the workers never
-  stop. Their memory then stays allocated permanently. A search more than
-  60 seconds after the previous one still reads its notes again. An invalid value
-  stops startup with `headless_search_keep_warm_invalid`, without echoing the value.
+  one per period, so that client searches seldom find the workers stopped. A
+  period of 60 seconds or more also needs a longer
+  `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`, for example 300 with 600. The memory
+  of the workers then stays allocated between searches. The maintenance search is
+  skipped while a client searches. A client search that arrives cancels it, waits
+  at most about 1.5 seconds for its worker, and can still start cold. A worker
+  that fails or is stopped stays cold until the next search. If the model needs
+  more than 30 seconds to load, each attempt times out and loses it: searches
+  stay lexical, and each period repeats the load. A search more than 60 seconds
+  after the previous one still reads its notes again. An invalid value stops startup with `headless_search_keep_warm_invalid`, without echoing the value.
 
 ### Freshness of `smart_semantic_search`
 

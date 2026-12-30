@@ -280,18 +280,24 @@ export function headlessSearchEnabled(): boolean {
   return config.obsidianRuntimeMode === "headless-readonly" && config.obsidianHeadlessSearch;
 }
 
+let maintenance: { cancel: AbortController; done: Promise<unknown> } | undefined;
+
 /**
  * Opt-in: one maintenance search at startup, then one per period, so that a
- * client search does not find the workers stopped.
- * It is skipped while a client searches, and a failure waits for the next one.
+ * client search seldom finds the workers stopped. It is skipped while a client
+ * searches, a client that arrives cancels it, and a failure waits for the next one.
  */
 export function keepHeadlessSearchWarm(): void {
   const period = config.obsidianHeadlessSearchKeepWarmMs;
   if (!period || !headlessSearchEnabled()) return;
   const warmHeadlessSearch = async () => {
     if (!runningSearches) {
-      await searchHeadless({ query: "warm", mode: "ranked", responseMode: "compact", page: 1, pageSize: 1,
-        maxMatchesPerFile: 1, contextLength: 0 } as ObsidianGlobalSearchInput, { sinceDate: null, untilDate: null }).catch(() => {});
+      const cancel = new AbortController();
+      const done = searchHeadless({ query: "warm", mode: "ranked", responseMode: "compact", page: 1, pageSize: 1,
+        maxMatchesPerFile: 1, contextLength: 0 } as ObsidianGlobalSearchInput, { sinceDate: null, untilDate: null }, cancel.signal).catch(() => {});
+      maintenance = { cancel, done };
+      await done;
+      maintenance = undefined;
     }
     setTimeout(warmHeadlessSearch, period).unref();
   };
@@ -313,12 +319,20 @@ export async function searchHeadless(
   }
   if (signal?.aborted) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled");
 
+  const deadline = startSearchDeadline();
+  if (maintenance) {
+    // Give its worker back first. The notes it has read stay cached, and its semantic job goes on.
+    maintenance.cancel.abort();
+    await maintenance.done;
+  }
   const free = slots.find(candidate => !candidate.busy);
-  if (!free) throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
+  if (!free) {
+    clearTimeout(deadline.timer);
+    throw headlessSearchError(BaseErrorCode.RATE_LIMITED, "busy");
+  }
   let slot: SearchSlot = free;
   slot.busy = true;
   runningSearches++;
-  const deadline = startSearchDeadline();
   // Whether the search ran on the slot's worker, which then stays warm from now on.
   let used = false;
   try {
@@ -375,6 +389,8 @@ export async function searchHeadless(
       throw error;
     } finally {
       worker.unref();
+      // Count the idle delay from the end of the search, as for the lexical workers.
+      if (hybrid && semanticSlot) keepSemanticWorker(semanticSlot);
     }
     // Every reply, a refusal or a stopped search included, names it.
     slot.knownGenerationKey = reply.semanticGenerationKey;
