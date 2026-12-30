@@ -153,7 +153,7 @@ export async function registerRuntimeTools(
                     ...(process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true" && {
                       semanticIndex: {
                         configured: Boolean(process.env.SMART_ENV_GENERATION_POINTER),
-                        note: "Separate from semanticCache. Its health is not checked here: read hybridSearch in a ranked obsidian_global_search answer.",
+                        note: "Separate from semanticCache. Its health is not checked here: read hybridSearch in a ranked search answer.",
                       },
                     }),
                   },

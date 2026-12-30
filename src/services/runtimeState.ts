@@ -457,8 +457,9 @@ function projectPublicSharedCacheStatus(
   };
 }
 
+// Names no tool: a server restricted to some tools must not mention the others.
 const SMART_CONNECTIONS_CACHE_ABSENT =
-  "Only the Obsidian Smart Connections cache used by smart_semantic_search is not configured (SMART_ENV_DIR). sharedCache.dbSemanticVectorCount counts that same cache. Neither describes the index behind ranked obsidian_global_search.";
+  "The Obsidian Smart Connections cache is not configured (SMART_ENV_DIR). sharedCache.dbSemanticVectorCount counts that cache alone. Neither field reports the configuration or health of the separate index used by hybrid ranking.";
 
 function projectPublicSemanticCacheStatus(
   value: unknown,

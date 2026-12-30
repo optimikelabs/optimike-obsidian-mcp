@@ -1188,20 +1188,26 @@ server cannot tell what it held. When the note still holds the plan's version,
 the plan settles `conflict` with `displaced_file_missing`, never `committed`. No
 loss alert opens, but the publication stays listed under `publicationsToVerify`.
 The server marks its own removals durably before making them, so a stop right
-after one still ends `committed`.
+after one still ends `committed`. One narrow case escapes this rule: the server
+stops between that mark and the removal, a program that still held the old note
+open then writes into the file, and someone removes the file before the server
+settles the plan. The plan then ends `committed`, with no alert.
 
 If the journal that prepared the plan is lost for good, note replacements stay
 refused: no tool lifts the reservation, and putting the journal back is the
 first choice. The only other way out is manual. Without that journal, the
 displaced version will never have an alert:
 
-1. Copy the file named by `refusal.keptFile` outside the vault, check the copy
-   byte for byte, and compare it with the note.
+1. Call `obsidian_note_replace_recover` first: it names the file in
+   `refusal.keptFile`, which `status` can omit after a restart. When no version
+   was displaced, only the startup listing (stderr) names it. Copy that file
+   outside the vault, check the copy byte for byte, and compare it with the note.
 2. Point the server at a new, empty save journal directory, then restart it.
 3. Move the kept file out of the vault. Your copy is then the only one.
 4. Call `obsidian_note_replace_recover`, restart, or apply another replacement:
    the plan settles as a conflict and replacements start again. Put the
-   displaced text back by hand if it is the right one.
+   displaced text back by hand if it is the right one. Nothing else tells the
+   person who wrote it: give them your copy.
 
 A creation cannot displace a version: it publishes with one `link`, which fails
 when the name exists.
@@ -1506,8 +1512,10 @@ In both `live` and `headless-readonly`, this tool ranks the vectors stored by Sm
 `obsidian_runtime_status` describes two separate stores. `semanticCache` is the
 Smart Connections cache read by `smart_semantic_search`; without Obsidian it is
 usually not configured, and `sharedCache.dbSemanticVectorCount` is then `0`.
-`headlessSearch.semanticIndex.configured` tells whether hybrid ranking has its own
-index. Its health appears in `hybridSearch`, in each ranked search answer.
+`headlessSearch.semanticIndex.configured` tells only that the setting naming the
+separate index of hybrid ranking is present, not that the index exists or works.
+When hybrid ranking is enabled, `hybridSearch` reports that in each ranked search
+answer.
 
 Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure

@@ -40,8 +40,8 @@ function setup(t) {
   fs.mkdirSync(path.join(vault, ".obsidian"), { recursive: true });
   fs.writeFileSync(sender, SENDER);
   const directory = path.join(root, vaultIdFor(vault));
-  const start = (options, { mode = "ok", port = "", program = [process.execPath, sender, log, mode, String(port)] } = {}) => {
-    const child = spawn(process.execPath, [command, ...options, ...(program.length ? ["--", ...program] : [])], { stdio: ["ignore", "pipe", "pipe"] });
+  const start = (options, { mode = "ok", port = "", program = [process.execPath, sender, log, mode, String(port)], preload = [] } = {}) => {
+    const child = spawn(process.execPath, [...preload, command, ...options, ...(program.length ? ["--", ...program] : [])], { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", chunk => { output += chunk; });
     child.stderr.on("data", chunk => { output += chunk; });
@@ -229,6 +229,36 @@ describe("notify-save-journal-alerts", { concurrency: 3 }, () => {
       await s.run();
       assert.equal(s.sent().length, 2, "then reminded");
       for (const text of [s.sent()[0], failed.output, told.output]) assertNeutral(s, text);
+    });
+  }
+
+  for (const [name, problem, sql, file] of [
+    ["a later generation is registered", "journal-other-generation",
+      `INSERT INTO generations (generation, journal, installedMs) VALUES (${GENERATION + 1}, '${journalName(GENERATION + 1)}', 1)`, AUTHORITY_NAME],
+    ["it is converted to WAL", "journal-wal", "PRAGMA journal_mode = WAL", DB_NAME],
+  ]) {
+    test(`a journal that changes while its alerts are read is never an all-clear: ${name}`, async t => {
+      const s = setup(t);
+      s.journal(() => {});
+      // Another program changes the journal right after the alerts are read, before anything else is.
+      const preload = path.join(s.base, "change.cjs");
+      fs.writeFileSync(preload, `const { DatabaseSync } = require("node:sqlite");
+const reader = require(${JSON.stringify(path.join(plugin, "reader.cjs"))}), openAlertReader = reader.openAlertReader;
+reader.openAlertReader = directory => {
+  const alerts = openAlertReader(directory), read = alerts.read;
+  alerts.read = task => {
+    const found = read.call(alerts, task);
+    const db = new DatabaseSync(${JSON.stringify(path.join(s.directory, file))});
+    try { db.exec(${JSON.stringify(sql)}); } finally { db.close(); }
+    return found;
+  };
+  return alerts;
+};`);
+      const names = fs.readdirSync(s.directory);
+      const told = await s.start([...s.here, "--dry-run"], { program: [], preload: ["--require", preload] });
+      assert.equal(told.code, 3, told.output);
+      assert.ok(told.output.includes(`"problem":"${problem}"`), told.output);
+      assert.deepEqual(fs.readdirSync(s.directory), names, "reading adds no file");
     });
   }
 
