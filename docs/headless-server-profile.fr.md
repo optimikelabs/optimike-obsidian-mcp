@@ -1290,6 +1290,28 @@ un journal verrouillé ou un disque plein peut ne porter aucune alerte
 jusque-là, et seuls le reçu et le listage du démarrage (stderr) nomment le
 fichier.
 
+Si quelqu'un supprime ou déplace ce fichier avant l'inscription de la version,
+le serveur ne peut pas savoir ce qu'il contenait. Quand la note contient
+toujours la version du plan, celui-ci se règle en `conflict` avec
+`displaced_file_missing`, jamais `committed`. Aucune alerte de perte ne s'ouvre,
+mais la publication reste listée dans `publicationsToVerify`. Le serveur marque
+durablement ses propres retraits avant de les faire : un arrêt juste après l'un
+d'eux finit toujours `committed`.
+
+Si le journal qui a préparé le plan est perdu pour de bon, les remplacements de
+notes restent refusés : aucun outil ne lève la réservation, et remettre le
+journal en place est le premier choix. La seule autre issue est manuelle. Sans
+ce journal, la version écartée n'aura jamais d'alerte :
+
+1. Copier hors du coffre le fichier nommé par `refusal.keptFile`, vérifier la
+   copie octet pour octet et la comparer à la note.
+2. Indiquer au serveur un nouveau dossier de journal de sauvegarde, vide, puis
+   le redémarrer.
+3. Sortir du coffre le fichier gardé. Votre copie est alors la seule.
+4. Appeler `obsidian_note_replace_recover`, redémarrer ou appliquer un autre
+   remplacement : le plan se règle en conflit et les remplacements repartent.
+   Remettre le texte écarté à la main si c'est le bon.
+
 Une création ne peut écarter aucune version : elle publie par un seul `link`,
 qui échoue si le nom existe.
 
@@ -1445,9 +1467,12 @@ option.
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
   taille et les dates de naissance, de modification et de changement d’une
   version plus ancienne (c’est possible sous Windows) peut laisser un texte
-  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une nouvelle vérification
-  échoue après un changement, la recherche renvoie
-  `headless_search_snapshot_changed`. Les notes sont observées individuellement
+  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une note ou un
+  dossier change pendant la recherche, y compris la date d’un dossier modifiée
+  par Obsidian Sync, le serveur refait un seul parcours dans les mêmes
+  30 secondes. Si ce parcours rencontre aussi un changement, la recherche
+  renvoie `headless_search_snapshot_changed`. Une recherche annulée n’est pas
+  relancée. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
 - Le champ `createdTime` de la recherche provient du même relevé local que
@@ -1588,7 +1613,8 @@ validée jusqu’à 60 secondes d’inactivité hybride, ou
 s’exécute en parallèle du balayage lexical. Si l’index charge encore à la fin
 du balayage, la recherche renvoie les résultats lexicaux avec `slow` ou le dernier
 motif d’échec connu. La vérification
-de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms. Le chargement accepte au
+de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms par requête, même
+quand la recherche relit les notes après un changement du coffre. Le chargement accepte au
 plus 160 Mio de vecteurs, 48 Mio de métadonnées, 4 096 dimensions et 60 000
 lignes de vecteurs, et le worker de recherche hybride tourne avec une limite de
 tas (ancienne génération) de 256 Mio. `SMART_ENV_GENERATION_MAX_ROWS` (entier
@@ -1629,7 +1655,9 @@ Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
-10 secondes pour l’encodage et le calcul des scores. Il est arrêté en cas de
+30 secondes pour l’encodage et le calcul des scores. Le premier encodage charge
+aussi le modèle ; pendant ce temps, les recherches répondent avec les résultats
+lexicaux. Il est arrêté en cas de
 dépassement, même si les requêtes continuent. S’il est dans un appel de
 l’encodeur, il s’arrête au retour de cet appel ; d’ici là, les recherches
 restent lexicales et aucun second worker sémantique ne démarre.

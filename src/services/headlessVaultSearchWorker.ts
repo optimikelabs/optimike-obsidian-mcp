@@ -567,7 +567,14 @@ parentPort!.on("message", async (job: SearchJob) => {
       const module = hybridModule ??= await import("./headlessHybridSearch.js");
       hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort, job.semanticFallback) };
     }
-    reply = await search(job, hybrid);
+    const readInRequest = new WeakSet<CachedNote>();
+    reply = await search(job, hybrid, true, readInRequest).catch((error: unknown) => {
+      // Obsidian Sync moves folder dates about once a minute, so a long scan often meets one. Scan once more:
+      // unchanged notes come from the cache, and search() first checks that the request was not stopped.
+      const failure = error instanceof McpError ? error : snapshotError(error);
+      if (failure.details?.reasonCode !== "headless_search_snapshot_changed") throw failure;
+      return search(job, hybrid, false, readInRequest);
+    });
   } catch (error) {
     const failure = error instanceof McpError ? error : snapshotError(error);
     reply = { error: { code: failure.code, message: failure.message, details: failure.details } };
