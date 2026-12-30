@@ -1214,7 +1214,13 @@ show it. On apply, after the exchange, the result of that removal is also not
 read: a staging file kept because it changed stays on disk but appears in no
 receipt; only the listing at startup (stderr) names it. If the note became a
 folder or its parent folder was renamed after an interrupted exchange, the plan
-stays `outcome_unknown` and no alert opens until the note's path is back.
+stays `outcome_unknown` and no alert opens until the note's path is back. Until
+then, replacements of other notes are blocked too, and they answer
+`outcome_unknown` with `publication_unverified` although those notes were not
+touched: put the renamed folder back, then call
+`obsidian_note_replace_recover`. After a restart, `obsidian_note_replace_status`
+can also answer `publication_unverified` without `keptFile` until
+`obsidian_note_replace_recover` has run.
 
 #### Reverting a note to a save journal version
 

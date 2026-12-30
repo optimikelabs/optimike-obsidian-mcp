@@ -1327,7 +1327,13 @@ plus : un fichier d'étape gardé parce qu'il a changé reste sur le disque mais
 n'apparaît dans aucun reçu ; seul le listage du démarrage (stderr) le nomme. Si
 la note est devenue un dossier ou si son dossier parent a été renommé après un
 échange interrompu, le plan reste `outcome_unknown` et aucune alerte ne s'ouvre
-tant que le chemin de la note n'est pas revenu.
+tant que le chemin de la note n'est pas revenu. D'ici là, les remplacements des
+autres notes sont bloqués aussi, et répondent `outcome_unknown` avec
+`publication_unverified` alors que ces notes n'ont pas été touchées : remettre
+le dossier renommé à sa place, puis appeler `obsidian_note_replace_recover`.
+Après un redémarrage, `obsidian_note_replace_status` peut aussi répondre
+`publication_unverified` sans `keptFile` tant que
+`obsidian_note_replace_recover` n'a pas tourné.
 
 #### Revenir à une version du journal de sauvegarde
 
