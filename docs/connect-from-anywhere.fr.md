@@ -51,8 +51,9 @@ peuvent tourner côte à côte.
 
 **A n’a pas de connexion à elle.** Toute personne autorisée à utiliser les tunnels
 dans votre espace ou votre organisation OpenAI peut atteindre le serveur. Prenez A si
-vous y êtes seul, ou si ces personnes ont le droit de lire ce coffre. Sinon, prenez
-B, où seul votre utilisateur peut se connecter.
+vous y êtes seul, ou si ces personnes ont le droit de lire ce coffre, et de le
+modifier si vous autorisez les écritures plus tard. Sinon, prenez B, où seul votre
+utilisateur peut se connecter.
 
 ---
 
@@ -400,28 +401,53 @@ plugin ; dans Claude, activez le connecteur. Demandez, dans cet ordre :
 Arrêter le tunnel ou fermer ChatGPT n’arrête pas le serveur de la méthode A : il
 garde ses anciens réglages. Après avoir modifié `chatgpt.env` ou `remote.env` :
 
-- **A** : arrêtez `tunnel-client`, arrêtez le serveur avec la commande ci-dessous,
+- **A** : arrêtez `tunnel-client`, arrêtez le serveur avec les commandes ci-dessous,
   puis relancez `tunnel-client` ;
 - **B** : faites `Ctrl+C` dans la fenêtre du serveur, puis relancez-le. Si le
-  surveillant de [Le garder en marche](#le-garder-en-marche) l’a démarré, utilisez la
-  commande ci-dessous avec `3014` : le surveillant le relance avec les nouveaux
+  surveillant de [Le garder en marche](#le-garder-en-marche) l’a démarré, utilisez les
+  commandes ci-dessous avec `3014` : le surveillant le relance avec les nouveaux
   réglages.
 
-Dans PowerShell :
+Regardez d’abord quel programme utilise le port. Remplacez `3011` si votre fichier a un
+autre `MCP_HTTP_PORT`. Dans PowerShell :
 
 ```powershell
-Get-NetTCPConnection -LocalPort 3011 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+$port = 3011
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = $((Get-NetTCPConnection -LocalPort $port -State Listen).OwningProcess)"
+$server | Format-List ProcessId, CommandLine
 ```
 
 Sous macOS et Linux :
 
 ```bash
-kill "$(lsof -ti tcp:3011 -sTCP:LISTEN)"
+port=3011
+ps -o pid=,args= -p "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+```
+
+La commande doit être `node` avec `dist/index.js` (ou `dist\index.js`), le serveur
+Optimike. **Si c’est un autre programme, ne l’arrêtez pas** : vérifiez le numéro de
+port. Une erreur veut dire qu’aucun serveur ne tourne. Ensuite, dans la même fenêtre,
+arrêtez-le. Dans PowerShell :
+
+```powershell
+Stop-Process -Id $server.ProcessId
+```
+
+Sous macOS et Linux :
+
+```bash
+kill "$(lsof -ti tcp:$port -sTCP:LISTEN)"
 ```
 
 Redémarrer l’ordinateur a le même effet. Redemandez ensuite `writePolicy.mode`.
 
 ## Autoriser les écritures, plus tard
+
+**Méthode A : regardez d’abord qui peut utiliser votre tunnel.** Le mode d’écriture est
+le même pour tous ceux qui atteignent le serveur. Avec les écritures actives, chacun
+d’eux peut aussi modifier votre coffre, et les confirmations de votre plugin ne
+s’appliquent pas à eux. Si vous ne voulez pas le permettre à tous, gardez `readonly`,
+ou prenez la méthode B.
 
 1. Regardez qui demande avant d’écrire. Dans ChatGPT, vérifiez les permissions du
    plugin : ChatGPT **peut** demander une confirmation, selon elles et selon l’action ;

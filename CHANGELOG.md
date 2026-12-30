@@ -15,6 +15,7 @@ Update the MCP server, then reinstall the Bridge bundle. This release includes A
 
 - The settings of the three Bridges are in English, and in French when Obsidian runs in French. They were only in French. Saved settings and defaults are unchanged.
 - The Operon Bridge is now named "Optimike Operon Bridge" in Obsidian. Its plugin id is unchanged.
+- Two new guides: [Getting started](docs/getting-started.md) and [Use your vault from ChatGPT and Claude](docs/connect-from-anywhere.md), each with a French version.
 
 ### Fixed
 

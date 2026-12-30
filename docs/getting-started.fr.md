@@ -126,16 +126,37 @@ avec un client local, puis suivez
 **Pour changer ce bloc plus tard**, par exemple passer de `full` à `readonly` : le
 serveur continue de tourner avec ses anciens réglages après la fermeture de votre
 application d’IA. Enregistrez le bloc, arrêtez le serveur, puis relancez
-l’application. Dans PowerShell :
+l’application.
+
+Regardez d’abord quel programme utilise le port. Remplacez `3010` si vous avez mis un
+autre `MCP_HTTP_PORT` dans le bloc. Dans PowerShell :
 
 ```powershell
-Get-NetTCPConnection -LocalPort 3010 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+$port = 3010
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = $((Get-NetTCPConnection -LocalPort $port -State Listen).OwningProcess)"
+$server | Format-List ProcessId, CommandLine
 ```
 
 Sous macOS et Linux :
 
 ```bash
-kill "$(lsof -ti tcp:3010 -sTCP:LISTEN)"
+port=3010
+ps -o pid=,args= -p "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+```
+
+La commande doit être `node` avec `dist/index.js` (ou `dist\index.js`), le serveur
+Optimike. **Si c’est un autre programme, ne l’arrêtez pas** : vérifiez le numéro de
+port. Une erreur veut dire qu’aucun serveur ne tourne. Ensuite, dans la même fenêtre,
+arrêtez-le. Dans PowerShell :
+
+```powershell
+Stop-Process -Id $server.ProcessId
+```
+
+Sous macOS et Linux :
+
+```bash
+kill "$(lsof -ti tcp:$port -sTCP:LISTEN)"
 ```
 
 Redémarrer l’ordinateur a le même effet.
@@ -157,11 +178,11 @@ Gardez Obsidian ouvert sur le coffre et demandez à votre IA, dans cet ordre :
    En `readonly`, arrêtez-vous ici : tout marche.
 3. « Crée la note `MCP test.md` qui dit bonjour, avec
    `obsidian_note_create_plan`, puis `apply`. Appelle ensuite `status`, pas avant
-   l’heure de `checkAfter` s’il y en a une, jusqu’à ce que la réponse dise
-   `committed` et `verified`. » Les deux mots comptent : `committed` seul veut
-   dire que le dernier contrôle n’est pas fini. Si la réponse signale un conflit,
-   ou ne peut toujours pas vérifier, suivez son `nextAction` et regardez la note
-   dans Obsidian. Ne demandez jamais une seconde création.
+   l’heure de `checkAfter` s’il y en a une, et trois fois au plus. Arrête-toi dès que
+   la réponse dit `committed` et `verified`. Si elle signale un conflit ou reste
+   incertaine, dis-le-moi et arrête-toi. Ne crée jamais la note une seconde fois. »
+   Les deux mots comptent : `committed` seul veut dire que le dernier contrôle n’est
+   pas fini. Si le résultat reste incertain, regardez la note dans Obsidian.
 
 | Si vous voyez                                                    | Regardez                                                                                                                                                                                                     |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

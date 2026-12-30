@@ -49,8 +49,8 @@ Only ChatGPT? Take A. Claude, or both? Take B. The two can run side by side.
 
 **A has no sign-in of its own.** Everyone who may use tunnels in your OpenAI
 workspace or organization can reach the server. Take A if you are alone there, or
-if those people may read this vault. Otherwise take B, where only your own user can
-sign in.
+if those people may read this vault, and change it if you allow writes later.
+Otherwise take B, where only your own user can sign in.
 
 ---
 
@@ -388,27 +388,50 @@ turn the connector on. Ask, in this order:
 Stopping the tunnel or closing ChatGPT does not stop the server of method A: it
 keeps its old settings. After editing `chatgpt.env` or `remote.env`:
 
-- **A**: stop `tunnel-client`, stop the server with the command below, then start
+- **A**: stop `tunnel-client`, stop the server with the commands below, then start
   `tunnel-client` again;
 - **B**: press `Ctrl+C` in the window of the server, then start it again. If the
-  watcher of [Keep it running](#keep-it-running) started it, use the command below
+  watcher of [Keep it running](#keep-it-running) started it, use the commands below
   with `3014`: the watcher starts it again with the new settings.
 
-In PowerShell:
+First see which program uses the port. Replace `3011` if your file has another
+`MCP_HTTP_PORT`. In PowerShell:
 
 ```powershell
-Get-NetTCPConnection -LocalPort 3011 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+$port = 3011
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = $((Get-NetTCPConnection -LocalPort $port -State Listen).OwningProcess)"
+$server | Format-List ProcessId, CommandLine
 ```
 
 On macOS and Linux:
 
 ```bash
-kill "$(lsof -ti tcp:3011 -sTCP:LISTEN)"
+port=3011
+ps -o pid=,args= -p "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+```
+
+The command must be `node` with `dist/index.js` (or `dist\index.js`), the Optimike
+server. **If it is another program, do not stop it**: check the port number. An error
+means that no server is running. Then, in the same window, stop it. In PowerShell:
+
+```powershell
+Stop-Process -Id $server.ProcessId
+```
+
+On macOS and Linux:
+
+```bash
+kill "$(lsof -ti tcp:$port -sTCP:LISTEN)"
 ```
 
 Restarting the computer does the same. Then ask for `writePolicy.mode` again.
 
 ## Allow writes, later
+
+**Method A: first look at who can use your tunnel.** The write mode is the same for
+everyone who reaches the server. With writes on, each of them can also change your
+vault, and the confirmations of your plugin do not apply to them. Unless all of them
+may do so, keep `readonly`, or take method B.
 
 1. Look at who asks before a write. In ChatGPT, check the permissions of the plugin:
    ChatGPT **may** ask for a confirmation, depending on them and on the action; do not

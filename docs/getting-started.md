@@ -118,16 +118,36 @@ your computer. Finish step 6 with a local client first if you can, then follow
 
 **To change this block later**, for example to go from `full` to `readonly`: the
 server keeps running with its old settings after you close your AI app. Save the
-block, stop the server, then restart the app. In PowerShell:
+block, stop the server, then restart the app.
+
+First see which program uses the port. Replace `3010` if you set another
+`MCP_HTTP_PORT` in the block. In PowerShell:
 
 ```powershell
-Get-NetTCPConnection -LocalPort 3010 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+$port = 3010
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = $((Get-NetTCPConnection -LocalPort $port -State Listen).OwningProcess)"
+$server | Format-List ProcessId, CommandLine
 ```
 
 On macOS and Linux:
 
 ```bash
-kill "$(lsof -ti tcp:3010 -sTCP:LISTEN)"
+port=3010
+ps -o pid=,args= -p "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+```
+
+The command must be `node` with `dist/index.js` (or `dist\index.js`), the Optimike
+server. **If it is another program, do not stop it**: check the port number. An error
+means that no server is running. Then, in the same window, stop it. In PowerShell:
+
+```powershell
+Stop-Process -Id $server.ProcessId
+```
+
+On macOS and Linux:
+
+```bash
+kill "$(lsof -ti tcp:$port -sTCP:LISTEN)"
 ```
 
 Restarting the computer does the same.
@@ -148,10 +168,11 @@ Keep Obsidian open on the vault and ask your AI, in this order:
    `readonly`, stop here: everything works.
 3. "Create the note `MCP test.md` that says hello, with
    `obsidian_note_create_plan`, then `apply`. Then call `status`, not before the
-   time in `checkAfter` if there is one, until the answer says `committed` and
-   `verified`." Both words count: `committed` alone means the final check is not
-   done yet. If the answer reports a conflict, or still cannot verify, follow its
-   `nextAction` and look at the note in Obsidian. Never ask for a second creation.
+   time in `checkAfter` if there is one, and three times at most. Stop as soon as the
+   answer says `committed` and `verified`. If it reports a conflict or is still
+   uncertain, tell me and stop. Never create the note a second time." Both words
+   count: `committed` alone means the final check is not done yet. If the result
+   stays uncertain, look at the note in Obsidian.
 
 | If you see                                                    | Look at                                                                                                                                                                 |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
