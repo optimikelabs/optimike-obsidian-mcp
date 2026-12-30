@@ -15,6 +15,7 @@ on:
       - "src/utils/internal/errorHandler.ts"
       - "scripts/test-operon-refusal-codes.mjs"
       - "scripts/test-operon-input-validation.mjs"
+      - "scripts/test-operon-compact-response.mjs"
       - "src/utils/internal/toolInputValidation.ts"
       - "plugins/obsidian-operon-bridge/**"
       - "scripts/test-operon-contract.mjs"
@@ -73,6 +74,7 @@ jobs:
       - run: npm run test:operon-service
       - run: node scripts/test-operon-refusal-codes.mjs
       - run: node scripts/test-operon-input-validation.mjs
+      - run: node scripts/test-operon-compact-response.mjs
       - run: npm run test:operon-canary-path-safety
       - run: npm run test:operon-36-behavior-contract
       - run: npm run test:docs
