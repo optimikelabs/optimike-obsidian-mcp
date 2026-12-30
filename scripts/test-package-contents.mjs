@@ -32,6 +32,7 @@ const requiredFiles = [
   "docs/governed-note-delete.md",
   "docs/audit-followups-20261027.md",
   "scripts/list-foreign-journals.mjs",
+  "scripts/notify-save-journal-alerts.mjs",
   "scripts/test-support/isolated-state.mjs",
   "dist/services/operations/noteDeleteOperationAdapter.js",
   "dist/services/markdownTags.js",

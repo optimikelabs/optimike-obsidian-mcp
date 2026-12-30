@@ -141,7 +141,9 @@ function stopExpiredWorkers() {
 // semantic worker never queues extra work behind an in-flight load or encoder.
 const SEMANTIC_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const SEMANTIC_PREPARE_MS = 30_000;
-const SEMANTIC_ENCODE_MS = 10_000;
+// The first query also loads the model, which can take more than 10 seconds on a
+// busy machine. A search does not wait for it beyond its short semantic grace.
+const SEMANTIC_ENCODE_MS = 30_000;
 const SEMANTIC_RETRY_MS = 30_000;
 type SemanticSlot = {
   worker: Worker;

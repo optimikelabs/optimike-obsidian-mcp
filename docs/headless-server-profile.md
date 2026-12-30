@@ -1181,6 +1181,32 @@ and suspends agent writes until a person closes it; a locked journal or a full
 disk may hold no alert until then, and only the receipt and the listing at
 startup (stderr) name the file.
 
+If someone removes or moves that file before the version is recorded, the
+server cannot tell what it held. When the note still holds the plan's version,
+the plan settles `conflict` with `displaced_file_missing`, never `committed`. No
+loss alert opens, but the publication stays listed under `publicationsToVerify`.
+The server marks its own removals durably before making them, so a stop right
+after one still ends `committed`. One narrow case escapes this rule: the server
+stops between that mark and the removal, a program that still held the old note
+open then writes into the file, and someone removes the file before the server
+settles the plan. The plan then ends `committed`, with no alert.
+
+If the journal that prepared the plan is lost for good, note replacements stay
+refused: no tool lifts the reservation, and putting the journal back is the
+first choice. The only other way out is manual. Without that journal, the
+displaced version will never have an alert:
+
+1. Call `obsidian_note_replace_recover` first: it names the file in
+   `refusal.keptFile`, which `status` can omit after a restart. When no version
+   was displaced, only the startup listing (stderr) names it. Copy that file
+   outside the vault, check the copy byte for byte, and compare it with the note.
+2. Point the server at a new, empty save journal directory, then restart it.
+3. Move the kept file out of the vault. Your copy is then the only one.
+4. Call `obsidian_note_replace_recover`, restart, or apply another replacement:
+   the plan settles as a conflict and replacements start again. Put the
+   displaced text back by hand if it is the right one. Nothing else tells the
+   person who wrote it: give them your copy.
+
 A creation cannot displace a version: it publishes with one `link`, which fails
 when the name exists.
 
@@ -1194,7 +1220,13 @@ show it. On apply, after the exchange, the result of that removal is also not
 read: a staging file kept because it changed stays on disk but appears in no
 receipt; only the listing at startup (stderr) names it. If the note became a
 folder or its parent folder was renamed after an interrupted exchange, the plan
-stays `outcome_unknown` and no alert opens until the note's path is back.
+stays `outcome_unknown` and no alert opens until the note's path is back. Until
+then, replacements of other notes are blocked too, and they answer
+`outcome_unknown` with `publication_unverified` although those notes were not
+touched: put the renamed folder back, then call
+`obsidian_note_replace_recover`. After a restart, `obsidian_note_replace_status`
+can also answer `publication_unverified` without `keptFile` until
+`obsidian_note_replace_recover` has run.
 
 #### Reverting a note to a save journal version
 
@@ -1326,8 +1358,10 @@ setting.
   preserves an older version's size, birthtime, modification time and change
   time (possible on Windows) can leave stale text eligible for reuse for up to
   60 seconds from the read.
-  A detected change during the search
-  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  When a note or folder changes during the search, including a folder date moved
+  by Obsidian Sync, the server scans once more within the same 30 seconds. If
+  that scan also meets a change, the search returns
+  `headless_search_snapshot_changed`. A cancelled search is not scanned again.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
@@ -1417,6 +1451,14 @@ In both `live` and `headless-readonly`, this tool ranks the vectors stored by Sm
 
 ### Optional hybrid ranking
 
+`obsidian_runtime_status` describes two separate stores. `semanticCache` is the
+Smart Connections cache read by `smart_semantic_search`; without Obsidian it is
+usually not configured, and `sharedCache.dbSemanticVectorCount` is then `0`.
+`headlessSearch.semanticIndex.configured` tells only that the setting naming the
+separate index of hybrid ranking is present, not that the index exists or works.
+When hybrid ranking is enabled, `hybridSearch` reports that in each ranked search
+answer.
+
 Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
@@ -1456,7 +1498,8 @@ generation for up to 60 seconds of hybrid inactivity, or
 `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`. Index loading runs
 alongside the lexical scan. If the index is still loading when the scan
 finishes, search returns lexical results with `slow` or the last known failure.
-The readiness check and query encoder have up to 150 ms of additional grace.
+The readiness check and query encoder have up to 150 ms of additional grace per
+request, even when the search scans again after a vault change.
 The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
 4,096 dimensions and 60,000 vector rows, and the hybrid search worker runs with
 a 256 MiB old-generation heap limit. `SMART_ENV_GENERATION_MAX_ROWS` (an integer
@@ -1493,7 +1536,9 @@ change that starts the overflow worker, remain unverified.
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker
-has 30 seconds for index preparation and 10 seconds for encoding and scoring.
+has 30 seconds for index preparation and 30 seconds for encoding and scoring.
+The first encoding also loads the model. Searches answer from lexical results
+meanwhile.
 A timed-out worker stops even while requests continue. If it is inside an
 encoder call, it stops when that call returns; until then searches stay lexical
 and no second semantic worker starts.

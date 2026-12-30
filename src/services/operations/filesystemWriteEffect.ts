@@ -106,6 +106,15 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   return true;
 }
 
+/** After an exchange, or once it may have run: the removal is marked first, durably, so that a recovery tells this
+ * server's removal, of bytes proven kept, from a file someone else took away. */
+async function clearExchanged(journal: HeadlessOperationJournal, row: HeadlessRow, stage: string, notePath: string, removal: KeptCopy) {
+  journal.transaction(tx => tx.markRemoving(row.id));
+  const cleared = await clearStage(stage, notePath, removal);
+  crash("after_stage_removed");
+  return cleared;
+}
+
 /** A published replacement whose staging file the save journal cannot prove kept: nothing is removed or settled. The
  * worker's durable mark says whether the exchange may have run: `mayHaveApplied` is true once the mark exists. */
 function recoveryUnproven(image: BeforeWrite, mayHaveApplied: boolean) {
@@ -176,6 +185,9 @@ export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
 export const CHANGED_AFTER_EXCHANGE = "changed_after_exchange";
 /** Another plan's replacement waits for that record, so this one was refused before any effect. */
 export const PREVIOUS_UNSETTLED = "headless_replace_previous_unsettled";
+/** The note holds this plan's version, but its staging file went away without this server removing it: another writer's
+ * version may have been in it. Never committed. */
+export const DISPLACED_FILE_MISSING = "displaced_file_missing";
 /** The exchange may have run, and nothing proves whether it did. */
 export const EFFECT_UNPROVEN = "replacement_effect_unproven";
 /** No exchange ran, and the staging name holds bytes that are not part of the sealed ones: kept, offered as a version. */
@@ -213,6 +225,7 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
 function settleDisplaced(context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, image: BeforeWrite,
   saveJournal: ReplacePublication, displaced: Uint8Array, current: string | null | undefined): FilesystemWriteResult {
   const hash = digest(displaced);
+  journal.transaction(tx => tx.unmarkRemoving(row.id));
   const lost = hash !== digest(image.after) && hash !== current;
   const captured = captureDisplaced(saveJournal, context.root, image.relativePath, displaced,
     lost ? { stageName: image.stageName, published: image.after } : undefined);
@@ -271,7 +284,7 @@ async function finishEffect(
         const current = await currentFile(context.root, image.relativePath).catch(() => undefined);
         return settleDisplaced(context, journal, row, image, publication!.journal, displaced, current?.state.digest);
       }
-      if (displaced) await clearStage(stage, image.relativePath, publication!.copies.before);
+      if (displaced) await clearExchanged(journal, row, stage, image.relativePath, publication!.copies.before);
     }
     await verify(desiredHash);
     return settle(journal, row, phase);
@@ -347,7 +360,7 @@ async function resolvePublished(
   control: Control, expected: string | null | undefined, disposition: "abandon" | "finish" | undefined, saveJournal?: ReplacePublication,
 ): Promise<FilesystemWriteResult> {
   if (expected !== undefined || disposition !== undefined) throw changed();
-  const marked = journal.transaction(tx => tx.staged(row.id));
+  const [marked, removing] = journal.transaction(tx => [tx.staged(row.id), tx.removing(row.id)] as const);
   if (!saveJournal) throw recoveryUnproven(image, marked);
   const stage = await stageFor(context, image);
   const entry = await lstat(stage).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
@@ -376,9 +389,11 @@ async function resolvePublished(
   }
   if (staged) {
     const proof = provenKept(saveJournal, context.root, staged);
-    if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image, true);
+    if (!proof || !await clearExchanged(journal, row, stage, image.relativePath, proof)) throw recoveryUnproven(image, true);
   }
-  if (from === after) return settle(journal, row, "committed");
+  // A file missing without this server's removal mark may have held a displaced version, which nothing else recorded.
+  // A row left by a version that did not mark its removals reads the same: a conflict to check, never a silent commit.
+  if (from === after) return staged || removing ? settle(journal, row, "committed") : settle(journal, row, "conflict", DISPLACED_FILE_MISSING);
   // The staging name held the replaced version: the exchange ran. Otherwise nothing says whether it did.
   return settle(journal, row, "conflict", staged && digest(staged) === before ? CHANGED_AFTER_EXCHANGE : EFFECT_UNPROVEN);
 }

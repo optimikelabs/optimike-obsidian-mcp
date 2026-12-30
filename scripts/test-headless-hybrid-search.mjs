@@ -166,6 +166,31 @@ test("a responsive encoder can complete within the semantic grace period", async
   }
 });
 
+test("a request that scans again waits for the encoder once in total", async t => {
+  const { beginHybridSearch } = await import("../dist/services/headlessHybridSearch.js");
+  const { port1, port2 } = new workerThreads.MessageChannel();
+  const read = beginHybridSearch(port1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    port2.postMessage("encoding");
+    await once(port1, "message");
+    const first = read.finish();
+    t.mock.timers.tick(150);
+    assert.equal((await first).semanticStatus, "slow");
+    // The clock no longer moves: a second grace would never expire.
+    const second = await Promise.race([read.finish(), nextTurn(null)]);
+    assert.equal(second?.semanticStatus, "slow");
+    // An answer that arrives meanwhile still serves the last scan.
+    const result = { mode: "lexical", semanticStatus: "unavailable", reason: "Encoder failed." };
+    port2.postMessage(result);
+    await once(port1, "message");
+    assert.deepEqual(await read.finish(), result);
+  } finally {
+    read.close();
+    port2.close();
+  }
+});
+
 test("a semantic observation cannot load a rewritten manifest", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-manifest-")));
   try {
@@ -1261,6 +1286,25 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     await writeFile(firstManifest, goodManifest + "\n");
     await expectReady();
 
+    // A cold encoder that answers 20 seconds after it started is in time: the next search is semantic. Meanwhile a
+    // search is lexical at once: the grace, held open, would keep it waiting.
+    const reached = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    beforeReply = () => { reached.resolve(); return answer.promise; };
+    const loading = notice(active, message => message === "encoding");
+    const coldStarts = semanticStarts;
+    Atomics.store(grace, 0, 1);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    Atomics.store(grace, 0, 0);
+    await Promise.all([reached.promise, loading]);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    const encoded20s = outcome;
+    if (expireJob.ms <= 20_000) expireJob.callback();
+    answer.resolve();
+    await Promise.race([encoded20s, once(active, "exit")]);
+    await expectReady();
+    assert.equal(semanticStarts, coldStarts, "the worker and its encoder stay loaded");
+
     // A black-holed encoder times out after the lexical request has returned.
     mode = "hang";
     const called = Promise.withResolvers();
@@ -1270,7 +1314,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
     Atomics.store(grace, 0, 0);
     await Promise.all([called.promise, encoding]);
-    assert.equal(expireJob?.ms, 10_000);
+    assert.equal(expireJob?.ms, 30_000);
     const hungCalls = embeds;
     const hungExit = workerExit();
     expireJob.callback();
@@ -1290,7 +1334,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
     Atomics.store(grace, 0, 0);
     await Promise.all([held, inside]);
-    assert.equal(expireJob.ms, 10_000);
+    assert.equal(expireJob.ms, 30_000);
     const heldStarts = semanticStarts;
     // The supervisor chooses between "stop" and terminate() inside this callback.
     const terminate = t.mock.method(active, "terminate");
