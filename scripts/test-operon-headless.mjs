@@ -31,7 +31,8 @@ const notes = [
   "%%", "- [ ] Example", "%%",
   "- [ ] Plain checkbox",
 ].join("\r\n");
-const statuses = ["Open", "Planifié", "Finished", "Cancelled", "Active"].map((label, index) => ({
+// No task has the status "Waiting".
+const statuses = ["Open", "Planifié", "Finished", "Cancelled", "Active", "Waiting"].map((label, index) => ({
   id: "status" + index, label, isFinished: index === 2, isCancelled: index === 3,
   isScheduledTarget: index === 1, isTrackingTarget: index === 4,
 }));
@@ -294,6 +295,44 @@ try {
             }
           }
         }
+        // Statuses: label or full value, and an unknown value is not an empty result.
+        for (const [mode, client] of [["live", liveClient], ["filesystem", fs]]) {
+          for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
+            for (const [query, ids] of [
+              [{ statuses: ["Planifié"] }, ["child01"]],
+              [{ statuses: ["planifié"] }, ["child01"]],
+              [{ statuses: ["CN.Planifié"] }, ["child01"]],
+              [{ statuses: ["Planifié", "CN.Open"] }, ["child01", "root001"]],
+              [{ statuses: ["Waiting"] }, []],
+              [{ statusIds: ["status5"] }, []],
+            ]) {
+              const page = await callOperon(client, name, query);
+              const label = `${mode} ${name} ${JSON.stringify(query)}`;
+              assert.deepEqual(page.tasks.map(row => row.operonId).sort(), ids, label);
+              assert.equal(page.total, ids.length, label);
+            }
+            const values = statuses.map(status => "CN." + status.label);
+            for (const [query, unknown, known] of [
+              [{ statuses: ["Planifié", "Unheard"] }, ["Unheard"], values],
+              [{ statusIds: ["status99"] }, ["status99"], statuses.map(status => status.id)],
+              [{ pipelines: ["Nope"] }, ["Nope"], ["CN"]],
+              [{ pipelineIds: ["pipeline_no"] }, ["pipeline_no"], ["pipeline_cn"]],
+            ]) {
+              const refused = await callOperon(client, name, query, true);
+              const label = `${mode} ${name} ${JSON.stringify(query)}`;
+              assert.equal(refused.error?.code, "VALIDATION_ERROR", label);
+              assert.equal(refused.error.details.reasonCode, "operon_unknown_workflow_value", label);
+              assert.equal(refused.error.details.nextAction, "fix_request", label);
+              assert.deepEqual(refused.error.details.unknownFilters, [{ filter: Object.keys(query)[0], unknown, known }], label);
+            }
+          }
+          const described = (await client.listTools()).tools;
+          for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
+            const { description } = described.find(tool => tool.name === name);
+            assert.match(description, /count or list tasks by status, date or priority: total is the count/u, mode + name);
+            assert.match(description, /text search in notes does not count tasks correctly/u, mode + name);
+          }
+        }
         const health = await callOperon(fs, "operon_status");
         // Saved filters exist in this vault, but the filesystem never serves them.
         assert.equal(health.snapshot.capabilities.filterQuery, false);
@@ -397,6 +436,10 @@ try {
         assert.ok(invalid.violations.some(violation => violation.code === "unknown_workflow_status" && violation.operonId === "wrong01"));
         assert.ok(invalid.violations.some(violation => violation.code === "missing_parent_task" &&
           violation.operonId === "wrong01" && violation.target === "missing"));
+        // A status that left the configuration stays reachable by its exact value.
+        await writeFile(invalidStatus, "- [ ] Retired {{operonId:: wrong01}} {{status:: CN.Retired}}", "utf8");
+        const retired = await read("query_tasks", { statuses: ["cn.retired"], forceRefresh: true });
+        assert.deepEqual(retired.tasks.map(task => task.operonId), ["wrong01"]);
         await rm(invalidStatus);
         await rm(path.join(vault, notesPath));
         assert.equal((await read("list_tasks", { forceRefresh: true })).total, 1);
@@ -1208,6 +1251,12 @@ try {
         assert.equal(degraded.tasks[0].statusId, null);
         assert.match(degraded.limitations.join("\n"), /Legacy Operon data has no pipeline list/u);
         assert.match(degraded.limitations.join("\n"), /synchronization created the local copy/u);
+        // Without pipelines a label cannot be resolved: answer with a warning, never a refusal.
+        for (const [value, total] of [["CN.Open", 1], ["Open", 0]]) {
+          const page = await synchronized.query({ statuses: [value] });
+          assert.equal(page.total, total, value);
+          assert.match(page.limitations.join("\n"), /workflow configuration is unavailable/u, value);
+        }
         assert.deepEqual((await synchronized.validate()).violations, []);
       } finally {
         VaultFileService.prototype.readBirthtime = readBirthtime;

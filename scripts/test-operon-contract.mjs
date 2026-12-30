@@ -819,6 +819,34 @@ assert.equal("properties" in stripped.tasks[0], false);
   );
 }
 
+// statuses matches the full value or the visible label, in every pipeline that
+// has it. A retired status has no label and keeps its exact value.
+{
+  const withStatus = (operonId, status, statusLabel) => ({ ...task, operonId, status, statusLabel });
+  const envelope = {
+    source: "operon-live", stale: false, snapshotAt: "2026-07-20T12:00:00.000Z", snapshotAgeMs: 0,
+    operonVersion: "4.4.0", bridgeVersion: "0.9.7", contractVersion: OPERON_CONTRACT_VERSION,
+    snapshotSchemaVersion: 2, settingsSignature: "fnv1a32:01234567", generation: 42, capabilities, limitations: [],
+    tasks: [
+      withStatus("proj001", "Project.Planned", "Planned"),
+      withStatus("cont001", "Content.Planned", "Planned"),
+      withStatus("retire1", "Old.Planned", null),
+      withStatus("nostat1", null, null),
+    ],
+  };
+  for (const [statuses, ids] of [
+    [["Planned"], ["proj001", "cont001"]],
+    [["pLANNED"], ["proj001", "cont001"]],
+    [["content.planned"], ["cont001"]],
+    [["Old.Planned"], ["retire1"]],
+    [[""], ["nostat1"]],
+  ]) {
+    const result = queryOperonSnapshot(envelope, { statuses });
+    assert.deepEqual(result.tasks.map((item) => item.operonId).sort(), [...ids].sort(), JSON.stringify(statuses));
+    assert.equal(result.total, ids.length);
+  }
+}
+
 const galleryMatch = queryOperonSnapshot(
   {
     source: "operon-live",

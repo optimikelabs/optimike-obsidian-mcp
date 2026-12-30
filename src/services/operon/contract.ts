@@ -1680,6 +1680,8 @@ export interface OperonSnapshotEnvelope {
   generation: number | null;
   capabilities: z.infer<typeof OperonCapabilitiesSchema>;
   limitations: string[];
+  /** The workflow these tasks were read with, when it was persisted with them. */
+  workflow?: OperonConfiguration["configuration"]["workflow"] | null;
   tasks: OperonTask[];
 }
 
@@ -1702,7 +1704,7 @@ export interface OperonTaskPage {
   tasks: OperonTask[];
 }
 
-function normalizeNeedle(value: unknown): string {
+export function normalizeNeedle(value: unknown): string {
   return String(value ?? "")
     .trim()
     .toLocaleLowerCase();
@@ -1809,7 +1811,12 @@ export function filterOperonTasks(
     if (ids.size > 0 && !ids.has(task.operonId)) return false;
     if (sources.size > 0 && !sources.has(task.source)) return false;
     if (checkboxes.size > 0 && !checkboxes.has(task.checkbox)) return false;
-    if (statuses.size > 0 && !statuses.has(normalizeNeedle(task.status)))
+    // The full value ("Project.Planned") or the visible label ("Planned").
+    if (
+      statuses.size > 0 &&
+      !statuses.has(normalizeNeedle(task.status)) &&
+      !(task.statusLabel && statuses.has(normalizeNeedle(task.statusLabel)))
+    )
       return false;
     if (statusIds.size > 0 && !statusIds.has(normalizeNeedle(task.statusId)))
       return false;

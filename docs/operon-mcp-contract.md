@@ -117,6 +117,8 @@ packs.
 
 The cached metadata also stores the configuration used for that snapshot. Tasks project `statusId` and `pipelineId`, and queries accept `statusIds` / `pipelineIds`. Agents must prefer those stable IDs and canonical key names from `operon_get_configuration`; visible French or English labels are presentation values, not durable API identifiers.
 
+`statuses` accepts the full value (`Project.Planned`) or the visible label (`Planned`, in every pipeline that has it), case-insensitively. An unknown value in `statuses`, `statusIds`, `pipelines` or `pipelineIds` returns `VALIDATION_ERROR` with `reasonCode: "operon_unknown_workflow_value"`; `unknownFilters` gives, per filter, the `unknown` values and the `known` ones (at most 200, then `knownTruncated: true`). A value that a task still carries is known even if the configuration no longer has it. When the configuration is missing or comes from the stale fallback, the query answers and `limitations` carries the warning.
+
 ## Mutations
 
 Mutation tools call Bridge REST routes backed by the loaded engine's official mutation surface. Operon 3.x uses Developer API V1 typed preview → apply plans with host-owned recovery; legacy Kairélys versions continue to use their Public API v1 contract. Official task-workflow plans are opaque, session-bound handles: the MCP never reconstructs them and recovery continues only the same plan through its `recoveryRef`. No route edits Markdown, calls `TaskWriter` directly, invokes UI commands, or reflects into private methods.

@@ -41,7 +41,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_search_scope_unavailable", "headless_search_scope_ambiguous", "headless_search_scope_unreadable_note",
     "headless_note_case_ambiguous", "note_json_requires_obsidian", "semantic_sections_unavailable",
     "base_query_invalid_filter", "base_view_not_found", "invalid_base_path",
-    "operon_filesystem_inventory_incomplete", "operon_filesystem_task_link_unsupported",
+    "operon_filesystem_inventory_incomplete", "operon_filesystem_task_link_unsupported", "operon_unknown_workflow_value",
     "operation_cockpit_cursor_invalid", "operation_cockpit_limit_invalid",
     "invalid_alerts_cursor", "alerts_cursor_filter_mismatch", "alerts_cursor_journal_mismatch",
     "include_bytes_needs_alert_id", "alert_not_found",

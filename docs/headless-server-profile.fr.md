@@ -453,7 +453,9 @@ tâches, la validation et les relations stockées ou dérivées. Les réponses i
 et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
-comme partielle et les requêtes qui en dépendent sont refusées.
+comme partielle et les requêtes qui en dépendent sont refusées. Un filtre
+`statuses` répond quand même, par valeur exacte seulement, avec un avertissement
+dans `limitations`.
 Les listes, requêtes, lectures unitaires et relations renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
 construction du cache ou lorsqu’il change pendant la lecture. Une note que le
 cache n’a pas pu lire renvoie `operon_filesystem_note_unreadable`

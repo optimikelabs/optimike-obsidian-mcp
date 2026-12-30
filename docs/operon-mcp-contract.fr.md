@@ -153,6 +153,16 @@ Les agents doivent préférer les `statusId`, `pipelineId` et noms canoniques
 renvoyés par `operon_get_configuration`. Les libellés visibles en français ou en
 anglais ne sont pas des identifiants d’automatisation durables.
 
+`statuses` accepte la valeur complète (`Project.Planned`) ou le libellé visible
+(`Planned`, dans tous les pipelines qui l’ont), sans tenir compte de la casse.
+Une valeur inconnue dans `statuses`, `statusIds`, `pipelines` ou `pipelineIds`
+renvoie `VALIDATION_ERROR` avec `reasonCode: "operon_unknown_workflow_value"` ;
+`unknownFilters` donne, par filtre, les valeurs inconnues (`unknown`) et connues
+(`known`, 200 au plus, puis `knownTruncated: true`). Une valeur encore portée par
+une tâche est connue même si la configuration ne l’a plus. Quand la configuration
+manque ou vient du repli périmé, la requête répond et `limitations` porte
+l’avertissement.
+
 ## Mutations
 
 Les mutations passent par les routes REST du Bridge et la surface officielle du

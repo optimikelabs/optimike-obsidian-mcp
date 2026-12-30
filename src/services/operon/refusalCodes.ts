@@ -24,6 +24,8 @@ export const OPERON_REFUSAL_MESSAGES = {
     "Operon needs a fresh confirmation in the Obsidian window for this plan. Ask the vault owner to bring the window to the front, then apply again and confirm within 45 seconds.",
   consent_denied:
     "The vault owner declined this plan in Obsidian. Do not retry it without a new decision.",
+  operon_unknown_workflow_value:
+    "No Operon status or pipeline has this name, so nothing was counted. See unknownFilters for the refused values and the known ones, then correct the filter.",
   operon_index_not_settled:
     "Operon's index is still settling. Wait a few seconds, then retry the same request.",
   operon_filesystem_desktop_required:
@@ -61,7 +63,7 @@ export const OPERON_REFUSAL_CODES = Object.freeze(
 /** Bridge `error.code` values that are forwarded as public reason codes. */
 export const PUBLIC_OPERON_BRIDGE_REFUSAL_CODES: ReadonlySet<string> = new Set(
   OPERON_REFUSAL_CODES.filter(
-    (code) => code !== "operon_mutation_outcome_uncertain" && !code.startsWith("operon_filesystem_"),
+    (code) => code !== "operon_mutation_outcome_uncertain" && code !== "operon_unknown_workflow_value" && !code.startsWith("operon_filesystem_"),
   ),
 );
 

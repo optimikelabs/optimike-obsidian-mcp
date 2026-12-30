@@ -145,6 +145,10 @@ async function runTool(
 const RECOVERY_BLOCKED_NOTICE =
   "UNAVAILABLE in this runtime: OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set, so every call is refused with reasonCode operon_recovery_blocked_by_path_scope (a refusal, not an empty list; retrying cannot succeed). Do not call it; ask the vault owner to review uncertain Operon mutations. ";
 
+/** Shared by the two task-list tools, with and without Obsidian. */
+const TASK_COUNT_GUIDANCE =
+  " Use this tool to count or list tasks by status, date or priority: total is the count, even when the page is shorter. A text search in notes does not count tasks correctly. statuses accepts the full value (\"Project.Planned\") or the visible label (\"Planned\", in every pipeline that has it); an unknown status is refused with the known ones.";
+
 export async function registerOperonTools(server: McpServer, cache?: VaultCacheService, readsOnly = false): Promise<void> {
   const filesystem = configuredFilesystemOperonReads() ? filesystemOperonService(cache) : undefined;
   const service = new OperonService();
@@ -186,8 +190,8 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
     "operon_list_tasks",
     {
       description: filesystem
-        ? "List tasks decoded from the local Operon format. Supports pagination and returns filesystem provenance."
-        : "List Operon tasks from a live-generation-validated snapshot or an explicitly stale persisted fallback. Supports pagination and optional filters. No task mutation is performed.",
+        ? "List tasks decoded from the local Operon format. Supports pagination and returns filesystem provenance." + TASK_COUNT_GUIDANCE
+        : "List Operon tasks from a live-generation-validated snapshot or an explicitly stale persisted fallback. Supports pagination and optional filters. No task mutation is performed." + TASK_COUNT_GUIDANCE,
       inputSchema: filesystem
         ? filesystemReadInput(OperonQuerySchema.shape)
         : mcpSchema(OperonQuerySchema.shape),
@@ -205,8 +209,8 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
     "operon_query_tasks",
     {
       description: filesystem
-        ? "Query local Operon tasks with supported fields, dates, relations and list membership. Unsupported fields are refused."
-        : "Query Operon tasks by identity, text, source, checkbox, stable workflow/status IDs, visible workflow labels, priority, tier, path, tags, parent, dates, canonical/custom fields, or unmanaged file-task properties. Prefer pipelineIds/statusIds from operon_get_configuration so UI language changes do not break automations. fieldEquals matches a whole value (a list only in full and in order); use fieldIncludes for list membership, e.g. fieldIncludes: { assignees: \"Claude\" }. Responses always declare source and freshness.",
+        ? "Query local Operon tasks with supported fields, dates, relations and list membership. Unsupported fields are refused." + TASK_COUNT_GUIDANCE
+        : "Query Operon tasks by identity, text, source, checkbox, stable workflow/status IDs, visible workflow labels, priority, tier, path, tags, parent, dates, canonical/custom fields, or unmanaged file-task properties. Prefer pipelineIds/statusIds from operon_get_configuration so UI language changes do not break automations. fieldEquals matches a whole value (a list only in full and in order); use fieldIncludes for list membership, e.g. fieldIncludes: { assignees: \"Claude\" }. Responses always declare source and freshness." + TASK_COUNT_GUIDANCE,
       inputSchema: filesystem
         ? filesystemReadInput(OperonQuerySchema.shape)
         : mcpSchema(OperonQuerySchema.shape),

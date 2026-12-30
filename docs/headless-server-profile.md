@@ -414,7 +414,8 @@ tasks, validation and stored or derived relationships.
 Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
-as degraded coverage, and queries that require those settings are refused.
+as degraded coverage, and queries that require those settings are refused. A
+`statuses` filter still answers, by exact value only, with a warning in `limitations`.
 Task lists, queries, single-task reads and relationships return
 `operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
 building or changes during the read. A note the cache failed to read returns

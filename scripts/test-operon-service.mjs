@@ -1247,6 +1247,17 @@ try {
   });
   assert.equal("properties" in stripped.tasks[0], false);
 
+  // The persisted fallback may predate a new status: it warns, it never refuses.
+  state.mode = "offline";
+  const staleUnknown = await service.query({ statuses: ["Brand New"] });
+  assert.equal(staleUnknown.source, "operon-cache");
+  assert.equal(staleUnknown.total, 0);
+  assert.match(staleUnknown.limitations.join("\n"), /statuses: .*"Brand New"/u);
+  const staleKnown = await service.query({ statuses: ["InProgress"] });
+  assert.equal(staleKnown.total, 2);
+  assert.doesNotMatch(staleKnown.limitations.join("\n"), /statuses/u);
+  state.mode = "normal";
+
   assert.equal((await service.diagnostics()).operation, "diagnostics");
   assert.equal(
     (await service.findTasks({ text: "bridge", limit: 10 })).operation,
@@ -2927,6 +2938,10 @@ try {
     ),
     "v1 compatibility must disclose the flattened-list limitation",
   );
+  // This snapshot holds no configuration: an unknown status warns.
+  const withoutConfiguration = await legacyService.query({ statuses: ["Brand New"] });
+  assert.equal(withoutConfiguration.total, 0);
+  assert.match(withoutConfiguration.limitations.join("\n"), /workflow configuration is unavailable/u);
   tasks[0].fields.taskGallery = ["media/a,b.png", "media\\c;d.png"];
   state.mode = "normal";
   const postCallsBeforeV2Refresh = state.postCalls;
@@ -2946,6 +2961,18 @@ try {
     ),
     "the v1 compatibility limitation must disappear after a proven live v2 refresh",
   );
+  // A status that left the configuration stays reachable by its exact value.
+  {
+    const current = tasks[1];
+    tasks[1] = makeTask("bcd2345", {
+      status: "Project.Retired", statusId: null, statusLabel: null, pipeline: null, pipelineId: null,
+    });
+    state.generation += 1;
+    const retired = await legacyService.query({ statuses: ["project.retired"] });
+    assert.deepEqual(retired.tasks.map((task) => task.operonId), ["bcd2345"]);
+    tasks[1] = current;
+    state.generation += 1;
+  }
   config.obsidianSharedCacheDbPath = originalDbPath;
 
   // --- Latency: receipts before the refresh, read-after-write, coalescing ---
