@@ -21,6 +21,10 @@ Update the MCP server and reinstall the Bridge bundle. This release includes Ato
 
 ### Added
 
+#### Every mode
+
+- A tool call refused with `isError: true` carries `nextAction` (`retry`, `fix_request`, `reread_state`, `ask_person` or `stop`), `retryable` and `mutationMayHaveApplied`. When a write may have applied, `nextAction` is never `retry`. A generic message ends with "Follow nextAction." instead of "Retry later." when a retry is not the next step. Receipts keep their own fields, including Operon receipts with `ok: false`. See [after a refusal](docs/mcp-routing-guide.md#after-a-refusal). (#155)
+
 #### With Obsidian open
 
 - `operon_status`, `operon_get_configuration`, `operon_get_task`, `operon_validate` and `operon_update_task` accept `responseMode: "compact"`. It drops repeated task copies, available capabilities and fixed notices, and gives an update as its changed fields. Refusals, warnings, consent, uncertain outcomes and freshness stay complete. Without it, answers are unchanged. See [compact responses](docs/operon-mcp-contract.md#compact-responses).
@@ -87,6 +91,8 @@ The [headless server profile](docs/headless-server-profile.md#creating-new-notes
 - `smart_semantic_search` returns only notes that a direct read would serve, in every mode. Hidden, excluded, linked, outside, non-Markdown, deleted and unreadable paths are withheld before `top_k`, and the count appears only in server logs. `folders` matches whole path segments. Without a readable vault, search fails with `semantic_vault_unavailable`. (PR #368)
 - `smart_semantic_search` without a usable Smart Connections store refuses with `semantic_index_unavailable` and names what is missing, instead of `INTERNAL_ERROR`.
 - An argument that does not match a tool's input schema returns `VALIDATION_ERROR` with `reasonCode: invalid_tool_arguments` and the field name in `validationIssues`, in every mode. Received values are never echoed.
+- A write refused by the write policy names the rule: `write_mode_readonly`, `write_requires_full_mode`, `write_requires_file_path`, `write_content_too_large`, `write_batch_too_large` or `write_protected_frontmatter_key`. Operon writes switched off on the server return `mcp_operon_mutations_disabled`. An operation the installed Operon Bridge does not offer returns `operon_bridge_capability_unavailable`, instead of asking to retry. An invalid `operon_transition_task` input returns `invalid_tool_arguments` with `validationIssues`, like the other Operon tools. (#155)
+- A refused recovery (`*_recover`, `operon_recover_mutation`) always says `mutationMayHaveApplied: true`. Some refusals said `false`, although the write to recover may have applied. (#155)
 - A call with a string argument longer than 4,096 characters keeps its `reasonCode` and, over HTTP, its request ID. A refusal with `retryable: false` no longer says "Retry later". A request cancelled before admission says that it was not run and carries no `Retry-After`. (PR #385)
 - A ChatGPT image import refused because of its download host returns `asset_file_host_not_allowed`, the refused hostname and the setting to change. (PR #373)
 - When live mode is not configured, Operon mutations refuse with `operon_filesystem_desktop_required` and `retryable: false`, instead of asking to retry.

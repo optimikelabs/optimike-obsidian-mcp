@@ -86,6 +86,17 @@ assert.deepEqual(conversion.error.details.validationIssues, [
     message: "targetPath is required for file-to-inline conversion.",
   },
 ]);
+const transition = await rejectsInput("transitionTask", {
+  operonId: "abc1234",
+  expectedRevision: "r1",
+  "Private Unknown Key": "private-target",
+});
+assert.equal(transition.error.code, "VALIDATION_ERROR");
+assert.equal(transition.error.details.reasonCode, "invalid_tool_arguments");
+assert.ok(transition.error.details.validationIssues.length > 0);
+assert.equal(transition.error.details.nextAction, "fix_request");
+assert.equal(transition.error.details.mutationMayHaveApplied, false);
+assert.doesNotMatch(JSON.stringify(transition), /Private Unknown Key|private-target/u);
 const relationship = await rejectsInput("setRelationships", {
   operonId: "abc1234",
   expectedRevision: "r1",
