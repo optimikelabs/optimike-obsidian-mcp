@@ -101,15 +101,25 @@ async function upsert(answers, options = {}) {
   );
   assert.equal(sent, answers.length);
   assert.equal(outcome.ok, false);
-  return outcome.results[0].error.code;
+  // "Retry" is only general advice when no row may already be written.
+  const uncertain = outcome.results.some(({ error }) => error?.code.endsWith("outcome_unknown"));
+  assert.equal(/Reread the notes/u.test(outcome.diagnostics.recommendation), uncertain);
+  assert.equal(/Retry failed operations/u.test(outcome.diagnostics.recommendation + outcome.diagnostics.message), !uncertain && outcome.results.some(({ error }) => error?.code === "write_timeout"));
+  return outcome.results.map(({ error }) => error?.code ?? "written").join();
 }
 for (const continueOnError of [true, false]) {
   for (const first of [lostReply, timedOut, { ok: true, results: [] }])
     assert.equal(await upsert([first, conflict], { continueOnError }), "request_failed_outcome_unknown");
   assert.equal(await upsert([neverSent, conflict], { continueOnError }), "mtime_conflict", "nothing was sent before this conflict");
   assert.equal(await upsert([conflict], { continueOnError }), "mtime_conflict");
+  assert.equal(await upsert([timedOut, timedOut], { continueOnError }), "write_timeout");
   assert.equal(await upsert([lostReply, conflict], { continueOnError, dryRun: true }), "mtime_conflict", "a dry run never writes");
 }
+const rows = ["A", "B", "C"].map((name) => ({ file: `Private/${name}.md`, set: { safe: true }, expected_mtime: 1 }));
+assert.equal(
+  await upsert([lostReply, conflict, timedOut, { ok: true, results: [{ file: "", mtime: 2, changed: { keys: ["safe"] } }] }], { operations: rows, chunkSize: 3 }),
+  "request_failed_outcome_unknown,write_timeout,written",
+);
 
 console.log(
   "PASS: Bases legacy 2xx failures preserve cardinality/order while binding result paths to validated MCP request operations.",

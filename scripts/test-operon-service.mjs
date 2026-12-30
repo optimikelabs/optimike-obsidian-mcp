@@ -507,6 +507,15 @@ const server = http.createServer((request, response) => {
     });
     request.on("end", () => {
       const params = body ? JSON.parse(body) : {};
+      if (params.filterSetId === "key-refused") {
+        sendJson(response, 401, { errorCode: 40101, message: "fixture" });
+        return;
+      }
+      if (params.filterSetId === "proxy-refused") {
+        response.writeHead(401, { "content-type": "text/html" });
+        response.end("<h1>proxy</h1>");
+        return;
+      }
       if (params.filterSetId === "missing-filter") {
         sendJson(response, 404, {
           ok: false,
@@ -1300,6 +1309,18 @@ try {
   assert.equal(secondFilterPage.count, 1);
   assert.equal(secondFilterPage.hasMore, false);
   assert.equal(secondFilterPage.tasks[0].operonId, "bcd2345");
+  // Only Local REST API can refuse its own key; another 401 stays generic.
+  for (const [filterSetId, reasonCode, message] of [
+    ["key-refused", "local_rest_unauthorized", /refused the API key/u],
+    ["proxy-refused", "OPERON_BRIDGE_UNAUTHORIZED", /^Authentication is required/u],
+  ])
+    await assert.rejects(service.querySavedFilter({ filterSetId, limit: 1 }), (error) => {
+      const answer = errorHandlerModule.publicMcpToolErrorPayload(error, { operation: "operon_query_saved_filter", toolName: "operon_query_saved_filter", params: {} });
+      assert.equal(error.code, "UNAUTHORIZED");
+      assert.equal(answer.error.details.reasonCode, reasonCode);
+      assert.match(answer.error.message, message);
+      return true;
+    });
   await assert.rejects(
     () => service.querySavedFilter({ filterSetId: "missing-filter", limit: 1 }),
     (error) =>

@@ -27,6 +27,11 @@ const FALLBACK_RECOMMENDATION =
   "Do not retry blindly. Check obsidian_runtime_status, verify Local REST API and Bases Bridge, then use an explicit parser-YAML/filesystem fallback with validation if live REST remains unavailable.";
 const BUSY_RECOMMENDATION =
   "Obsidian or Bases Bridge looks busy, indexing, locked, or slow while processFrontMatter is running. Retry failed operations alone after a short backoff; keep chunkSize low until the vault is idle.";
+const UNKNOWN_OUTCOME_RECOMMENDATION =
+  "At least one row may already be written. Reread the notes of the rows whose outcome is unknown before any new write; send again only the rows marked retryable, alone and after a short backoff.";
+const UNKNOWN_OUTCOME_CODES = new Set([
+  "request_failed_outcome_unknown", "request_timeout_outcome_unknown", "missing_bridge_result", "missing_result",
+]);
 const PROTECTED_UPSERT_KEYS = new Set(["création", "creation", "modification"]);
 const PUBLIC_ERROR_MESSAGES: Record<string, string> = {
   base_not_found:
@@ -733,6 +738,10 @@ export async function processBasesUpsertRows(
       operation.code === "request_timeout_outcome_unknown",
   );
 
+  const recommendation = failedOperations.some((operation) => UNKNOWN_OUTCOME_CODES.has(operation.code))
+    ? UNKNOWN_OUTCOME_RECOMMENDATION
+    : hasBusyErrors ? BUSY_RECOMMENDATION : FALLBACK_RECOMMENDATION;
+
   return {
     ok: allResults.every((result) => !result.error),
     results: allResults,
@@ -740,12 +749,8 @@ export async function processBasesUpsertRows(
     diagnostics: {
       source: "bases-bridge-rest",
       phase: "upsert",
-      message: hasBusyErrors ? BUSY_RECOMMENDATION : undefined,
-      recommendation: allResults.some((result) => result.error)
-        ? hasBusyErrors
-          ? BUSY_RECOMMENDATION
-          : FALLBACK_RECOMMENDATION
-        : undefined,
+      message: hasBusyErrors ? recommendation : undefined,
+      recommendation: failedOperations.length > 0 ? recommendation : undefined,
     },
   };
 }

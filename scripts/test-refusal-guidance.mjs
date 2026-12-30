@@ -36,7 +36,7 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     "src/services/operations/headlessNoteCreateApply.ts: failure",
     "src/services/obsidianRestAPI/service.ts: bridgeReasonCode",
     "src/services/operon/contract.ts: z.string().min(1).max(128).optional()",
-    "src/services/operon/service.ts: bridgeCode ?? descriptor.reasonCode",
+    "src/services/operon/service.ts: bridgeCode ?? obsidianAnswerReason(error.response) ?? descriptor.reasonCode",
     "src/mcp-server/tools/obsidianReadNoteTool/registration.ts: reasonCode",
     "src/mcp-server/tools/basesUpsertRowsTool/logic.ts: code",
     "src/services/operations/nativeNoteMoveOperationAdapter.ts: reasonCode",

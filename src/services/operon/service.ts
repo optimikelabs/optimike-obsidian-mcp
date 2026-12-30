@@ -521,7 +521,7 @@ export class OperonService {
       descriptor.message,
       this.requestContext(operation, {
         httpStatus: status,
-        reasonCode: bridgeCode ?? descriptor.reasonCode,
+        reasonCode: bridgeCode ?? obsidianAnswerReason(error.response) ?? descriptor.reasonCode,
         hasBridgeCode: typeof nativeError?.code === "string",
         ...(retryable === undefined ? {} : { retryable }),
       }),
