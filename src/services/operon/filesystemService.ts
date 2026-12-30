@@ -18,6 +18,7 @@ import {
   projectFilesystemTask, splitOperonList, supportsFilesystemField, type FilesystemConfiguration,
 } from "./filesystemFormat.js";
 import type { ScheduleValueField } from "./filesystemScheduleValues.js";
+import { checkWorkflowFilters } from "./workflowFilters.js";
 import { OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES, type OperonRefusalCode } from "./refusalCodes.js";
 
 const baseLimitations = [
@@ -469,7 +470,8 @@ export class FilesystemOperonService {
     });
     const search = Boolean(query.search?.trim());
     this.checkFileDates(candidates, requested, search);
-    const needsWorkflow = query.statuses?.length || query.statusIds?.length || query.pipelines?.length || query.pipelineIds?.length ||
+    // statuses compares stored values. IDs and pipelines exist only in the settings.
+    const needsWorkflow = query.statusIds?.length || query.pipelines?.length || query.pipelineIds?.length ||
       query.checkboxes?.length || query.tiers?.length || query.priorities?.length ||
       query.sort?.some(sort => ["status", "pipeline", "priority", "tier"].includes(sort.field));
     if (needsWorkflow && (!snapshot.capabilities.configuration || legacyWithoutPipelines)) {
@@ -529,10 +531,14 @@ export class FilesystemOperonService {
         (id === null || !query.operonIds?.length || query.operonIds.includes(id))));
     this.checkQueryFields(query, view);
     if (!single) this.checkDuplicates(view.snapshot.tasks);
-    const projectedSnapshot = { ...view.snapshot, tasks: view.snapshot.tasks.map(filesystemTaskForRead) };
+    const workflow = view.snapshot.capabilities.configuration && !view.legacyWithoutPipelines ? view.configuration.workflow : null;
+    const projectedSnapshot = { ...view.snapshot, workflow, tasks: view.snapshot.tasks.map(filesystemTaskForRead) };
+    // The synchronized settings may be older than the notes: never authoritative.
+    const warnings = checkWorkflowFilters(projectedSnapshot.tasks, query, workflow, false);
     const page = queryOperonSnapshot(projectedSnapshot, query);
     return {
       ...page,
+      limitations: [...page.limitations, ...warnings],
       ...view.provenance,
       partial: false,
       stale: !query.forceRefresh,

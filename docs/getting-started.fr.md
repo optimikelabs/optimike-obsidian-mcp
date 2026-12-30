@@ -28,10 +28,10 @@ Ouvrez la [dernière version publiée](https://github.com/optimikelabs/optimike-
 Notez son numéro et téléchargez `optimike-bridge-bundle-v<version>.zip` depuis la
 même page : l’étape 3 en a besoin.
 
-Remplacez `v4.0.2` par ce numéro :
+Remplacez `v4.0.3` par ce numéro :
 
 ```bash
-git clone --branch v4.0.2 https://github.com/optimikelabs/optimike-obsidian-mcp.git
+git clone --branch v4.0.3 https://github.com/optimikelabs/optimike-obsidian-mcp.git
 cd optimike-obsidian-mcp
 npm install
 npm run build

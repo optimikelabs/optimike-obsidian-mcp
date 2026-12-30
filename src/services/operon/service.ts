@@ -11,6 +11,7 @@ import { assertWriteAllowed } from "../writePolicy.js";
 import { applyWalSizeLimit } from "../sqliteWal.js";
 import { obsidianAnswerReason, obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
 import { PUBLIC_OPERON_BRIDGE_REFUSAL_CODES } from "./refusalCodes.js";
+import { checkWorkflowFilters } from "./workflowFilters.js";
 import {
   OPERON_CONTRACT_VERSION,
   OPERON_PUBLIC_INPUT_MESSAGES,
@@ -1774,6 +1775,7 @@ export class OperonService {
               ]),
             ]
           : (meta.status?.limitations ?? []),
+        workflow: meta.configuration?.configuration.workflow ?? null,
         tasks,
       };
     } finally {
@@ -2540,7 +2542,14 @@ export class OperonService {
   ): Promise<OperonTaskPage> {
     const query = parseOperonInput(OperonQuerySchema, queryInput);
     const snapshot = await this.ensureSnapshot(query.forceRefresh, signal);
-    return queryOperonSnapshot(snapshot, query);
+    const warnings = checkWorkflowFilters(
+      snapshot.tasks,
+      query,
+      snapshot.workflow ?? null,
+      !snapshot.stale,
+    );
+    const page = queryOperonSnapshot(snapshot, query);
+    return { ...page, limitations: [...page.limitations, ...warnings] };
   }
 
   async querySavedFilter(input: unknown): Promise<Record<string, unknown>> {

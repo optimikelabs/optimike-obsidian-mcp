@@ -10,6 +10,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { generateUUID, sanitizeInputForLogging } from "../index.js"; // Import from main barrel file
 import { logger } from "./logger.js";
 import { isPublicToolInputIssues, type PublicToolInputIssues } from "./toolInputValidation.js";
+import { isPublicUnknownWorkflowFilters, type UnknownWorkflowFilters } from "../../services/operon/workflowFilters.js";
 import { BASE_FORMULA_ENGINE_REFUSAL, isPublicFormulaCheck, type PublicFormulaCheck } from "../../services/basesEngineContract.js";
 import { BASE_QUERY_FILTER_ERROR, isBaseQueryFilterNode } from "../../services/baseQueryFilter.js";
 import { DECLARED_BASE_FEATURES } from "../../services/headlessDeclaredBaseFeatures.js";
@@ -240,6 +241,8 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "recoveryRef",
   "reasonCode",
   "validationIssues",
+  // Unknown Operon status or pipeline: the caller's values and the known ones.
+  "unknownFilters",
   "filterNode",
   "targetBaseFeature",
   "targetBaseConstruction",
@@ -270,9 +273,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "outcome",
 ]);
 
-type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck;
+type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost", "unknownFilters"]);
 
 // A reasonCode is released only from the server's own closed catalogue
 // (SAFE_PUBLIC_REASON_CODES), so it carries no caller content. It must survive
@@ -803,6 +806,7 @@ function isSafeDiagnosticValue(
   value: unknown,
 ): value is SafeDetailValue {
   if (field === "validationIssues") return isPublicToolInputIssues(value);
+  if (field === "unknownFilters") return isPublicUnknownWorkflowFilters(value);
   if (field === "formulaCheck") return isPublicFormulaCheck(value);
   if (typeof value === "string") return isSafeDiagnosticString(field, value);
   if (typeof value === "boolean") {

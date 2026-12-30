@@ -54,6 +54,29 @@ for (const code of OPERON_REFUSAL_CODES) {
 assert.ok(PUBLIC_OPERON_BRIDGE_REFUSAL_CODES.has("revision_conflict"));
 assert.ok(!PUBLIC_OPERON_BRIDGE_REFUSAL_CODES.has("operon_mutation_outcome_uncertain"));
 
+// 2b. An unknown status reaches the caller with the known ones, never the logs,
+//     and only from the workflow check itself.
+{
+  const { checkWorkflowFilters } = await import("../dist/services/operon/workflowFilters.js");
+  const { logger } = await import("../dist/utils/index.js");
+  const workflow = { pipelines: [{ id: "p", name: "Project", statuses: [{ id: "s", label: "Planned", value: "Project.Planned" }] }] };
+  const query = { statuses: ["Private typo"] };
+  let refusal;
+  try { checkWorkflowFilters([], query, workflow, true); } catch (error) { refusal = error; }
+  const logged = [];
+  const original = logger.error;
+  logger.error = (...entry) => { logged.push(entry); };
+  let payload;
+  try { payload = publicPayload(refusal); } finally { logger.error = original; }
+  assert.deepEqual(payload.error.details.unknownFilters,
+    [{ filter: "statuses", unknown: ["Private typo"], known: ["Project.Planned"] }]);
+  assert.equal(logged.length, 1);
+  assert.doesNotMatch(JSON.stringify(logged), /Private typo|Project\.Planned/u);
+  const forged = publicPayload(new McpError(BaseErrorCode.VALIDATION_ERROR, "x",
+    { reasonCode: "operon_unknown_workflow_value", unknownFilters: [{ filter: "statuses", unknown: ["Private typo"], known: [] }] }));
+  assert.equal(forged.error.details.unknownFilters, undefined);
+}
+
 // 3. An unknown code stays masked.
 {
   const payload = publicPayload(

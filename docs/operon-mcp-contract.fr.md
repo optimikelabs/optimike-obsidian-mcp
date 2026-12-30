@@ -153,6 +153,26 @@ Les agents doivent préférer les `statusId`, `pipelineId` et noms canoniques
 renvoyés par `operon_get_configuration`. Les libellés visibles en français ou en
 anglais ne sont pas des identifiants d’automatisation durables.
 
+`statuses` accepte la valeur complète (`Project.Planned`) ou le libellé visible
+(`Planned`, dans tous les pipelines qui l’ont), sans tenir compte de la casse.
+La valeur complète d’un statut ne sélectionne que lui, même si un autre statut a
+ce texte comme libellé.
+Avec la configuration live, une valeur inconnue dans `statuses`, `statusIds`, `pipelines` ou `pipelineIds`
+renvoie `VALIDATION_ERROR` avec `reasonCode: "operon_unknown_workflow_value"` ;
+`unknownFilters` donne, par filtre, les valeurs inconnues (`unknown`) et connues
+(`known`, 200 au plus, puis `knownTruncated: true`). Un statut porté par une
+tâche mais absent de la configuration reste trouvable par sa valeur complète, que
+`known` liste. Il n’a pas de libellé déclaré : son libellé seul est inconnu.
+
+Un repli périmé ou une copie synchronisée peut être plus ancien que les tâches.
+La requête répond alors au lieu de refuser, et `limitations` nomme les valeurs
+inconnues et liste les valeurs connues. Un total par `pipelines` ou `pipelineIds`
+avertit aussi quand des tâches ont un statut que cette copie ne connaît pas. En
+lecture locale sans aucune configuration de pipelines Operon, `statuses` compare
+les valeurs stockées et avertit, tandis que `statusIds`, `pipelines` et
+`pipelineIds` renvoient `operon_filesystem_filter_unsupported` : les identifiants
+et les pipelines n’existent que dans cette configuration.
+
 ## Mutations
 
 Les mutations passent par les routes REST du Bridge et la surface officielle du

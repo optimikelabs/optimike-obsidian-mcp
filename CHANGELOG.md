@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.3] - 2026-12-30
+
+Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.0.3.md) and [French](docs/releases/4.0.3.fr.md) release notes.
+
+### Fixed
+
+- `operon_query_tasks` and `operon_list_tasks` find tasks by the visible label of a status (`Planned`) as well as its full value (`Project.Planned`), with and without Obsidian. A label used in several pipelines matches all of them, and composed and decomposed accents are equal. A full value selects its own status only. The label used to return `total: 0` without a warning.
+- With Obsidian, an unknown value in `statuses`, `statusIds`, `pipelines` or `pipelineIds` is refused with `reasonCode: operon_unknown_workflow_value`. `unknownFilters` names the refused values and the known ones. A known status without a task still returns 0, and a status that a task carries but the configuration does not have is found by its full value, which the known values include. Without Obsidian, or from the stale snapshot, the configuration may be late: the query answers, and `limitations` names the unknown values and lists the known ones.
+- Without Obsidian and without readable Operon pipelines, a `statuses` filter now answers from the stored values, with a warning. It was refused. `statusIds`, `pipelines` and `pipelineIds` are still refused in that case.
+
+### Changed
+
+- The descriptions of both tools say that they count and list tasks by status, date or priority, and that a text search in notes does not count tasks correctly.
+
 ## [4.0.2] - 2026-12-30
 
 Update the MCP server, then reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.0.2.md) and [French](docs/releases/4.0.2.fr.md) release notes.

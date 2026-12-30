@@ -1,6 +1,6 @@
 {
   "name": "optimike-obsidian-mcp",
-  "version": "4.0.2",
+  "version": "4.0.3",
   "description": "Unified Obsidian MCP server with shared local cache, Operon and Tasks tools, Bases support, semantic search, runtime observability, and degraded read mode for durable agent workflows.",
   "main": "dist/index.js",
   "files": [
@@ -190,6 +190,8 @@
     "docs/releases/3.23.5.fr.md",
     "docs/releases/4.0.0.md",
     "docs/releases/4.0.0.fr.md",
+    "docs/releases/4.0.3.md",
+    "docs/releases/4.0.3.fr.md",
     "docs/releases/4.0.2.md",
     "docs/releases/4.0.2.fr.md",
     "docs/releases/4.0.1.md",
