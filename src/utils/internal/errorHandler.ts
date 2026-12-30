@@ -305,6 +305,11 @@ const HEADLESS_SEARCH_MESSAGES = new Map([
   ["headless_search_cancelled", "Local filesystem search was cancelled."],
 ]);
 
+/** Whether a reason code belongs to the closed list that can leave the server. */
+export function isPublicReasonCode(value: string): boolean {
+  return SAFE_PUBLIC_REASON_CODES.has(value);
+}
+
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
   "global_search_timeout",
@@ -749,7 +754,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   }
   if (field === "planDigest" || field === "observedSha256") return /^[a-f0-9]{64}$/u.test(value);
   if (field === "preparationCheck") return isDatePreparationCheck(value);
-  if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
+  if (field === "reasonCode") return isPublicReasonCode(value);
   if (field === "syncWriteRefusal") {
     return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
   }

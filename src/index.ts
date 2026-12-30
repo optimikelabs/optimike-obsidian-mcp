@@ -58,13 +58,18 @@ let governedNoteReplaceRuntime: GovernedNoteReplaceRuntime | undefined;
 let governedBaseFormulaRuntime: GovernedBaseFormulaRuntime | undefined;
 let governedCanvasRuntime: GovernedCanvasRuntime | undefined;
 
+let shutdownExitCode = 0;
+
 /**
  * Gracefully shuts down the main MCP server.
  * Handles process termination signals (SIGTERM, SIGINT) and critical errors.
  *
  * @param signal - The signal or event name that triggered the shutdown (e.g., "SIGTERM", "uncaughtException").
+ * @param code - Exit code after a clean shutdown: 0 for a signal, 1 for a fatal error, so a supervisor restarts it.
  */
-const shutdown = async (signal: string) => {
+const shutdown = async (signal: string, code: 0 | 1) => {
+  // A fatal error during a normal shutdown still counts as a failure.
+  if (code) shutdownExitCode = code;
   // Define context for the shutdown operation
   const shutdownContext = requestContextService.createRequestContext({
     operation: "Shutdown",
@@ -143,7 +148,7 @@ const shutdown = async (signal: string) => {
     await vaultCacheService?.close();
     logger.flushSuppressed();
     logger.info("Graceful shutdown completed successfully", shutdownContext);
-    process.exit(0);
+    process.exit(shutdownExitCode);
   } catch (error) {
     // Handle any errors during shutdown
     logger.error(
@@ -359,13 +364,9 @@ const start = async () => {
       obsidianService,
       vaultCacheService,
     );
-    try {
-      await governedNoteReplaceRuntime?.checkStartup();
-    } catch (error) {
-      const reason = (error as { details?: { reasonCode?: unknown } })?.details?.reasonCode;
-      throw new StartupFailure(`Note creation without Obsidian is not configured correctly${typeof reason === "string" ? ` (${reason})` : ""}: ${
-        error instanceof Error ? error.message : String(error)}`, { cause: error });
-    }
+    step = "Note creation without Obsidian is not configured correctly";
+    await governedNoteReplaceRuntime?.checkStartup();
+    step = "Opening the governed write journals";
     governedBaseFormulaRuntime =
       createGovernedBaseFormulaRuntime(obsidianService);
     governedCanvasRuntime = createGovernedCanvasRuntime(obsidianService);
@@ -498,8 +499,8 @@ const start = async () => {
     // --- Signal and Error Handling Setup ---
 
     // Handle process signals for graceful shutdown
-    process.on("SIGTERM", () => shutdown("SIGTERM"));
-    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM", 0));
+    process.on("SIGINT", () => shutdown("SIGINT", 0));
 
     // Handle uncaught exceptions
     process.on("uncaughtException", async (error) => {
@@ -515,9 +516,8 @@ const start = async () => {
       );
       reportFatal("Server stopped by an uncaught exception", error);
       // Attempt graceful shutdown; shutdown() handles its own errors.
-      await shutdown("uncaughtException");
-      // If shutdown fails internally, it will call process.exit(1).
-      // If shutdown succeeds, it calls process.exit(0).
+      await shutdown("uncaughtException", 1);
+      // The exit code is 1 whether or not the cleanup succeeds.
       // If shutdown itself throws unexpectedly *before* exiting, this process might terminate abruptly,
       // but the core shutdown logic is handled within shutdown().
     });
@@ -536,7 +536,7 @@ const start = async () => {
       );
       reportFatal("Server stopped by an unhandled rejection", reason);
       // Attempt graceful shutdown; shutdown() handles its own errors.
-      await shutdown("unhandledRejection");
+      await shutdown("unhandledRejection", 1);
       // Similar logic as uncaughtException: shutdown handles its exit codes.
     });
   } catch (error) {
