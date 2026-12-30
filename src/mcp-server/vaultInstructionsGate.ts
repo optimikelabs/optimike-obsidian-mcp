@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { refusalGuidance } from "../services/refusalGuidance.js";
+import { BaseErrorCode } from "../types-global/errors.js";
 import { visibleToolGuidance } from "./toolExposureGuidance.js";
 import { restrictedToolNames } from "./toolProfileRuntime.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
@@ -445,7 +447,7 @@ export function projectVaultInstructionsResult(
           ...error,
           message: projectVaultInstructionsText(error.message, exposed, report.mode === "enforce"),
           ...(!exposed.has(READ_TOOL) && error.details?.reasonCode === "vault_instructions_unread" && {
-            details: { ...error.details, retryable: false },
+            details: { ...error.details, retryable: false, nextAction: "ask_person" },
           }),
         },
       }),
@@ -597,7 +599,7 @@ function refusal(
   retryable = code !== "vault_instructions_target_unresolved",
 ) {
   const errorCode =
-    code === "vault_instructions_unavailable" ? "SERVICE_UNAVAILABLE" : "FORBIDDEN";
+    code === "vault_instructions_unavailable" ? BaseErrorCode.SERVICE_UNAVAILABLE : BaseErrorCode.FORBIDDEN;
   return {
     content: [
       {
@@ -610,7 +612,8 @@ function refusal(
             message,
             details: {
               reasonCode: code,
-              retryable,
+              // The gate answers before the tool runs.
+              ...refusalGuidance({ code: errorCode, toolName: "", reasonCode: code, retryable, mutationMayHaveApplied: false }),
             },
           },
           vaultInstructions,

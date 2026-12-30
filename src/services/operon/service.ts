@@ -1108,7 +1108,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.FORBIDDEN,
         "Operon apply is disabled. Set OPERON_MUTATIONS_ENABLED=true after validating the live Bridge.",
-        this.requestContext(`operon_${action}`, { operonId }),
+        this.requestContext(`operon_${action}`, { operonId, reasonCode: "mcp_operon_mutations_disabled" }),
       );
     }
     const status = await this.fetchLiveStatus();
@@ -2776,16 +2776,7 @@ export class OperonService {
   }
 
   async transitionTask(input: unknown): Promise<OperonMutationResult> {
-    const parsed = OperonTransitionTaskSchema.safeParse(input);
-    if (!parsed.success) {
-      throw new McpError(
-        BaseErrorCode.VALIDATION_ERROR,
-        parsed.error.issues[0]?.message ??
-          "Provide exactly one of status, statusId or intent.",
-        this.requestContext("operon_transition"),
-      );
-    }
-    const params: OperonTransitionTask = parsed.data;
+    const params: OperonTransitionTask = parseOperonInput(OperonTransitionTaskSchema, input);
     const payload = params.intent
       ? (this.journaledTransitionTarget(params) ??
         (await this.resolveTransitionIntent(params)))
@@ -3095,6 +3086,7 @@ export class OperonService {
         "Operon recovery is disabled. Set OPERON_MUTATIONS_ENABLED=true only after validating the live Bridge.",
         this.requestContext("operon_recover_mutation", {
           recoveryRef: params.recoveryRef,
+          reasonCode: "mcp_operon_mutations_disabled",
         }),
       );
     }

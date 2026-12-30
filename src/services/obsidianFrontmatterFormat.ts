@@ -49,6 +49,7 @@ export function rejectNonCanonical(result: { content: string; normalized: boolea
 export function canonicalRejection(error: unknown) {
   return error instanceof FrontmatterNotCanonical ? {
     code: "VALIDATION_ERROR", reason: "frontmatter_not_obsidian_canonical", expectedFrontmatter: error.expectedFrontmatter,
+    nextAction: "fix_request", retryable: false, mutationMayHaveApplied: false,
   } : undefined;
 }
 
@@ -62,7 +63,7 @@ export function preparationPlanRejection(error: unknown) {
   return error instanceof DatePreparationPlanFailure ? {
     ok: false,
     error: { code: "CONFLICT", reasonCode: "date_preparation_completed_plan_unverified",
-      message: "La préparation des dates a modifié la note avant l'échec du plan. Relisez la note et les opérations en attente avant toute reprise.", mutationMayHaveApplied: true },
+      message: "La préparation des dates a modifié la note avant l'échec du plan. Relisez la note et les opérations en attente avant toute reprise.", nextAction: "reread_state", retryable: false, mutationMayHaveApplied: true },
     datePreparation: error.datePreparation,
   } : undefined;
 }

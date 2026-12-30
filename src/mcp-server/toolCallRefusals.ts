@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { HEADLESS_MARKDOWN_FAMILIES } from "../services/operations/headlessMarkdownPlanPolicy.js";
+import { refusalGuidance } from "../services/refusalGuidance.js";
 import { BaseErrorCode } from "../types-global/errors.js";
 import {
   getToolSurfaceEntry,
@@ -71,8 +72,8 @@ export function toolCallRefusal(
   surface?: ToolCallSurface,
 ) {
   const requestId = activeHttpRequestId() ?? randomUUID();
-  const details = { reasonCode, retryable: false, requestId };
   const { code, message: defaultMessage } = TOOL_CALL_REFUSALS[reasonCode];
+  const details = { reasonCode, requestId, ...refusalGuidance({ code, toolName: name, reasonCode, retryable: false }) };
   const message = reasonCode === "tool_requires_obsidian" &&
     name === "obsidian_note_links" && surface?.registrationMode === "headless-readonly"
     ? "Open Obsidian Desktop and connect to the live runtime, or enable the headless link index with a filesystem cache. Then refresh the tool list."

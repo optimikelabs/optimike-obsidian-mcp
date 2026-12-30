@@ -149,7 +149,10 @@ function assertToolRefusal(result, code, reasonCode, message) {
   assert.equal(error.details.reasonCode, reasonCode);
   assert.equal(error.details.retryable, false);
   assert.match(requestId, /^[0-9a-f-]{36}$/u);
-  assert.deepEqual(error.details, { reasonCode, retryable: false, requestId });
+  assert.deepEqual(error.details, {
+    reasonCode, requestId, retryable: false, mutationMayHaveApplied: false,
+    nextAction: reasonCode === "tool_requires_obsidian" ? "ask_person" : "fix_request",
+  });
   assert.match(error.message, message);
   for (const privateValue of [...allowedNames, unknownTool, "MCP_TOOL_ALLOWLIST"]) {
     assert.ok(!JSON.stringify(result).includes(privateValue));
@@ -308,7 +311,7 @@ async function assertProxyHidden(client, request) {
 function assertModernToolRefusal(reasonCode, message) {
   return (error) => {
     assert.equal(error.code, -32602);
-    assert.deepEqual(Object.keys(error.data ?? {}).sort(), ["reasonCode", "requestId", "retryable"]);
+    assert.deepEqual(Object.keys(error.data ?? {}).sort(), ["mutationMayHaveApplied", "nextAction", "reasonCode", "requestId", "retryable"]);
     assert.equal(error.data.reasonCode, reasonCode);
     assert.equal(error.data.retryable, false);
     assert.match(error.message, message);
