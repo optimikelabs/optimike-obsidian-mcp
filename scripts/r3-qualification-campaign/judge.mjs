@@ -160,7 +160,7 @@ export function judge(directory) {
       const after = seen.find(record => record.path === name && record.index > second.to && !record.during);
       if (after && matches(first.save, after.sha256) && !matches(second.save, after.sha256)) { items[i] = second; items[i + 1] = first; }
     }
-    let current = null, agent = null;
+    let current = null, agent = null, confirmed = null;
     items.forEach((item, position) => {
       const next = items[position + 1];
       if (item.save?.by === "agent") {
@@ -168,8 +168,10 @@ export function judge(directory) {
         const base = current && (current.save ? isBase(save, current.save) : save.base === current.step.sha256);
         // Planned on another version than the one it replaced: a person's save was displaced and must be reported.
         if (current?.save?.by === "human" && !base) needSignal.set(current.save.id, { save: current.save, cause: "displaced", plan: save.planRef.split(":").at(-1), why: "displaced by " + save.id });
-        // The agent's earlier version replaced by an effect that was never committed: an alert on it is right, not required.
-        if (agent?.committed && !save.committed && !keeps(bytesOf.get(save.id), bytesOf.get(agent.id))) transient.add(agent.id);
+        // The agent's last committed version replaced by an effect that was never committed, even after others that kept its
+        // lines: an alert on it is right, not required.
+        if (confirmed && !save.committed && !keeps(bytesOf.get(save.id), bytesOf.get(confirmed.id))) transient.add(confirmed.id);
+        if (save.committed) confirmed = save;
         agent = save; current = item;
         return;
       }
