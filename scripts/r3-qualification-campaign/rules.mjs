@@ -1,0 +1,64 @@
+// The rules of the R3 campaign, written down before it runs. This file is part of the judge's fingerprint: changing a rule
+// makes every calibration and every campaign played with the former one worthless, so no rule can be adjusted afterwards.
+// The texts are in French: the report prints them as they are, for the person who decides.
+
+/** The owner's criterion (2026-12-03), laboratory half. */
+export const SAVES = 3_000;
+
+/** Minimum passages, on top of the random draw, each one counted only when it was really reached. */
+export const MINIMUMS = { stop: 10, delete: 30, rename: 30, disk: 3 };
+
+/** The exact steps a random kill rarely hits: the product's own stop points (inert outside NODE_ENV=test). */
+export const STOPS = [
+  { name: "replace before_replace_dates", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "before_replace_dates" } },
+  { name: "replace after_replace_prepare", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "after_replace_prepare" } },
+  { name: "replace during_stage_write", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "during_stage_write" } },
+  { name: "replace after_exchange", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "after_exchange" } },
+  { name: "replace after_publication", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "after_publication" } },
+  { name: "create after_prepare", kind: "create", env: { OPTIMIKE_TEST_R3_CRASH: "after_prepare" } },
+  { name: "create stage_partial", kind: "create", env: { OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "stage_partial" } },
+  { name: "create linking_recorded", kind: "create", env: { OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "linking_recorded" } },
+  { name: "create after_link", kind: "create", env: { OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "after_link" } },
+  { name: "person before exchange", kind: "replace", env: {}, intruder: true },
+  { name: "person before exchange, then a stop", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "after_exchange" }, intruder: true },
+];
+
+/** A real full disk (a small tmpfs filled to its last byte) at each place the server writes. */
+export const DISK_CASES = ["journal/create", "journal/replace", "vault/create", "vault/replace", "state/create", "state/replace", "journal/person"];
+
+/** Longest run of one launch, in minutes: a server that keeps suspending agents would otherwise keep it going for ever. */
+export const MAX_MINUTES = 150;
+
+/** The one unknown outcome the campaign can accept (PENDING below), and the one stop point where a creation may end as
+ * "failed", the product's final but uncertified outcome. Neither counts among the recognised saves. */
+export const PENDING_REASON = "save_journal_publication_pending";
+export const FAILED_AT = "stop: create linking_recorded";
+
+/** Any of these stops the campaign at once: the cause is given back, nothing is counted further. */
+export const BLOCKING = { unrecoverable: "sauvegarde irrécupérable", "altered-bytes": "octets altérés dans le magasin", unsignalled: "disparition non signalée",
+  "false-alert": "fausse alerte", "alert-not-shown": "alerte stockée mais non montrée", "false-success": "faux succès", "false-refusal": "faux refus",
+  "foreign-bytes": "octets que personne n’a écrits", vanished: "note disparue", "reach-mismatch": "sauvegarde hors de portée non prévue", "unproven-unknown": "issue inconnue sans preuve ni avis" };
+/** A family of defects: its kind, and the cause when the judge names one. */
+export const familyOf = violation => violation.cause ? violation.kind + ":" + violation.cause : violation.kind;
+export const familyName = family => { const [kind, cause] = family.split(":"); return (BLOCKING[kind] ?? kind) + (cause === "displaced" ? " (version humaine déplacée)" : cause ? ` (${cause})` : ""); };
+
+/** Printed at the top of every report. */
+export const LIMITS = [
+  "Les autres appareils sont simulés par des écritures sur un seul disque.",
+  "Aucun vrai Obsidian Sync : une version d’un autre appareil jamais arrivée sur le serveur n’est pas testée.",
+  "Aucun téléphone : les 300 sauvegardes réelles, dont 30 sur téléphone, restent à faire.",
+  "Aucune capture dans Obsidian : l’extension du magasin de sauvegardes n’est pas lancée.",
+  "Une alerte est vérifiée jusqu’à la réponse de l’outil seulement : rien ne prouve qu’une personne la voit.",
+  "La restauration d’une version par une personne n’est pas jouée : le juge vérifie que les octets exacts sont là.",
+  "Arrêt brutal de processus seulement : une coupure de courant n’est pas testée.",
+];
+
+export const OUT_OF_REACH = "Une sauvegarde est « hors de portée » seulement si les trois conditions sont vraies : une personne l’a écrite ; une personne l’a remplacée avant qu’un agent demande quoi que ce soit sur cette note ; le banc l’avait annoncée AVANT de l’écrire. Le serveur ne lit une note que lorsqu’un agent la demande ou l’a déjà écrite : il n’a eu aucune occasion de la voir. Dans un vrai coffre, c’est l’extension Obsidian qui la garde. Nombre attendu : une par manche complète. Toute autre sauvegarde perdue est une violation.";
+
+export const DISPLACED = "Une version humaine déplacée par l’échange d’un agent exige une alerte ouverte, stockée et listée, qui nomme la note et l’empreinte de cette version humaine. Le reçu de l’agent, ou un avis qui ne cite que la version de l’agent, ne compte pas : c’est une disparition non signalée (décision du 30/12/2026).";
+
+export const NOT_REQUIRED = "Disparitions que le juge n’exige pas de signaler : une version d’agent remplacée par une écriture d’agent jamais confirmée, ou perdue puis remplacée encore avant que le serveur ait eu une occasion de la voir (2 secondes de repos, documentées). Leurs octets restent exigés ; seul leur nombre est donné ici.";
+
+export const PENDING = "Une écriture d’agent peut rester « inconnue » pour toujours quand une personne enregistre après l’échange et avant sa confirmation (motif save_journal_publication_pending). Elle n’est admise que si le registre du banc montre cette course : la version de l’agent lue sur le disque, puis la sauvegarde de la personne, avant la réponse. Le juge exige alors les octets exacts de l’agent et de la personne, et un avis ouvert, stocké et listé pour ce plan et cette note après un redémarrage du serveur ; une preuve absente est une violation. Elle ne compte pas dans les 3 000. Le même motif sans cette course, ou tout autre motif inconnu, donne INCOMPLET. « failed » n’est admis qu’au point d’arrêt « create linking_recorded », octets retrouvés, hors des 3 000 ; ailleurs, INCOMPLET. (Décision du 30/12/2026, avant tout résultat.)";
+
+export const STOP_RULE = "Au premier défaut bloquant, la campagne s’arrête et rend sa cause. Tout correctif du serveur, du magasin ou du juge remet le compte à zéro. Si la même famille de défaut revient sur une version corrigée, le lanceur refuse de repartir, pilote compris : Mike arbitre. Une seule écriture à l’issue inconnue non admise, ou 2 h 30 dépassées, donnent INCOMPLET.";
