@@ -681,7 +681,7 @@ test("another process closes the alert while the server keeps its journal open; 
   const s = fixture(t);
   const server = s.open();
   const alertId = s.id("Notes/Modified.md");
-  const env = { ...process.env, OBSIDIAN_VAULT_PATH: s.vault };
+  const env = { ...process.env, OBSIDIAN_VAULT: s.vault };
   const command = input => childResolve(argsFor(s, "ignore", alertId, "phone tidy-up"), input);
   const cancelled = command("not the id\n");
   assert.equal(cancelled.status, EXIT.cancelled, cancelled.stderr);
