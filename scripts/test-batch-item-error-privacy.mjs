@@ -69,7 +69,12 @@ for (const [itemIndex, testCase] of cases.entries()) {
     item.error.details.requestId,
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu,
   );
-  assert.deepEqual(Object.keys(item.error.details), ["requestId"]);
+  const { requestId, ...guidance } = item.error.details;
+  assert.deepEqual(guidance, {
+    nextAction: "reread_state",
+    retryable: false,
+    mutationMayHaveApplied: true,
+  });
   assert.equal("file" in item, false);
   assert.equal("filePath" in item, false);
   assert.equal("sourcePath" in item, false);

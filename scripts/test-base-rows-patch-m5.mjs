@@ -305,6 +305,25 @@ try {
     cases++;
   }
   {
+    // The note already changed while its dates were prepared: a refused plan must not deny it.
+    const f = scenario("date-preparation");
+    for (const [datePreparation, expected] of [
+      [undefined, undefined],
+      [{ kind: "date-manager-before-plan" }, true],
+    ]) {
+      const notes = {
+        findPlanByIdempotencyKey: () => undefined,
+        readForProjection: async () => ({ content: "no frontmatter", datePreparation }),
+      };
+      await assert.rejects(
+        new BaseRowsPatchRuntime(notes, f.selection).plan(input),
+        (error) => error.details.mutationMayHaveApplied === expected && Boolean(error.details.reasonCode ?? error.details.reason),
+      );
+    }
+    f.notes.close();
+    cases++;
+  }
+  {
     const f = scenario("protocol"),
       server = new McpServer({ name: "rows-fixture", version: "1" }),
       client = new Client({ name: "test", version: "1" });

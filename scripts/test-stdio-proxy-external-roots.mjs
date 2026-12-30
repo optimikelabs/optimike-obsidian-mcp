@@ -945,6 +945,13 @@ try {
   });
   assert.equal(invalidHandoff.isError, true);
   assert.equal(jsonOf(invalidHandoff).error, "path_invalid");
+  assert.equal(jsonOf(invalidHandoff).nextAction, "fix_request");
+  const missingFile = jsonOf(await proxyClient.callTool({
+    name: "external_read",
+    arguments: { rootId: "proxy.pilot", relativePath: "absent.txt" },
+  }));
+  assert.equal(missingFile.details.nextAction, "reread_state");
+  assert.equal(missingFile.details.mutationMayHaveApplied, false, "an external read never writes");
   assert.equal(
     JSON.stringify(invalidHandoff).includes("stdio-proxy-privacy-marker"),
     false,

@@ -9,7 +9,7 @@ import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
-import { captureDisplaced, closeStoppedCopy, markedTestVault, prepareReplacement, provenKept, stagingNameOf, TEST_VAULT_MARKER, VAULT_UNMARKED, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
+import { captureDisplaced, closeStoppedCopy, prepareReplacement, provenKept, replacementAuthorized, stagingNameOf, VAULT_UNMARKED, VAULT_UNMARKED_MESSAGE, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { readVaultDatePolicy, stampSealedDates } from "./filesystemDatePolicy.js";
 
@@ -502,9 +502,9 @@ export async function executeFilesystemWrite(
   let publication: Publication | undefined;
   let dated: Uint8Array = plan.bytes;
   if (command.kind === "replace" && command.publication) {
-    // Published replacement: test vault, Linux exchange, fresh Sync, then the save journal keeps both versions; all
+    // Published replacement: authorized vault, Linux exchange, fresh Sync, then the save journal keeps both versions; all
     // before any effect.
-    if (!markedTestVault(context.root, context.binding)) throw new McpError(BaseErrorCode.FORBIDDEN, `Note replacements are published only in a test vault whose root holds ${TEST_VAULT_MARKER} with its own identity, so the note was not changed.`, { reasonCode: VAULT_UNMARKED, mutationMayHaveApplied: false, retryable: false });
+    if (!replacementAuthorized(context.root, context.binding, command.publication.journal.vaultIdentity)) throw new McpError(BaseErrorCode.FORBIDDEN, VAULT_UNMARKED_MESSAGE, { reasonCode: VAULT_UNMARKED, mutationMayHaveApplied: false, retryable: false });
     const exchange = nativeFilesystemExchange();
     if (!exchange) throw atomicExchangeUnavailable();
     const { sync } = command.publication;

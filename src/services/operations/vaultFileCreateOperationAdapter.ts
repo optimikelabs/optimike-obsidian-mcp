@@ -175,14 +175,20 @@ export class VaultFileCreateOperationAdapter {
     return this.status(ref);
   }
   async status(ref: string) {
-    let row = this.require(ref);
-    if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
+    return (await this.observe(ref)).receipt;
+  }
+
+  /** `conclusive`: the file, or its absence, was read. */
+  async observe(ref: string) {
+    let row = this.require(ref), conclusive = false;
+    if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return { receipt: this.receipt(row), conclusive };
     let postflight: "verified" | "unverified" = "unverified";
     try {
       this.sealed(row);
       const observation = Inspection.parse(await this.backend.inspect(row.path));
       if (observation.kind !== this.kind || observation.path !== row.path || observation.bindingFingerprint !== row.bindingFingerprint ||
           (observation.exists && (observation.content === undefined || vaultFileCreateHash(observation.content) !== observation.sha256))) bad("create_observation_invalid");
+      conclusive = true;
       if (row.status === "committed") {
         postflight = observation.exists && observation.sha256 === row.effectProof?.digest ? "verified" : "unverified";
       } else if (observation.exists) {
@@ -199,7 +205,7 @@ export class VaultFileCreateOperationAdapter {
         }
       }
     } catch { row = this.require(ref); }
-    return this.receipt(row, postflight);
+    return { receipt: this.receipt(row, postflight), conclusive };
   }
   private receipt(row: ObsidianNoteReplacePlan, postflight: "verified" | "unverified" = "unverified") {
     this.sealed(row);
