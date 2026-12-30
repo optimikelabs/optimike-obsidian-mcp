@@ -53,6 +53,8 @@ export const DAMAGE = {
   "displaced-alert-names-another-note": "unsignalled:displaced",
   "outage-settled": "outage-not-held",        // the plan was settled while the save journal refused the displaced version
   "outage-copy-erased": "outage-not-held",    // that version was no longer next to the note meanwhile
+  "outage-plan-never-settled": "outage-not-over",    // the plan still answers as during an outage, once there is none
+  "outage-refusal-outlives-it": "outage-not-over",   // so does the refusal of another replacement
   "displaced-copy-lost": "unrecoverable",     // the receipt names the displaced version, its copies are gone
 };
 /** What the judge cannot read must make the run INVALID, never green. */
@@ -138,6 +140,8 @@ export function damage(directory, name) {
   const displacedAlert = edit => sql(db => { const { person } = displaced(saves, need), row = need(db.prepare("SELECT seq, triggerSeq, report FROM disappearances").all().find(entry => JSON.parse(entry.report).sha256 === person.sha256), "alert on the displaced version"), value = JSON.parse(row.report); edit(value); db.prepare("UPDATE disappearances SET report = ? WHERE seq = ? AND triggerSeq = ?").run(JSON.stringify(value), row.seq, row.triggerSeq); });
   const outage = (type, kept) => { const { plan, person } = displaced(saves, need), registry = path.join(directory, "registry.jsonl"), mark = extra => JSON.stringify({ t: "outage", id: plan.id, ...extra });
     writeFileSync(registry, readFileSync(registry, "utf8").split("\n").flatMap(line => line.includes(`"t":"${type}","id":"${plan.id}"`) ? [mark({ person: person.id }), line, mark({ lifted: true, kept: kept ? [person.sha256] : [] })] : [line]).join("\n")); };
+  const answered = (outcome, reason) => { const { plan } = displaced(saves, need), registry = path.join(directory, "registry.jsonl");
+    writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => line.includes(`"t":"claim","id":"${plan.id}"`) ? JSON.stringify({ ...JSON.parse(line), outcome, reason }) : line).join("\n")); };
   const notices = edit => { const registry = path.join(directory, "registry.jsonl"); writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => { if (!line.includes('"t":"listed"')) return line; const entry = JSON.parse(line); entry.items = edit(entry.items); return JSON.stringify(entry); }).join("\n")); };
   const isNotice = item => String(item.id).startsWith("publication:");
   // The three displaced saves of one text: first note, other note, first note again after its alert was closed.
@@ -187,6 +191,8 @@ export function damage(directory, name) {
     case "displaced-alert-names-another-note": return displacedAlert(value => { value.path = value.path.replace(/[^/]+$/u, "Autre note.md"); });
     case "outage-settled": return outage("claim", true);
     case "outage-copy-erased": return outage("start", false);
+    case "outage-plan-never-settled": return answered("outcome_unknown", "displaced_version_kept_on_disk");
+    case "outage-refusal-outlives-it": return answered("rejected", "headless_replace_previous_unsettled");
     case "displaced-copy-lost": {
       const { person } = displaced(saves, need);
       sql(db => db.prepare("DELETE FROM blobs WHERE sha256 = ?").run(person.sha256));

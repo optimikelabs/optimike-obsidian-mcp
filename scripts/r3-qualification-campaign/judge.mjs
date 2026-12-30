@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { FAILED_AT, KILLED_REASON, PENDING_REASON } from "./rules.mjs";
+import { FAILED_AT, KILLED_REASON, OUTAGE_REASONS, PENDING_REASON } from "./rules.mjs";
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const DATE_LINE = /^(?:created_at|updated_at): \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/u;
@@ -259,6 +259,13 @@ export function judge(directory) {
     const settled = save.claims.find(claim => claim.index > index && claim.index < end && ["committed", "conflict", "rejected", "failed"].includes(claim.outcome));
     if (settled) violate("outage-not-held", save, `answered ${settled.outcome}/${settled.reason} while the save journal refused the displaced version`);
     if (lifted && !lifted.kept.includes(saves.get(person).sha256)) violate("outage-not-held", save, "the displaced version was not kept next to the note while the save journal refused it");
+  }
+  // The answers of an outage are admitted while it lasts: on the last answer of a plan, any other time is a violation.
+  for (const save of saves.values()) {
+    const claim = save.claims.at(-1);
+    if (!OUTAGE_REASONS.includes(claim?.reason)) continue;
+    const begun = outages.findLast(record => record.index < claim.index);
+    if (!begun || begun.lifted || claim.reason === OUTAGE_REASONS[0]) violate("outage-not-over", save, `last answer ${claim.outcome}/${claim.reason}, ${begun && !begun.lifted ? "never asked again after the outage" : "outside an outage caused by the campaign"}`);
   }
   // 4. What the server shows must be what its journal holds, and an alert must match a real disappearance.
   let falseAlerts = 0, neutralAlerts = 0;

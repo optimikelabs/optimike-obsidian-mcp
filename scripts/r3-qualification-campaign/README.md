@@ -61,7 +61,10 @@ every campaign already started.
   every round. Before, the plan was not checked, and a double was only counted apart. A review had shown that the campaign
   would have missed four defects of that family.
 - **While the save journal refuses a displaced version**, its plan must stay open and its bytes next to the note
-  (`outage-not-held`); once the journal answers again, a recovery must open exactly one alert.
+  (`outage-not-held`). Two answers are admitted then: `displaced_version_kept_on_disk` for that plan, and
+  `headless_replace_previous_unsettled` for a replacement of another note. Once the journal answers again, a recovery must
+  open exactly one alert and the other note must accept replacements: either answer outside the outage is a violation
+  (`outage-not-over`).
 - **Minimum passages**, on top of the random draw, counted only when really reached: 10 for each of the 11 stop points,
   30 deletions, 30 renames, 3 for each of the 7 full-disk cases, and the cases of displaced versions (`EXCHANGES`). 10
   each: one text displaced on two notes; again on the first one after its alert was closed. 5 each: an empty version
@@ -75,8 +78,8 @@ every campaign already started.
   after the exchange and before its confirmation. The registry must show that race, the exact bytes of both must be found,
   and an open notice must name this plan and this note after a restart. A missing proof is a violation
   (`unproven-unknown`); the same answer without the race, or any other unknown outcome, leaves the campaign `INCOMPLET`.
-  So does `displaced_version_kept_on_disk`: normal during an outage the campaign causes, it must be gone once the campaign
-  ended the outage, or freed the disk, and asked for a recovery.
+  `displaced_version_kept_on_disk` is normal during an outage the campaign causes; it must be gone once the campaign ended
+  the outage, or freed the disk, and asked for a recovery: otherwise it is a violation.
   `failed` is accepted, outside the 3,000 too, only at the stop point `create linking_recorded`, with the bytes found,
   and in the case added below.
 - **Changed before the freeze (2026-12-30), not an original rule.** `failed / publication_private_file_unidentified`, after
@@ -100,8 +103,8 @@ every campaign already started.
 - `judge.mjs` runs in its own process while no server runs. It imports nothing of the product. It looks for every expected
   version itself, on the disk and in a private copy of the journal's SQLite files, and recomputes every digest. An answer
   of the server is a claim to check, never a proof. What it cannot read makes the run invalid, never green.
-- `calibrate.mjs` proves the judge before any measure. 40 faults must each be caught **for its own reason**: 7 faulty
-  servers, 18 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of an
+- `calibrate.mjs` proves the judge before any measure. 42 faults must each be caught **for its own reason**: 7 faulty
+  servers, 20 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of an
   unknown outcome, 1 unknown outcome without its race, 3 on identical versions, 3 on a creation answered `failed`. The
   untouched system, the real stop points, one proven unknown outcome, the identical versions and one creation killed too
   early must be green. One fault missed, and the launcher does not start. When the product does not raise the alert on a

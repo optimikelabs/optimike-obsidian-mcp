@@ -355,8 +355,9 @@ function passage(name, reached, proof) {
 }
 /** Starts the server with that stop point, plays one write into it, then restarts and settles. With `exchanges`, as many
  * plans on that note, one after the other, without any status, recovery or restart in between: the point fires once
- * (witness.mjs). With `outage`, the save journal refuses the displaced version until a recovery has failed. */
-async function stopAt(random, { kind, env, intruder }, choose, { text, person: personText, exchanges = 1, outage = false } = {}) {
+ * (witness.mjs). With `outage`, another note: the save
+ * journal refuses the displaced version until a recovery has failed, and that note is rewritten during and after it. */
+async function stopAt(random, { kind, env, intruder }, choose, { text, person: personText, exchanges = 1, outage } = {}) {
   const seams = path.join(dirs.root, "seams");
   await down();
   rmSync(seams, { recursive: true, force: true });
@@ -379,12 +380,15 @@ async function stopAt(random, { kind, env, intruder }, choose, { text, person: p
     outcome = await apply(plan, { during: true });
     if (person && !existsSync(path.join(seams, "before-exchange"))) { placed++; record({ t: "done", id: person }); }
     if (outage) {
+      const another = async () => { const now = look(outage); return apply(await seal("replace", outage, append(random, String(now)), now)); };
       await settle();
+      await another();
       const folder = path.dirname(file(name)), kept = readdirSync(folder).filter(entry => /^\.optimike-.*\.tmp$/u.test(entry)).map(entry => sha(readFileSync(path.join(folder, entry))));
       record({ t: "outage", id: plan.id, lifted: true, kept });
       rmSync(path.join(seams, "fail-capture"));
       relieve();
       await settle();
+      await another();
     }
   }
   // Reached, never deduced from an answer: the product's own seam consumed the person's save (it removes the file), and
@@ -404,7 +408,7 @@ const AFTER_EXCHANGE = STOPS.find(entry => entry.intruder && entry.env.OPTIMIKE_
 async function displacing(random, count, stop, personOf, options) {
   const model = fresh(random, { eol: "\n" }), person = personOf(model), names = Array.from({ length: count }, () => freshName(random, false));
   for (const name of names) await apply(await seal("create", name, model, null));
-  return { names, person, displace: name => stopAt(random, stop, () => name, { person, text: base => append(random, base), ...options }) };
+  return { names, person, displace: name => stopAt(random, stop, () => name, { person, text: base => append(random, base), ...options, outage: options?.outage && names[1] }) };
 }
 async function pairOf(random, label, personOf) {
   const { names, person, displace } = await displacing(random, 2, AFTER_EXCHANGE, personOf);
@@ -414,7 +418,7 @@ async function pairOf(random, label, personOf) {
 }
 async function single(random, title, label, stop, options) {
   scenario = title;
-  const { names, displace } = await displacing(random, 1, stop, model => append(random, model), options);
+  const { names, displace } = await displacing(random, options?.outage ? 2 : 1, stop, model => append(random, model), options);
   const { reached, ...proof } = await displace(names[0]);
   passage(label, reached, proof);
 }
