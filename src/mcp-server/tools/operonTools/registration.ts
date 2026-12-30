@@ -40,15 +40,18 @@ import { OPERON_FILESYSTEM_READ_META } from "../../toolProfiles.js";
 import { OperonService } from "../../../services/operon/service.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { OperonResponseModeField, operonResponseText } from "./compactResponse.js";
 
 const ForceRefreshSchema = z.object({
   forceRefresh: z.boolean().optional().default(false),
+  ...OperonResponseModeField,
 });
 
 const GetTaskSchema = z.object({
   operonId: z.string().min(1),
   includeProperties: z.boolean().optional().default(false),
   forceRefresh: z.boolean().optional().default(false),
+  ...OperonResponseModeField,
 });
 
 // Keep the advertised schema, and let the filesystem reader validate the raw
@@ -92,7 +95,10 @@ async function runTool(
     const result = await operation();
     return {
       content: [
-        { type: "text" as const, text: JSON.stringify(result, null, 2) },
+        {
+          type: "text" as const,
+          text: operonResponseText(toolName, params, result),
+        },
       ],
       isError: false,
     };
@@ -403,7 +409,7 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
     {
       description:
         "Change the due date (dateDue, deadline) or other fields of an existing Operon task. Update exactly one ordinary Operon mutation group: description, managed fields/tags, or one unmanaged file property. Do not use this tool for dateScheduled (use operon_update_periodic_scheduling), relationships (use operon_set_relationships), or recurrence fields (use operon_update_recurrence). expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
-      inputSchema: mcpSchema(OperonUpdateTaskSchema.shape),
+      inputSchema: mcpSchema({ ...OperonUpdateTaskSchema.shape, ...OperonResponseModeField }),
       annotations: MUTATION_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonUpdateTaskSchema>) =>
