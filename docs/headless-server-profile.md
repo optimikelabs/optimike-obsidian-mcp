@@ -1181,6 +1181,26 @@ and suspends agent writes until a person closes it; a locked journal or a full
 disk may hold no alert until then, and only the receipt and the listing at
 startup (stderr) name the file.
 
+If someone removes or moves that file before the version is recorded, the
+server cannot tell what it held. When the note still holds the plan's version,
+the plan settles `conflict` with `displaced_file_missing`, never `committed`. No
+loss alert opens, but the publication stays listed under `publicationsToVerify`.
+The server marks its own removals durably before making them, so a stop right
+after one still ends `committed`.
+
+If the journal that prepared the plan is lost for good, note replacements stay
+refused: no tool lifts the reservation, and putting the journal back is the
+first choice. The only other way out is manual. Without that journal, the
+displaced version will never have an alert:
+
+1. Copy the file named by `refusal.keptFile` outside the vault, check the copy
+   byte for byte, and compare it with the note.
+2. Point the server at a new, empty save journal directory, then restart it.
+3. Move the kept file out of the vault. Your copy is then the only one.
+4. Call `obsidian_note_replace_recover`, restart, or apply another replacement:
+   the plan settles as a conflict and replacements start again. Put the
+   displaced text back by hand if it is the right one.
+
 A creation cannot displace a version: it publishes with one `link`, which fails
 when the name exists.
 

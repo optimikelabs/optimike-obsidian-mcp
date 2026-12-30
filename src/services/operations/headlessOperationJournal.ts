@@ -448,6 +448,16 @@ class HeadlessJournalTransaction {
    * exchange: without this mark, the exchange never ran, whatever the files hold. */
   markStaged(id: string): void { this.db.prepare("INSERT OR IGNORE INTO headless_file_staged VALUES (?)").run(id); }
 
+  /** This server is about to remove the staging file of `id`, whose bytes are proven kept. Durable before the removal:
+   * without this mark, a missing file was taken away by someone else, and what it held is unknown. A second row of the
+   * same table, so a journal written before this mark opens and works as it is. */
+  markRemoving(id: string): void { this.markStaged(id + ":removing"); }
+
+  /** The file turned out to hold other bytes: its absence would no longer be this server's removal. */
+  unmarkRemoving(id: string): void { this.db.prepare("DELETE FROM headless_file_staged WHERE id=?").run(id + ":removing"); }
+
+  removing(id: string): boolean { return this.staged(id + ":removing"); }
+
   staged(id: string): boolean { return this.db.prepare("SELECT 1 AS found FROM headless_file_staged WHERE id=?").get(id) !== undefined; }
 
   beforeWrite(id: string): BeforeWrite | undefined {
@@ -558,6 +568,7 @@ class HeadlessJournalTransaction {
     const result = this.settle(row, phase, reason);
     this.db.prepare("DELETE FROM recovery.before_write WHERE id=?").run(row.id);
     this.db.prepare("DELETE FROM headless_file_staged WHERE id=?").run(row.id);
+    this.unmarkRemoving(row.id);
     return result;
   }
 
