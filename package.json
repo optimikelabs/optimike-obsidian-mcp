@@ -148,6 +148,8 @@
     "plugins/fdm-settlement",
     "docs/getting-started.md",
     "docs/getting-started.fr.md",
+    "docs/connect-from-anywhere.md",
+    "docs/connect-from-anywhere.fr.md",
     "docs/installation-options.md",
     "docs/installation-options.fr.md",
     "docs/releases/3.14.0.md",

@@ -75,7 +75,9 @@ Unqualified `/mcp` now uses `standard`; `/mcp/full` remains the explicit complet
 
 ## Quick start
 
-**First installation? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude, Codex or ChatGPT, and a first verified note.
+**First installation? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude Desktop, Claude Code or Codex, and a first verified note.
+
+**ChatGPT, or Claude on the web and on your phone? Follow [Use your vault from ChatGPT and Claude](docs/connect-from-anywhere.md)**: OpenAI's tunnel, or your own protected HTTPS address.
 
 In short, with Node.js `>=22.13.0`:
 
@@ -112,7 +114,7 @@ OBSIDIAN_BASE_URL = "http://127.0.0.1:27123"
 OBSIDIAN_API_KEY = "<local-rest-api-key>"
 ```
 
-Keep real paths, API keys, journals and external-root configuration outside the repository and distributable vault content. To connect a private local runtime to ChatGPT without a public endpoint or a Chat On Steroids dependency, see [ChatGPT through Secure MCP Tunnel](docs/chatgpt-secure-tunnel.md).
+Keep real paths, API keys, journals and external-root configuration outside the repository and distributable vault content. Tunnel reference for ChatGPT: [ChatGPT through Secure MCP Tunnel](docs/chatgpt-secure-tunnel.md).
 
 ## Optional Obsidian integrations
 

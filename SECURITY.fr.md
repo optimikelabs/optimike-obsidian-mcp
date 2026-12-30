@@ -41,7 +41,8 @@ MCP_ALLOWED_ORIGINS=<origins-explicites>
 
 OAuth est supporté par le transport, mais un déploiement OAuth distant reste
 pilote tant que métadonnées provider et interopérabilité client ne sont pas
-validées.
+validées. [Utiliser son coffre depuis ChatGPT et Claude](docs/connect-from-anywhere.fr.md)
+décrit le montage essayé avec Auth0, Tailscale Funnel, Claude et ChatGPT.
 
 Toute opération external-root en HTTP direct exige `external:read`. Le handoff
 binaire HTTP exige aussi :

@@ -73,7 +73,9 @@ Le chemin `/mcp` sans qualificatif utilise désormais `standard` ; `/mcp/full` r
 
 ## Démarrage rapide
 
-**Première installation ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude, Codex ou ChatGPT, et une première note vérifiée.
+**Première installation ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude Desktop, Claude Code ou Codex, et une première note vérifiée.
+
+**ChatGPT, ou Claude sur le web et au téléphone ? Suivre [Utiliser son coffre depuis ChatGPT et Claude](docs/connect-from-anywhere.fr.md)** : le tunnel d’OpenAI, ou votre propre adresse HTTPS protégée.
 
 En bref, avec Node.js `>=22.13.0` :
 
@@ -110,7 +112,7 @@ OBSIDIAN_BASE_URL = "http://127.0.0.1:27123"
 OBSIDIAN_API_KEY = "<cle-local-rest-api>"
 ```
 
-Conserver chemins réels, clés API, journaux et configuration External Roots hors du dépôt et des contenus distribuables. Pour connecter un runtime local privé à ChatGPT sans endpoint public ni dépendance à Chat On Steroids, voir [ChatGPT via Secure MCP Tunnel](docs/chatgpt-secure-tunnel.fr.md).
+Conserver chemins réels, clés API, journaux et configuration External Roots hors du dépôt et des contenus distribuables. Référence du tunnel pour ChatGPT : [ChatGPT via Secure MCP Tunnel](docs/chatgpt-secure-tunnel.fr.md).
 
 ## Intégrations Obsidian optionnelles
 

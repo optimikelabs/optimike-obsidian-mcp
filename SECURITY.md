@@ -43,6 +43,8 @@ MCP_ALLOWED_ORIGINS=<explicit-origins>
 
 OAuth is supported by the transport, but remote OAuth deployment remains pilot
 evidence until provider metadata and client interoperability are validated.
+[Use your vault from ChatGPT and Claude](docs/connect-from-anywhere.md) describes
+the setup tested with Auth0, Tailscale Funnel, Claude and ChatGPT.
 
 Every direct HTTP external-root operation requires `external:read`. HTTP binary
 handoff additionally requires:
