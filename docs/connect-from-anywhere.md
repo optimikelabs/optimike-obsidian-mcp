@@ -19,6 +19,21 @@ You do not need it for Claude Desktop, Claude Code or Codex on the same computer
   or Anthropic, as if you had pasted them.
 - Everything below starts read-only. Turn writes on at the end, once reading
   works.
+- Variables already set in your system win over the files of this page. This
+  command prints their names only, and must print nothing. In PowerShell:
+
+  ```powershell
+  Get-ChildItem Env: | Where-Object Name -match '^(MCP|OAUTH|OBSIDIAN)_' | Select-Object Name
+  ```
+
+  On macOS and Linux:
+
+  ```bash
+  env | cut -d= -f1 | grep -E '^(MCP|OAUTH|OBSIDIAN)_'
+  ```
+
+  If it prints a name, remove that variable from your system, or start the
+  commands below from a terminal where it is not set.
 
 ## Choose a method
 
@@ -31,6 +46,11 @@ You do not need it for Claude Desktop, Claude Code or Codex on the same computer
 | Status             | OpenAI's supported way to reach a private server    | [Pilot](../SECURITY.md): tested with both services, not a general hosting recipe |
 
 Only ChatGPT? Take A. Claude, or both? Take B. The two can run side by side.
+
+**A has no sign-in of its own.** Everyone who may use tunnels in your OpenAI
+workspace or organization can reach the server. Take A if you are alone there, or
+if those people may read this vault. Otherwise take B, where only your own user can
+sign in.
 
 ---
 
@@ -54,7 +74,8 @@ currently lists Business, Enterprise and Edu, on the web only.
 
 1. In [Tunnels](https://platform.openai.com/settings/organization/tunnels),
    create a tunnel and associate it with the ChatGPT workspace you use. Copy its
-   ID, `tunnel_…`. This needs the **Tunnels Read + Manage** permission.
+   ID, `tunnel_…`. This needs the **Tunnels Read + Manage** permission; adding the
+   tunnel to ChatGPT needs **Tunnels Read + Use**.
 2. In [API keys](https://platform.openai.com/settings/organization/api-keys),
    create a **Restricted** key with **Tunnels Read + Use** only. Never use an
    admin key here.
@@ -74,6 +95,7 @@ OBSIDIAN_RUNTIME_MODE=live
 OBSIDIAN_BASE_URL=http://127.0.0.1:27123
 OBSIDIAN_API_KEY=local-rest-api-key
 OBSIDIAN_SHARED_CACHE_DB_PATH=/home/you/optimike/chatgpt-cache.sqlite
+MCP_HTTP_HOST=127.0.0.1
 MCP_HTTP_PORT=3011
 MCP_WRITE_MODE=readonly
 MCP_PROXY_CHATGPT_RESULT_COMPAT=1
@@ -82,7 +104,7 @@ MCP_PROXY_CHATGPT_RESULT_COMPAT=1
 - On Windows, write paths with forward slashes: `C:/path/to/vault`.
 - `MCP_HTTP_PORT=3011` gives ChatGPT its own server. On the default port it would
   join the server of your local apps, with **their** write mode, and `readonly`
-  here would have no effect.
+  here would have no effect. Choose another number if 3011 is already used.
 - `MCP_PROXY_CHATGPT_RESULT_COMPAT=1` works around a
   [known problem](https://github.com/openai/tunnel-client/issues/91): without it,
   ChatGPT shows `{}` instead of the text of a note.
@@ -101,8 +123,23 @@ $tunnel = "$env:LOCALAPPDATA\Optimike\tunnel-client\tunnel-client.cmd"
 The script downloads OpenAI's official release and refuses it if its checksum is
 wrong.
 
-**macOS**: `brew install openai/tools/tunnel-client`. **Linux**: take the archive
-from the [official releases](https://github.com/openai/tunnel-client/releases/latest).
+**macOS**: `brew install openai/tools/tunnel-client`.
+
+**Linux**: from the
+[official release](https://github.com/openai/tunnel-client/releases/latest),
+download `SHA256SUMS.txt` and `tunnel-client-v<version>-linux-amd64.zip` (`arm64` on
+an ARM machine), not the files with `runtime` in their name. In the download
+folder:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS.txt
+mkdir -p ~/.local/bin
+unzip tunnel-client-v*-linux-*.zip tunnel-client -d ~/.local/bin
+chmod +x ~/.local/bin/tunnel-client
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The first command must answer `OK`.
 
 Then create the profile, with your tunnel ID and your paths. On Windows:
 
@@ -127,9 +164,10 @@ tunnel-client doctor --profile optimike --explain
 2. In [chatgpt.com/plugins](https://chatgpt.com/plugins), select the plus button,
    then **Add custom MCP server**.
 3. Give it a name. Under **Connection**, choose **Tunnel**, then your tunnel.
-4. Under authentication, choose **No authentication**: OpenAI only opens the
-   tunnel to the workspace or organization you attached to it in step A1.
-5. Tick **I understand and want to continue**, then **Create as a plugin**.
+4. Under authentication, choose **No authentication**.
+5. Tick **I understand and want to continue**, then **Create as a plugin**. Do not
+   publish it to your workspace.
+6. Install the plugin you just created.
 
 Go to [Check that it works](#check-that-it-works).
 
@@ -183,26 +221,20 @@ Do not open Funnel yet: the server must be protected first.
 Create an account on [auth0.com](https://auth0.com). The free plan has a single
 tenant: choose its region at creation, because it cannot be changed later.
 
-**Tenant settings → Advanced**: turn on
+**Applications → APIs → Create API**. Fill in the first three lines, then open the
+**Permissions** and **Settings** tabs of the new API for the others:
 
-- **OIDC Dynamic Application Registration**, so that Claude and ChatGPT can
-  register themselves;
-- **Resource Parameter Compatibility Profile**;
-- **Include Issuer in Authorization Responses**.
-
-**Applications → APIs → Create API**:
-
-| Setting                                  | Value                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
+| Setting                                  | Value                                                                         |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
 | Identifier                               | your server address, `https://your-computer.your-tailnet.ts.net/mcp/standard` |
-| JSON Web Token (JWT) Profile             | **RFC 9068**. With the Auth0 profile, the server answers 401               |
-| Signing algorithm                        | RS256                                                                      |
-| Access token lifetime                    | 3600 seconds or less, and the browser value not above it                   |
-| Permissions                              | add one: `vault:use`                                                       |
-| Enable RBAC                              | on                                                                         |
-| Add Permissions in the Access Token      | on                                                                         |
-| Allow Offline Access                     | on, otherwise you sign in again every hour                                 |
-| Default Permissions for Third Party Apps | user access **authorized**, for `vault:use` only; leave machine-to-machine access off |
+| JSON Web Token (JWT) Profile             | **RFC 9068**. With the Auth0 profile, the server answers 401                  |
+| Signing algorithm                        | RS256                                                                         |
+| Permissions                              | add one: `vault:use`                                                          |
+| Access token lifetime                    | 3600 seconds or less, and the browser value not above it                      |
+| Enable RBAC                              | on                                                                            |
+| Add Permissions in the Access Token      | on                                                                            |
+| Allow Offline Access                     | on, otherwise you sign in again every hour                                    |
+| Default Permissions for Third Party Apps | **User-Delegated Access**: **Authorized**, for `vault:use` only. Leave **Client Access** closed |
 
 **Authentication → Database → Username-Password-Authentication**:
 
@@ -217,8 +249,16 @@ shared test keys break long sessions.
 manager. In its **Permissions** tab, assign `vault:use`. Turn on a one-time code
 under **Security → Multi-factor Auth** if your plan includes it.
 
-Because any app can register, keep one rule: only approve a sign-in that you
-started yourself, from Claude or ChatGPT.
+Finish with **Settings → Advanced**, and turn on:
+
+- **Resource Parameter Compatibility Profile**;
+- **Include Issuer in Authorization Responses**;
+- **Dynamic Client Registration (DCR)**, also shown as **OIDC Dynamic Application
+  Registration**, so that Claude and ChatGPT can register themselves. Turn it on
+  last, once the permissions above are set.
+
+From then on, any app can register, but only your user can sign in. Keep one rule:
+only approve a sign-in that you started yourself, from Claude or ChatGPT.
 
 ### B3. Start a protected server
 
@@ -273,7 +313,16 @@ the last one is not `401`, stop here.
 
 ### B4. Open the address
 
-Open only the three paths that are needed:
+First look at what this computer already shares:
+
+```bash
+tailscale serve status
+```
+
+It must say that there is no configuration. If it lists anything, stop here: opening
+Funnel on the same port would make that service public too.
+
+Then open only the three paths that are needed:
 
 ```bash
 tailscale funnel --bg --set-path=/healthz http://127.0.0.1:3014/healthz
@@ -296,6 +345,11 @@ Check from the outside, for example from your phone without Wi-Fi:
 
 ### B5. Add it to Claude
 
+With a Free, Pro or Max plan, you add it yourself; Free allows one custom
+connector. With Team or Enterprise, an owner adds it first in **Organization settings
+→ Connectors**, then each person connects. Others may see its name, but only your
+Auth0 user can sign in.
+
 1. Open [claude.ai/customize/connectors](https://claude.ai/customize/connectors),
    then **Add → Add custom connector**.
 2. Paste your server address and select **Continue**.
@@ -310,32 +364,61 @@ it again.
 
 In [chatgpt.com/plugins](https://chatgpt.com/plugins): plus button, **Add custom
 MCP server**, a name, your server address under **Connection**, **OAuth** under
-authentication, then **Create as a plugin** and sign in. The same account
-conditions as in method A apply.
+authentication, then **Create as a plugin**. Install the plugin and sign in. The
+same account conditions as in method A apply.
 
 ---
 
 ## Check that it works
 
-In a **new** conversation, with the connector turned on:
+Start a **new** conversation. In ChatGPT, type `@` and select your plugin; in Claude,
+turn the connector on. Ask, in this order:
 
-1. "Call `obsidian_runtime_status`."
+1. "Call `obsidian_runtime_status` and give me `writePolicy.mode`." It must say
+   **`readonly`**. If not, stop: another server answers, or the old one is still
+   running. See [Change a setting](#change-a-setting).
 2. "List the notes at the root of my vault."
 3. "Read the note `…` and quote its first line."
+4. "Call `obsidian_note_create_plan` for a note `MCP test.md`. Do not apply it." It
+   must be refused with `write_mode_readonly`: your lock works, and nothing was
+   written.
 
-Then ask it to create a note. It must be refused with `write_mode_readonly`: your
-lock works.
+## Change a setting
+
+Stopping the tunnel or closing ChatGPT does not stop the server of method A: it
+keeps its old settings. After editing `chatgpt.env` or `remote.env`:
+
+- **A**: stop `tunnel-client`, stop the server with the command below, then start
+  `tunnel-client` again;
+- **B**: press `Ctrl+C` in the window of the server, then start it again. If the
+  watcher of [Keep it running](#keep-it-running) started it, use the command below
+  with `3014`: the watcher starts it again with the new settings.
+
+In PowerShell:
+
+```powershell
+Get-NetTCPConnection -LocalPort 3011 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+```
+
+On macOS and Linux:
+
+```bash
+kill "$(lsof -ti tcp:3011 -sTCP:LISTEN)"
+```
+
+Restarting the computer does the same. Then ask for `writePolicy.mode` again.
 
 ## Allow writes, later
 
-1. Turn on **Allow note edits** and **Allow note creation** in the settings of
+1. Look at who asks before a write. In ChatGPT, check the permissions of the plugin:
+   ChatGPT **may** ask for a confirmation, depending on them and on the action; do not
+   count on it every time. In Claude, set each writing tool to ask, in the
+   connector's **Tool permissions**.
+2. Turn on **Allow note edits** and **Allow note creation** in the settings of
    Optimike Atomic Write Bridge ([Getting started, step 4](getting-started.md#4-choose-what-an-agent-may-write)).
-2. In `chatgpt.env` or `remote.env`, replace `readonly` with `guarded`. It allows
+3. In `chatgpt.env` or `remote.env`, replace `readonly` with `guarded`. It allows
    creating and editing notes, but not moving or deleting them.
-3. Stop and restart the tunnel (A) or the server (B).
-
-ChatGPT asks for confirmation before a write. In Claude, set each tool to ask or to
-run alone in the connector's **Tool permissions**.
+4. Apply it as in [Change a setting](#change-a-setting).
 
 ## Keep it running
 
@@ -353,16 +436,34 @@ Both methods stop with their window or with the computer.
   pwsh -NoProfile -File scripts/supervise-backend.ps1 -WorkingDirectory "C:/path/to/optimike-obsidian-mcp" -Port 3014 "-LaunchArguments:--env-file=C:/Users/you/optimike/remote.env dist/index.js"
   ```
 
-After an Optimike update, restart the tunnel or the server, then use **Refresh** on
-the plugin in ChatGPT, and start a new conversation.
+After an Optimike update, restart the server as in
+[Change a setting](#change-a-setting), then use **Refresh** on the plugin in ChatGPT,
+and start a new conversation.
 
 ## Close the door
 
-| You want to                    | Method A                                       | Method B                                                                                               |
-| ------------------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Cut everything now             | Stop `tunnel-client`                           | `tailscale funnel reset`, which closes every Funnel of this computer, or stop the server               |
-| Cut from another device        | Delete the key in OpenAI's **API keys** page   | Remove `vault:use` from the user in Auth0. A token already issued works until it expires, one hour at most |
-| Remove it for good             | Delete the tunnel, the key and the plugin      | Reset Funnel, remove the connector, delete the API and the user in Auth0                               |
+**Method A.** Stop `tunnel-client`: ChatGPT can no longer reach the server. From
+another device, delete the key in OpenAI's
+[API keys](https://platform.openai.com/settings/organization/api-keys). To remove
+everything, also delete the plugin and the tunnel.
+
+**Method B.** Close the address:
+
+```bash
+tailscale funnel --https=443 --set-path=/mcp/standard off
+tailscale funnel --https=443 --set-path=/.well-known/oauth-protected-resource off
+tailscale funnel --https=443 --set-path=/healthz off
+tailscale funnel status
+```
+
+The first line is enough to cut the access. `tailscale funnel reset` closes
+everything at once, but may also erase what this computer shares with `tailscale
+serve`. Stopping the server is not enough if the watcher runs: it starts it again, so
+stop the watcher first.
+
+From another device, remove `vault:use` from your user in Auth0. A token already
+issued still works until it expires, one hour at most. To remove everything, also
+delete the connector and the API in Auth0.
 
 ## If something is wrong
 
@@ -371,7 +472,7 @@ the plugin in ChatGPT, and start a new conversation.
 | No **Add custom MCP server** in ChatGPT                       | Your plan or your workspace administrator does not allow it                                                                                    |
 | ChatGPT finds no tool while creating the plugin               | `tunnel-client run` must be running at that moment, with Obsidian open                                                                         |
 | ChatGPT shows `{}` instead of a note                          | The `…RESULT_COMPAT` line is missing (A2 or B3)                                                                                                |
-| Writes are accepted although the file says `readonly`         | The port is shared with another server (A2), or `MCP_WRITE_MODE` is already set in your system: a system variable wins over the file           |
+| `writePolicy.mode` is not the one in your file                | The old server still runs ([Change a setting](#change-a-setting)), the port is shared (A2), or a system variable wins over the file            |
 | Claude cannot reach the server                                | The address answers `401` from your phone (B4); wait ten minutes after the first opening                                                       |
 | Auth0: no connection is enabled for the client                | **Promote Connection to Domain Level** (B2)                                                                                                    |
 | Auth0: access denied, or the client is not authorized         | Default permissions for third-party apps, and `vault:use` on your user (B2)                                                                    |

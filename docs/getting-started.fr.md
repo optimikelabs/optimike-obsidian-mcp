@@ -123,6 +123,23 @@ programme sur votre ordinateur. Si vous le pouvez, terminez d’abord l’étape
 avec un client local, puis suivez
 [Utiliser son coffre depuis ChatGPT et Claude](connect-from-anywhere.fr.md).
 
+**Pour changer ce bloc plus tard**, par exemple passer de `full` à `readonly` : le
+serveur continue de tourner avec ses anciens réglages après la fermeture de votre
+application d’IA. Enregistrez le bloc, arrêtez le serveur, puis relancez
+l’application. Dans PowerShell :
+
+```powershell
+Get-NetTCPConnection -LocalPort 3010 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+```
+
+Sous macOS et Linux :
+
+```bash
+kill "$(lsof -ti tcp:3010 -sTCP:LISTEN)"
+```
+
+Redémarrer l’ordinateur a le même effet.
+
 Le profil par défaut, `standard`, montre 32 outils. Pour modifier des Bases et
 des Canvas ou gérer des tâches Operon, choisissez un autre
 [profil](tool-surface-profiles.fr.md).
@@ -131,8 +148,9 @@ des Canvas ou gérer des tâches Operon, choisissez un autre
 
 Gardez Obsidian ouvert sur le coffre et demandez à votre IA, dans cet ordre :
 
-1. « Appelle `obsidian_runtime_status`. » `local-rest` et `vault-read` doivent
-   être `ready`. Si vous avez activé les écritures, `governed-note-write` et
+1. « Appelle `obsidian_runtime_status` et donne-moi `writePolicy.mode`. » Le mode
+   doit être celui que vous avez choisi, `full` ou `readonly`. `local-rest` et
+   `vault-read` doivent être `ready`. Si vous avez activé les écritures, `governed-note-write` et
    `governed-note-create` doivent l’être aussi. Ce que vous n’avez pas installé
    ou activé est annoncé `unavailable` ou `blocked`, c’est normal.
 2. « Liste les notes à la racine de mon coffre. » Vous devez les reconnaître.
@@ -141,8 +159,9 @@ Gardez Obsidian ouvert sur le coffre et demandez à votre IA, dans cet ordre :
    `obsidian_note_create_plan`, puis `apply`. Appelle ensuite `status`, pas avant
    l’heure de `checkAfter` s’il y en a une, jusqu’à ce que la réponse dise
    `committed` et `verified`. » Les deux mots comptent : `committed` seul veut
-   dire que le dernier contrôle n’est pas fini. Ne demandez jamais une seconde
-   création ; redemandez le statut.
+   dire que le dernier contrôle n’est pas fini. Si la réponse signale un conflit,
+   ou ne peut toujours pas vérifier, suivez son `nextAction` et regardez la note
+   dans Obsidian. Ne demandez jamais une seconde création.
 
 | Si vous voyez                                                    | Regardez                                                                                                                                                                                                     |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

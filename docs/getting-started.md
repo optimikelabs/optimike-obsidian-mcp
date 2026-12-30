@@ -116,6 +116,22 @@ start Claude. Do not commit that file: it contains your key.
 your computer. Finish step 6 with a local client first if you can, then follow
 [Use your vault from ChatGPT and Claude](connect-from-anywhere.md).
 
+**To change this block later**, for example to go from `full` to `readonly`: the
+server keeps running with its old settings after you close your AI app. Save the
+block, stop the server, then restart the app. In PowerShell:
+
+```powershell
+Get-NetTCPConnection -LocalPort 3010 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+```
+
+On macOS and Linux:
+
+```bash
+kill "$(lsof -ti tcp:3010 -sTCP:LISTEN)"
+```
+
+Restarting the computer does the same.
+
 The default `standard` profile shows 32 tools. For Bases and Canvas editing or
 Operon tasks, choose another [profile](tool-surface-profiles.md).
 
@@ -123,7 +139,8 @@ Operon tasks, choose another [profile](tool-surface-profiles.md).
 
 Keep Obsidian open on the vault and ask your AI, in this order:
 
-1. "Call `obsidian_runtime_status`." `local-rest` and `vault-read` should be
+1. "Call `obsidian_runtime_status` and give me `writePolicy.mode`." The mode must be
+   the one you chose, `full` or `readonly`. `local-rest` and `vault-read` should be
    `ready`. If you turned writes on, `governed-note-write` and
    `governed-note-create` should be `ready` too. Parts you did not install or
    turn on are reported as `unavailable` or `blocked`, which is expected.
@@ -133,7 +150,8 @@ Keep Obsidian open on the vault and ask your AI, in this order:
    `obsidian_note_create_plan`, then `apply`. Then call `status`, not before the
    time in `checkAfter` if there is one, until the answer says `committed` and
    `verified`." Both words count: `committed` alone means the final check is not
-   done yet. Never ask for a second creation; ask for the status again.
+   done yet. If the answer reports a conflict, or still cannot verify, follow its
+   `nextAction` and look at the note in Obsidian. Never ask for a second creation.
 
 | If you see                                                    | Look at                                                                                                                                                                 |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
