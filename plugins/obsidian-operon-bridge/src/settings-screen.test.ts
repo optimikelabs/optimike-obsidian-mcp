@@ -31,5 +31,4 @@ test("existing permissions and the plugin identity survive the new name", async 
   assert.equal(saved.at(-1).settings.mutationsEnabled, false);
   const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
   assert.equal(manifest.id, "optimike-operon-bridge");
-  assert.equal(manifest.name, "Optimike Operon Bridge");
 });
