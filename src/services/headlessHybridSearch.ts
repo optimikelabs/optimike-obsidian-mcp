@@ -229,21 +229,21 @@ function beginSearch(port?: MessagePort, previousFailure?: Fallback) {
     });
     port.once("close", () => settle(fallback("unavailable", "The semantic search worker stopped.")));
   });
+  // One grace per request, armed once: a search that scans again after a vault change does not wait for the encoder again.
+  let grace: Promise<Fallback> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return {
     finish: async () => {
       if (result) return result;
       // Waiting for an index load would penalize every cold lexical fallback.
       if (phase === "loading") return waiting();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          task, ...(phase === "preparing" ? [loading] : []), new Promise<Fallback>(resolve => { timer = setTimeout(() => resolve(waiting()), SEMANTIC_GRACE_MS); }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
+      grace ??= new Promise<Fallback>(resolve => { timer = setTimeout(() => resolve(waiting()), SEMANTIC_GRACE_MS); });
+      return Promise.race([task, ...(phase === "preparing" ? [loading] : []), grace]);
     },
-    close: () => port.close(),
+    close: () => {
+      clearTimeout(timer);
+      port.close();
+    },
   };
 }
 

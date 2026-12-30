@@ -1326,8 +1326,10 @@ setting.
   preserves an older version's size, birthtime, modification time and change
   time (possible on Windows) can leave stale text eligible for reuse for up to
   60 seconds from the read.
-  A detected change during the search
-  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  When a note or folder changes during the search, including a folder date moved
+  by Obsidian Sync, the server scans once more within the same 30 seconds. If
+  that scan also meets a change, the search returns
+  `headless_search_snapshot_changed`. A cancelled search is not scanned again.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
@@ -1456,7 +1458,8 @@ generation for up to 60 seconds of hybrid inactivity, or
 `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`. Index loading runs
 alongside the lexical scan. If the index is still loading when the scan
 finishes, search returns lexical results with `slow` or the last known failure.
-The readiness check and query encoder have up to 150 ms of additional grace.
+The readiness check and query encoder have up to 150 ms of additional grace per
+request, even when the search scans again after a vault change.
 The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
 4,096 dimensions and 60,000 vector rows, and the hybrid search worker runs with
 a 256 MiB old-generation heap limit. `SMART_ENV_GENERATION_MAX_ROWS` (an integer
@@ -1493,7 +1496,9 @@ change that starts the overflow worker, remain unverified.
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker
-has 30 seconds for index preparation and 10 seconds for encoding and scoring.
+has 30 seconds for index preparation and 30 seconds for encoding and scoring.
+The first encoding also loads the model. Searches answer from lexical results
+meanwhile.
 A timed-out worker stops even while requests continue. If it is inside an
 encoder call, it stops when that call returns; until then searches stay lexical
 and no second semantic worker starts.
