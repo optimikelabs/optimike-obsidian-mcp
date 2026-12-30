@@ -1262,16 +1262,28 @@ l'échange sort de la note. Le plan se règle alors en `conflict` avec
 `displaced_version_kept`, et le journal de sauvegarde ouvre une alerte de perte
 sur cette version, pas sur celle de l'agent : à l'application, ou à la reprise
 si le worker s'est arrêté juste après l'échange. `obsidian_save_journal_alerts`
-la liste dans `losses` (`reasonCode: displaced-by-agent-write`,
-`report.displacedByPlanId`), rend ses octets exacts avec `includeBytes`, et la
+la liste dans `losses` (`reasonCode: displaced-by-agent-write` ;
+`report.displacedByPlanId` nomme le plan dont l'échange l'a écartée, quel que
+soit celui qui règle ce plan), rend ses octets exacts avec `includeBytes`, et la
 garde ouverte jusqu'à ce qu'une personne la ferme (`resolve.cjs ignore` ou
 `restored`). Aucune alerte ne s'ouvre si les octets écartés sont ceux que le
-plan a publiés, ou si la note les contient de nouveau à ce moment. Si le journal
-ne peut pas inscrire la version et son alerte, le plan se règle avec
-`displaced_version_kept_on_disk` : s'appuyer sur le fichier nommé par
-`refusal.keptFile`. Un journal sans place ouvre son alerte de capture refusée,
-qui nomme la note ; un journal impossible à ouvrir à ce moment ne porte aucune
-alerte, et seuls le reçu et le listage du démarrage (stderr) nomment le fichier.
+plan a publiés, ou si la note les contient de nouveau à ce moment.
+
+Tant que le journal ne peut pas inscrire la version et son alerte (journal
+verrouillé plus de 5 secondes, illisible, plein, sur un disque plein, ou autre
+que celui qui a préparé le plan), rien n'est réglé. Le plan reste
+`outcome_unknown` avec `displaced_version_kept_on_disk`, et le fichier nommé par
+`refusal.keptFile` est la seule copie sur laquelle s'appuyer : ni lui ni la note
+ne changent. Tout autre remplacement de note est refusé avant tout effet avec
+`headless_replace_previous_unsettled`. Une fois le journal rétabli,
+`obsidian_note_replace_recover`, le remplacement suivant ou un redémarrage
+inscrit la version, ouvre sa seule alerte et règle le plan comme ci-dessus. Un
+journal arrivé à `maxBytes` ouvre aussi son alerte de capture refusée, qui nomme
+la note et suspend les écritures d'agent jusqu'à ce qu'une personne la ferme ;
+un journal verrouillé ou un disque plein peut ne porter aucune alerte
+jusque-là, et seuls le reçu et le listage du démarrage (stderr) nomment le
+fichier.
+
 Une création ne peut écarter aucune version : elle publie par un seul `link`,
 qui échoue si le nom existe.
 
@@ -1284,7 +1296,10 @@ contient maintenant la note déplacée : ce qu'il écrit après la relecture, ou
 après le retrait, est perdu sans avoir été vu. Seule une course peut le montrer.
 À l'application, après l'échange, le résultat de ce retrait n'est pas lu non
 plus : un fichier d'étape gardé parce qu'il a changé reste sur le disque mais
-n'apparaît dans aucun reçu ; seul le listage du démarrage (stderr) le nomme.
+n'apparaît dans aucun reçu ; seul le listage du démarrage (stderr) le nomme. Si
+la note est devenue un dossier ou si son dossier parent a été renommé après un
+échange interrompu, le plan reste `outcome_unknown` et aucune alerte ne s'ouvre
+tant que le chemin de la note n'est pas revenu.
 
 #### Revenir à une version du journal de sauvegarde
 

@@ -169,10 +169,13 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 /** The exchange displaced bytes other than the version checked: they stay under the staging name and in the
  * save journal, and the operation is never committed. */
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
-/** The same, when the save journal could not keep that version or open its alert: the staging file is the only copy to rely on. */
+/** The same, while the save journal has not recorded that version and its alert: nothing is settled, the staging file is
+ * the only copy to rely on, and the next recovery tries again. */
 export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
 /** The exchange ran (the staging name held the replaced version), then the note changed again. */
 export const CHANGED_AFTER_EXCHANGE = "changed_after_exchange";
+/** Another plan's replacement waits for that record, so this one was refused before any effect. */
+export const PREVIOUS_UNSETTLED = "headless_replace_previous_unsettled";
 /** The exchange may have run, and nothing proves whether it did. */
 export const EFFECT_UNPROVEN = "replacement_effect_unproven";
 /** No exchange ran, and the staging name holds bytes that are not part of the sealed ones: kept, offered as a version. */
@@ -205,13 +208,19 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
 }
 
 /** The exchange took `displaced`, another writer's version, out of the note. Unless those bytes are the ones published,
- * or are in the note again (`current`, its digest now), the save journal opens the loss that names them. */
+ * or are in the note again (`current`, its digest now), the save journal opens the loss that names them. The operation is
+ * settled only once the save journal answers for them: until then its reservation, its images and the staging file stay. */
 function settleDisplaced(context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, image: BeforeWrite,
   saveJournal: ReplacePublication, displaced: Uint8Array, current: string | null | undefined): FilesystemWriteResult {
   const hash = digest(displaced);
   const lost = hash !== digest(image.after) && hash !== current;
-  const captured = captureDisplaced(saveJournal, context.root, image.relativePath, displaced, lost ? image.after : undefined);
-  return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+  const captured = captureDisplaced(saveJournal, context.root, image.relativePath, displaced,
+    lost ? { stageName: image.stageName, published: image.after } : undefined);
+  crash("after_displaced_capture");
+  if (captured) return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
+  const filePath = path.posix.join(path.posix.dirname(image.relativePath), image.stageName);
+  throw new McpError(BaseErrorCode.CONFLICT, `The save journal has not recorded the version of "${image.relativePath}" kept in "${filePath}". Nothing was removed or settled.`,
+    { reasonCode: DISPLACED_VERSION_ON_DISK, filePath, mutationMayHaveApplied: true, retryable: true });
 }
 
 async function stageFor(context: FilesystemWriteWorkerContext, image: BeforeWrite) {
@@ -421,7 +430,11 @@ export async function executeFilesystemWrite(
   // An inherited reservation can only be inspected after the old owner has
   // released the kernel lock. A new plan first reconciles that reservation.
   if (command.kind === "replace" && pending && pending.id !== row.id) {
-    const recovered = await resolvePending(context, journal, pending, control, undefined, undefined, command.publication?.journal);
+    const recovered = await resolvePending(context, journal, pending, control, undefined, undefined, command.publication?.journal)
+      .catch(error => {
+        if (!(error instanceof McpError) || error.details?.reasonCode !== DISPLACED_VERSION_ON_DISK) throw error;
+        throw new McpError(BaseErrorCode.CONFLICT, error.message, { ...error.details, reasonCode: PREVIOUS_UNSETTLED, mutationMayHaveApplied: false });
+      });
     if (recovered.reason === missingImage) {
       const filePath = journal.recoveryPath();
       throw new McpError(BaseErrorCode.CONFLICT, `The previous recovery image at "${filePath}" was unavailable. The reservation was released without touching any note. Inspect orphaned staging files before submitting the plan again.`,

@@ -2444,11 +2444,17 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         bytes, observedMs: now() });
     }
 
+    // The plans prepared for a note, so that a recovery finds the interrupted one among them by its staging name.
+    function preparedPlanIds(name) {
+      return hasPrepared.get() ? db.prepare("SELECT planId FROM prepared_versions WHERE path = ?").all(journalPath(name)).map(row => row.planId) : [];
+    }
+
     // A server's exchange (plan planId) put `published` in the note and took out `bytes`, a version saved after its last
     // check. No capture saw that version in the note, so no check would ever name it: the note's history gets both, in
-    // their order, and the second entry opens the loss of the first in its own transaction (displacementLoss). Repeated
-    // for the same plan and version, it adds nothing, even once a person closed the alert. It throws unless the alert
-    // is recorded; a capture the journal refuses keeps its own alert (recordRefusal), which names the note.
+    // their order, and the second entry opens the loss of the first in its own transaction (displacementLoss). A plan
+    // exchanges once: repeated for the same plan and version, it adds nothing, even once a person closed the alert. It
+    // throws unless the alert is recorded; a capture the journal refuses keeps its own alert (recordRefusal), which
+    // names the note.
     function recordDisplacement({ planId, path: requested, bytes, published }) {
       const name = journalPath(requested);
       const hash = sha256(bytes);
@@ -3141,7 +3147,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
-      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, recordDisplacement, reconciliationHead,
+      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, preparedPlanIds, recordDisplacement, reconciliationHead,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
