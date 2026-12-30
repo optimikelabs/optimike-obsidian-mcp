@@ -1265,8 +1265,11 @@ unless all of these hold. These checks write nothing in the vault:
 The start does not prove that the vault's filesystem can exchange two files. The
 first replacement does, or is refused with
 `headless_atomic_exchange_unavailable`: the note is not changed and no file is
-left in the vault. Every later one is refused the same way. After enabling the
-setting, make a first replacement on a note without value.
+left in the vault. Every later one is refused the same way. A filesystem that
+answers with another error, such as a permission error, leaves the result
+unknown and a staging file next to the note, which is not changed: `recover` or
+a restart settles it. After enabling the setting, make a first replacement on a
+note without value.
 
 Two conditions do not prevent the start, but refuse each write while they last:
 a stale Sync receipt, and a saturated save journal. The server then starts,
@@ -1274,9 +1277,9 @@ settles an interrupted replacement, and `obsidian_save_journal_alerts` shows
 what a person has to close.
 
 The identity covers the vault's path, device number, inode and birth time. A
-moved vault, one restored into a new directory, or a disk that comes back under another device number,
-has another identity, and the server refuses to start until a person computes it
-again. Restarting or recreating a container over the same mount keeps it. A
+moved vault, one restored into a new directory, or a disk that comes back under
+another device number, has another identity, and the server refuses to start
+until a person computes it again. Restarting or recreating a container over the same mount keeps it. A
 restart of the machine or of the virtual machine can change the device number.
 Before relying on the setting, run the command above and
 `stat -c '%d %i %W' "$OBSIDIAN_VAULT"` before and after a full restart, and

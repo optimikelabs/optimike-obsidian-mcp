@@ -1381,8 +1381,11 @@ tout ceci est vrai. Ces contrôles n'écrivent rien dans le coffre :
 Le démarrage ne prouve pas que le système de fichiers du coffre sait échanger
 deux fichiers. Le premier remplacement le prouve, ou il est refusé avec
 `headless_atomic_exchange_unavailable` : la note n'est pas changée et aucun
-fichier ne reste dans le coffre. Les suivants sont refusés de la même façon.
-Après activation, faire un premier remplacement sur une note sans valeur.
+fichier ne reste dans le coffre. Les suivants sont refusés de la même façon. Un
+système de fichiers qui répond par une autre erreur, par exemple de permission,
+laisse le résultat inconnu et un fichier d'attente à côté de la note, qui n'est
+pas changée : `recover` ou un redémarrage règle ce remplacement. Après
+activation, faire un premier remplacement sur une note sans valeur.
 
 Deux états n'empêchent pas le démarrage, mais refusent chaque écriture tant
 qu'ils durent : un reçu Sync périmé et un journal de sauvegarde saturé. Le
@@ -1390,8 +1393,9 @@ serveur démarre alors, règle un remplacement interrompu, et
 `obsidian_save_journal_alerts` montre ce qu'une personne doit fermer.
 
 L'identité couvre le chemin du coffre, son numéro de périphérique, son inode et
-sa date de naissance. Un coffre déplacé, ou restauré dans un nouveau dossier, ou un disque qui revient
-sous un autre numéro, a une autre identité, et le serveur refuse de démarrer
+sa date de naissance. Un coffre déplacé, ou restauré dans un nouveau dossier, ou
+un disque qui revient sous un autre numéro, a une autre identité, et le serveur
+refuse de démarrer
 tant qu'une personne ne l'a pas recalculée. Redémarrer ou recréer un conteneur
 sur le même montage la conserve. Un redémarrage de la machine ou de la machine
 virtuelle peut changer le numéro de périphérique. Avant de compter sur ce
