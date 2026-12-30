@@ -743,6 +743,156 @@ Limit: the server sees the journal only when it runs on the same machine as the
 Obsidian Desktop that keeps it. No export, copy or other channel brings the
 journal to a server elsewhere.
 
+### Being told about save journal alerts
+
+`scripts/notify-save-journal-alerts.mjs` tells the owner that the save journal has
+open alerts, for example by e-mail, without anyone asking the server. A scheduled
+task runs it on the computer that keeps the journal. It is separate from the MCP
+server, and needs neither the server nor Obsidian to be running.
+
+```bash
+node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
+  --journal /path/to/journal-folder --state /path/to/notifier/state.json \
+  --mail-to you@example.com -- /path/to/program argument
+```
+
+- It counts everything `obsidian_save_journal_alerts` reports as open: losses,
+  publications to verify, active refusal causes and unread notes. It only reads
+  the journal, and marks nothing as seen or handled.
+- The message gives the number of alerts and where to read them. It never holds a
+  note name, path, content, hash, vault name or machine name.
+- A new alert is announced once, then repeated every `--remind-hours` (24 by
+  default) while any alert stays open. Nothing is sent once all are handled.
+- The program is started without a shell and gets the message on its standard
+  input. After any outcome other than exit code `0`, the next run sends again: a
+  message can arrive twice.
+- **The program must exit `0` only when it accepted the message.** The command trusts
+  that code: a program that exits `0` without reading the message counts as having
+  sent it. Do not use a wrapper that hides the exit code.
+- A journal that is missing, unreadable, of an unknown version, in WAL mode, or not
+  the one its generation authority registered sends "check impossible" instead of
+  staying silent. So does a damaged state file.
+- `--state` is a small file of the command's own, one for each journal. It is refused
+  inside the vault or the journal's storage. After the journal folder moves, open
+  alerts are announced again.
+- The command's own errors are fixed texts, and what the program prints is dropped:
+  a log keeps no path or address. When a message is not delivered, the output gives
+  the step that failed (`start`, `input`, `exit`, `signal`, `timeout`) and its code.
+  To see the program's own explanation, run the program by hand in a terminal.
+- `--dry-run` prints what would be sent, and starts and writes nothing.
+  `--test-message` sends a message marked TEST and reads no journal.
+  `--lang fr` writes in French. `--help` lists the other options.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | checked; nothing was due, or the program accepted the message |
+| `1` | unexpected error; nothing recorded as announced |
+| `2` | wrong usage; nothing was checked or sent |
+| `3` | check impossible; the owner was told, now or earlier |
+| `4` | message not delivered for certain, or not recorded; sent again at the next run |
+| `5` | check impossible, and the message was not delivered for certain or not recorded |
+| `6` | another run is in progress; nothing was done |
+
+The command ships in the npm package and in the repository. It is not in the Docker
+image, which holds only the server: run it on the host that keeps the journal.
+
+**A private folder for the state.** The state file holds opaque keys and dates, no
+note name. Keep it, with the log, in a folder only your account can read:
+
+- macOS and Linux: `mkdir -p -m 700 /path/to/notifier`. The state file is created
+  with mode `0600`.
+- Windows: the file takes the rights of its folder. A folder under `%LOCALAPPDATA%`
+  normally gives access to your account, `SYSTEM` and administrators only. Elsewhere,
+  remove the inherited rights:
+  `icacls "C:\path\to\notifier" /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F"`
+  in PowerShell. Check with `icacls "C:\path\to\notifier"` that no other user or
+  group, such as `Users` or `Everyone`, is listed.
+
+**E-mail with msmtp.** The command contains no mail code. [msmtp](https://marlam.de/msmtp/)
+is one standard program that fits, with this `~/.msmtprc` (`chmod 600`):
+
+```text
+account save-journal
+host smtp.example.com
+port 465
+tls on
+tls_starttls off
+auth on
+user you@example.com
+from you@example.com
+passwordeval "/usr/bin/security find-generic-password -s save-journal-mail -w </dev/null"
+```
+
+msmtp reads the password from the system's key store; it is in no file and no
+argument. Store it once, and type it at the prompt:
+
+- macOS: `security add-generic-password -a you@example.com -s save-journal-mail -w`
+- Linux: `secret-tool store --label="Save journal mail" service save-journal-mail`,
+  with `passwordeval "secret-tool lookup service save-journal-mail </dev/null"`
+- Windows: use a mail program that reads its password from Credential Manager. A
+  `.cmd` or `.bat` file is refused, because it needs a shell.
+
+Use an app password if your provider offers one. Check with `--test-message` before
+scheduling, and schedule the task for the user whose key store holds the password.
+
+**macOS**: `~/Library/LaunchAgents/local.save-journal-alerts.plist`, loaded with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.save-journal-alerts.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.save-journal-alerts</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs</string>
+    <string>--journal</string><string>/path/to/journal-folder</string>
+    <string>--state</string><string>/path/to/notifier/state.json</string>
+    <string>--mail-to</string><string>you@example.com</string>
+    <string>--</string>
+    <string>/opt/homebrew/bin/msmtp</string>
+    <string>--account=save-journal</string>
+    <string>you@example.com</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardOutPath</key><string>/path/to/notifier/run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/notifier/run.log</string>
+</dict></plist>
+```
+
+**Linux**: two user units, started with `systemctl --user enable --now save-journal-alerts.timer`:
+
+```ini
+# ~/.config/systemd/user/save-journal-alerts.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs --journal /path/to/journal-folder --state /path/to/notifier/state.json --mail-to you@example.com -- /usr/bin/msmtp --account=save-journal you@example.com
+
+# ~/.config/systemd/user/save-journal-alerts.timer
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+**Windows**, in PowerShell:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute 'C:\Program Files\nodejs\node.exe' -Argument '"C:\path\to\optimike-obsidian-mcp\scripts\notify-save-journal-alerts.mjs" --journal "C:\path\to\journal-folder" --state "C:\path\to\notifier\state.json" --mail-to you@example.com -- "C:\path\to\mail-program.exe" you@example.com'
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'Save journal alerts' -Action $action -Trigger $trigger -Settings $settings
+```
+
+Limits: nobody is told while the computer is off or asleep, its user is logged out,
+or it has no network. The task cannot report its own absence, so look at its
+last run now and then. It tells what the journal recorded: it does not check
+that Obsidian and the extension are running. It compares one run with the next: a
+note that becomes readable and then unreadable again between two runs is not
+announced again before the next reminder.
+
 ### Closing uncertain operations
 
 1. Install the Bridge and MCP of the same release, restart Obsidian, then the

@@ -1296,21 +1296,29 @@ toujours la version du plan, celui-ci se règle en `conflict` avec
 `displaced_file_missing`, jamais `committed`. Aucune alerte de perte ne s'ouvre,
 mais la publication reste listée dans `publicationsToVerify`. Le serveur marque
 durablement ses propres retraits avant de les faire : un arrêt juste après l'un
-d'eux finit toujours `committed`.
+d'eux finit toujours `committed`. Un cas étroit échappe à cette règle : le
+serveur s'arrête entre cette marque et le retrait, un programme qui gardait
+l'ancienne note ouverte écrit alors dans le fichier, puis quelqu'un retire le
+fichier avant que le serveur ne règle le plan. Le plan finit alors `committed`,
+sans alerte.
 
 Si le journal qui a préparé le plan est perdu pour de bon, les remplacements de
 notes restent refusés : aucun outil ne lève la réservation, et remettre le
 journal en place est le premier choix. La seule autre issue est manuelle. Sans
 ce journal, la version écartée n'aura jamais d'alerte :
 
-1. Copier hors du coffre le fichier nommé par `refusal.keptFile`, vérifier la
-   copie octet pour octet et la comparer à la note.
+1. Appeler d'abord `obsidian_note_replace_recover` : il nomme le fichier dans
+   `refusal.keptFile`, que `status` peut omettre après un redémarrage. Si aucune
+   version n'a été écartée, seul le listage du démarrage (stderr) le nomme.
+   Copier ce fichier hors du coffre, vérifier la copie octet pour octet et la
+   comparer à la note.
 2. Indiquer au serveur un nouveau dossier de journal de sauvegarde, vide, puis
    le redémarrer.
 3. Sortir du coffre le fichier gardé. Votre copie est alors la seule.
 4. Appeler `obsidian_note_replace_recover`, redémarrer ou appliquer un autre
    remplacement : le plan se règle en conflit et les remplacements repartent.
-   Remettre le texte écarté à la main si c'est le bon.
+   Remettre le texte écarté à la main si c'est le bon. Rien d'autre ne prévient
+   la personne qui l'a écrit : lui remettre la copie.
 
 Une création ne peut écarter aucune version : elle publie par un seul `link`,
 qui échoue si le nom existe.
@@ -1327,7 +1335,13 @@ plus : un fichier d'étape gardé parce qu'il a changé reste sur le disque mais
 n'apparaît dans aucun reçu ; seul le listage du démarrage (stderr) le nomme. Si
 la note est devenue un dossier ou si son dossier parent a été renommé après un
 échange interrompu, le plan reste `outcome_unknown` et aucune alerte ne s'ouvre
-tant que le chemin de la note n'est pas revenu.
+tant que le chemin de la note n'est pas revenu. D'ici là, les remplacements des
+autres notes sont bloqués aussi, et répondent `outcome_unknown` avec
+`publication_unverified` alors que ces notes n'ont pas été touchées : remettre
+le dossier renommé à sa place, puis appeler `obsidian_note_replace_recover`.
+Après un redémarrage, `obsidian_note_replace_status` peut aussi répondre
+`publication_unverified` sans `keptFile` tant que
+`obsidian_note_replace_recover` n'a pas tourné.
 
 #### Revenir à une version du journal de sauvegarde
 
@@ -1570,6 +1584,14 @@ En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du ma
 La valeur `freshness: "approximate"` signale une observation datée. Le `hash32` de Smart Connections utilise seulement l’octet bas de chaque unité UTF-16. Remplacer `i` (U+0069) par `ũ` (U+0169) conserve par exemple le même hash. Une collision peut passer inaperçue si la date de modification ne signale pas l’édition. Une date ou une comparaison inconnue vaut `null`. Les erreurs de recherche portent `error.details.indexFreshness.status: "unavailable"` et conservent `indexFreshness.freshness: "unavailable"`.
 
 ### Classement hybride facultatif
+
+`obsidian_runtime_status` décrit deux stockages distincts. `semanticCache` est le
+cache Smart Connections lu par `smart_semantic_search` ; sans Obsidian, il n’est
+en général pas configuré et `sharedCache.dbSemanticVectorCount` vaut alors `0`.
+`headlessSearch.semanticIndex.configured` indique seulement que le réglage qui
+nomme l’index séparé du classement hybride est présent, pas que cet index existe
+ou fonctionne. Quand le classement hybride est activé, `hybridSearch` le dit à
+chaque réponse de recherche classée.
 
 Activer `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` en plus de la recherche sur
 disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
