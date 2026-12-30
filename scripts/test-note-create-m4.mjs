@@ -300,7 +300,7 @@ try {
     } finally { f.journal.close(); }
     cases++;
   }
-  for (const scenario of ["same-owner", "restart", "restart-drifted", "restart-absent"]) {
+  for (const scenario of ["restart", "same-owner", "restart-drifted", "restart-absent"]) {
     // The agent never calls status after a deferred apply. The create returned, so a restart interrupts nothing.
     const f = fixture("unattended-" + scenario, updated), p = await f.adapter.plan(input);
     withPluginDate(f);
@@ -310,7 +310,6 @@ try {
       f.journal.close();
       journal = new ObsidianNoteReplaceJournal(f.db, { now: f.clock });
       adapter = new NoteCreateOperationAdapter(f.backend, journal, f.clock, f.authorize);
-      assert.equal(journal.get(p.operationId).status, "applying", "a returned creation is not an interrupted one");
     }
     const drifted = dated + "written by the user\n";
     if (scenario === "restart-drifted") f.files.set(input.path, drifted);
@@ -319,6 +318,7 @@ try {
     const observer = new UnsettledOperationObserver(journal, async () => { if (!reachable) throw new Error("Obsidian closed"); },
       new Map([["obsidian.note.create", id => adapter.status(NOTE_CREATE_PREFIX + id)]]));
     try {
+      assert.equal(journal.get(p.operationId).status, "applying", "a returned creation is not an interrupted one");
       f.tick(2250);
       await assert.rejects(observer.pass(), /Obsidian closed/);
       assert.equal(journal.get(p.operationId).status, "applying", "an unreachable Bridge decides nothing");
