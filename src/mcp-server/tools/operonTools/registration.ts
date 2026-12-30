@@ -38,7 +38,9 @@ import {
 } from "../../../services/operon/filesystemService.js";
 import { OPERON_FILESYSTEM_READ_META } from "../../toolProfiles.js";
 import { OperonService } from "../../../services/operon/service.js";
-import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
+import { obsidianConnectionReason } from "../../../services/obsidianConnectionRefusals.js";
+import { McpError } from "../../../types-global/errors.js";
+import { ErrorHandler, publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { OperonResponseModeField, operonResponseText } from "./compactResponse.js";
 
@@ -85,6 +87,14 @@ const DESTRUCTIVE_MUTATION_ANNOTATIONS = {
   destructiveHint: true,
 } as const;
 
+/** A raw request failure keeps its error code and gains the reason, when it is known. */
+function namedConnectionFailure(error: unknown): unknown {
+  const reasonCode = obsidianConnectionReason(error);
+  return reasonCode
+    ? new McpError(ErrorHandler.determineErrorCode(error), "The Operon Bridge could not be reached.", { reasonCode })
+    : error;
+}
+
 async function runTool(
   toolName: string,
   params: unknown,
@@ -110,7 +120,7 @@ async function runTool(
           text: JSON.stringify(
             {
               ...filesystem?.provenance(error),
-              ...publicMcpToolErrorPayload(error, {
+              ...publicMcpToolErrorPayload(namedConnectionFailure(error), {
                 operation: toolName,
                 toolName,
                 params,

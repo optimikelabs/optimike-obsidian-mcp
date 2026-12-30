@@ -24,6 +24,7 @@ import {
   APPLY_CONFIRMATION_REFUSAL_MESSAGES,
   isApplyConfirmationRefusalCode,
 } from "../../services/applyConfirmation.js";
+import { OBSIDIAN_CONNECTION_MESSAGES, isObsidianConnectionReason } from "../../services/obsidianConnectionRefusals.js";
 import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
@@ -314,6 +315,7 @@ export function isPublicReasonCode(value: string): boolean {
 /** Each one is classified in refusalGuidance.ts. */
 export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
+  ...Object.keys(OBSIDIAN_CONNECTION_MESSAGES),
   "global_search_timeout",
   "global_search_unreadable",
   "link_index_building",
@@ -870,6 +872,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown, retryable
 function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (isObsidianConnectionReason(reasonCode)) return OBSIDIAN_CONNECTION_MESSAGES[reasonCode];
+  if (reasonCode === "OPERON_BRIDGE_UNAUTHORIZED") return OBSIDIAN_CONNECTION_MESSAGES.local_rest_unauthorized;
   if (reasonCode === "operon_bridge_capability_unavailable")
     return "The installed Operon Bridge does not offer this operation. Ask the vault owner to update it or check its permissions.";
   if (reasonCode === "global_search_unreadable")
