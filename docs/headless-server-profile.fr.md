@@ -1290,6 +1290,28 @@ un journal verrouillé ou un disque plein peut ne porter aucune alerte
 jusque-là, et seuls le reçu et le listage du démarrage (stderr) nomment le
 fichier.
 
+Si quelqu'un supprime ou déplace ce fichier avant l'inscription de la version,
+le serveur ne peut pas savoir ce qu'il contenait. Quand la note contient
+toujours la version du plan, celui-ci se règle en `conflict` avec
+`displaced_file_missing`, jamais `committed`. Aucune alerte de perte ne s'ouvre,
+mais la publication reste listée dans `publicationsToVerify`. Le serveur marque
+durablement ses propres retraits avant de les faire : un arrêt juste après l'un
+d'eux finit toujours `committed`.
+
+Si le journal qui a préparé le plan est perdu pour de bon, les remplacements de
+notes restent refusés : aucun outil ne lève la réservation, et remettre le
+journal en place est le premier choix. La seule autre issue est manuelle. Sans
+ce journal, la version écartée n'aura jamais d'alerte :
+
+1. Copier hors du coffre le fichier nommé par `refusal.keptFile`, vérifier la
+   copie octet pour octet et la comparer à la note.
+2. Indiquer au serveur un nouveau dossier de journal de sauvegarde, vide, puis
+   le redémarrer.
+3. Sortir du coffre le fichier gardé. Votre copie est alors la seule.
+4. Appeler `obsidian_note_replace_recover`, redémarrer ou appliquer un autre
+   remplacement : le plan se règle en conflit et les remplacements repartent.
+   Remettre le texte écarté à la main si c'est le bon.
+
 Une création ne peut écarter aucune version : elle publie par un seul `link`,
 qui échoue si le nom existe.
 
