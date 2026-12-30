@@ -4,7 +4,7 @@ import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
 import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
-import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
+import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, PREVIOUS_UNSETTLED, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
 import { stagingNameOf } from "./headlessReplacePublication.js";
 import type { FilesystemWriteResult } from "./headlessWriteAuthority.js";
 import {
@@ -64,6 +64,13 @@ function record(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPl
   return move(journal, plan, "rejected", result.reason ?? "publication_not_started");
 }
 
+/** The file kept next to the note, named from the plan: the worker's images that named it are erased at settlement. */
+const keptFileOf = (plan: Pick<ObsidianNoteReplacePlan, "path" | "operationId">) =>
+  path.posix.join(path.posix.dirname(plan.path), stagingNameOf(plan.operationId));
+/** This plan's exchange displaced a version the save journal has not recorded yet: its worker row stays to settle. */
+const unrecorded = (error: unknown, plan: ObsidianNoteReplacePlan) => error instanceof McpError
+  && error.details?.reasonCode === DISPLACED_VERSION_ON_DISK && error.details.filePath === keptFileOf(plan);
+
 /** Apply one sealed replacement. A refusal before the effect leaves the note untouched. */
 export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
@@ -93,7 +100,7 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
   } catch (error) {
     // Only the worker's own answer, given under the lock before any effect, proves that nothing was written.
     if (!(error instanceof McpError && error.details?.mutationMayHaveApplied === false)) {
-      return move(journal, applying, "outcome_unknown", "publication_unverified");
+      return move(journal, applying, "outcome_unknown", unrecorded(error, applying) ? DISPLACED_VERSION_ON_DISK : "publication_unverified");
     }
     const reason = typeof error.details?.reasonCode === "string" && /^[a-z][a-z0-9_]{0,95}$/u.test(error.details.reasonCode)
       ? error.details.reasonCode : "publication_not_started";
@@ -121,7 +128,9 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
 export async function recoverHeadlessNoteReplace(journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner,
   plan: ObsidianNoteReplacePlan): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "applying" && plan.status !== "outcome_unknown") return plan;
-  try { await planner.recoverReplacements(); } catch { return plan; }
+  try { await planner.recoverReplacements(); } catch (error) {
+    return plan.status === "outcome_unknown" && unrecorded(error, plan) ? move(journal, plan, "outcome_unknown", DISPLACED_VERSION_ON_DISK) : plan;
+  }
   plan = journal.get(plan.operationId) ?? plan;
   if (plan.status !== "outcome_unknown") return reconcileHeadlessNoteReplace(journal, planner, plan);
   let result: FilesystemWriteResult;
@@ -153,7 +162,8 @@ const MESSAGES: Record<string, string> = {
   headless_before_image_capacity: "The note exceeds the 2 MiB recovery limit, so it was not changed.",
   headless_replace_vault_unmarked: "Note replacements are published only in a test vault whose root holds .optimike-headless-test-vault with that vault's own identity, so the note was not changed.",
   [DISPLACED_VERSION_KEPT]: "Another version of the note was saved while it was being replaced, so the operation is not committed. That version is kept, exactly, in the save journal and in keptFile next to the note. If the note no longer holds it, obsidian_save_journal_alerts lists it as a loss until a person closes that alert. Check the note and that file before any other change.",
-  [DISPLACED_VERSION_ON_DISK]: "Another version of the note was saved while it was being replaced, so the operation is not committed. The save journal could not record that version: treat keptFile next to the note as its only copy. Check the note and that file before any other change, and do not remove it.",
+  [DISPLACED_VERSION_ON_DISK]: "Another version of the note was saved while it was being replaced, so the operation is not committed. The save journal has not recorded that version: treat keptFile next to the note as its only copy, and do not change or remove it. While the outcome is unknown, no other replacement starts: once the save journal works again, obsidian_note_replace_recover, the next replacement or a restart of the server records that version and opens its alert.",
+  [PREVIOUS_UNSETTLED]: "An earlier replacement took another version of a note out of it, and the save journal has not recorded that version yet, so this note was not changed. Once the save journal works again, plan this replacement again: its apply settles the earlier one first.",
   publication_unverified: "The replacement was interrupted and may have changed the note. Status only reads it. obsidian_note_replace_recover settles it with the same planRef and idempotencyKey, from the worker's journal and the save journal, without writing the note again; a server publishes that tool only while note replacements are enabled on it.",
   [CHANGED_AFTER_EXCHANGE]: "The replacement was published, then the note changed again before it was settled, so the operation is not committed. The note holds the later version; the replaced version stays restorable in the save journal. Nothing was written again.",
   [EFFECT_UNPROVEN]: "The replacement was interrupted around its exchange and nothing proves whether it changed the note. Nothing was written again. Compare the note with the versions the save journal keeps before any other change.",
@@ -174,13 +184,12 @@ export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "
   if (plan.status === "planned") {
     return failure === SYNC_RUNNING_RETRY || failure === NOT_STARTED_RETRY ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true } : undefined;
   }
+  const keptFile = KEPT.has(failure) ? keptFileOf(plan) : undefined;
   if (plan.status === "outcome_unknown") {
-    return { reasonCode: failure, message: MESSAGES[failure] ?? MESSAGES.publication_unverified!, mutationMayHaveApplied: true, retryable: true };
+    return { reasonCode: failure, message: MESSAGES[failure] ?? MESSAGES.publication_unverified!, mutationMayHaveApplied: true, retryable: true, ...(keptFile ? { keptFile } : {}) };
   }
   if (plan.status !== "conflict" && plan.status !== "rejected") return undefined;
   const mutationMayHaveApplied = plan.status === "conflict" && !NO_EFFECT_CONFLICTS.has(failure);
-  // The file kept next to the note, named from the plan: the worker's images that named it are erased at settlement.
-  const keptFile = KEPT.has(failure) ? path.posix.join(path.posix.dirname(plan.path), stagingNameOf(plan.operationId)) : undefined;
   return { reasonCode: failure, mutationMayHaveApplied,
     message: MESSAGES[failure] ?? (mutationMayHaveApplied
       ? "The replacement is not committed and may have changed the note. Nothing was written again. Compare the note with the versions the save journal keeps."

@@ -1160,15 +1160,27 @@ the note. The plan then settles `conflict` with `displaced_version_kept`, and
 the save journal opens a loss alert on that version, not on the agent's: at the
 apply, or at the recovery when the worker stopped right after the exchange.
 `obsidian_save_journal_alerts` lists it under `losses`
-(`reasonCode: displaced-by-agent-write`, `report.displacedByPlanId`), gives its
+(`reasonCode: displaced-by-agent-write`; `report.displacedByPlanId` names the
+plan whose exchange took it out, whoever settles that plan), gives its
 exact bytes back with `includeBytes`, and keeps it open until a person closes it
 (`resolve.cjs ignore` or `restored`). No alert opens when the displaced bytes
 are the ones the plan published, or when the note holds them again at that
-moment. If the save journal cannot record the version and its alert, the plan
-settles with `displaced_version_kept_on_disk` instead: rely on the file named by
-`refusal.keptFile`. A journal without room opens its refused-capture alert,
-which names the note; a journal that cannot be opened at that point holds no
-alert, and only the receipt and the listing at startup (stderr) name the file.
+moment.
+
+While the save journal cannot record the version and its alert (journal locked
+for more than 5 seconds, unreadable, full, on a full disk, or not the one that
+prepared the plan), nothing is settled. The plan stays `outcome_unknown` with
+`displaced_version_kept_on_disk`, and the file named by `refusal.keptFile` is
+the only copy to rely on: neither it nor the note is changed. Every other note
+replacement is refused before any effect with
+`headless_replace_previous_unsettled`. Once the journal works again,
+`obsidian_note_replace_recover`, the next replacement or a restart records the
+version, opens its one alert and settles the plan as above. A journal that
+reached `maxBytes` also opens its refused-capture alert, which names the note
+and suspends agent writes until a person closes it; a locked journal or a full
+disk may hold no alert until then, and only the receipt and the listing at
+startup (stderr) name the file.
+
 A creation cannot displace a version: it publishes with one `link`, which fails
 when the name exists.
 
@@ -1180,7 +1192,9 @@ then writes into the staging file, which now holds the displaced note: what it
 writes after the re-read, or after the removal, is lost unseen. Only a race can
 show it. On apply, after the exchange, the result of that removal is also not
 read: a staging file kept because it changed stays on disk but appears in no
-receipt; only the listing at startup (stderr) names it.
+receipt; only the listing at startup (stderr) names it. If the note became a
+folder or its parent folder was renamed after an interrupted exchange, the plan
+stays `outcome_unknown` and no alert opens until the note's path is back.
 
 #### Reverting a note to a save journal version
 
