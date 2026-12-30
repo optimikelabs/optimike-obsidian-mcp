@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-30
+
+Update the MCP server, then reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.1. Bases Bridge 1.3.3 and Operon Bridge 0.9.9 are unchanged. See the [English](docs/releases/4.0.1.md) and [French](docs/releases/4.0.1.fr.md) release notes.
+
 ### Fixed
 
 - A note, Base or Canvas creation whose folder was later moved or deleted is now observed as absent. Atomic Write Bridge answered HTTP 500 (404 for a Base or a Canvas), so the server read the same operation again every 30 seconds and logged an error each time. Creating a file in a missing folder is still refused. (#476)
