@@ -27,7 +27,7 @@ import { promisify } from "node:util";
 //   M12 a publication is not confirmed from a note that leads out of the vault
 //   M13 a symlink and a regular file swapped at each step of the read, or a hard link to a file out of the vault, never
 //       put the outside bytes into the journal (the bytes come from the file the kernel resolves as the note once open)
-//   M14 a watched note no run can read is named across restarts, until it is read again or found absent
+//   M14 a watched note no run can read is named across restarts, until it is read again, found absent or no longer watched
 //   M15 a reconciliation makes no thread-pool request for each watched note
 // M7 to M15 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
 // clock and the file-system ordering controlled from a preload of the server process. They run on Linux only.
@@ -770,7 +770,7 @@ process.exit(0);
 
   // A watched note no run can read is not verified. That must be named, survive the process that saw it, stay apart from
   // the losses, and end only when a run reads the note again or finds it absent.
-  await checkOnLinux("M14 a watched note that stays unreadable is named across restarts, until it is read again or found absent", async () => {
+  await checkOnLinux("M14 a watched note that stays unreadable is named across restarts, until it is read again, found absent or no longer watched", async () => {
     const add = (name, content = "Agent creation " + name + ".\n") => createdNote("unread-" + name, `Allowed/Unread/${name}.md`, content, "unread");
     const healthy = await add("Healthy"), folder = await add("Folder"), linked = await add("Linked"), hard = await add("Hard");
     const elsewhere = path.join(outside, "unread-target.md");
@@ -779,24 +779,30 @@ process.exit(0);
     await mkdir(folder.file);
     await symlink(elsewhere, linked.file);
     await link(elsewhere, hard.file);
+    // A plan this journal holds unsettled is watched too, until a server abandons it.
+    const dropped = "Allowed/Unread/Dropped.md", droppedPlan = "unread-dropped";
+    const inJournal = act => { const journal = openJournal({ root: healthy.root, vault, syncRoots: [] }); try { act(journal); } finally { journal.close(); } };
+    inJournal(journal => journal.preparePublication({ planId: droppedPlan, path: dropped, bytes: Buffer.from("Never written.\n") }));
+    await mkdir(path.join(vault, dropped));
     const settings = preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: healthy.root, ...PAST_WINDOW });
     const unreadOf = async instance => (await call(instance, {})).body.unreadNotes;
     const first = await server(settings);
     try {
       const last = await reconcileNow(first);
       assert.deepEqual(last.unreadPaths?.toSorted((a, b) => a.path < b.path ? -1 : 1), [
-        { path: folder.relative, reason: "not-regular-file" }, { path: hard.relative, reason: "link-count" },
+        { path: dropped, reason: "not-regular-file" }, { path: folder.relative, reason: "not-regular-file" }, { path: hard.relative, reason: "link-count" },
         { path: linked.relative, reason: "identity-mismatch" }]);
       const { body } = await call(first, {});
-      assert.deepEqual([body.unreadNotes.total, body.unreadNotes.paths], [3, [folder.relative, hard.relative, linked.relative]]);
+      assert.deepEqual([body.unreadNotes.total, body.unreadNotes.paths], [4, [dropped, folder.relative, hard.relative, linked.relative]]);
       assert.deepEqual(body.losses, [], "not verified is not lost");
     } finally { await first.close(); }
     // No server runs: the journal itself still names them.
     const reader = openAlertReader(healthy.directory);
-    try { assert.equal(reader.unreadNotes().length, 3); } finally { reader.close(); }
+    try { assert.equal(reader.unreadNotes().length, 4); } finally { reader.close(); }
     await rm(linked.file);
     await writeFile(linked.file, "Agent creation Linked.\n");      // the note is back
     await rm(folder.file, { recursive: true });                     // the note is gone
+    inJournal(journal => journal.abandonPublication({ planId: droppedPlan }));   // still a folder, no longer watched
     const second = await server(settings);
     try {
       await reconcileNow(second);

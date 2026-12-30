@@ -3123,9 +3123,11 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
       forgetUnreadable: name => forgetUnreadable.run(name),
       // A server's run over its watched notes: one transaction for all of them, and none when nothing changed.
-      recordUnreadable({ unread, settled }) {
+      // A path no longer watched (its plan was abandoned) is no longer one of them: no later run would clear it.
+      recordUnreadable({ watched: names, unread, settled }) {
         const known = new Set(unreadable.all().map(row => row.path));
-        const added = unread.filter(name => !known.has(name)), removed = settled.filter(name => known.has(name));
+        const added = unread.filter(name => !known.has(name)), read = new Set(settled);
+        const removed = [...known].filter(name => read.has(name) || !names.has(name));
         if (added.length || removed.length) transaction(db, () => {
           for (const name of added) rememberUnreadable.run(name);
           for (const name of removed) forgetUnreadable.run(name);

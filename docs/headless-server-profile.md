@@ -977,7 +977,8 @@ effect on the vault. The journal module is this repository's
   `link-count`, `too-large`, `recent-write`, `changed-while-read`,
   `unreadable`). A skip that lasts (every reason but `recent-write` and
   `changed-while-read`) is also kept in the journal, across restarts, until a
-  run reads the note or finds it absent: each alerts read lists these paths in
+  run reads the note, finds it absent or no longer watches it (its plan was
+  abandoned): each alerts read lists these paths in
   `unreadNotes` (`total`, first 50 `paths`). Such a note is not verified: a loss
   there would not be seen. It is an uncertainty, never counted as a loss, and it
   does not suspend agent writes. Give the note back its folder, type or rights,
