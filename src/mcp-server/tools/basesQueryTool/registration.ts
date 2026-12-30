@@ -21,7 +21,7 @@ import { mcpSchemaValidatedBy } from "../../mcpSchema.js";
 
 const TOOL_NAME = "bases_query";
 const TOOL_DESCRIPTION =
-  "Exécute une requête sur une base (.base) avec filtres additionnels, tri et pagination.";
+  "Run a query on a Base (.base) with additional filters, sorting and pagination.";
 
 export async function registerBasesQueryTool(
   server: McpServer,

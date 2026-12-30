@@ -1,10 +1,10 @@
 {
   "id": "obsidian-atomic-write-bridge",
   "name": "Optimike Atomic Write Bridge",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "minAppVersion": "1.1.0",
   "author": "Optimike",
   "authorUrl": "https://github.com/optimikelabs",
-  "description": "Expose les CAS notes/Canvas, les liens natifs et les opérations opt-in de déplacement et de création de notes, Bases et Canvas via Local REST API.",
+  "description": "Lets Optimike Obsidian MCP read links and, once you allow it, edit, create, move and delete notes, edit or create Canvases, and create Bases through Local REST API.",
   "isDesktopOnly": true
 }

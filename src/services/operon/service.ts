@@ -9,6 +9,7 @@ import { logger, requestContextService } from "../../utils/index.js";
 import { parseToolInput } from "../../utils/internal/toolInputValidation.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { applyWalSizeLimit } from "../sqliteWal.js";
+import { obsidianAnswerReason, obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
 import { PUBLIC_OPERON_BRIDGE_REFUSAL_CODES } from "./refusalCodes.js";
 import {
   OPERON_CONTRACT_VERSION,
@@ -520,7 +521,7 @@ export class OperonService {
       descriptor.message,
       this.requestContext(operation, {
         httpStatus: status,
-        reasonCode: bridgeCode ?? descriptor.reasonCode,
+        reasonCode: bridgeCode ?? obsidianAnswerReason(error.response) ?? descriptor.reasonCode,
         hasBridgeCode: typeof nativeError?.code === "string",
         ...(retryable === undefined ? {} : { retryable }),
       }),
@@ -1276,6 +1277,7 @@ export class OperonService {
         `Invalid Operon mutation response (${response.status}).`,
         this.requestContext(operation, {
           operonId,
+          reasonCode: obsidianAnswerReason(response),
           responseStatus: response.status,
           responseShapeValid: false,
           issueCount: parsed.error.issues.length,
@@ -2370,7 +2372,7 @@ export class OperonService {
         throw new McpError(
           BaseErrorCode.SERVICE_UNAVAILABLE,
           `Operon Bridge unavailable and no cache exists: ${errorMessage(error)}`,
-          context,
+          { ...context, reasonCode: obsidianConnectionReason(error) },
         );
       }
     }
@@ -2477,7 +2479,7 @@ export class OperonService {
         throw new McpError(
           BaseErrorCode.SERVICE_UNAVAILABLE,
           `Operon configuration is unavailable and no cached configuration exists: ${errorMessage(error)}`,
-          this.requestContext("operonConfiguration"),
+          this.requestContext("operonConfiguration", { reasonCode: obsidianConnectionReason(error) }),
         );
       }
     }
@@ -3209,6 +3211,7 @@ export class OperonService {
         `Invalid Operon recovery response (${response.status}).`,
         this.requestContext("operon_recover_mutation", {
           recoveryRef: params.recoveryRef,
+          reasonCode: obsidianAnswerReason(response),
           issueCount: parsed.error.issues.length,
         }),
       );
@@ -3274,7 +3277,7 @@ export class OperonService {
         throw new McpError(
           BaseErrorCode.SERVICE_UNAVAILABLE,
           `Operon Bridge unavailable and no cache exists: ${errorMessage(error)}`,
-          this.requestContext("getOperonTask", { operonId }),
+          this.requestContext("getOperonTask", { operonId, reasonCode: obsidianConnectionReason(error) }),
         );
       }
       return this.taskFromSnapshot(

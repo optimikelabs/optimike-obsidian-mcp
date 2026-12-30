@@ -1,7 +1,8 @@
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
 import { describeRestRoutes } from "../../shared/restOpenApi";
+import { settingsText } from "../../shared/settingsLanguage";
 import { acquireBackgroundExecution } from "./background-execution";
-import { App, Platform, Plugin, PluginSettingTab, Setting, TFile } from "obsidian";
+import { App, Platform, Plugin, PluginSettingTab, Setting, TFile, getLanguage } from "obsidian";
 import {
   OPERON_BRIDGE_CONTRACT_VERSION,
   OPERON_BRIDGE_LEGACY_VERSIONS,
@@ -130,11 +131,15 @@ class OptimikeOperonBridgeSettingTab extends PluginSettingTab {
   }
 
   display(): void {
+    const t = settingsText(getLanguage);
     this.containerEl.empty();
     new Setting(this.containerEl)
-      .setName("Mutations agentiques Kairélys / Operon")
+      .setName(t("Allow task mutations", "Mutations agentiques Operon"))
       .setDesc(
-        "Autorise les routes de création et modification. Désactivé par défaut ; les lectures restent disponibles.",
+        t(
+          "Off by default. Lets the server create and change Operon tasks; reading tasks stays available either way.",
+          "Autorise les routes de création et modification. Désactivé par défaut ; les lectures restent disponibles.",
+        ),
       )
       .addToggle((toggle) =>
         toggle

@@ -20,23 +20,23 @@ export const BasesCreateInputSchema = z
     path: z
       .string()
       .min(1)
-      .describe("Chemin cible du nouveau fichier .base (relatif au coffre)."),
+      .describe("Target path of the new .base file (vault-relative)."),
     spec: z
       .record(z.any())
       .describe(
-        "Spécification JSON conforme à la syntaxe Bases (filters, properties, formulas, views).",
+        "JSON specification following the Bases syntax (filters, properties, formulas, views).",
       ),
     overwrite: z
       .boolean()
       .default(false)
-      .describe("Autoriser l'écrasement si le fichier existe déjà."),
+      .describe("Allow overwriting if the file already exists."),
     validateOnly: z
       .boolean()
       .default(false)
-      .describe("Quand true, valide uniquement la spec sans écrire sur disque."),
+      .describe("When true, only validates the spec without writing to disk."),
   })
   .describe(
-    "Crée un nouveau fichier .base (ou valide la spec) via le bridge REST obsidian-bases-bridge.",
+    "Create a new .base file (or validate the spec) through the obsidian-bases-bridge REST bridge.",
   );
 
 export type BasesCreateInput = z.infer<typeof BasesCreateInputSchema>;

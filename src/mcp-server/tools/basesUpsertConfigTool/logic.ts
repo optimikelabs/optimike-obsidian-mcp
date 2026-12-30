@@ -21,22 +21,22 @@ const RawBasesUpsertConfigInputSchema = z
     base_id: z
       .string()
       .min(1)
-      .describe("Identifiant (chemin) du fichier .base à mettre à jour."),
+      .describe("Identifier (path) of the .base file to update."),
     yaml: z
       .string()
       .optional()
-      .describe("YAML complet de la base. Optionnel si 'json' est fourni."),
+      .describe("Complete YAML of the Base. Optional if 'json' is provided."),
     json: z
       .record(z.any())
       .optional()
-      .describe("Spécification JSON de la base. Optionnel si 'yaml' est fourni."),
+      .describe("JSON specification of the Base. Optional if 'yaml' is provided."),
     validateOnly: z
       .boolean()
       .default(false)
-      .describe("Quand true, valide la configuration sans écrire."),
+      .describe("When true, validates the configuration without writing."),
   })
   .describe(
-    "Remplace ou valide la configuration d'un fichier .base (YAML ou JSON) via le bridge REST.",
+    "Replace or validate the configuration of a .base file (YAML or JSON) through the REST bridge.",
   );
 
 export const BasesUpsertConfigInputSchema = RawBasesUpsertConfigInputSchema;

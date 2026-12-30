@@ -182,7 +182,8 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
  * `refusalGuidance` answers reread_state (or ask_person).
  */
 const WRITE_NOT_EXCLUDED: ReasonCodesByAction = {
-  retry: ["OPERON_BRIDGE_RATE_LIMITED", "OPERON_BRIDGE_UNAVAILABLE", "EXTERNAL_ROOT_TIMEOUT", "read_failed"],
+  // The connection reasons describe one request; an earlier one of the same call may have written.
+  retry: ["local_rest_unreachable", "OPERON_BRIDGE_RATE_LIMITED", "OPERON_BRIDGE_UNAVAILABLE", "EXTERNAL_ROOT_TIMEOUT", "read_failed"],
   fix_request: [
     "OPERON_BRIDGE_REQUEST_INVALID", "request_rejected",
     "EXTERNAL_ROOT_ROOT_UNKNOWN", "EXTERNAL_ROOT_PATH_INVALID", "EXTERNAL_ROOT_PATH_OUTSIDE_ROOT",
@@ -210,6 +211,7 @@ const WRITE_NOT_EXCLUDED: ReasonCodesByAction = {
     "EXTERNAL_ROOT_NON_VERIFIABLE",
   ],
   ask_person: [
+    "local_rest_unauthorized", "bridge_unavailable",
     "date_preparation_unverified", "date_preparation_unqualified", "date_preparation_failed",
     "atomic_bridge_version_unsupported", "frontmatter_format_capability_missing", "closure_fence_capability_missing",
     "OPERON_BRIDGE_UNAUTHORIZED", "OPERON_BRIDGE_FORBIDDEN", "write_not_authorized", "operation_capacity_reached",

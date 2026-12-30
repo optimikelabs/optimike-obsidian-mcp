@@ -83,7 +83,7 @@ the installed Obsidian accepts, grouped by type or detailed for one type. Formul
 
 Both Bases Bridge write switches are disabled by default:
 
-- **Allow atomic Base CAS** enables only the typed Atomic V1 replacement.
+- **Allow Base edits** enables only the typed Atomic V1 replacement.
 - **Legacy config writes** temporarily re-enables whole-file writes through
   `PUT /bases/:id/config` and `POST /bases`.
 

@@ -117,6 +117,20 @@ function checkTools(tools, label) {
   console.log(`PASS no property $ref & 2020-12 schemas: ${label} (${tools.length} tools)`);
 }
 
+// The catalogue is English: a client shows these texts to the model and the person.
+const FRENCH_TEXT =
+  /\b(?:le|les|des|du|une|est|sont|avec|sans|pour|dans|sur|ou|et|au|aux|cette|chemin|fichier|filtre|lignes?|renvoie|liste)\b|\b[ldnsq]['’][a-zà-ÿ]/iu;
+
+function checkEnglishTexts(value, label) {
+  if (Array.isArray(value)) return value.forEach((item, index) => checkEnglishTexts(item, `${label}[${index}]`));
+  if (value === null || typeof value !== "object") return;
+  for (const [key, child] of Object.entries(value)) {
+    if ((key === "description" || key === "title") && typeof child === "string")
+      assert.doesNotMatch(child, FRENCH_TEXT, `${label}.${key} must be in English`);
+    else checkEnglishTexts(child, `${label}.${key}`);
+  }
+}
+
 function checkRecursiveConstraints(tools) {
   const ajv = new Ajv({ strict: false });
   for (const [name, field] of [
@@ -198,8 +212,11 @@ for (const profile of await measureCanonicalLiveProfileSchemas()) {
     for (const field of ["operonId", "expectedRevision", "patch"])
       assert.ok(batchSchema.properties.items.items.properties[field], `${profile.profile}: batch ${field} is inline`);
   }
-  if (profile.profile === "full")
+  if (profile.profile === "full") {
     checkRecursiveConstraints(profile.publicTools);
+    for (const tool of profile.publicTools) checkEnglishTexts(tool, tool.name);
+    console.log("PASS full catalogue is in English");
+  }
 }
 
 const root = await mkdtemp(path.join(os.tmpdir(), "optimike-input-schemas-"));
@@ -254,6 +271,7 @@ try {
       try {
         await client.connect(transport);
         checkTools((await client.listTools()).tools, `${mode}/${profile}`);
+        assert.doesNotMatch(client.getInstructions() ?? "", FRENCH_TEXT, `${mode}/${profile}: server instructions`);
       } finally {
         await client.close();
       }

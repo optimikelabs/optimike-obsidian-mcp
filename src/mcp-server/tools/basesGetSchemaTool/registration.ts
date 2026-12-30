@@ -18,7 +18,7 @@ import { mcpSchema } from "../../mcpSchema.js";
 
 const TOOL_NAME = "bases_get_schema";
 const TOOL_DESCRIPTION =
-  "Retourne le schéma (propriétés, vues, formules) d'une base .base via le bridge REST. Sans Obsidian, refus base_schema_requires_obsidian.";
+  "Return the schema (properties, views, formulas) of a .base Base through the REST bridge. Without Obsidian, refused with base_schema_requires_obsidian.";
 
 export async function registerBasesGetSchemaTool(
   server: McpServer,

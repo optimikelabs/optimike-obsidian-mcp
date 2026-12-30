@@ -17,10 +17,10 @@ export const BasesGetSchemaInputSchema = z
     base_id: z
       .string()
       .min(1)
-      .describe("Identifiant (chemin) de la base, par ex. 'Content/plan.base'."),
+      .describe("Identifier (path) of the Base, e.g. 'Content/plan.base'."),
   })
   .describe(
-    "Récupère le schéma (propriétés, vues, formules) d'une base déclarée dans un fichier .base.",
+    "Get the schema (properties, views, formulas) of a Base declared in a .base file.",
   );
 
 export type BasesGetSchemaInput = z.infer<typeof BasesGetSchemaInputSchema>;

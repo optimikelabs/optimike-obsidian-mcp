@@ -25,7 +25,7 @@ export const BasesListInputSchema = z
   .object({})
   .strict()
   .describe(
-    "Liste les fichiers .base disponibles dans le coffre Obsidian. Ne prend aucun paramètre.",
+    "List the .base files available in the Obsidian vault. Takes no parameters.",
   );
 
 export type BasesListInput = z.infer<typeof BasesListInputSchema>;

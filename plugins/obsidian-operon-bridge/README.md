@@ -1,4 +1,4 @@
-# Optimike Kairélys / Operon Bridge
+# Optimike Operon Bridge
 
 Obsidian companion plugin exposing Kairélys or Operon's live task engine through the extension API of Obsidian Local REST API.
 

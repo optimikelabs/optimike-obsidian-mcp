@@ -21,8 +21,8 @@ import { mcpSchema } from "../../mcpSchema.js";
 
 const TOOL_NAME = "bases_list";
 const TOOL_DESCRIPTION =
-  "Liste les Bases (.base) disponibles via le bridge REST." +
-  " Utilise l'extension obsidian-bases-bridge du plugin Local REST API.";
+  "List the Bases (.base) available through the REST bridge." +
+  " Uses the obsidian-bases-bridge extension of the Local REST API plugin.";
 
 export async function registerBasesListTool(
   server: McpServer,

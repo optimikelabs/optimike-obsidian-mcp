@@ -38,6 +38,7 @@ import * as patchMethods from "./methods/patchMethods.js";
 import * as searchMethods from "./methods/searchMethods.js";
 import * as vaultMethods from "./methods/vaultMethods.js";
 import { requestLogMetadata } from "./requestLogMetadata.js";
+import { obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
 import { encodeVaultPath } from "../../utils/obsidian/obsidianApiUtils.js";
 import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
 import {
@@ -243,6 +244,8 @@ export class ObsidianRestApiService {
             const axiosError = error as AxiosError;
             let errorCode = BaseErrorCode.INTERNAL_ERROR;
             let errorMessage = "Obsidian API request failed.";
+            const connectionReason = obsidianConnectionReason(axiosError);
+            const connectionDetails = connectionReason ? { reasonCode: connectionReason } : {};
             const errorDetails = requestLogMetadata(
               requestConfig,
               axiosError.response?.status,
@@ -258,7 +261,7 @@ export class ObsidianRestApiService {
               bridgeReasons.add("base_query_row_disappeared");
               bridgeReasons.add("base_view_not_found");
               bridgeReasonCode = typeof reason === "string" && bridgeReasons.has(reason) ? reason : undefined;
-              const publicReason = bridgeReasonCode ? { reasonCode: bridgeReasonCode } : {};
+              const publicReason = bridgeReasonCode ? { reasonCode: bridgeReasonCode } : connectionDetails;
               // Handle specific HTTP status codes
               switch (axiosError.response.status) {
                 case 400:
@@ -334,7 +337,7 @@ export class ObsidianRestApiService {
                 ...operationContext,
                 ...errorDetails,
               });
-              throw new McpError(errorCode, errorMessage, operationContext);
+              throw new McpError(errorCode, errorMessage, { ...operationContext, ...connectionDetails });
             } else {
               // Other errors (e.g., setup issues)
               // Pass error object correctly if it's an Error instance
