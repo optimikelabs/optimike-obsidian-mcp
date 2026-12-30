@@ -92,6 +92,21 @@ Un payload invalide, une pagination tronquée, une génération instable, des ID
 dupliqués, une version incompatible, un index non prêt ou une validation P0
 n’écrasent jamais le dernier snapshot sain.
 
+### Réponses courtes
+
+`operon_status`, `operon_get_configuration`, `operon_get_task`, `operon_validate` et `operon_update_task` acceptent `responseMode: compact | detailed`. Le défaut est `detailed`, inchangé, contrairement aux outils de notes gouvernés, dont le défaut est compact. Les autres outils Operon n’ont pas cet argument.
+
+Une réponse compacte est un JSON sans indentation qui commence par `responseMode: "compact"` :
+
+- `capabilities` est retiré, sauf dans `operon_status`, qui nomme seulement les capacités indisponibles dans `unavailableCapabilities` ;
+- quatre avis fixes du Bridge sont retirés de `limitations`, sauf dans `operon_status`. Toute autre limite est un avertissement et revient toujours ;
+- dans `task`, les valeurs nulles et les listes vides sont omises. `fields` et `properties` ne sont jamais filtrés ;
+- dans `operon_get_configuration`, un indicateur de statut ou de clé absent vaut `false`, sauf `enabled` : absent, il vaut `true`. Un `visiblePropertyName` absent est égal à `canonicalKey`. Les valeurs nulles et les couleurs de priorité sont retirées ;
+- dans `operon_status`, `live.taxonomy` est retiré (lire `operon_get_configuration`) et les versions du snapshot n’apparaissent que si elles diffèrent du live ;
+- un reçu `operon_update_task` donne `task` (identité et révision courante) et `changes` : `before` / `requested` pour un essai à blanc, `before` / `after` pour une application, y compris les changements que personne n’a demandés. `plan` garde ses valeurs simples, comme `requiresConsent` et `riskLevel`, et ses effets prévus ; `plan.omitted` nomme le reste. Un `nativeProof` vérifié garde son statut et son postflight.
+
+Les refus, les conflits et les résultats incertains gardent tous leurs champs. `source`, `stale` et l’âge du snapshot reviennent toujours. `responseMode` ne fait pas partie de la demande de mutation : répéter le même appel avec le même `idempotencyKey` et `responseMode: detailed` rend le reçu complet enregistré, sans seconde mutation.
+
 ### Compatibilité « vacation-safe »
 
 L’admission d’Operon 3.x dépend du contrat runtime, pas d’une allowlist exacte
