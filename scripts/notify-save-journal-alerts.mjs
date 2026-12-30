@@ -209,21 +209,28 @@ function openAlerts(directory, place, { store, reader }) {
   const files = attached ? [file, authority] : [file];
   const identities = () => files.map(name => { const { dev, ino } = fs.statSync(name, { bigint: true }); return `${dev}:${ino}`; }).join();
   const opened = [];
-  const open = connection => { opened.push(connection); return connection; };
+  // The headers are read again before each use of SQLite, always between transactions: on POSIX, closing a file
+  // drops the locks this process holds on it. A journal converted to WAL in the instant between is not caught.
+  const open = connect => {
+    files.forEach(refuseWal);
+    const connection = connect();
+    opened.push(connection);
+    return connection;
+  };
   try {
     const before = identities();
-    files.forEach(refuseWal);
-    const db = open(new DatabaseSync(file, { readOnly: true }));
+    const db = open(() => new DatabaseSync(file, { readOnly: true }));
     db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
     if (attached) db.prepare("ATTACH DATABASE ? AS authority").run(authority);
     // Checked before and after the alerts are read, each time in one short view of both files. Never kept open
     // meanwhile: a save of the extension would wait for this command, and the reader below for that save.
     const checked = () => {
+      files.forEach(refuseWal);
       db.exec("BEGIN");
       try { return registeredIdentity(db, store, attached) ?? place; } finally { db.exec("ROLLBACK"); }
     };
     const identity = checked();
-    const alerts = open(reader.openAlertReader(directory));
+    const alerts = open(() => reader.openAlertReader(directory));
     const found = alerts.read(() => [
       ...alerts.publicationNotices("open").map(notice => ["publication", notice.planId]),
       ...alerts.losses("open").map(loss => loss.reasonCode === "earlier-journal"
@@ -232,7 +239,7 @@ function openAlerts(directory, place, { store, reader }) {
         : ["loss", loss.seq, loss.triggerSeq, loss.path, ...(loss.unrecorded ? [loss.unrecorded, loss.savedAt] : [])]),
       ...alerts.unreadNotes().map(note => ["unread", note]),
     ]);
-    for (const cause of open(reader.openReader(directory)).causes()) if (cause.active) found.push(["cause", cause.id]);
+    for (const cause of open(() => reader.openReader(directory)).causes()) if (cause.active) found.push(["cause", cause.id]);
     if (checked() !== identity || identities() !== before) throw new Problem("journal-replaced");
     return [...new Set(found.map(item => digest([identity, ...item])))];
   } catch (error) {
