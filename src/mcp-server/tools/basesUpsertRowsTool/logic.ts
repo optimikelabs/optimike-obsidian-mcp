@@ -318,24 +318,24 @@ const OperationSchema = z
       .string()
       .min(1)
       .describe(
-        "Chemin de la note ciblée (relatif au coffre), ex. 'SEO/Pages/13-Aix.md'.",
+        "Path of the target note (vault-relative), e.g. 'SEO/Pages/13-Aix.md'.",
       ),
     set: z
       .record(z.any())
       .optional()
-      .describe("Valeurs de frontmatter à appliquer."),
+      .describe("Frontmatter values to apply."),
     unset: z
       .array(z.string().min(1))
       .optional()
-      .describe("Clés de frontmatter à supprimer."),
+      .describe("Frontmatter keys to remove."),
     expected_mtime: z
       .number()
       .optional()
       .describe(
-        "Timestamp mtime attendu (verrou optimiste). Conflit => 409 renvoyé par le bridge.",
+        "Expected mtime timestamp (optimistic lock). Conflict => 409 returned by the bridge.",
       ),
   })
-  .describe("Opération d'upsert frontmatter pour une note.");
+  .describe("Frontmatter upsert operation for one note.");
 
 export const BasesUpsertRowsInputSchema = z
   .object({
@@ -343,17 +343,17 @@ export const BasesUpsertRowsInputSchema = z
       .string()
       .min(1)
       .describe(
-        "Identifiant (chemin) de la base utilisée pour contextualiser la mise à jour.",
+        "Identifier (path) of the Base that gives the update its context.",
       ),
     operations: z
       .array(OperationSchema)
       .min(1)
-      .describe("Tableau d'opérations d'upsert frontmatter."),
+      .describe("Array of frontmatter upsert operations."),
     continueOnError: z
       .boolean()
       .default(false)
       .describe(
-        "Quand true, poursuit les opérations malgré les erreurs individuelles.",
+        "When true, continues the operations despite individual errors.",
       ),
     chunkSize: z
       .number()
@@ -362,7 +362,7 @@ export const BasesUpsertRowsInputSchema = z
       .max(MAX_UPSERT_CHUNK_SIZE)
       .default(DEFAULT_UPSERT_CHUNK_SIZE)
       .describe(
-        "Nombre d'opérations envoyées par requête bridge. Par défaut 1 pour préserver une reprise granulaire autour de processFrontMatter.",
+        "Number of operations sent per bridge request. Defaults to 1 to keep granular recovery around processFrontMatter.",
       ),
     delayMs: z
       .number()
@@ -371,7 +371,7 @@ export const BasesUpsertRowsInputSchema = z
       .max(30000)
       .default(DEFAULT_BATCH_DELAY_MS)
       .describe(
-        "Pause entre deux requêtes bridge, utile quand Obsidian indexe ou verrouille le coffre.",
+        "Pause between two bridge requests, useful when Obsidian indexes or locks the vault.",
       ),
     maxRetries: z
       .number()
@@ -380,7 +380,7 @@ export const BasesUpsertRowsInputSchema = z
       .max(3)
       .default(DEFAULT_MAX_RETRIES)
       .describe(
-        "Nombre de retries automatiques pour les erreurs retryables comme write_timeout.",
+        "Number of automatic retries for retryable errors such as write_timeout.",
       ),
     retryBackoffMs: z
       .number()
@@ -389,7 +389,7 @@ export const BasesUpsertRowsInputSchema = z
       .max(60000)
       .default(DEFAULT_RETRY_BACKOFF_MS)
       .describe(
-        "Backoff de base avant retry. Le délai est multiplié par le numéro de tentative.",
+        "Base backoff before a retry. The delay is multiplied by the attempt number.",
       ),
     requestTimeoutMs: z
       .number()
@@ -398,17 +398,17 @@ export const BasesUpsertRowsInputSchema = z
       .max(300000)
       .default(DEFAULT_REQUEST_TIMEOUT_MS)
       .describe(
-        "Timeout HTTP client pour chaque requête vers le bridge Bases.",
+        "HTTP client timeout for each request to the Bases bridge.",
       ),
     dryRun: z
       .boolean()
       .default(false)
       .describe(
-        "Valide les fichiers, les mtime et le payload via le bridge sans écrire.",
+        "Validates the files, the mtimes and the payload through the bridge without writing.",
       ),
   })
   .describe(
-    "Met à jour en lot les propriétés de notes référencées par une base (.base). Respecte le verrou mtime et interdit les clés formula.* / file.* côté bridge.",
+    "Batch-update the properties of notes referenced by a Base (.base). Respects the mtime lock and forbids formula.* / file.* keys on the bridge side.",
   );
 
 export type BasesUpsertRowsInput = z.infer<typeof BasesUpsertRowsInputSchema>;

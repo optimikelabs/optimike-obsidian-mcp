@@ -26,22 +26,22 @@ const SortSchema = z
     prop: z
       .string()
       .min(1)
-      .describe("Identifiant de propriété (ex. 'priority' ou 'file.mtime')."),
+      .describe("Property identifier (e.g. 'priority' or 'file.mtime')."),
     dir: z.enum(["asc", "desc"]).default("asc"),
   })
-  .describe("Critère de tri supplémentaire.");
+  .describe("Additional sort criterion.");
 
 export const BasesQueryInputSchema = z
   .object({
     base_id: z
       .string()
       .min(1)
-      .describe("Identifiant (chemin) du fichier .base à interroger."),
+      .describe("Identifier (path) of the .base file to query."),
     view: z
       .string()
       .min(1)
       .optional()
-      .describe("Vue à utiliser pour l'ordre/les formules. Optionnel."),
+      .describe("View to use for order/formulas. Optional."),
     filter: z
       .record(z.unknown())
       .optional()
@@ -49,25 +49,25 @@ export const BasesQueryInputSchema = z
     sort: z
       .array(SortSchema)
       .optional()
-      .describe("Critères de tri supplémentaires (en plus de la vue)."),
+      .describe("Additional sort criteria (on top of the view)."),
     limit: z
       .number()
       .min(1)
       .max(500)
       .default(50)
-      .describe("Nombre max de lignes par page (<= 500)."),
+      .describe("Maximum number of rows per page (<= 500)."),
     page: z
       .number()
       .min(1)
       .default(1)
-      .describe("Numéro de page (1-indexé)."),
+      .describe("Page number (1-indexed)."),
     evaluate: z
       .boolean()
       .default(true)
-      .describe("Quand true, force l'utilisation des valeurs évaluées si disponibles."),
+      .describe("When true, forces the use of evaluated values if available."),
   })
   .describe(
-    "Exécute une requête sur une base. Supporte filtres additionnels, tri, pagination et mode evaluate (engine).",
+    "Run a query on a Base. Supports additional filters, sorting, pagination and evaluate mode (engine).",
   );
 
 // Keep the object shape in tools/list while letting the handler diagnose an
