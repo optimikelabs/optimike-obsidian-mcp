@@ -4,7 +4,11 @@ French version: [governed-note-replacement.fr.md](governed-note-replacement.fr.m
 
 Unsent `planned` records expire after `MCP_OBSIDIAN_PLANNED_RETENTION_DAYS` (default 30, range 0–3650), at journal maintenance on startup or subsequent journal access. Setting it to `0` disables expiry of planned records, including their private content, until explicitly changed; this does not disable terminal receipt or expired lease cleanup. Expiry atomically changes only still-planned rows to terminal `expired`, clears their private content, and retains the sealed hash. Apply racing expiry can win only by transitioning the plan first. Expired leases are removed during maintenance. Stable terminal receipts are purged after the existing retention window; after purge the journal no longer guarantees idempotency for that key. `applying` and `outcome_unknown` are never expired or purged as failed attempts.
 
-When a deferred postflight cannot be read and its original observation has exceeded five minutes, a later `status` records `outcome_unknown`; it does not execute a write or assert success. There is no background observer: a caller must request `status`.
+When a deferred postflight cannot be read and its original observation has exceeded five minutes, a later `status` records `outcome_unknown`; it does not execute a write or assert success. When the note can be read, that `status` compares it with the sealed proof, even if the date manager's completion signal has expired: an exact match or an admissible date-only change is `committed`, anything else is `outcome_unknown`.
+
+### Operations nobody came back for
+
+While Obsidian answers, the server calls the matching `status` itself for deferred writes and `outcome_unknown` operations that no caller has settled: at most 10 operations every 30 seconds, the newest first. This is the same read-only observation a caller gets. It can record `committed` only on the sealed proof, and otherwise leaves `outcome_unknown`; it never writes to the vault, replays, recovers or closes an operation. Each uncertain operation is read once per server run, unless its journal row changes. A caller should still call `status` to get its own receipt. The Base-configuration, Base-formula and Canvas patch journals, and servers without Obsidian, are not covered.
 
 Optimike Obsidian MCP 2.6.0 exposes the first public non-Operon mutation backed by the
 common operation-runtime vocabulary. It replaces the complete content of one
@@ -286,8 +290,8 @@ respect that window. `completionMode: verified` waits for the final observation
 and preserves blocking compatibility, including joining an already deferred
 attempt. It can exceed a client's timeout; call status after a lost response.
 
-Pending postflight is stored in SQLite with its attempt fence. It has no timer
-or background executor: closing or restarting the process does not erase it or
+Pending postflight is stored in SQLite with its attempt fence. It has no
+background executor: closing or restarting the process does not erase it or
 permit another CAS. A later status verifies exact hash or permitted date-only
 settlement; conflict and real content drift remain distinct. Apply/recover
 replay cannot double-write. Cache refresh occurs after the CAS attempt and

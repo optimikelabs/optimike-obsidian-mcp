@@ -427,6 +427,8 @@ const start = async () => {
     // If initializeAndStartServer failed, it would have thrown an error,
     // and execution would jump to the outer catch block.
 
+    governedNoteReplaceRuntime?.startUnsettledObserver();
+
     logger.info(
       `${config.mcpServerName} is running with ${transportType} transport`,
       {

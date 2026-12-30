@@ -226,7 +226,14 @@ export class NoteCreateOperationAdapter {
       try { row = this.journal.transition(row.operationId, ["applying"], dispatched ? "outcome_unknown" : "rejected", "create_dispatch_unverified", attempt); }
       catch (error) { if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error; }
     }
-    return this.status(ref);
+    const receipt = await this.status(ref);
+    // The exclusive create returned and only its date settlement is awaited. Without this mark the row still
+    // looks owned by this process, and closing or restarting it would report the creation as interrupted.
+    if (receipt.postflight.status === "pending" && receipt.phase === "applying") {
+      try { this.journal.deferSettlement(row.operationId, attempt, { kind: "postflight", recoveredFromUnknown: false }); }
+      catch (error) { if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error; }
+    }
+    return receipt;
   }
   async status(ref: string) {
     let row = this.require(ref);
@@ -275,6 +282,10 @@ export class NoteCreateOperationAdapter {
           row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown",
             "create_postflight_unverified", row.executionOwner?.attemptId);
         }
+      } else if (row.status === "applying" && row.settlementDeferred) {
+        // The created note was observed, then disappeared before it settled: nothing left can prove it.
+        row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown",
+          "create_postflight_note_absent", row.executionOwner?.attemptId);
       }
     } catch { row = this.require(ref); }
     return this.receipt(row, postflight);
