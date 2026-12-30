@@ -718,10 +718,41 @@ try {
     await rm(path.join(vault, orphan));
   });
 
-  await check("X6 a displaced version the save journal fails to capture is named as kept on disk only", async () => {
+  // The version a person saves between the last check and the exchange leaves the note: the save journal opens a loss
+  // that names it (its digest, never the agent's version), lasting and restorable, whether or not the worker stops there.
+  const displacedLosses = async (root, relative) => {
+    const instance = await server(root);
+    try {
+      const body = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
+      return await displacedLossesOf(instance, body, relative);
+    } finally { await instance.close(); }
+  };
+  const displacedLossesOf = async (instance, body, relative) => {
+    assert.ok(Array.isArray(body.losses), JSON.stringify(body));
+    const losses = body.losses.filter(loss => loss.path === relative);
+    return Promise.all(losses.map(async loss => ({ alertId: loss.alertId, sha256: loss.report.sha256, reasonCode: loss.reasonCode,
+      planId: loss.report.displacedByPlanId,
+      identicalContentAt: loss.report.identicalContentAt,
+      restored: (await call(instance, "obsidian_save_journal_alerts", { alertId: loss.alertId, includeBytes: true })).body.restored })));
+  };
+  const namesDisplaced = (losses, external, p) => {
+    assert.equal(losses.length, 1, "one alert names the displaced version: " + JSON.stringify(losses));
+    const [loss] = losses;
+    assert.match(loss.alertId, /^loss:[1-9]\d*:[1-9]\d*$/u);
+    assert.equal(loss.sha256, sha(external), "the alert names the person's version, not the agent's");
+    assert.equal(loss.reasonCode, "displaced-by-agent-write");
+    if (p) assert.equal(loss.planId, operationId(p), "the alert names the plan whose exchange took it out");
+    assert.equal(loss.identicalContentAt, undefined, "no note holds that version any more");
+    assert.equal(loss.restored?.verified, true, JSON.stringify(loss.restored));
+    assert.deepEqual(Buffer.from(loss.restored.base64, "base64"), Buffer.from(external), "restorable byte for byte");
+    return loss.alertId;
+  };
+
+  await check("X6 a displaced version the save journal fails to record keeps its replacement to settle, until its alert is open", async () => {
     if (linuxOnly()) return;
     const root = await newRoot("x6");
-    const relative = "Allowed/X6.md", before = "Before X6.\n", after = "After X6.\n", external = "A person saved X6.\n";
+    const relative = "Allowed/X6.md", other = "Allowed/X6-next.md", before = "Before X6.\n", after = "After X6.\n";
+    const external = "A person saved X6.\n";
     const instance = await server(root);
     try {
       const { planned: p, id } = await planned(instance, relative, before, after);
@@ -729,13 +760,40 @@ try {
       await writeFile(path.join(faults, "before-exchange"), external);
       const answer = await apply(instance, p, id);
       const kept = await stagesHolding(external);
-      assert.equal(answer.body.outcome, "conflict", JSON.stringify(answer.body));
-      assert.equal(answer.body.refusal?.reasonCode, "displaced_version_kept_on_disk", JSON.stringify(answer.body));
       assert.equal(kept.length, 1);
-      assert.equal(answer.body.refusal?.keptFile, kept[0]);
-      assert.doesNotMatch(answer.body.refusal?.message ?? "", /exactly, in the save journal/u);
+      const unsettled = async body => {
+        assert.equal(body.outcome, "outcome_unknown", JSON.stringify(body));
+        assert.equal(body.refusal?.reasonCode, "displaced_version_kept_on_disk", JSON.stringify(body));
+        assert.equal(body.refusal?.keptFile, kept[0]);
+        assert.equal(await pendingReservations(), 1, "the replacement stays to settle");
+        assert.deepEqual(await stagesHolding(external), kept, "the kept file is not touched");
+        assert.deepEqual(await note(relative), Buffer.from(after), "nor the note");
+      };
+      await unsettled(answer.body);
       const judge = journalOf(root);
       try { assert.equal(judge.restore(sha(external)) ?? null, null, "the capture really failed"); } finally { judge.close(); }
+      await unsettled((await recover(instance, p, id)).body);
+      // Another replacement first settles this one: while it cannot, it is refused before any effect, and says why.
+      const next = await planned(instance, other, before, after);
+      const refusedNext = await apply(instance, next.planned, next.id);
+      assert.equal(refusedNext.body.outcome, "rejected", JSON.stringify(refusedNext.body));
+      assert.equal(refusedNext.body.refusal?.reasonCode, "headless_replace_previous_unsettled", JSON.stringify(refusedNext.body));
+      assert.equal(refusedNext.body.refusal?.mutationMayHaveApplied, false);
+      assert.deepEqual(await note(other), Buffer.from(before));
+      await unsettled((await status(instance, p)).body);
+      // The save journal answers again.
+      await rm(path.join(faults, "fail-capture"), { force: true });
+      const settled = await recover(instance, p, id);
+      assert.equal(settled.body.outcome, "conflict", JSON.stringify(settled.body));
+      assert.equal(settled.body.refusal?.reasonCode, "displaced_version_kept");
+      assert.deepEqual(await stagesHolding(external), kept);
+      assert.equal(await pendingReservations(), 0);
+      const open = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
+      namesDisplaced(await displacedLossesOf(instance, open, relative), external, p);
+      await freshReceipt();
+      const againId = key("X6-again");
+      const again = await plan(instance, other, againId, after, sha(before));
+      assert.equal((await apply(instance, again.body, againId)).body.outcome, "committed", "replacements start again");
       await rm(path.join(vault, kept[0]));
     } finally {
       await rm(path.join(faults, "fail-capture"), { force: true });
@@ -1089,34 +1147,6 @@ try {
     assert.equal(exchangesAt(carrier), 1);
   });
 
-  // The version a person saves between the last check and the exchange leaves the note: the save journal opens a loss
-  // that names it (its digest, never the agent's version), lasting and restorable, whether or not the worker stops there.
-  const displacedLosses = async (root, relative) => {
-    const instance = await server(root);
-    try {
-      const body = (await call(instance, "obsidian_save_journal_alerts", { state: "open", limit: 200 })).body;
-      return await displacedLossesOf(instance, body, relative);
-    } finally { await instance.close(); }
-  };
-  const displacedLossesOf = async (instance, body, relative) => {
-    assert.ok(Array.isArray(body.losses), JSON.stringify(body));
-    const losses = body.losses.filter(loss => loss.path === relative);
-    return Promise.all(losses.map(async loss => ({ alertId: loss.alertId, sha256: loss.report.sha256, reasonCode: loss.reasonCode,
-      identicalContentAt: loss.report.identicalContentAt,
-      restored: (await call(instance, "obsidian_save_journal_alerts", { alertId: loss.alertId, includeBytes: true })).body.restored })));
-  };
-  const namesDisplaced = (losses, external) => {
-    assert.equal(losses.length, 1, "one alert names the displaced version: " + JSON.stringify(losses));
-    const [loss] = losses;
-    assert.match(loss.alertId, /^loss:[1-9]\d*:[1-9]\d*$/u);
-    assert.equal(loss.sha256, sha(external), "the alert names the person's version, not the agent's");
-    assert.equal(loss.reasonCode, "displaced-by-agent-write");
-    assert.equal(loss.identicalContentAt, undefined, "no note holds that version any more");
-    assert.equal(loss.restored?.verified, true, JSON.stringify(loss.restored));
-    assert.deepEqual(Buffer.from(loss.restored.base64, "base64"), Buffer.from(external), "restorable byte for byte");
-    return loss.alertId;
-  };
-
   await check("D1 the version displaced by an exchange opens a lasting loss as soon as the apply answers", async () => {
     if (linuxOnly()) return;
     const root = await newRoot("d1");
@@ -1167,6 +1197,42 @@ try {
     assert.deepEqual(await displacedLosses(root, back), []);
     const judge = journalOf(root);
     try { assert.deepEqual(judge.restore(sha(external)), Buffer.from(external), "that version is kept all the same"); } finally { judge.close(); }
+  });
+
+  await check("D4 the same bytes displaced again, in another note or in the same one once its alert is closed, open their own loss", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d4");
+    const one = "Allowed/D4-one.md", two = "Allowed/D4-two.md", external = "A person saved D4.\n";
+    await stopAfterExchange(root, one, "Before D4.\n", "After D4.\n", external);
+    const closing = namesDisplaced(await displacedLosses(root, one), external);
+    await stopAfterExchange(root, two, "Before D4.\n", "After D4.\n", external);
+    namesDisplaced(await displacedLosses(root, two), external);
+    const store = openJournal({ root, vault, syncRoots: [] });
+    try { store.resolveDisappearance(...closing.split(":").slice(1).map(Number), "ignored"); } finally { store.close(); }
+    const { p } = await stopAfterExchange(root, one, "Before D4 again.\n", "After D4 again.\n", external);
+    const reopened = namesDisplaced(await displacedLosses(root, one), external, p);
+    assert.notEqual(reopened, closing, "a new loss, never the closed one");
+  });
+
+  await check("D5 one loss names the interrupted plan, whether its worker stopped before settling it or another plan settles it", async () => {
+    if (linuxOnly()) return;
+    const root = await newRoot("d5");
+    const own = "Allowed/D5.md", next = "Allowed/D5-next.md", external = "A person saved D5.\n";
+    const instance = await server(root, { OPTIMIKE_TEST_R3_CRASH: "after_displaced_capture" });
+    let p;
+    try {
+      const interrupted = await planned(instance, own, "Before D5.\n", "After D5.\n");
+      p = interrupted.planned;
+      await writeFile(path.join(faults, "before-exchange"), external);
+      await apply(instance, p, interrupted.id).catch(() => undefined);
+      assert.equal(existsSync(path.join(faults, "before-exchange")), false, "the seam ran");
+      assert.equal(await pendingReservations(), 1, "the worker stopped before it settled the replacement");
+      // The next plan settles it first, and stops at the same point.
+      const following = await planned(instance, next, "Before D5.\n", "After D5, next.\n");
+      await apply(instance, following.planned, following.id).catch(() => undefined);
+      assert.deepEqual(await note(next), Buffer.from("Before D5.\n"));
+    } finally { await rm(path.join(faults, "before-exchange"), { force: true }); await instance.close(); }
+    namesDisplaced(await displacedLosses(root, own), external, p);
   });
 
   // What obsidian_save_journal_alerts says about the reconciliation must be what this server does now: replacements

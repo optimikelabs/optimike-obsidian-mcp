@@ -476,7 +476,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       if (!existsSync(this.authority.journal)) return false;
       const pending = new HeadlessOperationJournal(this.authority).transaction(tx => tx.pending());
       if (!pending) return false;
-      process.stderr.write(`headless_replace_unsettled: a note replacement was interrupted (operation ${pending.slice(0, 12)}) and note replacements are no longer enabled for this vault, so nothing was written and nothing was settled. The note holds either its earlier version or the replacement; the save journal keeps both. To settle it without writing the note again, restore the authorization and the note-replace family, then restart.\n`);
+      process.stderr.write(`headless_replace_unsettled: a note replacement was interrupted (operation ${pending.slice(0, 12)}) and note replacements are no longer enabled for this vault, so nothing was written and nothing was settled. The note holds its earlier version, the replacement, or a later change. The save journal keeps the first two; a staging file next to the note, listed below when there is one, may be the only copy of another version, so do not remove it. To settle the replacement without writing the note again, restore the authorization and the note-replace family, then restart.\n`);
       return true;
     } catch (error) {
       logger.warning(`The state of interrupted headless replacements could not be read (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`);
@@ -495,7 +495,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       const root = config.headlessCreateSaveJournalDirectory;
       // Fail closed: without the save journal, recovery can prove nothing about a staging file, so it keeps them all.
       if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
-      if (config.headlessReplaceVaultIdentity) await this.checkAuthorizedVault(root);
+      if (config.headlessReplaceVaultIdentity) {
+        // A refusal still names the staging files an interrupted replacement left: no later step of this start would.
+        try { await this.checkAuthorizedVault(root); } catch (error) { await this.reportStagingFiles(); throw error; }
+      }
       // Without authorization (setting emptied, marker removed), an interrupted replacement is reported, never settled.
       if (!this.testVaultMarked()) this.reportUnsettledReplacement();
       else {
