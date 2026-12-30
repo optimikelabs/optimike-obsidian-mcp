@@ -32,9 +32,9 @@ export const PENDING_LIVE = { "unknown-without-race": "INCOMPLETE" };
  * the note, or the campaign killed nothing. */
 export const KILLED_DAMAGE = { "failed-bytes-lost": "unrecoverable", "failed-partial-note": "failed-wrong-content" };
 export const KILLED_LIVE = { "failed-without-kill": "INCOMPLETE" };
-/** Faults on identical versions (rules.mjs, COUNTED_BY_EXCHANGE), played on a tranche that displaced one text three times:
+/** Faults on identical versions (rules.mjs, COUNTED_BY_EXCHANGE and EXCHANGES), played on a tranche that displaced one text three times:
  * the other note's alert is missing, the new alert after a closed one is missing, one loss has two alerts. */
-export const IDENTICAL_DAMAGE = { "identical-other-note-omitted": "unsignalled:displaced", "identical-second-time-omitted": "unsignalled:displaced", "loss-alerted-twice": "DUPLICATE" };
+export const IDENTICAL_DAMAGE = { "identical-other-note-omitted": "unsignalled:displaced", "identical-second-time-omitted": "unsignalled:displaced", "loss-alerted-twice": "duplicate-alert" };
 export const DAMAGE = {
   "silent-loss": "unrecoverable",             // the replaced version is no longer in the journal
   "altered-same-length": "altered-bytes",     // one byte of a kept version differs, same length
@@ -49,6 +49,10 @@ export const DAMAGE = {
   "note-vanished": "vanished",
   "displaced-alert-omitted": "unsignalled:displaced",             // a person's displaced version, without its alert
   "displaced-alert-names-the-agent": "unsignalled:displaced",     // the alert is there, and names the agent's version
+  "displaced-alert-names-another-plan": "misnamed-alert:displaced",
+  "displaced-alert-names-another-note": "unsignalled:displaced",
+  "outage-settled": "outage-not-held",        // the plan was settled while the save journal refused the displaced version
+  "outage-copy-erased": "outage-not-held",    // that version was no longer next to the note meanwhile
   "displaced-copy-lost": "unrecoverable",     // the receipt names the displaced version, its copies are gone
 };
 /** What the judge cannot read must make the run INVALID, never green. */
@@ -95,21 +99,28 @@ function editAlerts(directory, sql, from, to) {
   }).join("\n"));
 }
 /** Stores and lists one more alert on a version, as the server would. */
-function addAlert(directory, db, { path: name, sha256 }, head, trigger) {
+function addAlert(directory, db, { path: name, sha256 }, head, trigger, plan) {
   const entry = db.prepare("SELECT seq FROM entries WHERE sha256 = ? ORDER BY path = ? DESC, seq DESC LIMIT 1").get(sha256, name);
-  db.prepare("INSERT INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)").run(entry.seq, trigger, JSON.stringify({ seq: entry.seq, path: name, sha256, headSha256: head, triggerSeq: trigger }));
+  db.prepare("INSERT INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)").run(entry.seq, trigger, JSON.stringify({ seq: entry.seq, path: name, sha256, headSha256: head, triggerSeq: trigger, displacedByPlanId: plan }));
   const file = path.join(directory, "registry.jsonl"), lines = readFileSync(file, "utf8").trimEnd().split("\n");
   const last = lines.findLastIndex(line => line.includes('"t":"listed"')), listed = JSON.parse(lines[last]), id = `loss:${entry.seq}:${trigger}`;
   listed.ids.push(id); listed.items.push({ id, path: name, hashes: [sha256] });
   lines[last] = JSON.stringify(listed);
   writeFileSync(file, lines.join("\n") + "\n");
 }
-/** The alerts a correct product stores for a person's displaced versions, where the judge found none. Used only to
+/** The alerts a correct product stores for a person's displaced versions, where the judge found none, or one under another
+ * plan. Used only to
  * calibrate the judge on a version of the product that does not have them yet: the control must then turn green, and the
  * faults must turn it red again. */
 export function addDisplacedAlerts(directory, violations) {
   const saves = registryOf(directory), db = new DatabaseSync(journalFile(path.join(directory, "save-journal")));
-  try { violations.forEach(({ id }, index) => addAlert(directory, db, saves.find(save => save.id === id), null, 888_888 + index)); } finally { db.close(); }
+  try {
+    violations.forEach(({ id, plan, alert }, index) => {
+      if (!alert) return addAlert(directory, db, saves.find(save => save.id === id), null, 888_888 + index, plan);
+      const [, seq, trigger] = alert.split(":").map(Number);
+      return db.prepare("UPDATE disappearances SET report = json_set(report, '$.displacedByPlanId', ?) WHERE seq = ? AND triggerSeq = ?").run(plan, seq, trigger);
+    });
+  } finally { db.close(); }
 }
 export function damage(directory, name) {
   const file = journalFile(path.join(directory, "save-journal")), saves = registryOf(directory);
@@ -123,6 +134,10 @@ export function damage(directory, name) {
   // The loss of an agent's version, not the alert on a displaced one.
   const alert = db => need(db.prepare("SELECT seq, triggerSeq, report FROM disappearances ORDER BY seq").all().find(row => saves.some(save => save.by === "agent" && save.sha256 === JSON.parse(row.report).sha256)), "loss alert");
   const report = (edit) => sql(db => { const row = alert(db); const value = JSON.parse(row.report); edit(value, db); db.prepare("UPDATE disappearances SET report = ? WHERE seq = ? AND triggerSeq = ?").run(JSON.stringify(value), row.seq, row.triggerSeq); });
+  // The alert on the displaced version of the round, and the marks of an outage around one record of its plan.
+  const displacedAlert = edit => sql(db => { const { person } = displaced(saves, need), row = need(db.prepare("SELECT seq, triggerSeq, report FROM disappearances").all().find(entry => JSON.parse(entry.report).sha256 === person.sha256), "alert on the displaced version"), value = JSON.parse(row.report); edit(value); db.prepare("UPDATE disappearances SET report = ? WHERE seq = ? AND triggerSeq = ?").run(JSON.stringify(value), row.seq, row.triggerSeq); });
+  const outage = (type, kept) => { const { plan, person } = displaced(saves, need), registry = path.join(directory, "registry.jsonl"), mark = extra => JSON.stringify({ t: "outage", id: plan.id, ...extra });
+    writeFileSync(registry, readFileSync(registry, "utf8").split("\n").flatMap(line => line.includes(`"t":"${type}","id":"${plan.id}"`) ? [mark({ person: person.id }), line, mark({ lifted: true, kept: kept ? [person.sha256] : [] })] : [line]).join("\n")); };
   const notices = edit => { const registry = path.join(directory, "registry.jsonl"); writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => { if (!line.includes('"t":"listed"')) return line; const entry = JSON.parse(line); entry.items = edit(entry.items); return JSON.stringify(entry); }).join("\n")); };
   const isNotice = item => String(item.id).startsWith("publication:");
   // The three displaced saves of one text: first note, other note, first note again after its alert was closed.
@@ -144,7 +159,7 @@ export function damage(directory, name) {
     case "failed-partial-note": { const save = need(saves.find(candidate => candidate.outcome === "failed"), "failed creation"); return writeFileSync(note(save), readFileSync(path.join(directory, "expected", save.id)).subarray(0, 40)); }
     case "identical-other-note-omitted": return forget(open(false));
     case "identical-second-time-omitted": return forget(open(true));
-    case "loss-alerted-twice": { const { report } = open(false); return sql(db => addAlert(directory, db, report, report.headSha256 ?? null, 777_777)); }
+    case "loss-alerted-twice": { const { report } = open(false); return sql(db => addAlert(directory, db, report, report.headSha256 ?? null, 777_777, report.displacedByPlanId)); }
     case "pending-notice-omitted": return notices(items => items.filter(item => !isNotice(item)));
     case "pending-notice-names-another-note": return notices(items => items.map(item => isNotice(item) ? { ...item, path: "Agents/Brut/Autre note.md" } : item));
     case "silent-loss": return sql(db => db.prepare("DELETE FROM blobs WHERE sha256 = ?").run(replaced().sha256));
@@ -168,6 +183,10 @@ export function damage(directory, name) {
     case "note-vanished": return rmSync(note(onDisk()));
     case "displaced-alert-omitted": { const { person } = displaced(saves, need); return editAlerts(directory, sql, person.sha256, null); }
     case "displaced-alert-names-the-agent": { const { plan, person } = displaced(saves, need); return editAlerts(directory, sql, person.sha256, plan.sha256); }
+    case "displaced-alert-names-another-plan": return displacedAlert(value => { value.displacedByPlanId = "startup-recover"; });
+    case "displaced-alert-names-another-note": return displacedAlert(value => { value.path = value.path.replace(/[^/]+$/u, "Autre note.md"); });
+    case "outage-settled": return outage("claim", true);
+    case "outage-copy-erased": return outage("start", false);
     case "displaced-copy-lost": {
       const { person } = displaced(saves, need);
       sql(db => db.prepare("DELETE FROM blobs WHERE sha256 = ?").run(person.sha256));

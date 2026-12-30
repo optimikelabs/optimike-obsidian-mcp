@@ -6,7 +6,7 @@
 export const SAVES = 3_000;
 
 /** Minimum passages, on top of the random draw, each one counted only when it was really reached. */
-export const MINIMUMS = { stop: 10, delete: 30, rename: 30, disk: 3, identical: 10 };
+export const MINIMUMS = { stop: 10, delete: 30, rename: 30, disk: 3, identical: 10, exchange: 5 };
 
 /** The exact steps a random kill rarely hits: the product's own stop points (inert outside NODE_ENV=test). */
 export const STOPS = [
@@ -23,9 +23,17 @@ export const STOPS = [
   { name: "person before exchange, then a stop", kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "after_exchange" }, intruder: true },
 ];
 
-/** The same person's text displaced on two notes, then once more on the first one after a person closed its alert; each
- * time with a stop right after the exchange, so that the restart settles it. */
-export const IDENTICAL = { pair: "same text displaced on two notes", again: "same text displaced again, first alert closed" };
+/** Displaced versions whose alert is easily lost, doubled or misnamed. The same person's text displaced on two notes, then
+ * once more on the first one after a person closed its alert; the same with an empty version, what a save in place leaves
+ * between its truncation and its write; each time with a stop right after the exchange, so that the restart settles it.
+ * Then: the next plan, not a recovery, settles the stopped one and displaces the same text again; a stop between the
+ * alert and the settlement; the save journal refuses the displaced version for a while. */
+export const EXCHANGES = { pair: "same text displaced on two notes", again: "same text displaced again, first alert closed", empty: "empty version displaced on two notes",
+  next: "same text displaced again by the next plan, which settles the stopped one", recorded: "stop between the alert and the settlement", outage: "displaced version refused by the save journal, then recovered" };
+/** How many of each: a displaced case costs one to two minutes of a loaded machine. */
+export const leastOf = name => name === EXCHANGES.pair || name === EXCHANGES.again ? MINIMUMS.identical : MINIMUMS.exchange;
+/** The stop point of `recorded`: the campaign's own (witness.mjs), unknown to the product. */
+export const RECORDED = { kind: "replace", env: { OPTIMIKE_TEST_R3_CRASH: "r3_campaign_alert_recorded" }, intruder: true };
 
 /** A real full disk (a small tmpfs filled to its last byte) at each place the server writes. */
 export const DISK_CASES = ["journal/create", "journal/replace", "vault/create", "vault/replace", "state/create", "state/replace", "journal/person"];
@@ -41,7 +49,7 @@ export const FAILED_AT = "stop: create linking_recorded";
 export const KILLED_REASON = "publication_private_file_unidentified";
 
 /** Any of these stops the campaign at once: the cause is given back, nothing is counted further. */
-export const BLOCKING = { unrecoverable: "sauvegarde irrécupérable", "altered-bytes": "octets altérés dans le magasin", unsignalled: "disparition non signalée",
+export const BLOCKING = { unrecoverable: "sauvegarde irrécupérable", "altered-bytes": "octets altérés dans le magasin", unsignalled: "disparition non signalée", "misnamed-alert": "alerte au nom d’un autre plan", "duplicate-alert": "alerte en double", "outage-not-held": "plan réglé ou version effacée pendant une panne de capture",
   "false-alert": "fausse alerte", "alert-not-shown": "alerte stockée mais non montrée", "false-success": "faux succès", "false-refusal": "faux refus",
   "foreign-bytes": "octets que personne n’a écrits", vanished: "note disparue", "reach-mismatch": "sauvegarde hors de portée non prévue", "failed-wrong-content": "création « failed » avec un contenu inattendu à sa place", "unproven-unknown": "issue inconnue sans preuve ni avis" };
 /** A family of defects: its kind, and the cause when the judge names one. */
@@ -50,6 +58,9 @@ export const familyName = family => { const [kind, cause] = family.split(":"); r
 
 /** Printed at the top of every report. */
 export const LIMITS = [
+  "Une écriture par un programme qui gardait la note ouverte avant l’échange n’est pas testée.",
+  "Le fichier d’attente (la version écartée, gardée à côté de la note) supprimé par un tiers pendant une panne du journal de sauvegardes n’est pas testé.",
+  "Un dossier parent renommé pendant cette attente n’est pas testé.",
   "Les autres appareils sont simulés par des écritures sur un seul disque.",
   "Aucun vrai Obsidian Sync : une version d’un autre appareil jamais arrivée sur le serveur n’est pas testée.",
   "Aucun téléphone : les 300 sauvegardes réelles, dont 30 sur téléphone, restent à faire.",
@@ -63,11 +74,11 @@ export const OUT_OF_REACH = "Une sauvegarde est « hors de portée » seulement 
 
 export const DISPLACED = "Une version humaine déplacée par l’échange d’un agent exige une alerte ouverte, stockée et listée, qui nomme la note et l’empreinte de cette version humaine. Le reçu de l’agent, ou un avis qui ne cite que la version de l’agent, ne compte pas : c’est une disparition non signalée (décision du 30/12/2026).";
 
-export const COUNTED_BY_EXCHANGE = "Chaque échange qui écarte une version humaine exige sa propre alerte : une alerte sur une note n’en couvre pas une autre, même avec les mêmes octets, et une alerte déjà fermée ne couvre pas un nouvel échange sur la même note. Une même perte qui ouvre deux alertes est comptée à part : c’est un défaut à signaler, pas une perte, et il n’arrête pas la campagne.";
+export const COUNTED_BY_EXCHANGE = "Chaque échange qui écarte une version humaine exige sa propre alerte : une alerte sur une note n’en couvre pas une autre, même avec les mêmes octets, et une alerte déjà fermée ne couvre pas un nouvel échange sur la même note. RÈGLE MODIFIÉE le 30/12/2026, avant le gel de la version candidate et après une relecture : ce n’est pas une règle d’origine. L’alerte doit aussi nommer le plan dont l’échange a écarté la version, et une même perte qui ouvre deux alertes est maintenant une violation. Une alerte manquante, en double, au nom d’un autre plan ou sur une autre note rend donc le verdict ROUGE, même sans octet perdu, dans toutes les manches. Avant, le nom du plan n’était pas vérifié et un doublon était seulement compté à part. Pendant une panne de capture du magasin, le plan ne doit pas être réglé et la version écartée doit rester à côté de la note.";
 
 export const NOT_REQUIRED = "Disparitions que le juge n’exige pas de signaler : une version d’agent remplacée par une écriture d’agent jamais confirmée, ou perdue puis remplacée encore avant que le serveur ait eu une occasion de la voir (2 secondes de repos, documentées). Leurs octets restent exigés ; seul leur nombre est donné ici.";
 
-export const PENDING = "Une écriture d’agent peut rester « inconnue » pour toujours quand une personne enregistre après l’échange et avant sa confirmation (motif save_journal_publication_pending). Elle n’est admise que si le registre du banc montre cette course : la version de l’agent lue sur le disque, puis la sauvegarde de la personne, avant la réponse. Le juge exige alors les octets exacts de l’agent et de la personne, et un avis ouvert, stocké et listé pour ce plan et cette note après un redémarrage du serveur ; une preuve absente est une violation. Elle ne compte pas dans les 3 000. Le même motif sans cette course, ou tout autre motif inconnu, donne INCOMPLET. « failed » n’est admis qu’au point d’arrêt « create linking_recorded », octets retrouvés, hors des 3 000 ; ailleurs, INCOMPLET, sauf la règle ajoutée ci-dessous. (Décision du 30/12/2026, avant tout résultat.)";
+export const PENDING = "Une écriture d’agent peut rester « inconnue » pour toujours quand une personne enregistre après l’échange et avant sa confirmation (motif save_journal_publication_pending). Elle n’est admise que si le registre du banc montre cette course : la version de l’agent lue sur le disque, puis la sauvegarde de la personne, avant la réponse. Le juge exige alors les octets exacts de l’agent et de la personne, et un avis ouvert, stocké et listé pour ce plan et cette note après un redémarrage du serveur ; une preuve absente est une violation. Elle ne compte pas dans les 3 000. Le même motif sans cette course, ou tout autre motif inconnu, donne INCOMPLET. C’est le cas de displaced_version_kept_on_disk (version écartée pas encore inscrite) : ce motif est normal pendant une panne provoquée par le banc ; l’acteur lève la panne ou libère le disque, puis demande recover ; s’il reste après, le verdict n’est pas VERT. « failed » n’est admis qu’au point d’arrêt « create linking_recorded », octets retrouvés, hors des 3 000 ; ailleurs, INCOMPLET, sauf la règle ajoutée ci-dessous. (Décision du 30/12/2026, avant tout résultat.)";
 
 export const KILLED = "RÈGLE MODIFIÉE le 30/12/2026, avant le gel de la version candidate et après un pilote : ce n’est pas une règle d’origine. Cas vu sur b37da3ed (1 création sur 30 arrêtées brutalement) : arrêtée avant que son fichier privé soit identifié, une création finit en « failed » (motif publication_private_file_unidentified), réponse définitive et documentée du produit. Raison du changement : la règle d’origine donnait INCOMPLET pour une réponse honnête, sans perte. Elle est admise, hors des 3 000 et comptée à part, seulement si le registre du banc montre son propre arrêt brutal entre le départ et cette réponse, si les octets exacts sont retrouvés, et si l’emplacement visé est vide ou contient ces octets exacts, sans version humaine touchée. Octets introuvables ou autre contenu : violation. Sans arrêt brutal prouvé, ou pour tout autre motif : INCOMPLET. Le nombre est donné par rapport aux créations arrêtées.";
 

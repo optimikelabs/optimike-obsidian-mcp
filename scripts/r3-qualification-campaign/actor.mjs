@@ -11,7 +11,7 @@ import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFile
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { IDENTICAL, MINIMUMS, PENDING_REASON, STOPS } from "./rules.mjs";
+import { EXCHANGES, MINIMUMS, PENDING_REASON, RECORDED, STOPS, leastOf } from "./rules.mjs";
 import { DATED, RAW, freshReceipt, layout, prepareVault, reasonOf, sha, startServer } from "./system.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -156,6 +156,8 @@ async function apply(plan, { during } = {}) {
   if (!terminal(outcome)) { plan.since ??= Date.now(); unsettled.push(plan); }
   return outcome;
 }
+/** The campaign ended an outage it caused: only now can a recovery settle these plans, so their minute starts here. */
+const relieve = () => { for (const plan of unsettled) { plan.held = false; plan.since = undefined; } };
 /** After an interruption: what a client does. Read the status, recover, and apply again only what is given back. */
 async function settle() {
   for (const plan of unsettled.splice(0)) {
@@ -178,7 +180,7 @@ async function settle() {
     plan.since ??= Date.now();
     if (terminal(outcome)) continue;
     const forGood = reason === PENDING_REASON;
-    if (Date.now() - plan.since < (forGood ? 5_000 : 60_000)) unsettled.push(plan);
+    if (plan.held || Date.now() - plan.since < (forGood ? 5_000 : 60_000)) unsettled.push(plan);
     else { record({ t: "left-open", id: plan.id }); proveAfterRestart ||= forGood; }
   }
 }
@@ -351,8 +353,10 @@ function passage(name, reached, proof) {
   record({ t: "passage", ...proof, name, reached });
   if (reached) passages.set(name, (passages.get(name) ?? 0) + 1);
 }
-/** Starts the server with that stop point, plays one write into it, then restarts and settles. */
-async function stopAt(random, { kind, env, intruder }, choose, { text, person: personText } = {}) {
+/** Starts the server with that stop point, plays one write into it, then restarts and settles. With `exchanges`, as many
+ * plans on that note, one after the other, without any status, recovery or restart in between: the point fires once
+ * (witness.mjs). With `outage`, the save journal refuses the displaced version until a recovery has failed. */
+async function stopAt(random, { kind, env, intruder }, choose, { text, person: personText, exchanges = 1, outage = false } = {}) {
   const seams = path.join(dirs.root, "seams");
   await down();
   rmSync(seams, { recursive: true, force: true });
@@ -361,38 +365,63 @@ async function stopAt(random, { kind, env, intruder }, choose, { text, person: p
     NODE_OPTIONS: "--no-warnings --import=" + pathToFileURL(path.join(here, "witness.mjs")).href });
   const name = choose();
   if (!name) { await down(); await up(); return { reached: false }; }
-  const base = kind === "replace" ? look(name) : null;
-  const plan = await seal(kind, name, base ? text?.(String(base)) ?? rewrite(random, String(base)) : fresh(random, { eol: "\n" }), base);
-  let person;
-  if (intruder) {
-    const bytes = Buffer.from(personText ?? append(random, String(base)), "utf8");
-    person = intend("human", name, bytes, { inPlace: true });
-    durable(path.join(seams, "before-exchange"), bytes);
+  let plan, outcome, placed = 0;
+  for (let turn = 0; turn < exchanges; turn++) {
+    const base = kind === "replace" ? look(name) : null;
+    plan = await seal(kind, name, base ? text?.(String(base)) ?? rewrite(random, String(base)) : fresh(random, { eol: "\n" }), base);
+    let person;
+    if (intruder) {
+      const bytes = Buffer.from(personText ?? append(random, String(base)), "utf8");
+      person = intend("human", name, bytes, { inPlace: true });
+      durable(path.join(seams, "before-exchange"), bytes);
+    }
+    if (outage) { plan.held = true; durable(path.join(seams, "fail-capture"), Buffer.alloc(0)); record({ t: "outage", id: plan.id, person }); }
+    outcome = await apply(plan, { during: true });
+    if (person && !existsSync(path.join(seams, "before-exchange"))) { placed++; record({ t: "done", id: person }); }
+    if (outage) {
+      await settle();
+      const folder = path.dirname(file(name)), kept = readdirSync(folder).filter(entry => /^\.optimike-.*\.tmp$/u.test(entry)).map(entry => sha(readFileSync(path.join(folder, entry))));
+      record({ t: "outage", id: plan.id, lifted: true, kept });
+      rmSync(path.join(seams, "fail-capture"));
+      relieve();
+      await settle();
+    }
   }
-  const outcome = await apply(plan, { during: true });
-  const placed = person && !existsSync(path.join(seams, "before-exchange"));
-  if (placed) record({ t: "done", id: person });
   // Reached, never deduced from an answer: the product's own seam consumed the person's save (it removes the file), and
   // the process the point kills wrote down, from inside the product, that this very point was killing it.
   const point = Object.values(env)[0], witnesses = readdirSync(seams).filter(entry => /^stopped-\d+\.json$/u.test(entry)).map(entry => JSON.parse(readFileSync(path.join(seams, entry), "utf8")));
   const witness = witnesses.find(entry => entry.point === point && entry.stack.some(frame => frame.includes("/dist/services/operations/")));
-  const reached = (!intruder || Boolean(placed)) && (!point || Boolean(witness));
+  const reached = (!intruder || placed === exchanges) && (!point || Boolean(witness));
   await down();
   await up();
   await settle();
   look(name, { id: plan.id });
   return { reached, name, answered: outcome, ...(witness ? { witness } : {}) };
 }
-/** Two notes made from one text; a person saves the same bytes in both, and an agent's exchange displaces them in both.
- * Then a person closes the first alert, and the same bytes are displaced again in the first note (rules.mjs, IDENTICAL). */
+// ---- displaced versions whose alert is easily lost, doubled or misnamed (rules.mjs, EXCHANGES) ----
+const AFTER_EXCHANGE = STOPS.find(entry => entry.intruder && entry.env.OPTIMIKE_TEST_R3_CRASH === "after_exchange"), INTRUDER = STOPS.find(entry => entry.intruder && !entry.env.OPTIMIKE_TEST_R3_CRASH);
+/** Notes made from one text, in which a person saves the same bytes; `displace` has an agent's exchange take them out. */
+async function displacing(random, count, stop, personOf, options) {
+  const model = fresh(random, { eol: "\n" }), person = personOf(model), names = Array.from({ length: count }, () => freshName(random, false));
+  for (const name of names) await apply(await seal("create", name, model, null));
+  return { names, person, displace: name => stopAt(random, stop, () => name, { person, text: base => append(random, base), ...options }) };
+}
+async function pairOf(random, label, personOf) {
+  const { names, person, displace } = await displacing(random, 2, AFTER_EXCHANGE, personOf);
+  const pair = [await displace(names[0]), await displace(names[1])];
+  passage(label, pair.every(entry => entry.reached), { notes: names, sha256: sha(Buffer.from(person)) });
+  return { names, person, displace };
+}
+async function single(random, title, label, stop, options) {
+  scenario = title;
+  const { names, displace } = await displacing(random, 1, stop, model => append(random, model), options);
+  const { reached, ...proof } = await displace(names[0]);
+  passage(label, reached, proof);
+}
+/** One text on two notes. Then a person closes the first alert, and the same bytes are displaced again in the first note. */
 async function identical(random) {
   scenario = "same text, two notes";
-  const stop = STOPS.find(entry => entry.intruder && entry.env.OPTIMIKE_TEST_R3_CRASH === "after_exchange");
-  const model = fresh(random, { eol: "\n" }), person = append(random, model), names = [freshName(random, false), freshName(random, false)];
-  for (const name of names) await apply(await seal("create", name, model, null));
-  const displace = name => stopAt(random, stop, () => name, { person, text: base => append(random, base) });
-  const pair = [await displace(names[0]), await displace(names[1])];
-  passage(IDENTICAL.pair, pair.every(entry => entry.reached), { notes: names, sha256: sha(Buffer.from(person)) });
+  const { names, person, displace } = await pairOf(random, EXCHANGES.pair, model => append(random, model));
   const first = (await readAlerts()).find(item => String(item.id).startsWith("loss:") && item.path === names[0] && item.hashes.includes(sha(Buffer.from(person))));
   if (!first) return;   // the judge says so
   // The product's operator command only takes an answer typed by a person in a terminal, and the campaign does not get
@@ -402,8 +431,17 @@ async function identical(random) {
   const journal = createRequire(import.meta.url)(path.join(repo, "plugins/optimike-save-journal/store.cjs")).openJournal({ root: dirs.journal, vault: dirs.vault, syncRoots: [] });
   try { journal.resolveDisappearance(seq, triggerSeq, "ignored"); } finally { journal.close(); }
   record({ t: "closed", id: first.id, path: first.path });
-  passage(IDENTICAL.again, (await displace(names[0])).reached, { notes: names.slice(0, 1), closed: first.id });
+  passage(EXCHANGES.again, (await displace(names[0])).reached, { notes: names.slice(0, 1), closed: first.id });
 }
+/** A new case is one name in EXCHANGES (rules.mjs) and one entry here: its minimum, its place in a pilot, its line in the
+ * verdict and --case follow. */
+const CASES = {
+  identical: { names: [EXCHANGES.pair, EXCHANGES.again], play: identical },
+  empty: { names: [EXCHANGES.empty], play: random => { scenario = "empty version, two notes"; return pairOf(random, EXCHANGES.empty, () => ""); } },
+  next: { names: [EXCHANGES.next], play: random => single(random, "next plan after a stop", EXCHANGES.next, AFTER_EXCHANGE, { exchanges: 2 }) },
+  recorded: { names: [EXCHANGES.recorded], play: random => single(random, "stop after the alert", EXCHANGES.recorded, RECORDED) },
+  outage: { names: [EXCHANGES.outage], play: random => single(random, "capture refused", EXCHANGES.outage, INTRUDER, { outage: true }) },
+};
 
 // ---- the minimums of rules.mjs, shared out between the tranches ----
 const passages = new Map();
@@ -414,7 +452,7 @@ function owed() {
   const all = STOPS.flatMap(stop => Array.from({ length: MINIMUMS.stop }, () => stop.name)), mine = new Map();
   all.forEach((name, index) => { if (index % tranches === tranche) mine.set(name, (mine.get(name) ?? 0) + 1); });
   mine.set("delete", share(MINIMUMS.delete)); mine.set("rename", share(MINIMUMS.rename));
-  for (const name of Object.values(IDENTICAL)) mine.set(name, share(MINIMUMS.identical));
+  for (const name of Object.values(EXCHANGES)) mine.set(name, share(leastOf(name)));
   return [...mine].filter(([name, wanted]) => (passages.get(name) ?? 0) < wanted).map(([name]) => name);
 }
 
@@ -443,7 +481,9 @@ async function fullRound(random) {
   await interrupted(random, used);
   // One stop point per round: first those this tranche still owes, then each in turn.
   const due = owed();
-  if (minimums ? Object.values(IDENTICAL).some(name => due.includes(name)) : tranche === 0 && round === 1) await identical(random);
+  // One displaced case per round while this tranche owes some; a pilot shares each of them out once, in its first round.
+  const cases = Object.values(CASES);
+  for (const { play: displaced } of minimums ? cases.filter(({ names }) => names.some(name => due.includes(name))).slice(0, 1) : cases.filter((_, index) => round === 1 && index % tranches === tranche)) await displaced(random);
   await stopped(random, used, STOPS.find(stop => due.includes(stop.name)) ?? STOPS[(tranche * 5 + round - 1) % STOPS.length]);
 }
 /** One stop point alone, for calibration. */
@@ -452,8 +492,8 @@ async function stopRound(random) {
   scenario = "create"; await scenarios.create(random, 1);
   await stopped(random, new Set(), STOPS.find(stop => stop.name === option("stop")));
 }
-/** The identical versions alone, for calibration. */
-async function identicalRound(random) { await up(); await identical(random); }
+/** One displaced case alone (--case, the identical versions by default), for calibration and for a check of a version. */
+async function displacedRound(random) { await up(); await CASES[option("case", "identical")].play(random); }
 /** For calibration: the server stops between an exchange and its confirmation, and a person saves before it is back. */
 async function pendingRound(random) {
   const race = fault !== "unknown-without-race";
@@ -534,6 +574,7 @@ async function diskRound(random) {
     reached = await apply(probe) !== "committed";
   } else reached = await apply(plan) !== "committed";
   empty();
+  relieve();
   record({ t: "passage", name: "disk " + name, reached });
   await down(); await up();
   for (let tries = 0; tries < 9; tries++) { await settle(); if (!unsettled.length) break; await delay(5_000); }
@@ -578,7 +619,7 @@ async function main() {
     serial = nonce = created = 0;
     const random = stream(seed, tranche, round), startedAt = Date.now();
     record({ t: "round", round, resumed });
-    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, identical: identicalRound, killed: killedRound, full: fullRound })[profile](random);
+    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, displaced: displacedRound, killed: killedRound, full: fullRound })[profile](random);
     scenario = "checkpoint"; await settle(); await reconcile(random);
     await lists();
     await down();

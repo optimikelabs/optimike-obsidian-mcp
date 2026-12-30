@@ -80,7 +80,7 @@ function readJournal(root) {
       const alerts = db.prepare("SELECT seq, triggerSeq, report, resolvedMs FROM disappearances").all().map(row => {
         const report = JSON.parse(row.report);
         return { id: `loss:${row.seq}:${row.triggerSeq}`, path: report.path, sha256: report.sha256, open: row.resolvedMs === null, kind: report.kind ?? "loss",
-          head: report.headSha256 ?? null, missing: (report.details?.missing ?? []).map(line => line.trimEnd()) };
+          plan: report.displacedByPlanId ?? null, head: report.headSha256 ?? null, missing: (report.details?.missing ?? []).map(line => line.trimEnd()) };
       });
       // Every other row of the journal as text: where an alert of a form this judge does not know must be stored.
       const others = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name).filter(name => !/^(?:sqlite_.*|blobs|entries|prepared_versions|disappearances)$/u.test(name));
@@ -101,7 +101,7 @@ export function judge(directory) {
     if (sha(bytes) !== save.sha256) throw new Error(`the registry's own copy of ${id} is damaged`);
     return bytes;
   };
-  const saves = new Map(), steps = [], seen = [], triggers = [], listed = [], closed = new Map();
+  const saves = new Map(), steps = [], seen = [], triggers = [], listed = [], outages = [], closed = new Map();
   for (const record of records) {
     if (record.t === "save") saves.set(record.id, { ...record, claims: [] });
     else if (record.t === "start") Object.assign(saves.get(record.id), { start: record.index, planRef: record.planRef });
@@ -111,6 +111,7 @@ export function judge(directory) {
     else if (record.t === "seen") seen.push(record);
     else if (record.t === "trigger") triggers.push(record);
     else if (record.t === "listed") listed.push(record);
+    else if (record.t === "outage") outages.push(record);
     else if (record.t === "closed") closed.set(record.id, record.index);
   }
   if (!saves.size) throw new Error("the registry holds no save");
@@ -127,9 +128,10 @@ export function judge(directory) {
   const matches = (save, hash) => hash !== null && (save.dated ? observed.has(hash) && undatedSha(observedBytes(hash)) === undatedSha(bytesOf.get(save.id)) : hash === save.sha256);
 
   const violations = [];
-  const violate = (kind, save, detail, cause) => violations.push({ kind, ...(cause ? { cause } : {}), ...(save ? { id: save.id, path: save.path, scenario: save.scenario, by: save.by, round: save.round } : {}), detail });
+  const violate = (kind, save, detail, cause, extra = {}) => violations.push({ kind, ...(cause ? { cause } : {}), ...extra, ...(save ? { id: save.id, path: save.path, scenario: save.scenario, by: save.by, round: save.round } : {}), detail });
 
-  // 1. What happened at each path, in order. An agent's save counts from its claim, or from its bytes seen on disk.
+  // 1. What happened at each path, in order. An agent's save counts from its claim, or from its bytes seen on disk: from
+  // the first of the two, since a plan stopped after its exchange may get its last answer long after the next one.
   const byPath = new Map();
   const push = (name, item) => { if (!byPath.has(name)) byPath.set(name, []); byPath.get(name).push(item); };
   for (const save of saves.values()) {
@@ -139,7 +141,8 @@ export function judge(directory) {
       || (disk.has(save.path) && isSave(save, disk.get(save.path)));
     if (save.by === "human") { if (save.done !== undefined) { save.accepted = true; push(save.path, { save, from: save.index, to: save.done, at: save.doneAt }); } continue; }
     save.accepted = save.committed;
-    if (save.committed || save.observed) push(save.path, { save, from: save.start ?? save.index, to: claim?.index ?? records.length });
+    const first = seen.find(record => record.path === save.path && record.index > (save.start ?? save.index) && matches(save, record.sha256));
+    if (save.committed || save.observed) push(save.path, { save, from: save.start ?? save.index, to: Math.min(claim?.index ?? records.length, first?.index ?? Infinity) });
   }
   for (const step of steps) push(step.path, { step, from: step.index, to: step.index, at: step.at });
 
@@ -164,7 +167,7 @@ export function judge(directory) {
         const { save } = item;
         const base = current && (current.save ? isBase(save, current.save) : save.base === current.step.sha256);
         // Planned on another version than the one it replaced: a person's save was displaced and must be reported.
-        if (current?.save?.by === "human" && !base) needSignal.set(current.save.id, { save: current.save, cause: "displaced", why: "displaced by " + save.id });
+        if (current?.save?.by === "human" && !base) needSignal.set(current.save.id, { save: current.save, cause: "displaced", plan: save.planRef.split(":").at(-1), why: "displaced by " + save.id });
         // The agent's earlier version replaced by an effect that was never committed: an alert on it is right, not required.
         if (agent?.committed && !save.committed && !keeps(bytesOf.get(save.id), bytesOf.get(agent.id))) transient.add(agent.id);
         agent = save; current = item;
@@ -221,19 +224,24 @@ export function judge(directory) {
   };
   // Any other form of alert counts too, if the server lists it for this note with this version's digest, and the journal
   // stores it. A receipt, or a notice that only names the agent's version, never does (rules.mjs, DISPLACED).
-  const shown = save => (lastList.items ?? []).find(item => !used.has(item.id) && !String(item.id).startsWith("loss:") && item.path === save.path && item.hashes.includes(save.sha256)) && store.records.some(text => text.includes(save.sha256));
-  // One alert covers one exchange (rules.mjs, COUNTED_BY_EXCHANGE). An alert the campaign itself closed, as a person does,
+  const shown = (save, plan = "") => store.records.some(text => text.includes(save.sha256) && text.includes(plan))
+    && (lastList.items ?? []).find(item => !used.has(item.id) && !String(item.id).startsWith("loss:") && item.path === save.path && item.hashes.includes(save.sha256) && (!plan || item.hashes.includes(plan)));
+  // One alert covers one exchange, and names its plan (rules.mjs, COUNTED_BY_EXCHANGE). An alert the campaign itself closed, as a person does,
   // covers only what was displaced before that; an alert closed by anything else covers nothing.
   const used = new Set();
-  const own = save => {
-    const covering = store.alerts.filter(alert => !used.has(alert.id) && names(alert, save) && (alert.open || closed.get(alert.id) > save.done));
-    return covering.find(alert => !alert.open) ?? covering[0] ?? shown(save);
+  const own = (save, plan) => {
+    const covering = store.alerts.filter(alert => !used.has(alert.id) && names(alert, save) && (!plan || alert.plan === plan) && (alert.open || closed.get(alert.id) > save.done));
+    return covering.find(alert => !alert.open) ?? covering[0] ?? shown(save, plan);
   };
-  for (const { save, why, by, cause } of [...needSignal.values()].sort((a, b) => a.save.index - b.save.index)) {
-    const alert = own(save);
-    if (alert) { signals.alert++; if (cause === "displaced") used.add(alert.id); }
-    else if (save.by === "agent" && quoted(save, by)) signals.olderVersion++;
-    else violate("unsignalled", save, why + ": no open alert names this version at this path", cause);
+  const required = [...needSignal.values()].sort((a, b) => a.save.index - b.save.index);
+  // Every alert under its own plan first: what is left over can only be an alert under another one.
+  for (const entry of required) { entry.alert = own(entry.save, entry.plan); if (entry.alert && entry.plan) used.add(entry.alert.id); }
+  for (const { save, why, by, cause, plan, alert } of required) {
+    if (alert) { signals.alert++; continue; }
+    if (save.by === "agent" && quoted(save, by)) { signals.olderVersion++; continue; }
+    const other = plan && own(save);
+    if (other) { used.add(other.id); violate("misnamed-alert", save, `${why}: its alert ${other.id} names plan ${String(other.plan).slice(0, 16)}, not ${plan.slice(0, 16)}`, cause, { plan, alert: other.id }); }
+    else violate("unsignalled", save, why + ": no open alert names this version at this path", cause, { plan });
   }
   // The same loss reported twice: more alerts on a displaced version than exchanges that displaced it, or several alerts
   // on one version and one change of the note.
@@ -243,6 +251,15 @@ export function judge(directory) {
     const extra = exchanges ? alerts.length - exchanges : alerts.length - new Set(alerts.map(alert => alert.head)).size;
     return extra > 0 ? [{ path: alerts[0].path, sha256: alerts[0].sha256, extra, alerts: alerts.map(alert => alert.id) }] : [];
   });
+  for (const entry of duplicates) violate("duplicate-alert", null, `${entry.path}, ${entry.sha256?.slice(0, 12)}: ${entry.alerts.join(", ")} for ${entry.alerts.length - entry.extra} loss(es)`);
+  // While the save journal refused a displaced version, its plan must stay open and its bytes next to the note.
+  for (const { id, person, index } of outages.filter(record => !record.lifted && saves.get(record.person).done !== undefined)) {
+    const save = saves.get(id), lifted = outages.find(record => record.lifted && record.id === id && record.index > index);
+    const end = lifted?.index ?? records.find(record => record.t === "server" && record.index > index)?.index ?? Infinity;
+    const settled = save.claims.find(claim => claim.index > index && claim.index < end && ["committed", "conflict", "rejected", "failed"].includes(claim.outcome));
+    if (settled) violate("outage-not-held", save, `answered ${settled.outcome}/${settled.reason} while the save journal refused the displaced version`);
+    if (lifted && !lifted.kept.includes(saves.get(person).sha256)) violate("outage-not-held", save, "the displaced version was not kept next to the note while the save journal refused it");
+  }
   // 4. What the server shows must be what its journal holds, and an alert must match a real disappearance.
   let falseAlerts = 0, neutralAlerts = 0;
   for (const alert of store.alerts) {
@@ -334,7 +351,7 @@ export function judge(directory) {
       byHuman: [...saves.values()].filter(save => save.accepted && save.by === "human" && !outOfReach.has(save.id)).length,
       attempted: saves.size, refused, races, provenUnknown, unresolved, uncertified, killed, openReasons, notStarted },
     recoverable: counted - [...saves.values()].filter(save => save.accepted && !outOfReach.has(save.id) && !save.where).length, recovery, unrecoverable: lost,
-    disappearances: { total: needSignal.size, signalled: signals.alert + signals.olderVersion, byAlert: signals.alert, byAlertOnOlderVersion: signals.olderVersion, unsignalled: count("unsignalled"),
+    disappearances: { total: needSignal.size, signalled: signals.alert + signals.olderVersion, byAlert: signals.alert, byAlertOnOlderVersion: signals.olderVersion, unsignalled: count("unsignalled"), misnamed: count("misnamed-alert"),
       causes: Object.fromEntries(Object.entries(Object.groupBy(needSignal.values(), entry => entry.cause)).map(([cause, list]) => [cause, list.length])) },
     falseAlerts, neutralAlerts, duplicateAlerts: duplicates.reduce((sum, entry) => sum + entry.extra, 0), duplicates, notRequired: [...transient].filter(id => !needSignal.has(id)).length, outOfReach: { total: outOfReach.size, foreseen, stillRecoverable: reachable },
     storeRefusals: { captures: store.refusals, causes: store.causes }, keptFiles: kept.length,

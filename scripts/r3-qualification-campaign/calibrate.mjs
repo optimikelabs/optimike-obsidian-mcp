@@ -32,7 +32,7 @@ async function live(fault, profile = "calibration", folder = fault ?? "healthy")
 }
 const show = result => result.verdict + " " + JSON.stringify(result.violationsByKind ?? result.reason?.slice(-300) ?? {});
 function row(family, name, wanted, result) {
-  const caught = wanted === "DUPLICATE" ? result.verdict === "GREEN" && result.duplicateAlerts === 1 : wanted === "INVALID" || wanted === "INCOMPLETE" ? result.verdict === wanted : result.verdict === "RED" && result.violations.some(({ kind, cause }) => wanted === (wanted.includes(":") ? kind + ":" + cause : kind));
+  const caught = wanted === "INVALID" || wanted === "INCOMPLETE" ? result.verdict === wanted : result.verdict === "RED" && result.violations.some(({ kind, cause }) => wanted === (wanted.includes(":") ? kind + ":" + cause : kind));
   rows.push({ family, name, wanted, caught, verdict: result.verdict, violationsByKind: result.violationsByKind ?? null, reason: result.reason ?? null });
   console.log(`${caught ? "pris    " : "NON PRIS"}  ${family.padEnd(8)} ${name.padEnd(28)} attendu ${String(wanted).padEnd(16)} -> ${show(result)}`);
 }
@@ -53,14 +53,14 @@ async function stopOf(key) {
 const stopKeys = [...controls, ...STOP_FAULTS.map(fault => STOPPED + "|" + fault)];
 await each([undefined, ...Object.keys(LIVE)], live);
 await each(stopKeys, stopOf);
-await each(["identical", "pending", "killed", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name, name));
+await each(["identical", "pending", "killed", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name === "identical" ? "displaced" : name, name));
 // The product under test may not signal every displaced version of a person yet. The judge must say so, and the calibration
 // goes on from the same tranche with the alerts a correct product would store. It says nothing good about the product.
 async function control(name, what) {
   const result = results.get(name === "healthy" ? undefined : name);
   const silent = result.violations?.filter(violation => violation.cause === "displaced") ?? [];
   if (!silent.length || silent.length !== result.violations.length) return { result, signals: !silent.length };
-  console.log(`à noter   le produit jugé ne signale pas ${what} (${silent.length}) : la campagne sera ROUGE sur cette version. Le contrôle continue avec les alertes ajoutées.`);
+  console.log(`à noter   le produit jugé ne signale pas correctement ${what} (${silent.length}) : la campagne sera ROUGE sur cette version. Le contrôle continue avec les alertes ajoutées.`);
   addDisplacedAlerts(path.join(work, name), silent);
   await node([path.join(here, "judge.mjs"), path.join(work, name), "--json", path.join(work, name, "control.json")]);
   return { result: JSON.parse(readFileSync(path.join(work, name, "control.json"), "utf8")), signals: false };

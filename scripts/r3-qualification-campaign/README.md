@@ -54,18 +54,29 @@ every campaign already started.
   the digest of *that* version. The agent's receipt, or a notice that names only the agent's version, does not count: it is
   a disappearance without an alert.
 - **One alert for each exchange.** An alert on one note does not cover another note, even with the same bytes, and an alert
-  a person closed does not cover a later exchange on the same note. Two alerts for one loss are counted apart: a defect to
-  report, not a loss, and it does not stop the campaign.
+  a person closed does not cover a later exchange on the same note.
+- **Changed before the freeze (2026-12-30), not an original rule.** An alert on a displaced version must also name the plan
+  whose exchange took it out, and two alerts for one loss are a violation. A missing alert, one too many, one under another
+  plan (`misnamed-alert`, `duplicate-alert`) or one on another note makes the verdict `ROUGE`, even with every byte found, in
+  every round. Before, the plan was not checked, and a double was only counted apart. A review had shown that the campaign
+  would have missed four defects of that family.
+- **While the save journal refuses a displaced version**, its plan must stay open and its bytes next to the note
+  (`outage-not-held`); once the journal answers again, a recovery must open exactly one alert.
 - **Minimum passages**, on top of the random draw, counted only when really reached: 10 for each of the 11 stop points,
-  30 deletions, 30 renames, 3 for each of the 7 full-disk cases, and 10 of each case of identical versions: one text
-  displaced on two notes, then again on the first one after its alert was closed. A missing one leaves the campaign
-  `INCOMPLET`.
+  30 deletions, 30 renames, 3 for each of the 7 full-disk cases, and the cases of displaced versions (`EXCHANGES`). 10
+  each: one text displaced on two notes; again on the first one after its alert was closed. 5 each: an empty version
+  displaced on two notes, what a save in place leaves between its truncation and its write; the same text displaced again
+  by the next plan, which settles the stopped one without any recovery; a stop between the alert and the settlement; the
+  save journal refusing the displaced version for a while. A missing one leaves the campaign `INCOMPLET`. A pilot plays
+  each of these cases once.
   "Reached" is never deduced from a refusal, a timeout or a missing answer: the process that stops itself leaves a witness
   naming the point (`witness.mjs`), and a write placed just before an exchange must have been consumed there.
 - **Unknown outcomes.** One can be accepted, outside the 3,000: `save_journal_publication_pending`, when a person saved
   after the exchange and before its confirmation. The registry must show that race, the exact bytes of both must be found,
   and an open notice must name this plan and this note after a restart. A missing proof is a violation
   (`unproven-unknown`); the same answer without the race, or any other unknown outcome, leaves the campaign `INCOMPLET`.
+  So does `displaced_version_kept_on_disk`: normal during an outage the campaign causes, it must be gone once the campaign
+  ended the outage, or freed the disk, and asked for a recovery.
   `failed` is accepted, outside the 3,000 too, only at the stop point `create linking_recorded`, with the bytes found,
   and in the case added below.
 - **Changed before the freeze (2026-12-30), not an original rule.** `failed / publication_private_file_unidentified`, after
@@ -89,12 +100,12 @@ every campaign already started.
 - `judge.mjs` runs in its own process while no server runs. It imports nothing of the product. It looks for every expected
   version itself, on the disk and in a private copy of the journal's SQLite files, and recomputes every digest. An answer
   of the server is a claim to check, never a proof. What it cannot read makes the run invalid, never green.
-- `calibrate.mjs` proves the judge before any measure. 36 faults must each be caught **for its own reason**: 7 faulty
-  servers, 14 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of an
+- `calibrate.mjs` proves the judge before any measure. 40 faults must each be caught **for its own reason**: 7 faulty
+  servers, 18 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of an
   unknown outcome, 1 unknown outcome without its race, 3 on identical versions, 3 on a creation answered `failed`. The
   untouched system, the real stop points, one proven unknown outcome, the identical versions and one creation killed too
   early must be green. One fault missed, and the launcher does not start. When the product does not raise the alert on a
-  displaced version, the control adds the alert a correct product would store, says so, and records
+  displaced version, or opens it under another plan, the control stores the alert a correct product would store, says so, and records
   `productSignalsDisplaced: false`: the judge is then proven, and the campaign will be red.
 - `faults.mjs` holds those faults, `system.mjs` drives the server, `fingerprint.mjs` binds a result to the exact server,
   journal and judge, `run.mjs` plays and reports, `launch.mjs` chains everything.
@@ -103,6 +114,14 @@ every campaign already started.
 A round mixes creations, replacements, a person's saves (in place or by rename), deletions, renames, an older version
 brought back, stale plans, two agents on one base, concurrent saves, SIGKILL at a random moment to the server, its
 worker or both, one of the product's stop points, restarts, and a checkpoint judged at its end.
+
+The stop between the alert and the settlement is the campaign's own (`witness.mjs`): preloaded in the write worker, it stops
+that process as soon as the save journal's `recordDisplacement` has returned. It works on any version, with no change to the
+server. A stop point fires once per armed server, so that the next plan can settle the stopped one.
+
+A new case of displaced version is one name in `EXCHANGES` (`rules.mjs`) and one entry in `CASES` (`actor.mjs`); its minimum,
+its place in a pilot and its line in the verdict follow. To play one alone on a built checkout:
+`node actor.mjs --repo <checkout> --dir <new directory> --seed 11 --profile displaced --case <identical|empty|next|recorded|outage>`.
 
 To displace one text again, the campaign first closes the alert of its synthetic journal through the store, as the
 extension does. The operator command `resolve.cjs` only takes an answer typed by a person in a terminal, and the campaign
@@ -115,6 +134,6 @@ small memory filesystem, filled to its last byte between a plan and its apply.
 
 Other devices are simulated by writes to one disk; no real Sync; no phone; no capture inside Obsidian; a killed process
 is not a power cut. An alert is checked up to the answer of the tool, not up to a person who sees it, and nobody plays the
-restoration of a version: the judge checks that its exact bytes are there. Two limits documented by the product are not
-reached either: a writer that holds the note open by descriptor across the exchange, and a version of another device that
-never arrived.
+restoration of a version: the judge checks that its exact bytes are there. Not played either: a program that held the note
+open before the exchange and writes to it afterwards; the kept file next to the note removed by someone else while the save
+journal refuses the displaced version; its parent folder renamed meanwhile; a version of another device that never arrived.
