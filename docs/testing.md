@@ -92,6 +92,8 @@ Tests starting the real runtime should import
 [`test-support/isolated-state.mjs`](../scripts/test-support/isolated-state.mjs)
 first and pass its isolated state environment to explicitly configured children.
 This prevents temporary profiles leaving journals in the operator's state area.
+`node scripts/check-test-state-isolation.mjs` fails when a script that starts the
+runtime does not; CI also fails when a suite left files in the default state directory.
 
 A boundary fixture cannot prove real Obsidian events, plugin lifecycle, grants or
 native acceptance. Use a live smoke when those behaviors are the property at risk.

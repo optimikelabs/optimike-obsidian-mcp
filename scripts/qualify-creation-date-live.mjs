@@ -1,4 +1,5 @@
 // Isolated technical G1 replay. Credentials are inherited privately; never serialized.
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { load } from "js-yaml";
 import fs from "node:fs";

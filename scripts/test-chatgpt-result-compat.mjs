@@ -1,3 +1,4 @@
+import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -91,6 +92,7 @@ try {
   };
   for (const flag of [undefined, "1"]) {
     const env = {
+      ...isolatedStateEnv(),
       OBSIDIAN_RUNTIME_MODE: "headless-readonly",
       OBSIDIAN_VAULT: vault,
       OBSIDIAN_ENABLE_CACHE: "false",

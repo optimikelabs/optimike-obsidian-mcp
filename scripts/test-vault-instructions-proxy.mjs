@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 // The stdio proxy relays the backend's server instructions to its client,
 // sends ITS MCP_VAULT_INSTRUCTIONS choice as a per-request header (never as
 // the backend's own setting) and a stable per-process reader context.
@@ -83,6 +84,7 @@ async function runProxy(extraEnv) {
     cwd: fixtureVault,
     stderr: "pipe",
     env: {
+      ...isolatedStateEnv(),
       OBSIDIAN_RUNTIME_MODE: "headless-readonly",
       OBSIDIAN_VAULT: fixtureVault,
       OBSIDIAN_ENABLE_CACHE: "false",

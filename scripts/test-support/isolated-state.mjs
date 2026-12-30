@@ -7,12 +7,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_INHERITED_ENV_VARS } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 export const isolatedStateDirectory = mkdtempSync(
   path.join(os.tmpdir(), "optimike-mcp-test-state-"),
 );
 process.env.LOCALAPPDATA = isolatedStateDirectory;
 process.env.XDG_STATE_HOME = isolatedStateDirectory;
+// A stdio child started with an explicit `env` only inherits the SDK's own list. It has LOCALAPPDATA on Windows but
+// not XDG_STATE_HOME elsewhere, so on Linux and macOS such a child would fall back to the real state directory.
+if (!DEFAULT_INHERITED_ENV_VARS.includes("XDG_STATE_HOME")) DEFAULT_INHERITED_ENV_VARS.push("XDG_STATE_HOME");
 // The vault lock ignores the two variables above (one lock per vault for an OS
 // user). Its test root is honoured only with NODE_ENV=test.
 process.env.NODE_ENV = "test";

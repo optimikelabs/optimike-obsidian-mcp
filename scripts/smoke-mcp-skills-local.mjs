@@ -2,6 +2,7 @@
 /** Operator canary. Never applies an operation or changes configuration.
  * Writes only the explicitly selected receipt. See docs/mcp-skills-local.md.
  */
+import { isolatedStateDirectory } from './test-support/isolated-state.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -117,7 +118,8 @@ export async function qualifyLocalSkills(env = process.env) {
         transport = legacy ? new LegacyHTTP(url, options) : new StreamableHTTPClientTransport(url, options);
       } else {
         const options = { command: process.execPath, args: [path.join(repo, 'dist', transportMode === 'proxy' ? 'stdio-proxy.js' : 'index.js'), '--tool-profile', profile], cwd: repo,
-          env: { ...env, MCP_TRANSPORT_TYPE: 'stdio', MCP_PROTOCOL_MODE: 'dual' }, stderr: 'pipe' };
+          // A journal the operator did not redirect must not open in the real state directory.
+          env: { ...env, LOCALAPPDATA: isolatedStateDirectory, XDG_STATE_HOME: isolatedStateDirectory, MCP_TRANSPORT_TYPE: 'stdio', MCP_PROTOCOL_MODE: 'dual' }, stderr: 'pipe' };
         transport = legacy ? new LegacyStdio(options) : new StdioClientTransport(options);
         transport.stderr?.on('data', () => {});
       }

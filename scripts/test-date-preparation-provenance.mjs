@@ -3,6 +3,7 @@
 // from file.stat.mtime. The synthetic Bridge returns what Atomic Write Bridge
 // 0.9.2 returns: the dated content and the file stat observed just before the
 // FDM command. No Obsidian instance, vault or credential is used.
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
