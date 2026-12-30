@@ -859,8 +859,8 @@ effect on the vault. The journal module is this repository's
   prepares the copy under the vault lock, once it dated the bytes; if the
   journal's answer is uncertain, the worker abandons that copy and the
   creation is `rejected` the same way: nothing is written.
-- A refusal the journal's size limit or the free disk space explains ends by
-  itself once there is room. A refusal neither explains (class `error`)
+- A refused preparation the journal's size limit or the free disk space
+  explains ends by itself once there is room. A refusal neither explains (class `error`)
   suspends every agent write in the journal until a proof tied to the refused
   plan ends it. The server keeps the exact bytes of its own plan the journal
   refused this way (in its operation journal, up to 1 MiB each and 4 plans at
@@ -885,6 +885,28 @@ effect on the vault. The journal module is this repository's
   person lifted it, and a person's `resolution` only as a known code
   (`accepted-unattested`), any other value as `other`. The receipts of plan,
   apply and status do not change.
+- A version the journal could not copy from the vault at a reconciliation (a
+  refused capture) opens a notice in `losses`: `loss:0:-<number>`, with
+  `suspendsAgentWrites: true`. It refuses every agent write until a person
+  closes it, even once there is room again: a version may be missing from the
+  journal. So does `loss:0:-999999999999`, the count of the alerts a full
+  journal could not record in full. Give the room back, check the notes the
+  notice names, then close it on the journal's host with the command the tool
+  gives (`operatorCommand`):
+
+  ```sh
+  node plugins/optimike-save-journal/resolve.cjs ignore <journal-dir> loss:0:-1 --reason "<reason>" --vault <vault-path>
+  ```
+
+  The command asks for the `alertId` again and adds one line to its registry.
+  `ignore` is the only action: the notice keeps no bytes. It refuses if one
+  more refusal arrived since it was shown, and it lifts no cause: a journal
+  still full, or an active `error` cause, keeps refusing agent writes. It
+  does not check whether the refused version was copied since. No server tool
+  closes these notices, and the command refuses an input that is not a terminal
+  (a pipe, a file, no input): a person runs it in their own terminal (`ssh -t`,
+  `docker exec -it`). This is a deliberate act, not an authentication: an agent
+  with a shell on that host can simulate a terminal.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.
@@ -926,6 +948,22 @@ effect on the vault. The journal module is this repository's
   that moment (the test vault still marked). The description of the tool in
   `tools/list` is fixed when the server registers it and cannot follow a marker
   added or removed later without `tools/list_changed`.
+- No timer runs the reconciliation, so the delay before a loss is signalled is
+  the time until the next of these events. A server whose tool profile has no
+  note creation (`tasks`), or whose clients neither plan nor apply one, records
+  a loss at its next startup only. If such a server must signal losses, restart
+  it at the interval you accept, then read `obsidian_save_journal_alerts`.
+- Set, change or remove the variable only when no creation is in flight. First
+  call `obsidian_note_create_status` on every plan already applied, until each
+  is final: `committed`, `conflict`, `rejected` or `failed`. A creation published
+  without the variable but not yet `committed` stays
+  `outcome_unknown` on a server that has it: the journal holds no copy of it and
+  invents none. A creation prepared with the variable stays `outcome_unknown`
+  (`save_journal_publication_pending`) on a server without it, until a server
+  with the same journal confirms it. In both cases the note in the vault is
+  untouched and the creation is never attempted again.
+- Creations `committed` before the variable was set are not watched: the journal
+  has no copy of them, and signals no loss of them.
 - What enters the journal from the vault (at a reconciliation, or when a
   publication is confirmed) comes only from the file that the kernel, once
   the note is open, resolves as exactly the note's real path in the vault
@@ -934,13 +972,34 @@ effect on the vault. The journal module is this repository's
   regular file with a single link, and its version (device, inode, size,
   mtime and ctime in nanoseconds) must not change during the read. A note
   that does not pass is skipped until the next event, never read elsewhere:
-  `last.unread` counts the skipped paths and `last.skipped` gives them by
-  reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
+  `last.unread` counts the skipped paths, `last.unreadPaths` names the first 50
+  with their reason, and `last.skipped` counts them by reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
   `link-count`, `too-large`, `recent-write`, `changed-while-read`,
-  `unreadable`). A publication whose note is skipped stays unconfirmed. This
+  `unreadable`). A skip that lasts (every reason but `recent-write` and
+  `changed-while-read`) is also kept in the journal, across restarts, until a
+  run reads the note, finds it absent or no longer watches it (its plan was
+  abandoned): each alerts read lists these paths in
+  `unreadNotes` (`total`, first 50 `paths`). Such a note is not verified: a loss
+  there would not be seen. It is an uncertainty, never counted as a loss, and it
+  does not suspend agent writes. Give the note back its folder, type or rights,
+  and the next event reads it. A publication whose note is skipped stays unconfirmed. This
   check needs Linux: on another system the identity cannot be read, every
   note is skipped (`identity-unavailable`), no loss is recorded and no
   publication is confirmed.
+- Each reconciliation reads every watched note again, so its cost grows with
+  the number of creations (laboratory measurement, 2 KiB notes: about 0.4 s at
+  1,000 creations). The journal keeps a copy of every version it records and
+  nothing is purged: about the size of the note plus 1 to 2 KiB each. At
+  `maxBytes` (512 MiB by default) it refuses new creations; raise `maxBytes` in
+  the journal's `settings.json` before that.
+- The journal excuses the normal update of the date fields it knows: `création`
+  and `modification` by default. If Frontmatter Date Manager uses other names
+  (`headerCreated`, `headerUpdated`), list them in `managedDateFields` in the
+  journal's `settings.json`, for example
+  `{"managedDateFields": ["created_at", "updated_at"]}`. The server does not
+  copy these names by itself. Without them, the normal update of a date in
+  a note an agent wrote can open an alert for the old date alone: no text is
+  missing. A date that goes back or disappears always alerts.
 - A note changed less than 2 seconds (mtime or ctime) before a
   reconciliation is not judged at it (`recent-write`): an in-place write can
   be caught half-way. A loss that happens less than 2 seconds before an event
@@ -955,8 +1014,10 @@ effect on the vault. The journal module is this repository's
   this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
   version the server never received (another device's version, replaced
   before it reached this device) cannot be signalled here.
-- The npm package does not include `plugins/optimike-save-journal`. With this
-  variable set, a server installed from the package refuses every creation.
+- The npm package includes the journal files the server and its operator command
+  load (`store.cjs`, `reader.cjs`, `resolve.cjs` and their modules), not the
+  Obsidian extension itself. Up to 3.23.5 it included none: with this variable
+  set, a server installed from such a package refuses every creation.
 
 **Also required with `linux-mount`.**
 
@@ -1076,8 +1137,10 @@ replacements of existing notes, on Linux only (`renameat2` exchange). It needs:
   (`headless_replace_save_journal_unset`). The save journal keeps both
   versions before the effect; recovery removes a staging file only after the
   save journal reads its exact bytes back, and keeps it otherwise.
-- A test vault: its root holds `.optimike-headless-test-vault`, containing the
-  identity the server computes for that vault (`vaultIdentity` in
+- An authorized vault: either the vault whose identity the server's
+  configuration names (see "Authorizing one vault by its identity" below), or a
+  test vault. A test vault's root holds `.optimike-headless-test-vault`,
+  containing the identity the server computes for that vault (`vaultIdentity` in
   `dist/services/operations/filesystemVaultIdentity.js`: path, device, inode,
   birth time). A copy in another vault does not match: the tools are not
   published, and the worker refuses (`headless_replace_vault_unmarked`).
@@ -1098,9 +1161,64 @@ plan, whether it succeeds or not) and at each `obsidian_note_replace_apply`
 (before the apply, never after it), never at `obsidian_note_replace_status`
 or `obsidian_note_replace_recover`. It writes the save journal only, never the
 vault, and never changes the answer of the call. Without published
-replacements (the default, plans only, or a vault without its marker), neither
+replacements (the default, plans only, or a vault that is not authorized), neither
 tool reconciles and the description of `obsidian_save_journal_alerts` is
 unchanged.
+
+A version another writer saves between the last check and the exchange leaves
+the note. The plan then settles `conflict` with `displaced_version_kept`, and
+the save journal opens a loss alert on that version, not on the agent's: at the
+apply, or at the recovery when the worker stopped right after the exchange.
+`obsidian_save_journal_alerts` lists it under `losses`
+(`reasonCode: displaced-by-agent-write`; `report.displacedByPlanId` names the
+plan whose exchange took it out, whoever settles that plan), gives its
+exact bytes back with `includeBytes`, and keeps it open until a person closes it
+(`resolve.cjs ignore` or `restored`). No alert opens when the displaced bytes
+are the ones the plan published, or when the note holds them again at that
+moment.
+
+While the save journal cannot record the version and its alert (journal locked
+for more than 5 seconds, unreadable, full, on a full disk, or not the one that
+prepared the plan), nothing is settled. The plan stays `outcome_unknown` with
+`displaced_version_kept_on_disk`, and the file named by `refusal.keptFile` is
+the only copy to rely on: neither it nor the note is changed. Every other note
+replacement is refused before any effect with
+`headless_replace_previous_unsettled`. Once the journal works again,
+`obsidian_note_replace_recover`, the next replacement or a restart records the
+version, opens its one alert and settles the plan as above. A journal that
+reached `maxBytes` also opens its refused-capture alert, which names the note
+and suspends agent writes until a person closes it; a locked journal or a full
+disk may hold no alert until then, and only the receipt and the listing at
+startup (stderr) name the file.
+
+If someone removes or moves that file before the version is recorded, the
+server cannot tell what it held. When the note still holds the plan's version,
+the plan settles `conflict` with `displaced_file_missing`, never `committed`. No
+loss alert opens, but the publication stays listed under `publicationsToVerify`.
+The server marks its own removals durably before making them, so a stop right
+after one still ends `committed`. One narrow case escapes this rule: the server
+stops between that mark and the removal, a program that still held the old note
+open then writes into the file, and someone removes the file before the server
+settles the plan. The plan then ends `committed`, with no alert.
+
+If the journal that prepared the plan is lost for good, note replacements stay
+refused: no tool lifts the reservation, and putting the journal back is the
+first choice. The only other way out is manual. Without that journal, the
+displaced version will never have an alert:
+
+1. Call `obsidian_note_replace_recover` first: it names the file in
+   `refusal.keptFile`, which `status` can omit after a restart. When no version
+   was displaced, only the startup listing (stderr) names it. Copy that file
+   outside the vault, check the copy byte for byte, and compare it with the note.
+2. Point the server at a new, empty save journal directory, then restart it.
+3. Move the kept file out of the vault. Your copy is then the only one.
+4. Call `obsidian_note_replace_recover`, restart, or apply another replacement:
+   the plan settles as a conflict and replacements start again. Put the
+   displaced text back by hand if it is the right one. Nothing else tells the
+   person who wrote it: give them your copy.
+
+A creation cannot displace a version: it publishes with one `link`, which fails
+when the name exists.
 
 Known limits, not closed. Before removing a staging file, the server re-reads its
 bytes to check them, and the file can change between the opening of that re-read
@@ -1110,7 +1228,84 @@ then writes into the staging file, which now holds the displaced note: what it
 writes after the re-read, or after the removal, is lost unseen. Only a race can
 show it. On apply, after the exchange, the result of that removal is also not
 read: a staging file kept because it changed stays on disk but appears in no
-receipt; only the listing at startup (stderr) names it.
+receipt; only the listing at startup (stderr) names it. If the note became a
+folder or its parent folder was renamed after an interrupted exchange, the plan
+stays `outcome_unknown` and no alert opens until the note's path is back. Until
+then, replacements of other notes are blocked too, and they answer
+`outcome_unknown` with `publication_unverified` although those notes were not
+touched: put the renamed folder back, then call
+`obsidian_note_replace_recover`. After a restart, `obsidian_note_replace_status`
+can also answer `publication_unverified` without `keptFile` until
+`obsidian_note_replace_recover` has run.
+
+#### Authorizing one vault by its identity
+
+`OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY` names the one vault where this
+server may publish note replacements without the test vault marker. It is empty
+by default. When it is set, it decides alone: the marker is ignored. It lives in
+the server's configuration, so nothing that writes in the vault can grant it,
+and a copy of the vault does not carry it.
+
+Compute the identity with a command that only reads, as the server's account,
+in the server's environment (same container, same `OBSIDIAN_VAULT`), from the
+installation directory:
+
+```bash
+node --input-type=module -e 'const { realpathSync } = await import("node:fs"); const { vaultIdentity } = await import("./dist/services/operations/filesystemVaultIdentity.js"); console.log(vaultIdentity(realpathSync.native(process.env.OBSIDIAN_VAULT)))'
+```
+
+Copy its 64 characters into the setting. The server never prints the identity
+or the vault's path at startup.
+
+With the setting and `note-replace` published, the server refuses to start
+unless all of these hold. These checks write nothing in the vault:
+
+| Checked at startup | Reason of the refusal |
+| --- | --- |
+| The setting is empty or a well-formed identity | `headless_replace_vault_identity_invalid` |
+| It is this vault's identity | `headless_replace_vault_identity_mismatch` |
+| The allowed directories are named | `headless_replace_directories_unset` |
+| The Sync receipt and its maximum age are configured | `headless_replace_sync_receipt_unset` |
+| The save journal is configured | `headless_replace_save_journal_unset` |
+| It opens and accepts a write | `headless_replace_save_journal_unavailable` |
+| The system has the native exchange call (Linux `renameat2`) | `headless_atomic_exchange_unavailable` |
+
+The start does not prove that the vault's filesystem can exchange two files. The
+first replacement does, or is refused with
+`headless_atomic_exchange_unavailable`: the note is not changed and no file is
+left in the vault. Every later one is refused the same way. A filesystem that
+answers with another error, such as a permission error, leaves the result
+unknown and a staging file next to the note, which is not changed: `recover` or
+a restart settles it. After enabling the setting, make a first replacement on a
+note without value.
+
+Two conditions do not prevent the start, but refuse each write while they last:
+a stale Sync receipt, and a saturated save journal. The server then starts,
+settles an interrupted replacement, and `obsidian_save_journal_alerts` shows
+what a person has to close.
+
+The identity covers the vault's path, device number, inode and birth time. A
+moved vault, one restored into a new directory, or a disk that comes back under
+another device number, has another identity, and the server refuses to start
+until a person computes it again. Restarting or recreating a container over the same mount keeps it. A
+restart of the machine or of the virtual machine can change the device number.
+Before relying on the setting, run the command above and
+`stat -c '%d %i %W' "$OBSIDIAN_VAULT"` before and after a full restart, and
+compare. The worker state is named after the same identity: if it changes,
+earlier interrupted operations are not found again.
+
+To stop publishing replacements, empty this setting only, and restart. The tools
+disappear. Keep `note-replace` and both directory lists until a start prints no
+`headless_replace_unsettled`. That line means a replacement was interrupted
+just before: it is neither written nor settled, the line names the file kept
+next to the note, and the save journal still holds the version before and the
+replacement. Put the setting back and restart to settle it without writing the
+note again, then empty the setting once more. After a start without that line,
+remove `note-replace` from both family lists. When no family is left in either
+list, no start can print it. While the authorization is removed, a call to
+`obsidian_note_replace_apply` or `obsidian_note_replace_recover` may answer that
+the tool requires Obsidian Desktop: opening Obsidian does not settle that
+replacement. Restore the authorization and restart the server.
 
 #### Reverting a note to a save journal version
 
@@ -1242,8 +1437,10 @@ setting.
   preserves an older version's size, birthtime, modification time and change
   time (possible on Windows) can leave stale text eligible for reuse for up to
   60 seconds from the read.
-  A detected change during the search
-  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  When a note or folder changes during the search, including a folder date moved
+  by Obsidian Sync, the server scans once more within the same 30 seconds. If
+  that scan also meets a change, the search returns
+  `headless_search_snapshot_changed`. A cancelled search is not scanned again.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
@@ -1333,6 +1530,14 @@ In both `live` and `headless-readonly`, this tool ranks the vectors stored by Sm
 
 ### Optional hybrid ranking
 
+`obsidian_runtime_status` describes two separate stores. `semanticCache` is the
+Smart Connections cache read by `smart_semantic_search`; without Obsidian it is
+usually not configured, and `sharedCache.dbSemanticVectorCount` is then `0`.
+`headlessSearch.semanticIndex.configured` tells only that the setting naming the
+separate index of hybrid ranking is present, not that the index exists or works.
+When hybrid ranking is enabled, `hybridSearch` reports that in each ranked search
+answer.
+
 Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
@@ -1372,7 +1577,8 @@ generation for up to 60 seconds of hybrid inactivity, or
 `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`. Index loading runs
 alongside the lexical scan. If the index is still loading when the scan
 finishes, search returns lexical results with `slow` or the last known failure.
-The readiness check and query encoder have up to 150 ms of additional grace.
+The readiness check and query encoder have up to 150 ms of additional grace per
+request, even when the search scans again after a vault change.
 The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
 4,096 dimensions and 60,000 vector rows, and the hybrid search worker runs with
 a 256 MiB old-generation heap limit. `SMART_ENV_GENERATION_MAX_ROWS` (an integer
@@ -1409,8 +1615,12 @@ change that starts the overflow worker, remain unverified.
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker
-has 30 seconds for index preparation and 10 seconds for encoding and scoring.
-A timed-out worker is terminated even while requests continue.
+has 30 seconds for index preparation and 30 seconds for encoding and scoring.
+The first encoding also loads the model. Searches answer from lexical results
+meanwhile.
+A timed-out worker stops even while requests continue. If it is inside an
+encoder call, it stops when that call returns; until then searches stay lexical
+and no second semantic worker starts.
 
 `hybridSearch.freshness` reports `sha256` for producer byte digests matched to
 the search observation. Older generations and vectors imported using the 32-bit

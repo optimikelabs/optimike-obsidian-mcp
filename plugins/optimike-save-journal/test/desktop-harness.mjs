@@ -79,6 +79,8 @@ async function desktopSession(executable, run, { install = true, settings, synce
   let cdp;
   let done;
   let phase = "launch";
+  let waits;
+  let waitsTimer;
   try {
     if (!existing) {
       await Promise.all([profile, local, appData, pluginDir].map(dir => mkdir(dir, { recursive: true })));
@@ -92,7 +94,7 @@ async function desktopSession(executable, run, { install = true, settings, synce
         await copyFile(join(updates, name), join(profile, name));
       }
       if (install) {
-        for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "content.cjs", "vendor-yaml.cjs", "vendor-yaml.LICENSE", "vendor-markdown-it.cjs", "vendor-markdown-it.LICENSE", "paths.cjs", "worker.cjs"]) {
+        for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "content.cjs", "vendor-yaml.cjs", "vendor-yaml.LICENSE", "vendor-markdown-it.cjs", "vendor-markdown-it.LICENSE", "paths.cjs", "reader.cjs", "resolve.cjs", "worker.cjs"]) {
           await copyFile(join(pluginSource, name), join(pluginDir, name));
         }
         if (manualClock) {
@@ -315,6 +317,9 @@ async function desktopSession(executable, run, { install = true, settings, synce
       stopped = true;
       if (mode === "quit" && code !== 0) throw new Error("Obsidian did not exit normally");
     }
+    // Kept as it goes: once the fixture times out, the page can no longer be asked.
+    waitsTimer = setInterval(() => evaluate(id => app.plugins.plugins[id]?.nativeWriteDiagnostics?.(), pluginId)
+      .then(value => { waits = value ?? waits; }, () => {}), 2_000);
     await run({ identity, vault, local, evaluate, stop, mark: value => { phase = value; },
       send: (method, params) => cdp.send(method, params, sessionId) });
     if (stopped) return;
@@ -328,8 +333,13 @@ async function desktopSession(executable, run, { install = true, settings, synce
     }
     await cdp.send("Browser.close").catch(() => {});
   } catch (error) {
-    throw new Error("Desktop fixture failed during " + phase + ": " + error.message, { cause: error });
+    // On a loaded machine the previous content is read after the 100 ms budget and its evidence is missing:
+    // say so, or that looks like a capture defect.
+    throw new Error("Desktop fixture failed during " + phase + ": " + error.message +
+      (waits ? " (writes over the 100 ms budget: " + waits.over100ms + " of " + waits.count + ", longest wait " +
+        Math.round(waits.maxMs) + " ms)" : ""), { cause: error });
   } finally {
+    clearInterval(waitsTimer);
     cdp?.close();
     if (child && child.exitCode === null) child.kill();
     if (done) await done;

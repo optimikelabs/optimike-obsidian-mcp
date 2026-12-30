@@ -9,7 +9,7 @@ import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
-import { captureDisplaced, closeStoppedCopy, markedTestVault, prepareReplacement, provenKept, stagingNameOf, TEST_VAULT_MARKER, VAULT_UNMARKED, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
+import { captureDisplaced, closeStoppedCopy, prepareReplacement, provenKept, replacementAuthorized, stagingNameOf, VAULT_UNMARKED, VAULT_UNMARKED_MESSAGE, type KeptCopy, type ReplacePublication, type SealedCopies } from "./headlessReplacePublication.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { readVaultDatePolicy, stampSealedDates } from "./filesystemDatePolicy.js";
 
@@ -106,6 +106,15 @@ async function clearStage(stage: string, notePath: string, removal: Removal): Pr
   return true;
 }
 
+/** After an exchange, or once it may have run: the removal is marked first, durably, so that a recovery tells this
+ * server's removal, of bytes proven kept, from a file someone else took away. */
+async function clearExchanged(journal: HeadlessOperationJournal, row: HeadlessRow, stage: string, notePath: string, removal: KeptCopy) {
+  journal.transaction(tx => tx.markRemoving(row.id));
+  const cleared = await clearStage(stage, notePath, removal);
+  crash("after_stage_removed");
+  return cleared;
+}
+
 /** A published replacement whose staging file the save journal cannot prove kept: nothing is removed or settled. The
  * worker's durable mark says whether the exchange may have run: `mayHaveApplied` is true once the mark exists. */
 function recoveryUnproven(image: BeforeWrite, mayHaveApplied: boolean) {
@@ -169,10 +178,16 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 /** The exchange displaced bytes other than the version checked: they stay under the staging name and in the
  * save journal, and the operation is never committed. */
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
-/** The same, when the save journal could not keep that version: the staging file is its only copy. */
+/** The same, while the save journal has not recorded that version and its alert: nothing is settled, the staging file is
+ * the only copy to rely on, and the next recovery tries again. */
 export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
 /** The exchange ran (the staging name held the replaced version), then the note changed again. */
 export const CHANGED_AFTER_EXCHANGE = "changed_after_exchange";
+/** Another plan's replacement waits for that record, so this one was refused before any effect. */
+export const PREVIOUS_UNSETTLED = "headless_replace_previous_unsettled";
+/** The note holds this plan's version, but its staging file went away without this server removing it: another writer's
+ * version may have been in it. Never committed. */
+export const DISPLACED_FILE_MISSING = "displaced_file_missing";
 /** The exchange may have run, and nothing proves whether it did. */
 export const EFFECT_UNPROVEN = "replacement_effect_unproven";
 /** No exchange ran, and the staging name holds bytes that are not part of the sealed ones: kept, offered as a version. */
@@ -202,6 +217,23 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   phase: Exclude<FilesystemWriteResult["phase"], "idle">, reason?: string): FilesystemWriteResult {
   journal.transaction(tx => tx.finishWrite(row, phase, reason), true);
   return { operationId: row.id, phase, ...(reason ? { reason } : {}) };
+}
+
+/** The exchange took `displaced`, another writer's version, out of the note. Unless those bytes are the ones published,
+ * or are in the note again (`current`, its digest now), the save journal opens the loss that names them. The operation is
+ * settled only once the save journal answers for them: until then its reservation, its images and the staging file stay. */
+function settleDisplaced(context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, image: BeforeWrite,
+  saveJournal: ReplacePublication, displaced: Uint8Array, current: string | null | undefined): FilesystemWriteResult {
+  const hash = digest(displaced);
+  journal.transaction(tx => tx.unmarkRemoving(row.id));
+  const lost = hash !== digest(image.after) && hash !== current;
+  const captured = captureDisplaced(saveJournal, context.root, image.relativePath, displaced,
+    lost ? { stageName: image.stageName, published: image.after } : undefined);
+  crash("after_displaced_capture");
+  if (captured) return settle(journal, row, "conflict", DISPLACED_VERSION_KEPT);
+  const filePath = path.posix.join(path.posix.dirname(image.relativePath), image.stageName);
+  throw new McpError(BaseErrorCode.CONFLICT, `The save journal has not recorded the version of "${image.relativePath}" kept in "${filePath}". Nothing was removed or settled.`,
+    { reasonCode: DISPLACED_VERSION_ON_DISK, filePath, mutationMayHaveApplied: true, retryable: true });
 }
 
 async function stageFor(context: FilesystemWriteWorkerContext, image: BeforeWrite) {
@@ -249,10 +281,10 @@ async function finishEffect(
         if (publication) journal.transaction(tx => tx.markStaged(row.id));
       }, exchange);
       if (displaced && digest(displaced) !== from) {
-        const captured = captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
-        return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+        const current = await currentFile(context.root, image.relativePath).catch(() => undefined);
+        return settleDisplaced(context, journal, row, image, publication!.journal, displaced, current?.state.digest);
       }
-      if (displaced) await clearStage(stage, image.relativePath, publication!.copies.before);
+      if (displaced) await clearExchanged(journal, row, stage, image.relativePath, publication!.copies.before);
     }
     await verify(desiredHash);
     return settle(journal, row, phase);
@@ -328,7 +360,7 @@ async function resolvePublished(
   control: Control, expected: string | null | undefined, disposition: "abandon" | "finish" | undefined, saveJournal?: ReplacePublication,
 ): Promise<FilesystemWriteResult> {
   if (expected !== undefined || disposition !== undefined) throw changed();
-  const marked = journal.transaction(tx => tx.staged(row.id));
+  const [marked, removing] = journal.transaction(tx => [tx.staged(row.id), tx.removing(row.id)] as const);
   if (!saveJournal) throw recoveryUnproven(image, marked);
   const stage = await stageFor(context, image);
   const entry = await lstat(stage).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
@@ -353,14 +385,15 @@ async function resolvePublished(
   // The exchange may have run: any bytes other than the two sealed versions are a version it displaced, even bytes
   // that look like a fragment.
   if (staged && digest(staged) !== before && digest(staged) !== after) {
-    const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
-    return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+    return settleDisplaced(context, journal, row, image, saveJournal, staged, from);
   }
   if (staged) {
     const proof = provenKept(saveJournal, context.root, staged);
-    if (!proof || !await clearStage(stage, image.relativePath, proof)) throw recoveryUnproven(image, true);
+    if (!proof || !await clearExchanged(journal, row, stage, image.relativePath, proof)) throw recoveryUnproven(image, true);
   }
-  if (from === after) return settle(journal, row, "committed");
+  // A file missing without this server's removal mark may have held a displaced version, which nothing else recorded.
+  // A row left by a version that did not mark its removals reads the same: a conflict to check, never a silent commit.
+  if (from === after) return staged || removing ? settle(journal, row, "committed") : settle(journal, row, "conflict", DISPLACED_FILE_MISSING);
   // The staging name held the replaced version: the exchange ran. Otherwise nothing says whether it did.
   return settle(journal, row, "conflict", staged && digest(staged) === before ? CHANGED_AFTER_EXCHANGE : EFFECT_UNPROVEN);
 }
@@ -412,7 +445,11 @@ export async function executeFilesystemWrite(
   // An inherited reservation can only be inspected after the old owner has
   // released the kernel lock. A new plan first reconciles that reservation.
   if (command.kind === "replace" && pending && pending.id !== row.id) {
-    const recovered = await resolvePending(context, journal, pending, control, undefined, undefined, command.publication?.journal);
+    const recovered = await resolvePending(context, journal, pending, control, undefined, undefined, command.publication?.journal)
+      .catch(error => {
+        if (!(error instanceof McpError) || error.details?.reasonCode !== DISPLACED_VERSION_ON_DISK) throw error;
+        throw new McpError(BaseErrorCode.CONFLICT, error.message, { ...error.details, reasonCode: PREVIOUS_UNSETTLED, mutationMayHaveApplied: false });
+      });
     if (recovered.reason === missingImage) {
       const filePath = journal.recoveryPath();
       throw new McpError(BaseErrorCode.CONFLICT, `The previous recovery image at "${filePath}" was unavailable. The reservation was released without touching any note. Inspect orphaned staging files before submitting the plan again.`,
@@ -465,9 +502,9 @@ export async function executeFilesystemWrite(
   let publication: Publication | undefined;
   let dated: Uint8Array = plan.bytes;
   if (command.kind === "replace" && command.publication) {
-    // Published replacement: test vault, Linux exchange, fresh Sync, then the save journal keeps both versions; all
+    // Published replacement: authorized vault, Linux exchange, fresh Sync, then the save journal keeps both versions; all
     // before any effect.
-    if (!markedTestVault(context.root, context.binding)) throw new McpError(BaseErrorCode.FORBIDDEN, `Note replacements are published only in a test vault whose root holds ${TEST_VAULT_MARKER} with its own identity, so the note was not changed.`, { reasonCode: VAULT_UNMARKED, mutationMayHaveApplied: false, retryable: false });
+    if (!replacementAuthorized(context.root, context.binding, command.publication.journal.vaultIdentity)) throw new McpError(BaseErrorCode.FORBIDDEN, VAULT_UNMARKED_MESSAGE, { reasonCode: VAULT_UNMARKED, mutationMayHaveApplied: false, retryable: false });
     const exchange = nativeFilesystemExchange();
     if (!exchange) throw atomicExchangeUnavailable();
     const { sync } = command.publication;

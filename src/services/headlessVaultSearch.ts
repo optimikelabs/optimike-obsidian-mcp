@@ -9,9 +9,9 @@ import { directVaultFreshness } from "./headlessVaultReader.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import { semanticGenerationBudget } from "./semanticGenerationBudget.js";
-import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError } from "./headlessSearchQuery.js";
+import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError, SemanticPhase } from "./headlessSearchQuery.js";
 import type { Fallback } from "./headlessHybridSearch.js";
-import type { SemanticFailure, SemanticJob, SemanticWorkerMessage } from "./headlessHybridSearchWorker.js";
+import type { SemanticFailure, SemanticJob, SemanticWorkerData, SemanticWorkerMessage } from "./headlessHybridSearchWorker.js";
 import type { SearchJob, SearchReply, SearchWorkerData } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
@@ -141,10 +141,13 @@ function stopExpiredWorkers() {
 // semantic worker never queues extra work behind an in-flight load or encoder.
 const SEMANTIC_IDLE_MS = config.obsidianHeadlessSearchIdleMs;
 const SEMANTIC_PREPARE_MS = 30_000;
-const SEMANTIC_ENCODE_MS = 10_000;
+// The first query also loads the model, which can take more than 10 seconds on a
+// busy machine. A search does not wait for it beyond its short semantic grace.
+const SEMANTIC_ENCODE_MS = 30_000;
 const SEMANTIC_RETRY_MS = 30_000;
 type SemanticSlot = {
   worker: Worker;
+  phase: Int32Array;
   idle?: NodeJS.Timeout;
   deadline?: NodeJS.Timeout;
   stopping?: boolean;
@@ -161,10 +164,14 @@ function rememberSemanticFailure(failure?: SemanticFailure) {
 }
 
 function stopSemanticWorker(slot: SemanticSlot) {
+  if (slot.stopping) return;
   clearTimeout(slot.idle);
   clearTimeout(slot.deadline);
   slot.stopping = true;
-  void slot.worker.terminate().catch(() => {});
+  // terminate() inside a native encoder call aborts the whole server: such a
+  // worker is asked to leave and keeps the slot, stopping, until that call ends.
+  if (Atomics.exchange(slot.phase, 0, SemanticPhase.Stopping) === SemanticPhase.Encoding) slot.worker.postMessage("stop");
+  else void slot.worker.terminate().catch(() => {});
 }
 
 function setSemanticDeadline(slot: SemanticSlot, ms: number, reason: string) {
@@ -177,10 +184,12 @@ function setSemanticDeadline(slot: SemanticSlot, ms: number, reason: string) {
 
 function createSemanticSlot(): SemanticSlot {
   disableOnnxRuntimeTelemetry();
+  const phase = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const worker = new Worker(new URL("./headlessHybridSearchWorker.js", import.meta.url), {
     resourceLimits: { maxOldGenerationSizeMb: semanticGenerationBudget().heapMb },
+    workerData: { phase } satisfies SemanticWorkerData,
   });
-  const slot: SemanticSlot = { worker };
+  const slot: SemanticSlot = { worker, phase };
   worker.on("message", (message: SemanticWorkerMessage) => {
     if (slot.stopping) return;
     if (message === "encoding") {

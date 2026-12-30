@@ -10,6 +10,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 const vm = require("node:vm");
 const { test } = require("node:test");
 const { installAgentGate, installNativeCapture, observeVault, AGENT_WRITES_SUSPENDED } = require("../capture.cjs");
@@ -29,6 +30,12 @@ const PERSON = "app://obsidian.md/app.js";
 // A vault on a temporary folder with one saved note, the capture hooks and the journal observer.
 // FileManager.trashFile and renameFile go through the vault, as Obsidian's do.
 function harness(t) {
+  // Before a move or a deletion, the hooks read the previous version within a 100 ms budget, then let the
+  // operation go on and report the gap. On a loaded machine that read can take longer. The budget is not the
+  // subject here (journal.test.cjs drives it on purpose): the test owns its clock and never advances it.
+  t.mock.method(performance, "now", () => 0);
+  t.mock.timers.reset(); // one test builds several harnesses
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const parent = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "save-journal-provenance-"));
   const cleanup = [];

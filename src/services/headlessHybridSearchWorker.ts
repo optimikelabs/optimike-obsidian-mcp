@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parentPort, type MessagePort } from "node:worker_threads";
+import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import { createBitNetQueryEncoder } from "../adapters/embed/bitnet.js";
 import { getQueryEmbedder } from "../adapters/embed/index.js";
 import { createTransformersQueryEncoder } from "../adapters/embed/transformers.js";
@@ -10,9 +10,11 @@ import {
   type SemanticGenerationObservation,
 } from "./externalSemanticGeneration.js";
 import { coverageRefusal, fallback, type CompactSemanticInput, type Fallback, type SemanticReply, type SemanticStaticMeta } from "./headlessHybridSearch.js";
+import { SemanticPhase } from "./headlessSearchQuery.js";
 import { validQueryVector } from "./semanticSearchHealth.js";
 
 export type SemanticJob = { query: string; scope: string; port: MessagePort; rejected?: string; knownGenerationKey?: string };
+export type SemanticWorkerData = { phase: Int32Array };
 export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true; fallback?: Fallback };
 export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure } | { restart: SemanticJob };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
@@ -34,6 +36,7 @@ let observed: SemanticGenerationObservation | undefined;
 // abort the whole process, so a fresh worker observes and loads it instead.
 let encoderUsed = false;
 const restart = Symbol("restart");
+const { phase } = workerData as SemanticWorkerData;
 
 function norm(vector: ArrayLike<number>): number {
   let sum = 0;
@@ -152,6 +155,8 @@ async function prepare({ query, scope, port, rejected, knownGenerationKey }: Sem
     return { reason: "The external semantic generation failed validation.", cacheKey: generation?.cacheKey };
   }
   const { model } = generation.manifest;
+  // Stopped meanwhile: terminate() is on its way, so no native call may start.
+  if (Atomics.compareExchange(phase, 0, SemanticPhase.Idle, SemanticPhase.Encoding) !== SemanticPhase.Idle) process.exit();
   parentPort!.postMessage("encoding" satisfies SemanticWorkerMessage);
   port.postMessage("encoding");
   encoderUsed = true;
@@ -226,7 +231,8 @@ function sealedQueryEncoder(profile: SemanticEncoderProfile | null, model: strin
   return verified;
 }
 
-parentPort!.on("message", async (job: SemanticJob) => {
+parentPort!.on("message", async (job: SemanticJob | "stop") => {
+  if (job === "stop") process.exit();
   const { port } = job;
   try {
     const outcome = await prepare(job);
@@ -244,6 +250,7 @@ parentPort!.on("message", async (job: SemanticJob) => {
       port.postMessage(outcome satisfies SemanticReply, [outcome.noteScores.buffer, outcome.sectionScores.buffer]);
     }
   } finally {
+    Atomics.compareExchange(phase, 0, SemanticPhase.Encoding, SemanticPhase.Idle);
     port.close();
   }
 });

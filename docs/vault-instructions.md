@@ -27,7 +27,7 @@ An invalid value stops the server at startup without echoing the value.
 
 ### Read instruction files from local disk
 
-On the backend, set `OBSIDIAN_VAULT` to the canonical absolute path of the vault open in Obsidian and set `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Both the MCP server and the Desktop **Optimike Atomic Write Bridge** plugin must support the root proof and communicate directly on the same host. The Bridge can keep all its write permissions disabled.
+On the backend, set `OBSIDIAN_VAULT` to the canonical absolute path of the vault open in Obsidian and set `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Both the MCP server and the Desktop **Optimike Atomic Write Bridge** plugin (0.11.0 or later) must support the root proof and communicate directly on the same host. The Bridge can keep all its write permissions disabled.
 
 Set `OBSIDIAN_BASE_URL` to a numeric loopback address that matches the Local REST API listener. For an IPv4-only listener, use `127.0.0.1` with the configured scheme and port. On Windows, resolving `localhost` can lead to two connection attempts and prevent verification of the connected peer.
 

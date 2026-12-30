@@ -95,7 +95,10 @@ export interface ClosureBridge {
 export type ClosureKindProfile = {
   operationKind: string;
   planRefPrefix: string;
-  /** Status reconciliation only: journal transitions, never a note write. */
+  /**
+   * Status reconciliation only: journal transitions, never a note write. The open vault may not be the row's own:
+   * another one must leave the row unchanged. Resolves to `true` once another observation would teach nothing more.
+   */
   reconcile(operationId: string): Promise<unknown>;
   /** The Bridge binding this kind seals in its rows. */
   binding(status: unknown): string | undefined;

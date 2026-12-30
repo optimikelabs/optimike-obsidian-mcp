@@ -25,7 +25,7 @@ export function proxyMutationFailure(name: string, args: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify({
       ok: false,
       error: { code: "OUTCOME_UNKNOWN", message: "The mutation may have applied. Call the matching status tool before any further action.",
-        details: { mutationMayHaveApplied: true, planRef, nextAction: name.replace(/_apply$/u, "_status") } },
+        details: { retryable: false, mutationMayHaveApplied: true, planRef, nextAction: name.replace(/_apply$/u, "_status") } },
     }) }],
   };
 }

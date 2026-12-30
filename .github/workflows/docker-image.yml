@@ -1,0 +1,62 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "Dockerfile"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "src/**"
+      - "scripts/make-executable.mjs"
+      - "deploy/multiclient-readonly/**"
+      - ".github/workflows/docker-image.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-image:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build the image
+        run: docker build -t optimike-obsidian-mcp:multiclient-readonly .
+      - name: Check the user and the installed packages
+        run: |
+          docker run --rm --network none optimike-obsidian-mcp:multiclient-readonly sh -ec '
+            test "$(id -u):$(id -g)" = "10001:10001"
+            test ! -e node_modules/typescript
+          '
+      - name: Start the server from the Compose template
+        working-directory: deploy/multiclient-readonly
+        env:
+          ALPHA_VAULT_PATH: ${{ runner.temp }}/vault
+        run: |
+          mkdir -p "$ALPHA_VAULT_PATH"
+          echo "Synthetic note" > "$ALPHA_VAULT_PATH/Note.md"
+          chmod -R a+rX "$ALPHA_VAULT_PATH"
+          for group in alpha beta; do
+            sed "s/^MCP_AUTH_SECRET_KEY=.*/MCP_AUTH_SECRET_KEY=$(openssl rand -hex 32)/" .env.group.example > ".env.group-$group"
+          done
+          compose="docker compose -f docker-compose.example.yml"
+          # Waits for the template health check, which calls /healthz.
+          $compose up -d --no-build --wait --wait-timeout 120 mcp-group-alpha || { $compose logs mcp-group-alpha; exit 1; }
+          $compose exec -T mcp-group-alpha sh -ec '
+            test -s /var/lib/optimike-mcp/cache/shared-cache.sqlite
+            for dir in /var/lib/optimike-mcp/cache /var/lib/optimike-mcp/state /usr/src/app/logs; do
+              touch "$dir/.probe"
+              rm "$dir/.probe"
+            done
+          '

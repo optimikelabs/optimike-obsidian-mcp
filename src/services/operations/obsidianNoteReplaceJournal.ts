@@ -174,6 +174,12 @@ export type PendingOperationRowsInput = {
   >;
 };
 
+export type UnsettledOperation = {
+  operationId: string;
+  status: "applying" | "outcome_unknown";
+  updatedAt: string;
+};
+
 export type PendingOperationRowsPage = {
   rows: PendingOperationRow[];
   hasMore: boolean;
@@ -644,6 +650,24 @@ export class ObsidianNoteReplaceJournal {
       })),
       hasMore,
     };
+  }
+
+  /** Rows without a settled receipt, newest first. Payloads are left unparsed: a long history stays cheap to list. */
+  listUnsettledOperations(): UnsettledOperation[] {
+    this.assertOpen();
+    this.maybeMarkInterruptedPlans();
+    return (this.db
+      .prepare(
+        `SELECT operation_id, status, updated_at FROM obsidian_note_replace_plans
+         WHERE status IN ('applying', 'outcome_unknown')
+         ORDER BY updated_at DESC, operation_id ASC`,
+      )
+      .all() as Array<Record<"operation_id" | "status" | "updated_at", string>>)
+      .map((row) => ({
+        operationId: row.operation_id,
+        status: row.status as UnsettledOperation["status"],
+        updatedAt: row.updated_at,
+      }));
   }
 
   transition(

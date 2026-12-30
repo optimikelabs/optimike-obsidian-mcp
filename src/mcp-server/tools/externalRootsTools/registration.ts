@@ -184,24 +184,17 @@ function publicExternalRootError(error: unknown): McpError {
 }
 
 export function externalRootsResult(
-  toolNameOrOperation: string | (() => Promise<unknown>),
-  params?: unknown,
-  operation?: () => Promise<unknown>,
+  toolName: string,
+  params: unknown,
+  operation: () => Promise<unknown>,
 ) {
-  const toolName =
-    typeof toolNameOrOperation === "string"
-      ? toolNameOrOperation
-      : "external_roots";
-  const safeParams = typeof toolNameOrOperation === "string" ? params : {};
-  const invoke =
-    typeof toolNameOrOperation === "function" ? toolNameOrOperation : operation;
   return async () => {
     try {
       return {
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(await invoke!(), null, 2),
+            text: JSON.stringify(await operation(), null, 2),
           },
         ],
         isError: false,
@@ -217,7 +210,7 @@ export function externalRootsResult(
         {
           operation: toolName,
           toolName,
-          params: safeParams,
+          params,
         },
       );
       const publicError = payload.error as {

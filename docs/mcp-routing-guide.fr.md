@@ -42,14 +42,27 @@ surface complète et d’administration explicite. Voir
 ## Couverture de la recherche textuelle
 
 `obsidian_global_search` dispose de 40 secondes par appel en mode live et avec
-le cache partagé. En live, la recherche examine au plus 1 000 candidats dans le périmètre.
+le cache partagé.
+Si la recherche en direct n’a pu examiner aucune note après 30 secondes,
+elle utilise le temps restant pour interroger le cache partagé, quand
+celui-ci est configuré. Le champ `source` indique quel moteur a fourni
+les résultats.
+
+Si le délai expire avant l’examen du premier candidat, l’outil renvoie
+`TIMEOUT`. Si tous les candidats sont illisibles, il renvoie
+`SERVICE_UNAVAILABLE`. Réessayer plus tard ou limiter la recherche à un dossier.
+Une recherche complète sans correspondance reste un succès. Si
+`coverage.partial` vaut `true`, une page vide ne permet pas de conclure
+que le coffre ne contient aucune correspondance.
+
+En live, la recherche examine au plus 1 000 candidats dans le périmètre.
 Avec le cache partagé, elle examine les candidats dans le temps imparti et
 conserve au plus 1 000 notes correspondantes. Un cache vide ou en erreur peut
 relancer une actualisation partagée pendant la recherche. Cette actualisation
 peut se terminer après l’échéance de la requête.
 
-Le champ `source` indique le moteur utilisé. Si une limite est atteinte ou si
-un candidat est illisible, `coverage.partial` vaut `true`. `coverage` indique
+Si une limite est atteinte ou si un candidat est illisible,
+`coverage.partial` vaut `true`. `coverage` indique
 la raison, la phase et le nombre de candidats découverts et examinés. Les
 totaux, le tri et les pages portent alors sur les seuls résultats collectés.
 Si une limite est atteinte, préciser `searchInPath` ou la requête. L’inventaire
@@ -104,6 +117,53 @@ n'exécute pas l'action et n'est pas une API générique d'opération.
 Un profil expose toujours la famille complète `plan → apply → status → recover`
 ou aucune de ses opérations. Le profil qui a créé le plan ne devient jamais son
 autorité de récupération.
+
+## Après un refus
+
+Un appel d’outil refusé avec `isError: true` dit quoi faire ensuite, dans
+`error.details`, à côté de `reasonCode` (exceptions plus bas) :
+
+| Champ                    | Sens                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `nextAction`             | Ce qu’il faut faire maintenant, dans la liste fermée ci-dessous.                                                                     |
+| `retryable`              | Indique si la même requête, renvoyée, peut réussir.                                                                                  |
+| `mutationMayHaveApplied` | `true` si cet appel a pu modifier le coffre, ou si rien ne prouve le contraire. Une récupération refusée répond toujours `true`. |
+
+| `nextAction`   | À faire                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `retry`        | Renvoyer la même requête après une courte attente.                                                                                   |
+| `fix_request`  | Corriger la requête. La même serait refusée de nouveau.                                                                              |
+| `reread_state` | Relire d’abord le statut de l’opération, puis la cible. Replanifier seulement si ce statut montre que rien n’a été appliqué : jamais après `committed`, ni tant que le résultat reste incertain. |
+| `ask_person`   | S’arrêter et demander à une personne : il faut un réglage, un accord, Obsidian Desktop ou une réparation.                            |
+| `stop`         | Ni un nouvel essai ni une correction ne feront aboutir cette requête. Signaler le refus.                                             |
+
+Suivre `nextAction` quand il diffère de `retryable`. Par exemple,
+`revision_conflict` peut porter `retryable: true` et `nextAction: reread_state` :
+l’écriture peut réussir, mais seulement après une nouvelle lecture. Quand
+`mutationMayHaveApplied` vaut `true`, `nextAction` vaut toujours `reread_state`
+ou `ask_person`.
+
+Une récupération refusée (`*_recover`, `operon_recover_mutation`) ne prouve rien
+sur l’écriture qu’elle devait régler. Elle répond toujours
+`mutationMayHaveApplied: true`, même quand le refus précède tout travail de
+récupération. `false` sur un statut ou une lecture ne concerne que cet appel, pas
+une écriture antérieure.
+
+Un refus sans `reasonCode` public porte aussi ces trois champs. Quelques refus
+n’ont pas d’objet `details` et les portent à côté du code d’erreur.
+
+Exceptions :
+
+- `OUTCOME_UNKNOWN`, renvoyé par le proxy stdio après une connexion perdue, garde
+  son propre `nextAction` : le nom de l’outil de statut à appeler.
+- Les reçus (`plan`, `apply`, `status`, `recover`) et les résultats de clôture
+  gardent leurs propres valeurs de `nextAction`.
+- Les reçus de mutation Operon avec `ok: false` (`conflict`, `outcome-unknown`)
+  arrivent avec `isError: false` et n’ont pas de `nextAction`. Suivre leurs champs
+  `status`, `retryable` et `mutationMayHaveApplied`. Après `outcome-unknown`, relire
+  la tâche et les récupérations en attente avant toute autre écriture.
+- Les erreurs HTTP renvoyées avant l’exécution d’un outil ne portent pas
+  `nextAction`.
 
 ## Validation de format
 

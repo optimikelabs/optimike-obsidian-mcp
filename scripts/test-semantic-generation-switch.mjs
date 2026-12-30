@@ -99,7 +99,7 @@ test("a new generation is observed and loaded only in a worker that has not used
         "const { workerData: { url } } = require('node:worker_threads');",
         "const setTimer = globalThis.setTimeout;",
         "globalThis.setTimeout = (callback, ms, ...args) => setTimer(callback, ms === 150 ? 2 ** 31 - 1 : ms, ...args);",
-      ]).concat("import(url);").join("\n"), { ...options, eval: true, workerData: { url: url.href, flags } });
+      ]).concat("import(url);").join("\n"), { ...options, eval: true, workerData: { ...options?.workerData, url: url.href, flags } });
       if (semantic) semanticWorkers.push(Object.assign(this, { exited: once(this, "exit"), jobs: 0,
         heapMb: options?.resourceLimits?.maxOldGenerationSizeMb }));
       this.semantic = semantic;

@@ -101,7 +101,7 @@ test("headless hybrid search refuses a query encoder that differs from the seale
         "const setTimer = globalThis.setTimeout;",
         "globalThis.setTimeout = (callback, ms, ...args) => setTimer(callback, ms === 150 ? 2 ** 31 - 1 : ms, ...args);",
         "import(url);",
-      ].join("\n"), { ...options, eval: true, workerData: { url: url.href } });
+      ].join("\n"), { ...options, eval: true, workerData: { ...options?.workerData, url: url.href } });
     }
 
     postMessage(...args) {

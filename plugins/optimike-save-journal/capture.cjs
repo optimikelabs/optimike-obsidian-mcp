@@ -1,4 +1,3 @@
-const { AsyncLocalStorage } = require("node:async_hooks");
 const fs = require("node:fs");
 const { open, realpath, stat } = require("node:fs/promises");
 const path = require("node:path");
@@ -7,15 +6,20 @@ const { inside, isNote, notePath } = require("./paths.cjs");
 
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 const PREIMAGE_BUDGET_MS = 100;
+const FOLDER_READS_MS = 1_000;
+// The note files being read now, by the promise that settles once each one is closed.
+const openReads = new Map();
 const JOURNAL_HOOKS = new WeakSet();
 const USER_EDIT_EVENTS = ["input", "delete", "move", "undo", "redo"];
-const RENDERER_CONTEXTS = new WeakMap();
+// The method each installed layer (capture hook or agent gate) calls, to walk down a chain of layers.
+const BELOW = new WeakMap();
 const SYNC_PLUGINS = new Set(["obsidian-livesync", "remotely-save", "remotely-save-pro"]);
 const SYNC_METHODS = ["_sync", "syncFileDown", "restoreVersion"];
 const PLUGIN_FRAME = /\bplugin:([\w-]+):\d+:\d+|app:\/\/obsidian\.md\/_plugin\/[^\s()]+\?id=([\w-]+):\d+:\d+/g;
 const CORE_WRITES = {
-  process: /\b(?:processFrontMatter|updateInternalLinks|renameProperty|saveFrontmatter|insertIntoFile)\b/,
-  create: /\bcreateNewFile\b/,
+  process: /\b(?:processFrontMatter|updateInternalLinks|renameProperty|renameTagInFile|saveFrontmatter|insertIntoFile|mergeInto)\b/,
+  // Obsidian 1.16 creates every new note from createFileAtPath.
+  create: /\b(?:createNewFile|createFileAtPath)\b/,
   modify: /\bselectSuggestion\b/,
 };
 
@@ -23,7 +27,25 @@ function diskVersion({ size, mtimeNs, ctimeNs, ino }) {
   return [size, mtimeNs, ctimeNs, ino].join(":");
 }
 
-async function readSnapshot(filename, reserve, includeMetadata = false, observe) {
+function readSnapshot(filename, ...args) {
+  const read = readOpenFile(filename, ...args);
+  const closed = read.then(() => {}, () => {}).finally(() => openReads.delete(closed));
+  openReads.set(closed, filename);
+  return read;
+}
+
+// Windows refuses to rename or delete a folder while a file below it is open. A read of ours that outlives
+// its budget would make the person's own operation fail (EPERM): let it close first. A read stuck longer
+// than this limit no longer holds Obsidian's queue; the operation then goes on, as without this wait.
+async function folderReadsClosed(folder) {
+  const reads = [...openReads].filter(([, name]) => name.startsWith(folder + path.sep)).map(([closed]) => closed);
+  if (!reads.length) return;
+  let timer;
+  await Promise.race([Promise.all(reads), new Promise(resolve => { timer = setTimeout(resolve, FOLDER_READS_MS); })]);
+  clearTimeout(timer);
+}
+
+async function readOpenFile(filename, reserve, includeMetadata = false, observe) {
   const file = await open(filename, "r");
   try {
     const before = await file.stat({ bigint: true });
@@ -66,7 +88,7 @@ async function readReconciliationSnapshot(vault, name, mode, { root, reserve = (
 
 // The adapter can wait for its own queue. Its journal work gets a single
 // budget once that queue starts the operation, regardless of folder size.
-async function boundedPreimages(capture, prepare, warn) {
+async function boundedPreimages(capture, prepare, warn, folder) {
   const controller = new AbortController();
   const { signal } = controller;
   const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
@@ -101,69 +123,59 @@ async function boundedPreimages(capture, prepare, warn) {
   } catch (error) {
     warn?.("Could not check the preimage. " + error.message);
     return false;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (folder) await folderReadsClosed(folder);
+  }
 }
 
-function bindChannelMessages({ port1, port2 }, context) {
-  for (const [sender, receiver] of [[port1, port2], [port2, port1]]) {
-    const handler = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(receiver), "onmessage");
-    if (!handler?.get || !handler.set) continue;
-    const pending = new Map();
-    let sent = 0;
-    let received = 0;
-    const contexts = new WeakMap();
-    const listeners = new WeakMap();
-    const post = sender.postMessage;
-    sender.postMessage = function (...args) {
-      const result = post.apply(this, args);
-      const run = context();
-      sent++;
-      if (run) {
-        if (pending.size === 64) pending.delete(pending.keys().next().value);
-        pending.set(sent, run);
-      }
-      return result;
-    };
-    const add = receiver.addEventListener;
-    const remove = receiver.removeEventListener;
-    add.call(receiver, "message", event => {
-      const run = pending.get(++received);
-      if (run) {
-        contexts.set(event, run);
-        pending.delete(received);
-      }
-    }, true);
-    function wrap(listener) {
-      if (!listeners.has(listener)) {
-        listeners.set(listener, function (event) {
-          const run = contexts.get(event);
-          const invoke = () => typeof listener === "function" ? listener.call(this, event) : listener.handleEvent(event);
-          return run ? run(invoke) : invoke();
-        });
-      }
-      return listeners.get(listener);
+// The calls in progress of one kind. The extension runs in Obsidian's renderer, where a Node
+// AsyncLocalStorage must never be used: once V8 has compiled a frequently called getStore(), the next
+// read made during a person's click never returns, and Obsidian freezes until it is killed (Electron
+// 43.8.3, 43.8.9 and 45.3.4). A call is therefore recorded here while its promise is pending, and the
+// layers below recognize it by its note and data.
+class OpenCalls {
+  #open = new Map();
+  run(entry, call) {
+    this.#open.set(entry, (this.#open.get(entry) ?? 0) + 1);
+    let result;
+    try {
+      result = call();
+    } catch (error) {
+      this.#close(entry);
+      throw error;
     }
-    let onmessage = handler.get.call(receiver);
-    Object.defineProperty(receiver, "onmessage", {
-      configurable: true,
-      get() { return onmessage; },
-      set(listener) {
-        onmessage = typeof listener === "function" ? listener : null;
-        handler.set.call(this, onmessage && wrap(onmessage));
-      },
-    });
-    receiver.addEventListener = function (event, listener, options) {
-      return add.call(this, event, event === "message" && listener ? wrap(listener) : listener, options);
-    };
-    receiver.removeEventListener = function (event, listener, options) {
-      return remove.call(this, event, event === "message" ? listeners.get(listener) ?? listener : listener, options);
-    };
+    if (typeof result?.then !== "function") {
+      this.#close(entry);
+      return result;
+    }
+    return this.#settled(entry, result);
   }
+  // Awaited here, a failure still reaches the caller, and only the caller.
+  async #settled(entry, result) {
+    try { return await result; } finally { this.#close(entry); }
+  }
+  #close(entry) {
+    const count = this.#open.get(entry) - 1;
+    if (count) this.#open.set(entry, count);
+    else this.#open.delete(entry);
+  }
+  // Most recent first.
+  all(match = () => true) { return [...this.#open.keys()].reverse().filter(match); }
+  find(match) { return this.all(match)[0]; }
+}
+
+// V8 keeps the awaiting functions in the stack ("at async ..."): this name marks everything Sync awaits.
+async function saveJournalSyncCall(call) { return await call(); }
+const SYNC_FRAME = /\bsaveJournalSyncCall\b|\b(?:syncFileDown|_sync|syncFile|runSync|syncLoop|restoreVersion)\b.*\bapp\.js:\d+:\d+/;
+
+function* chain(method) {
+  for (let current = method; current; current = BELOW.get(current)) yield current;
 }
 
 function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   normalizePath = name => name, { knownPlugin = () => false, sync, recovery, composer,
-    modalPrototype, buttonPrototype, renderer, onSyncDownload, scriptSettings = () => ({}), openViews = () => [],
+    modalPrototype, buttonPrototype, onSyncDownload, scriptSettings = () => ({}), openViews = () => [],
     agentPlugins = AGENT_PLUGINS } = {}) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
@@ -173,23 +185,30 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     return null;
   }
 
-  const editor = new AsyncLocalStorage();
+  // Editor saves, their Vault calls, Vault calls with a known local caller, file-manager actions, File
+  // Recovery restores, Note Composer extractions, and the adapter operations all of them lead to.
+  const editors = new OpenCalls();
+  const traces = new OpenCalls();
+  const localCalls = new OpenCalls();
+  const fileActions = new OpenCalls();
+  const recoveries = new OpenCalls();
+  const extractions = new OpenCalls();
+  const operations = new OpenCalls();
+  // Bytes received from Sync: a plugin can pass them on later, from a timer, with no Sync frame left.
+  const syncedData = new WeakSet();
+  const watchedServers = new WeakSet();
   const editorStates = new WeakMap();
   const editorViews = new WeakMap();
   const wrappedEditors = new WeakSet();
   const codeMirrorViews = new WeakMap();
   const wrappedCodeMirror = new WeakSet();
-  const operation = new AsyncLocalStorage();
-  const localCall = new AsyncLocalStorage();
-  const fileAction = new AsyncLocalStorage();
-  const remoteWrite = new AsyncLocalStorage();
-  const recoveryWrite = new AsyncLocalStorage();
-  const extraction = new AsyncLocalStorage();
   const restore = [];
   const installed = [];
   const hookFor = new WeakMap();
   let enabled = true;
-  let dispatchedScope;
+  // The adapter operation being called, for the synchronous part of the call only.
+  let entering;
+  let dispatched;
   const hasTrigger = typeof vault.trigger === "function";
   const watchedEvents = new Set(["create", "modify", "delete", "rename"]);
   const agents = new Set(agentPlugins);
@@ -248,15 +267,43 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     }
   }
 
-  function isRemote(frames = []) {
-    return remoteWrite.getStore() === true ||
-      frames.some(frame => /\b(?:syncFileDown|_sync|syncFile|runSync|syncLoop|restoreVersion)\b.*\bapp\.js:\d+:\d+/.test(frame) ||
+  function isRemote(frames, data) {
+    return (typeof data === "object" && data !== null && syncedData.has(data)) ||
+      frames.some(frame => SYNC_FRAME.test(frame) ||
         [...frame.matchAll(PLUGIN_FRAME)].some(match => SYNC_PLUGINS.has(match[1] ?? match[2])));
   }
 
-  function knownLocalCaller(wrapper, method, name) {
+  // Obsidian's adapter runs one queued operation at a time: an operation still waiting in that queue is
+  // not the one that is writing or announcing a change now.
+  function operate(scope, call) {
+    return operations.run(scope, () => {
+      const prior = entering;
+      entering = scope;
+      try { return call(); }
+      finally {
+        entering = prior;
+        // A layer below went asynchronous before it reached the queue.
+        if (!scope.queued) scope.adrift = true;
+      }
+    });
+  }
+
+  function operationFor(event, name, oldName) {
+    return operations.find(scope => !scope.waiting && (scope.path === name ||
+      (event === "delete" && scope.deletionRoot !== undefined && (scope.deletionRoot === name ||
+        (scope.deletionRoot.endsWith("/") && name?.startsWith(scope.deletionRoot)))) ||
+      (event === "rename" && scope.renamed !== undefined &&
+        (scope.renamed === oldName || oldName?.startsWith(scope.renamed + "/")))));
+  }
+
+  function writingTo(name, data) {
+    const scopes = operations.all(scope => !scope.waiting && scope.path === name);
+    return scopes.find(scope => scope.data === data) ?? scopes[0];
+  }
+
+  function knownLocalCaller(wrapper, method, name, data) {
     const frames = stackFrames(wrapper);
-    if (!frames.length || isRemote(frames)) return false;
+    if (!frames.length || isRemote(frames, data)) return false;
     const frame = frames[0];
     const plugins = [...frame.matchAll(PLUGIN_FRAME)];
     const { templaterFolder, customFolder, customFiles = [] } = scriptSettings();
@@ -272,148 +319,149 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         ([templaterFolder, customFolder].some(folder => folder && script.startsWith(folder + "/")) ||
           customFiles.includes(script)) && vault.getFileByPath?.(script);
     })) return true;
-    const section = extraction.getStore();
+    const section = extractions.find(item => item.path === name && !item.used);
     // As for the core gestures below, a plugin frame anywhere in the stack makes it a plugin write.
-    if (method === "process" && section?.path === name && !section.used &&
+    if (method === "process" && section &&
         /\bapp\.js:\d+:\d+\)?$/.test(frame) && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) {
       section.used = true;
       return "intentional";
     }
     if (!CORE_WRITES[method]?.test(frame) || !/\bapp\.js:\d+:\d+\)?$/.test(frame)) return false;
     const coreGesture = method === "modify" ||
-      (method === "process" && /\b(?:updateInternalLinks|renameProperty|saveFrontmatter)\b/.test(frame));
+      (method === "process" && /\b(?:updateInternalLinks|renameProperty|renameTagInFile|saveFrontmatter)\b/.test(frame));
     if (coreGesture && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) return "intentional";
     return true;
   }
 
   function consumeCall(method, name, data) {
-    const call = localCall.getStore();
-    if (!call || call.used || call.method !== method || call.path !== name || isRemote()) return false;
-    if (method !== "delete" && call.data !== data) return false;
-    call.used = true;
-    return call;
+    const call = localCalls.find(item => !item.used && item.method === method && item.path === name &&
+      (method === "delete" || item.data === data));
+    if (call) call.used = true;
+    return call ?? false;
   }
+
+  // One layer calls the method it was put over, and only that one. A repair puts a new layer over what is
+  // there now instead of pointing the old layer at it: a wrapper that still calls the old layer goes down
+  // to the method below, never back up, so no repair can create a loop. A call an upper layer already
+  // accounts for passes once through each lower layer untouched; any other call that reaches a lower
+  // layer (a wrapper's own write to another note, a second write) is a new call with its own capture.
   function replace(target, key, factory) {
-    let own = Object.getOwnPropertyDescriptor(target, key);
-    let original = target[key];
+    const layers = [];
+    const calls = new OpenCalls();
+    let own;
     let missed;
-    // The methods a repair moved this hook off, oldest first. A wrapper that still calls this hook can
-    // sit under the method it was repaired over: the same call coming back into the hook then goes on
-    // to the method that was under it at that point, not back up through the wrapper.
-    const below = [];
-    const entered = new AsyncLocalStorage();
-    const replacement = typeof factory === "function" ? factory(function (...args) {
-      return new.target ? Reflect.construct(original, args) : original.apply(this, args);
-    }) : factory;
-    const hook = typeof replacement === "function" ? function guardedHook(...args) {
-      const outer = below.length ? entered.getStore() : undefined;
-      // The same call: same receiver and same first argument (the note), once. A wrapper may add options.
-      if (outer && !outer.used && outer.depth < below.length && outer.self === this && outer.first === args[0]) {
-        outer.used = true;
-        const next = below[below.length - 1 - outer.depth];
-        return entered.run({ self: this, first: args[0], depth: outer.depth + 1, used: false }, () =>
-          new.target ? Reflect.construct(next, args, new.target) : next.apply(this, args));
+    function install() {
+      own = Object.getOwnPropertyDescriptor(target, key);
+      const current = target[key];
+      const top = layers.at(-1);
+      if (top && (typeof factory !== "function" || current === top.original)) {
+        target[key] = top.hook;
+        return;
       }
-      const implementation = enabled ? replacement : original;
-      const call = () => new.target ? Reflect.construct(implementation, args, new.target) : implementation.apply(this, args);
-      return below.length ? entered.run({ self: this, first: args[0], depth: 0, used: false }, call) : call();
-    } : replacement;
-    if (key === "MessageChannel") hook.prototype = original.prototype;
-    if (typeof hook === "function") hookFor.set(replacement, hook);
-    JOURNAL_HOOKS.add(hook);
-    target[key] = hook;
-    // An agent gate layer on top means the gate repaired over a replacement that may no longer call
-    // this hook: go back on top of it.
+      const layer = { depth: layers.length, original: current };
+      if (typeof factory !== "function") layer.hook = factory;
+      else {
+        const replacement = factory(function (...args) { return current.apply(this, args); });
+        layer.hook = function guardedHook(...args) {
+          if (!enabled) return current.apply(this, args);
+          if (layers.length === 1) return replacement.apply(this, args);
+          const above = calls.find(call => call.depth > layer.depth && !call.passed.has(layer) &&
+            call.self === this && call.first === args[0]);
+          if (above) {
+            above.passed.add(layer);
+            return current.apply(this, args);
+          }
+          return calls.run({ depth: layer.depth, self: this, first: args[0], passed: new Set() },
+            () => replacement.apply(this, args));
+        };
+        hookFor.set(replacement, layer.hook);
+      }
+      JOURNAL_HOOKS.add(layer.hook);
+      BELOW.set(layer.hook, current);
+      layers.push(layer);
+      target[key] = layer.hook;
+    }
+    install();
+    // The hook is off when the method is one that lay below any of its layers (the native one included,
+    // under the agent gate), or a gate or capture layer. Any other method is a wrapper over the hook.
     const detached = () => {
       const current = target[key];
-      return current !== hook && (current === original || current === missed || JOURNAL_HOOKS.has(current) ||
-        AGENT_GATE_HOOKS.has(current));
+      // A wrapper that is removed puts back the layer it was put over: that layer captures, the later ones are gone.
+      const back = layers.find(layer => layer.hook === current);
+      if (back) layers.length = back.depth + 1;
+      return !back && (current === missed || JOURNAL_HOOKS.has(current) ||
+        AGENT_GATE_HOOKS.has(current) ||
+        layers.some(layer => [...chain(layer.original)].includes(current)));
     };
     installed.push({ detached, repair() {
       if (!detached()) return false;
-      own = Object.getOwnPropertyDescriptor(target, key);
-      if (target[key] !== original) below.push(original);
-      original = target[key];
       missed = undefined;
-      target[key] = hook;
+      install();
       return true;
     } });
     restore.unshift(() => {
-      if (target[key] !== hook) return;
+      if (target[key] !== layers.at(-1).hook) return;
       if (own) Object.defineProperty(target, key, own);
       else delete target[key];
     });
-    return () => { if (target[key] !== hook) missed = target[key]; };
+    return () => { if (target[key] !== layers.at(-1).hook) missed = target[key]; };
   }
 
   function uninstall() {
     enabled = false;
-    if (renderer && RENDERER_CONTEXTS.get(renderer) === scheduledContext) RENDERER_CONTEXTS.delete(renderer);
     for (const restoreOne of restore) restoreOne();
   }
 
-  function scheduledContext() {
-    const remote = remoteWrite.getStore();
-    const edit = editor.getStore();
-    const write = operation.getStore();
-    const call = localCall.getStore();
-    if (!remote && !edit && !write && !call) return;
-    return callback => remoteWrite.run(remote, () => editor.run(edit, () =>
-      operation.run(write, () => localCall.run(call, callback))));
+  // Sync passes the bytes it pulled to the Vault. Recognize them however late a plugin forwards them.
+  function watchPulls(server) {
+    if (typeof server?.pull !== "function" || watchedServers.has(server)) return;
+    const own = Object.getOwnPropertyDescriptor(server, "pull");
+    const pull = server.pull;
+    async function watchedPull(...args) {
+      const data = await pull.apply(this, args);
+      if (enabled && typeof data === "object" && data !== null) syncedData.add(data);
+      return data;
+    }
+    try {
+      server.pull = watchedPull;
+      watchedServers.add(server);
+    } catch { return; /* A sealed server object: its Sync frames still identify it. */ }
+    // Sync makes a server object per connection: waiting for uninstall must not keep the old ones alive.
+    const watched = new WeakRef(server);
+    restore.push(() => {
+      const target = watched.deref();
+      if (target?.pull !== watchedPull) return;
+      if (own) Object.defineProperty(target, "pull", own);
+      else delete target.pull;
+    });
   }
 
   try {
-    // Browser timers drop Node async context. Bind only the context of the
-    // originating operation to its callback, even when the caller returned.
-    for (const method of ["setTimeout", "setInterval"]) {
-      if (typeof renderer?.[method] !== "function") continue;
-      replace(renderer, method, schedule => function (callback, delay, ...args) {
-        let run = scheduledContext();
-        if (typeof callback !== "function" || !run) {
-          return schedule.call(this, callback, delay, ...args);
-        }
-        return schedule.call(this, function (...values) {
-          const current = run;
-          run = undefined;
-          const invoke = () => callback.apply(this, values);
-          return current ? current(invoke) : invoke();
-        }, delay, ...args);
-      });
-    }
-
-    if (typeof renderer?.MessageChannel === "function") {
-      RENDERER_CONTEXTS.set(renderer, scheduledContext);
-      replace(renderer, "MessageChannel", Channel => function (...args) {
-        if (!new.target) return Channel.apply(this, args);
-        const channel = new Channel(...args);
-        bindChannelMessages(channel, () => RENDERER_CONTEXTS.get(renderer)?.());
-        return channel;
-      });
-    }
-
     for (const method of SYNC_METHODS) {
-      const original = sync?.[method];
-      if (typeof original !== "function") continue;
+      if (typeof sync?.[method] !== "function") continue;
       replace(sync, method, original => function (...args) {
-        if (method === "syncFileDown" && onSyncDownload) {
-          return remoteWrite.run(true, async () => {
-            onSyncDownload();
-            try { return await original.apply(this, args); }
-            finally { onSyncDownload(); }
-          });
-        }
-        return remoteWrite.run(true, () => original.apply(this, args));
+        if (method !== "syncFileDown") return saveJournalSyncCall(() => original.apply(this, args));
+        watchPulls(args[0]);
+        return saveJournalSyncCall(async () => {
+          onSyncDownload?.();
+          try { return await original.apply(this, args); }
+          finally { onSyncDownload?.(); }
+        });
       });
     }
 
     if (typeof composer?.extractSection === "function" && typeof fileManager?.runAsyncLinkUpdate === "function") {
       replace(composer, "extractSection", extractSection => function (source, ...args) {
-        return extraction.run({ path: source?.path }, () => extractSection.call(this, source, ...args));
+        return extractions.run({ path: source?.path }, () => extractSection.call(this, source, ...args));
       });
-      replace(fileManager, "runAsyncLinkUpdate", runAsyncLinkUpdate => function (callback) {
-        const section = extraction.getStore();
-        return runAsyncLinkUpdate.call(this, section ? (...args) =>
-          extraction.run(section, () => callback(...args)) : callback);
+      // Behind another link update, Obsidian runs the callback after extractSection has returned.
+      replace(fileManager, "runAsyncLinkUpdate", runAsyncLinkUpdate => function linkUpdate(callback) {
+        const sections = extractions.all();
+        if (!sections.length || !stackFrames(linkUpdate).some(frame => /\bextractSection\b/.test(frame))) {
+          return runAsyncLinkUpdate.call(this, callback);
+        }
+        return runAsyncLinkUpdate.call(this, sections.reduce((run, section) =>
+          (...args) => extractions.run(section, () => run(...args)), callback));
       });
     }
 
@@ -439,7 +487,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
             // plugin calling this callback with its own event object leaves its frame on the stack.
             if (!version || !modal.modalEl.isConnected || !modal.modalEl.contains(button.buttonEl) || !isNote(version.path) ||
                 typeof version.data !== "string" || event?.isTrusted !== true || pluginEdit(restoreClick)) return callback(event);
-            return recoveryWrite.run({ path: version.path, data: version.data }, () => callback(event));
+            return recoveries.run({ path: version.path, data: version.data }, () => callback(event));
           });
         };
         try {
@@ -454,15 +502,16 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     if (hasTrigger) {
       replace(vault, "trigger", trigger => function (event, ...args) {
         if (!watchedEvents.has(event)) return trigger.call(this, event, ...args);
-        const prior = dispatchedScope;
-        dispatchedScope = { scope: operation.getStore(), action: fileAction.getStore() };
+        const prior = dispatched;
+        const outer = entering;
+        dispatched = { scope: operationFor(event, args[0]?.path, args[1]) };
+        // Listeners may start their own I/O: it does not belong to this operation.
+        entering = undefined;
         try {
-          // Listeners may start their own I/O. Only the synchronous journal
-          // observer can read this event's attribution, never that later I/O.
-          return remoteWrite.exit(() => operation.exit(() => localCall.exit(() => editor.exit(() =>
-            fileAction.exit(() => trigger.call(this, event, ...args))))));
+          return trigger.call(this, event, ...args);
         } finally {
-          dispatchedScope = prior;
+          dispatched = prior;
+          entering = outer;
         }
       });
     }
@@ -532,25 +581,26 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       if (capture.repairHooks?.()) return markdownPrototype.save.apply(this, args);
       const state = editorStates.get(this);
       const editorBase = state?.file === this.file && !state.programmatic && !pluginEdit(saveEditor) ? state : undefined;
-      return editor.run({ view: this, file: this.file, state, editorBase }, () => save.apply(this, args));
+      return editors.run({ view: this, file: this.file, state, editorBase, versions: [] }, () => save.apply(this, args));
     });
     replace(markdownPrototype, "getViewData", getViewData => function (...args) {
       const data = getViewData.apply(this, args);
-      const token = editor.getStore();
-      if (token?.view === this && !token.used) token.data = data;
+      const token = editors.find(item => item.view === this && !item.used);
+      if (token && typeof data === "string" && !token.versions.includes(data)) token.versions.push(data);
       return data;
     });
     const modifyHook = replace(vault, "modify", modify => function modifyWithProvenance(file, data, ...args) {
-      const token = editor.getStore();
-      if (!token || token.file !== file || token.data !== data || token.used || isRemote()) {
-        const provenance = knownLocalCaller(modifyWithProvenance, "modify", file?.path);
-        const claim = provenance
-          ? { method: "write", path: file?.path, data, intentional: provenance === "intentional" } : null;
-        return localCall.run(claim, () => modify.call(this, file, data, ...args));
+      const token = typeof data === "string" ? editors.find(item =>
+        !item.used && item.file === file && item.versions.includes(data)) : undefined;
+      if (!token || isRemote(stackFrames(modifyWithProvenance), data)) {
+        const provenance = knownLocalCaller(modifyWithProvenance, "modify", file?.path, data);
+        const write = () => modify.call(this, file, data, ...args);
+        return provenance ? localCalls.run({ method: "write", path: file?.path, data,
+          intentional: provenance === "intentional" }, write) : write();
       }
       token.used = true;
       const trace = { editorPath: file.path, editorData: data, editorToken: token, reachedWrite: false };
-      return operation.run(trace, async () => {
+      return traces.run(trace, async () => {
         const result = await modify.call(this, file, data, ...args);
         if (!trace.reachedWrite) capture.degraded();
         return result;
@@ -565,11 +615,11 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       if (typeof original !== "function") continue;
       replace(vault, method, original => function vaultWithProvenance(file, data, ...args) {
         const name = typeof file === "string" ? file : file?.path;
-        const provenance = knownLocalCaller(vaultWithProvenance, method, name);
-        const claim = provenance
-          ? { method: target, intentional: provenance === "intentional", path: name === undefined ? undefined : normalizePath(name),
-            data: target === "rename" && typeof data === "string" ? normalizePath(data) : data } : null;
-        return localCall.run(claim, () => original.call(this, file, data, ...args));
+        const provenance = knownLocalCaller(vaultWithProvenance, method, name, data);
+        const run = () => original.call(this, file, data, ...args);
+        return provenance ? localCalls.run({ method: target, intentional: provenance === "intentional",
+          path: name === undefined ? undefined : normalizePath(name),
+          data: target === "rename" && typeof data === "string" ? normalizePath(data) : data }, run) : run();
       });
     }
 
@@ -581,8 +631,12 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       const expiresAt = started + PREIMAGE_BUDGET_MS;
       const relative = typeof filename === "string" && inside(vaultPath, filename)
         ? path.relative(vaultPath, filename).split(path.sep).join("/") : null;
-      const scope = operation.getStore();
-      const tracked = isNote(relative) && scope && scope.path === relative &&
+      // A note written with no operation in progress went around the adapter hooks: capture its bytes here
+      // as an external write, and put the hooks back now rather than at the next periodic check.
+      const scope = isNote(relative) ? writingTo(relative, data) ??
+        { path: relative, event: Object.hasOwn(adapter.files, relative) ? "modify" : "create", bypassed: true } : undefined;
+      if (scope?.bypassed) capture.repairHooks?.();
+      const tracked = scope &&
         ((typeof data === "string" && (options === "utf8" || options === undefined)) ||
           (ArrayBuffer.isView(data) && data.BYTES_PER_ELEMENT === 1));
       const size = tracked ? typeof data === "string" ? Buffer.byteLength(data) : data.byteLength : 0;
@@ -637,28 +691,28 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     for (const method of ["write", "writeBinary", "process", "append"]) {
       const original = adapter[method];
       if (typeof original !== "function") continue;
-      replace(adapter, method, original => function (name, ...args) {
+      replace(adapter, method, original => function adapterWrite(name, ...args) {
         if (!isNote(name)) return original.call(this, name, ...args);
-        const context = operation.getStore();
-        const remote = isRemote();
-        const token = editor.getStore();
-        const traced = context?.editorPath === name && context.editorData === args[0];
-        const direct = token && !token.used && token.file?.path === name && token.data === args[0];
-        const editorData = !remote && method === "write" && (traced || direct) ? args[0] : undefined;
-        if (editorData !== undefined && direct) {
-          token.used = true;
+        const data = args[0];
+        const remote = isRemote(stackFrames(adapterWrite), data);
+        const editable = !remote && method === "write" && typeof data === "string";
+        const trace = editable ? traces.find(item =>
+          !item.claimed && item.editorPath === name && item.editorData === data) : undefined;
+        const direct = editable && !trace ? editors.find(item =>
+          !item.used && item.file?.path === name && item.versions.includes(data)) : undefined;
+        const editorData = trace || direct ? data : undefined;
+        if (trace) trace.claimed = true;
+        if (direct) {
+          direct.used = true;
           modifyHook();
         }
         const event = method === "append" || Object.hasOwn(adapter.files, name) || editorData !== undefined ? "modify" : "create";
-        const trace = editorData !== undefined && traced ? context : undefined;
-        const recovery = recoveryWrite.getStore();
-        const recovered = !remote && method === "write" && recovery?.path === name &&
-          recovery.data === args[0] && !recovery.used;
-        if (recovered) recovery.used = true;
-        const call = !recovered && editorData === undefined && consumeCall(method, name, args[0]);
-        const local = editorData !== undefined || recovered || Boolean(call);
-        return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace,
-          local, intentionalLocal: recovered || call?.intentional, restore: recovered },
+        const recovered = editable && recoveries.find(item => !item.used && item.path === name && item.data === data);
+        if (recovered) recovered.used = true;
+        const call = !remote && !recovered && editorData === undefined && consumeCall(method, name, data);
+        const local = editorData !== undefined || Boolean(recovered) || Boolean(call);
+        return operate({ path: name, data, event, editorData, editorToken: trace ? trace.editorToken : direct, trace,
+          local, intentionalLocal: Boolean(recovered) || call?.intentional, restore: Boolean(recovered) },
           () => original.call(this, name, ...args));
       });
     }
@@ -683,7 +737,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           destination: event === "rename" ? normalizePath(args[0]) : undefined,
           agent: Boolean(agentCaller(hookFor.get(managerWithProvenance) ?? managerWithProvenance, agents)),
         };
-        return fileAction.run(action, async () => {
+        return fileActions.run(action, async () => {
           try {
             return await original.call(this, file, ...args);
           } finally {
@@ -693,13 +747,17 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       });
     }
 
-    function matchingAction(event, source, destination) {
-      const action = fileAction.getStore();
-      if (!isRemote() && action?.event === event && !action.finished &&
-          action.source === source && action.destination === destination) {
-        action.adapterMatched = true;
-        return action;
-      }
+    // An agent's frame at the adapter, or an agent's own action on the same note, takes the person's
+    // provenance away: two actions in progress on one note are told apart on the careful side.
+    function matchingAction(hook, event, source, destination) {
+      if (isRemote(stackFrames(hook))) return;
+      const matches = fileActions.all(action => action.event === event && !action.finished &&
+        action.source === source && action.destination === destination);
+      const action = matches.find(item => item.agent) ?? matches[0];
+      if (!action) return;
+      if (agentCaller(hookFor.get(hook) ?? hook, agents)) action.agent = true;
+      action.adapterMatched = true;
+      return action;
     }
 
     async function prepareWritePreimage(name, filename, expiresAt) {
@@ -772,9 +830,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     }
 
     if (typeof adapter.rename === "function") {
-      replace(adapter, "rename", rename => function (source, destination, ...args) {
-        const action = matchingAction("rename", source, destination);
-        const localRename = consumeCall("rename", source, destination) ? { source, destination } : null;
+      replace(adapter, "rename", rename => function adapterRename(source, destination, ...args) {
+        const action = matchingAction(adapterRename, "rename", source, destination);
+        const localRename = !isRemote(stackFrames(adapterRename)) && consumeCall("rename", source, destination)
+          ? { source, destination } : null;
         if (!action && !localRename) return rename.call(this, source, destination, ...args);
         const folder = adapter.files[source]?.type === "folder";
         const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
@@ -787,12 +846,12 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               capture.failed("Could not check the preimage of " + name + ". " + error.message);
             }
           }
-        }, message => capture.failed(message + ": " + source));
-        return operation.run({ action, localRename, prepare }, async () => {
+        }, message => capture.failed(message + ": " + source), folder && adapter.getFullPath(source));
+        return operate({ action, localRename, prepare, renamed: source }, async () => {
           const finishSource = capture.beginWrite?.(folder ? source + "/" : source);
           const finishDestination = capture.beginWrite?.(folder ? destination + "/" : destination);
           try {
-            if (typeof queue !== "function") await prepare();
+            if (typeof adapter.queue !== "function") await prepare();
             return await rename.call(this, source, destination, ...args);
           } finally {
             finishSource?.();
@@ -802,17 +861,20 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       });
     }
 
-    const queue = adapter.queue;
-    if (typeof queue === "function") {
+    // Bind the operation to its turn in the adapter's queue: its preimages are read there, and until
+    // then it owns neither the writes nor the events of the operations before it.
+    if (typeof adapter.queue === "function") {
       replace(adapter, "queue", queue => function (run, ...args) {
-        const scope = operation.getStore();
-        if (!scope?.prepare) return queue.call(this, run, ...args);
-        const prepare = scope.prepare;
-        scope.prepare = null;
+        const scope = entering ?? operations.find(item => item.adrift && item.prepare && !item.queued);
+        if (!scope || scope.queued) return queue.call(this, run, ...args);
+        scope.queued = scope.waiting = true;
         return queue.call(this, function (...queuedArgs) {
-          return operation.run(scope, async () => {
-            await prepare();
-            return run.apply(this, queuedArgs);
+          scope.waiting = false;
+          return operations.run(scope, () => {
+            const { prepare } = scope;
+            if (!prepare) return run.apply(this, queuedArgs);
+            scope.prepare = null;
+            return prepare().then(() => run.apply(this, queuedArgs));
           });
         }, ...args);
       });
@@ -821,13 +883,13 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     for (const method of ["remove", "rmdir", "trashLocal", "trashSystem"]) {
       const original = adapter[method];
       if (typeof original !== "function") continue;
-      replace(adapter, method, original => function (name, ...args) {
+      replace(adapter, method, original => function adapterDelete(name, ...args) {
         if (!isNote(name) && adapter.files[name]?.type !== "folder") {
           return original.call(this, name, ...args);
         }
         const deleted = new Map();
         const folder = adapter.files[name]?.type === "folder";
-        const action = matchingAction("delete", name);
+        const action = matchingAction(adapterDelete, "delete", name);
         const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
           const names = folder ? folderNotes(action?.file ?? vault.getAbstractFileByPath?.(name), name, signal) : [name];
           for await (const child of names) {
@@ -838,13 +900,13 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               deleted.set(child, staged);
             }
           }
-        }, message => capture.failed(message + ": " + name));
-        const localDelete = consumeCall("delete", name);
-        return operation.run({ deleted, action, prepare, localDelete, deletionRoot: folder ? name + "/" : name },
+        }, message => capture.failed(message + ": " + name), folder && adapter.getFullPath(name));
+        const localDelete = !isRemote(stackFrames(adapterDelete)) && consumeCall("delete", name);
+        return operate({ deleted, action, prepare, localDelete, deletionRoot: folder ? name + "/" : name },
           async () => {
           const finish = capture.beginWrite?.(folder ? name + "/" : name);
           try {
-            if (typeof queue !== "function") await prepare();
+            if (typeof adapter.queue !== "function") await prepare();
             return await original.call(this, name, ...args);
           } finally {
             finish?.();
@@ -863,8 +925,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   return { uninstall, healthy: () => installed.every(hook => !hook.detached()),
     repair: () => installed.map(hook => hook.repair()).some(Boolean),
     duringEvent: (name, event, file, oldName) => {
-    const scope = hasTrigger ? dispatchedScope?.scope : operation.getStore();
-    const action = scope?.action ?? dispatchedScope?.action;
+    const scope = hasTrigger ? dispatched?.scope : operationFor(event, name, oldName);
+    const action = scope?.action;
     if (event === "rename" && action?.event === "rename" && action.adapterMatched && !action.finished &&
         !action.recordedChildren?.has(file) && oldName.startsWith(action.source + "/") &&
         belongsTo(file, action.file) && name === action.destination + oldName.slice(action.source.length)) {
@@ -1076,13 +1138,15 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
       return original.call(this, file, ...args);
     };
     AGENT_GATE_HOOKS.add(hook);
+    BELOW.set(hook, original);
     entry.original = original;
+    entry.layers.add(hook);
     entry.hook = hook;
     return hook;
   }
   function guard(target, method) {
     if (typeof target?.[method] !== "function") return;
-    const entry = { target, method, own: Object.hasOwn(target, method) };
+    const entry = { target, method, own: Object.hasOwn(target, method), layers: new WeakSet() };
     target[method] = layer(entry, target[method]);
     hooks.push(entry);
   }
@@ -1092,13 +1156,13 @@ function installAgentGate(vault, fileManager, { suspended, onRefused = () => {},
 
   return {
     agents: () => [...agents],
-    // Another plugin may replace a method after the gate: wrap the replacement again. A capture hook
-    // installed later calls through the gate, so it needs nothing.
+    // Another plugin may replace a method after the gate: wrap the replacement again. A capture hook put
+    // over the gate calls through it; one put over anything else has no gate below, and gets one on top.
     repair() {
       let repaired = false;
       for (const entry of hooks) {
         const current = entry.target[entry.method];
-        if (current === entry.hook || JOURNAL_HOOKS.has(current) || AGENT_GATE_HOOKS.has(current)) continue;
+        if ([...chain(current)].some(method => entry.layers.has(method))) continue;
         if (typeof current !== "function") continue;
         entry.own = Object.hasOwn(entry.target, entry.method);
         entry.target[entry.method] = layer(entry, current);

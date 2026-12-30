@@ -1,10 +1,10 @@
 "use strict";
-// Operator command: a person on the host of the journal closes one loss alert, with a reason, after typing its
-// alertId again. It is the only writing command beside reader.cjs, and it adds no power: it goes through the store's
-// operator handle (store.cjs openOperatorJournal), writes nothing in the vault, no SQLite schema, no MCP tool.
+// Operator command: a person on the host of the journal closes one loss alert, or one notice of refused captures, with a
+// reason, after typing its alertId again. It is the only writing command beside reader.cjs, and it adds no power: it goes
+// through the store's operator handle (store.cjs openOperatorJournal), writes nothing in the vault, no SQLite schema, no MCP tool.
 //   node resolve.cjs ignore|restored|confirm-deletion <journal-dir> <alertId> --reason "<reason>" [--vault <vault>]
 // <journal-dir> is the folder reader.cjs reads (the one holding the journal file, <root>/<vaultId>). The vault is
-// the one the journal belongs to (--vault, or OBSIDIAN_VAULT_PATH as the server reads it). Both are resolved once, to
+// the one the journal belongs to (--vault, or OBSIDIAN_VAULT as the server reads it). Both are resolved once, to
 // their physical paths, before the question; nothing is resolved again after it. A folder of another vault is
 // refused, and the operator handle opens only an existing journal of this schema: this command creates no file in
 // the journal folder but its registry, and migrates nothing.
@@ -13,13 +13,15 @@
 // identity, the alert, for a deletion its other open alerts and kept versions) and closes the alert; its receipt is
 // what that transaction changed. Each closure then adds one JSON line to operator-resolutions.jsonl, beside the
 // journal; once the journal has committed, any failure exits with code 3 and prints the line to keep.
+// The confirmation is typed in a terminal: an input that is not one (a pipe, a file, no input) is refused, and no
+// option or variable of this command changes that.
 // Threat model: the typed confirmation is a deliberate act, not an authentication. Whoever has a shell as the
-// journal's owner can already write the database; this command gives that person a checked and traced way.
+// journal's owner can simulate a terminal, or write the database; this command gives a person a checked and traced way.
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
-const { DB_NAME, openOperatorJournal, OPERATOR_RESOLUTIONS } = require("./store.cjs");
+const { DB_NAME, openOperatorJournal, OPERATOR_RESOLUTIONS, EARLIER_ALERT } = require("./store.cjs");
 const { sha256, validateLocation, vaultIdFor } = require("./paths.cjs");
 
 const REGISTRY_NAME = "operator-resolutions.jsonl";
@@ -73,13 +75,18 @@ function parseArguments(argv) {
 
 // An alert recorded in the journal's disappearances (loss:<seq>:<triggerSeq>): seq positive, triggerSeq positive, or 0
 // for the first integrity occurrence of a blob (blob-integrity). Written exactly as obsidian_save_journal_alerts
-// writes it: decimal, no sign, no leading zero.
+// writes it: decimal, no sign, no leading zero. Two journal notices are closed too, because they alone keep a server's
+// journal refusing every agent write until a person handles them: a refused capture (loss:0:-<id>) and the alerts a full
+// journal could only count (loss:0:-999999999999). The notice of an earlier journal file suspends nothing: refused.
 function parseAlertId(alertId) {
   if (/^publication:/.test(alertId)) {
     refuse("A publication to verify closes when a server confirms or abandons its plan (obsidian_note_create_status); this command does not close it.");
   }
-  if (/^loss:0:-?\d+$/.test(alertId)) {
-    refuse("Alert " + shown(alertId) + " is a journal notice (refused capture, uncounted alerts or earlier journal file), not a loss; this command does not close it.");
+  const notice = /^loss:0:(-[1-9]\d{0,15})$/.exec(alertId);
+  if (notice) {
+    const triggerSeq = Number(notice[1]);
+    if (triggerSeq > EARLIER_ALERT) return { seq: 0, triggerSeq };
+    refuse("Alert " + shown(alertId) + " is the notice of an earlier journal file, which suspends nothing; this command does not close it.");
   }
   const match = /^loss:([1-9]\d{0,15}):(0|[1-9]\d{0,15})$/.exec(alertId);
   const [seq, triggerSeq] = match ? [Number(match[1]), Number(match[2])] : [NaN, NaN];
@@ -117,7 +124,7 @@ function checkRegistry(registry) {
 // and the vault it belongs to: its folder name is the vault's id, so another vault's path is refused. Both are fixed
 // here to their physical paths; the vault is never resolved again.
 function locate(directory, vault) {
-  if (!vault) refuse("The vault path is required (--vault, or OBSIDIAN_VAULT_PATH as the server uses it): it names the journal's vault.");
+  if (!vault) refuse("The vault path is required (--vault, or OBSIDIAN_VAULT as the server uses it): it names the journal's vault.");
   let physicalVault, vaultId;
   try {
     physicalVault = fs.realpathSync.native(vault);
@@ -324,7 +331,11 @@ function show(say, file, request, seen, operator) {
   say("Kept bytes    " + (alert.keptSha256
     ? "readable: node reader.cjs get \"" + shown(path.dirname(file)) + "\" " + alert.keptSha256
     : "none this command can point to (" + (alert.reasonCode === "preimage-unknown" ? "the lost version's bytes are unknown"
+      : alert.notice ? (alert.reasonCode === "blob-integrity" ? "a stored copy failed its SHA-256 check" : "this version was refused, not copied then")
       : "absent, or failing their SHA-256 check") + ")"));
+  if (alert.notice) {
+    say("Not checked   whether a version this notice stands for was copied since, or still exists: check the notes before closing it.");
+  }
   say("Nothing is written in the vault.");
 }
 
@@ -337,8 +348,12 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
   let journal = null, lock = null, fd = null, registry = null, receipt = null, line = null;
   try {
     const request = parseArguments(argv);
+    if (stdin.isTTY !== true) {
+      refuse("The confirmation is typed by a person in a terminal, and this input is not one (a pipe, a file or no input). An agent asks " +
+        "that person to run this command in their own terminal (ssh -t, docker exec -it). Nothing was changed.");
+    }
     const identity = parseAlertId(request.alertId);
-    const located = locate(request.directory, request.vault ?? env.OBSIDIAN_VAULT_PATH);
+    const located = locate(request.directory, request.vault ?? env.OBSIDIAN_VAULT);
     ({ registry } = located);
     // Strict read-only inspection (SQLite mode=ro) before the question, then closed: nothing is held or recovered
     // while the person types.
@@ -357,6 +372,9 @@ async function runResolve(argv, { stdin = process.stdin, stdout = process.stdout
     }
     if (request.action === "confirm-deletion" && !alert.confirmable) {
       refuse("Alert " + request.alertId + " is not a deletion the journal can confirm (no unconfirmed deletion at its trigger); use ignore or restored.");
+    }
+    if (alert.notice && request.action !== "ignore") {
+      refuse("Alert " + request.alertId + " keeps no version to restore and is no deletion; use ignore.");
     }
     const operator = operatorName();
     const file = path.join(located.folder, DB_NAME);

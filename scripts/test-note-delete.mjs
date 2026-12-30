@@ -192,6 +192,19 @@ try {
   forgot.receipts.clear();
   assert.equal((await forgot.adapter.status(forgotPlan.planRef)).outcome, "outcome_unknown");
 
+  // A deletion still running in the Bridge decides nothing: the operation must be asked about again.
+  const running = setup("in-flight");
+  const runningPlan = await running.adapter.plan(request);
+  running.loseReply();
+  await running.adapter.apply(runningPlan.planRef, request.idempotencyKey);
+  const { status } = running.backend;
+  running.backend.status = async (...args) => ({ ...await status(...args), outcome: "outcome_unknown", reason: "in_flight" });
+  const early = await running.adapter.observe(runningPlan.planRef);
+  assert.deepEqual([early.conclusive, early.receipt.outcome], [false, "outcome_unknown"]);
+  running.backend.status = status;
+  const settled = await running.adapter.observe(runningPlan.planRef);
+  assert.deepEqual([settled.conclusive, settled.receipt.outcome], [true, "committed"]);
+
   // Authorization is rechecked at apply; a refused apply leaves the plan untouched and applicable.
   const policy = setup("policy");
   const policyPlan = await policy.adapter.plan(request);

@@ -9,10 +9,13 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 
-/** Where the worker finds this repository's save journal, and the plan it prepares there. */
-export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string };
+/** Where the worker finds this repository's save journal, and the plan it prepares there. `vaultIdentity`: the vault the
+ * server's configuration authorizes for replacements, when it names one. */
+export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string; vaultIdentity?: string };
 type Journal = {
   reconcile(name: string, bytes: Buffer | null): void;
+  preparedPlanIds(name: string): string[];
+  recordDisplacement(displacement: { planId: string; path: string; bytes: Buffer; published: Buffer }): void;
   preparePublication(request: { planId: string; path: string; bytes: Buffer; sha256: string; baseSha256: string | null }): unknown;
   preparedStatus(planId: string): { copy: string; abandonedAt?: string; publishedSeq?: number } | null;
   abandonPublication(request: { planId: string }): unknown;
@@ -42,7 +45,12 @@ export type RefusedPreparations = {
  * copy in another vault does not match: replacements are published only where it matches. */
 export const TEST_VAULT_MARKER = ".optimike-headless-test-vault";
 export const VAULT_UNMARKED = "headless_replace_vault_unmarked";
-export function markedTestVault(root: string, binding: string) {
+export const VAULT_UNMARKED_MESSAGE = `Note replacements are published only in a test vault whose root holds ${TEST_VAULT_MARKER} with its own identity, or in the vault whose identity is set in OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY, so the note was not changed.`;
+/** The only answer to "may a note be replaced in this vault?", for the server (tools, startup) and for its worker under the
+ * vault lock. An identity set in the server's configuration decides alone; without one, the marker decides. `binding` is
+ * this vault's own identity: the worker checks it against the disk before and after this answer (assertVaultBinding). */
+export function replacementAuthorized(root: string, binding: string, vaultIdentity: string | undefined) {
+  if (vaultIdentity) return vaultIdentity === binding;
   try { return readFileSync(path.join(root, TEST_VAULT_MARKER), "utf8").trim() === binding; } catch { return false; }
 }
 declare const keptBrand: unique symbol;
@@ -133,6 +141,13 @@ function keepRefused(kept: RefusedPreparations | undefined, journal: Journal, pl
   try { kept.keep(planId, sha(bytes), bytes, journalIdentity(journal)); } catch { /* the cause stays active; a person decides on it */ }
 }
 
+/** Startup check of an authorized vault: the save journal opens, and every opening commits a write to it. Returns why not.
+ * Saturation is not a reason: only a running server can lift some of its causes (the recovery that keeps a displaced
+ * version, the alerts tool), and each replacement is refused while it lasts. Never touches the vault. */
+export function saveJournalFailure(publication: ReplacePublication, vault: string): string | undefined {
+  try { open(publication, vault).journal.close(); return undefined; } catch (error) { return causeOf(error); }
+}
+
 function open(publication: ReplacePublication, vault: string) {
   const require = createRequire(import.meta.url);
   const store = require(publication.journalModule) as { openJournal(config: { root: string; vault: string; syncRoots: string[] }): Journal };
@@ -220,15 +235,26 @@ export function stagingNameOf(planId: string) {
   return `.optimike-${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20, 32)}.tmp`;
 }
 
-/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. True only once the
- * save journal reads them back; the displaced file stays on disk under its staging name either way. */
-export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array) {
+/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. With `exchange` (the
+ * staging name it used, and the bytes that took their place), the save journal also opens the lasting loss that names the
+ * displaced version and the plan of that exchange. A recovery runs for any caller, so that plan is found from the staging
+ * name among those this journal prepared; without it, this is not the journal that prepared it, and nothing is recorded.
+ * True only once that is recorded and the bytes are read back; the displaced file stays under its staging name either way. */
+export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array,
+  exchange?: { stageName: string; published: Uint8Array }) {
   // Test seam, inert unless NODE_ENV=test: the save journal refuses this capture.
   const faults = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_FAULT_DIR : undefined;
   if (faults && existsSync(path.join(faults, "fail-capture"))) return false;
   try {
     const { journal } = open(publication, vault);
-    try { journal.reconcile(relativePath, Buffer.from(displaced)); } finally { journal.close(); }
+    const bytes = Buffer.from(displaced);
+    try {
+      if (exchange) {
+        const planId = journal.preparedPlanIds(relativePath).find(id => stagingNameOf(id) === exchange.stageName);
+        if (planId === undefined) return false;
+        journal.recordDisplacement({ planId, path: relativePath, bytes, published: Buffer.from(exchange.published) });
+      } else journal.reconcile(relativePath, bytes);
+    } finally { journal.close(); }
   } catch { return false; }
   return provenKept(publication, vault, displaced) !== undefined;
 }

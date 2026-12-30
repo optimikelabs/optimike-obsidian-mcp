@@ -277,6 +277,9 @@ function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
         ...handledAs(which, row) };
     });
   }
+  // Watched notes the last runs could not read, and none has read since: not verified, neither lost nor kept.
+  const unreadNotes = () => !hasTable("retention_unreadable") ? []
+    : db.prepare("SELECT path FROM retention_unreadable ORDER BY path").all().map(row => row.path);
   // Alerts the journal could only count in its saturation marker (store.cjs unrecordedAlerts): one alert.
   function unrecorded(which) {
     if (!hasTable("retention_clock") || !columns("retention_clock").has("unrecorded")) return [];
@@ -356,7 +359,7 @@ function openAlertReader(directory, { file = DB_NAME, now = Date.now } = {}) {
     finally { db.exec("ROLLBACK"); }
   }
 
-  return { read, publicationNotices, losses, restoreAlert, close: () => db.close() };
+  return { read, publicationNotices, losses, unreadNotes, restoreAlert, close: () => db.close() };
 }
 
 module.exports = { openReader, openAlertReader };

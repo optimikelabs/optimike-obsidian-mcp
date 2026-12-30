@@ -2115,9 +2115,19 @@ try {
   state.preDispatchReceiptOverride = (params) => preDispatchReceipt(params);
   await assert.rejects(
     service.recoverMutation(developerRecoveryPreDispatch),
-    (error) =>
-      error?.code === "SERVICE_UNAVAILABLE" &&
-      error?.details?.preDispatch === true,
+    (error) => {
+      assert.equal(error?.code, "SERVICE_UNAVAILABLE");
+      assert.equal(error?.details?.preDispatch, true);
+      // The write to recover may have applied, as the replay below proves.
+      const { details } = errorHandlerModule.publicMcpToolErrorPayload(error, {
+        operation: "operon_recover_mutation",
+        toolName: "operon_recover_mutation",
+        params: developerRecoveryPreDispatch,
+      }).error;
+      assert.equal(details.nextAction, "reread_state");
+      assert.equal(details.mutationMayHaveApplied, true);
+      return true;
+    },
   );
   assert.equal(
     readJournalStatus(developerRecoveryPreDispatch.idempotencyKey),

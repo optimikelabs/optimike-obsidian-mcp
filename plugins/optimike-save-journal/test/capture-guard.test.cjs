@@ -1,8 +1,9 @@
-// The re-entry guard of the capture hooks (capture.cjs, replace()). After a repair a hook keeps the
-// methods it was moved off (below). The same call coming back into the hook through a wrapper another
-// plugin put over it goes on to the method that was under that wrapper, not back up through it.
-// Each test here fails when one condition of that guard is dropped; the agent gate and the capture hooks
-// are installed and repaired in main.js order (gate, then hooks), as in the HIGH-1 test of journal.test.cjs.
+// Layers of the capture hooks (capture.cjs, replace()). A repair puts a new layer over what is there, and
+// each layer calls only the method it was put over: a wrapper another plugin put over an older layer goes
+// down through it, never back up. An older layer lets through, once, the call a newer layer accounts for;
+// any other call that reaches it (a wrapper's own write) gets its own capture and preimage.
+// The agent gate and the capture hooks are installed and repaired in main.js order (gate, then hooks), as
+// in the HIGH-1 test of journal.test.cjs.
 require("./monotonic-oracle.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -54,7 +55,8 @@ function harness(t, notes = { "Note.md": "Original.\n" }, under) {
     getFullPath: name => path.join(root, name),
     write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
   };
-  const vault = { adapter, configDir: ".obsidian", modify: (target, data) => adapter.write(target.path, data) };
+  const vault = { adapter, configDir: ".obsidian", modify: (target, data) => adapter.write(target.path, data),
+    create: (name, data) => adapter.write(name, data) };
   class View {
     constructor() { this.app = { vault }; this.file = file; this.data = ""; }
     setViewData(data) { this.data = data; }
@@ -68,6 +70,7 @@ function harness(t, notes = { "Note.md": "Original.\n" }, under) {
   const submitted = [];
   const failures = [];
   let degraded = 0;
+  let repairs = 0;
   let ids = 0;
   const hooks = installNativeCapture(vault, View.prototype, {
     // The real read of the hooks, on the real file: a preimage is what the disk held before the write.
@@ -79,6 +82,7 @@ function harness(t, notes = { "Note.md": "Original.\n" }, under) {
     },
     failed: message => failures.push(message),
     degraded: () => { degraded++; },
+    repairHooks: () => { repairs++; return false; },
   }, { runAsyncLinkUpdate: callback => callback([]) });
   t.after(() => { hooks.uninstall(); gate.uninstall(); });
 
@@ -129,16 +133,16 @@ function harness(t, notes = { "Note.md": "Original.\n" }, under) {
     return calls;
   }
   return { dir, adapter, vault, View, disk, faults, refused, failures, gate, hooks, journal, as, humanSave, agentRefused, wrap,
-    degraded: () => degraded, tick: () => [gate.repair(), hooks.repair()] };
+    degraded: () => degraded, repairs: () => repairs, tick: () => [gate.repair(), hooks.repair()] };
 }
 
 for (const asynchronous of [false, true]) {
   const kind = asynchronous ? "asynchronous" : "synchronous";
 
-  // Condition "same first argument" (mutant mA drops it). A wrapper that writes a backup of the note before
-  // passing the save on makes a call for another note inside the save in progress. That call is a new one:
-  // it passes the wrapper, gets its own capture and preimage, and leaves the single reroute to the save.
-  test(`re-entry guard, first argument: a nested write to another note is a new call with its own capture (${kind} wrapper)`, async t => {
+  // Condition "same first argument". A wrapper that writes a backup of the note before passing the save on
+  // makes a call for another note inside the save in progress: a new call, with its own capture and
+  // preimage, which does not use up the save's single passage.
+  test(`capture layers, first argument: a nested write to another note is a new call with its own capture (${kind} wrapper)`, async t => {
     const h = harness(t, { "Note.md": "Original.\n", "Backup/Note.md": "Backup 0.\n" });
     const calls = h.wrap("backup-wrapper", function (below, name, text) {
       if (name.startsWith("Backup/")) return below.call(this, name, text);
@@ -146,7 +150,7 @@ for (const asynchronous of [false, true]) {
     }, asynchronous);
     assert.deepEqual(h.tick(), [true, true], "the gate, then the hooks, go back on top of the wrapper");
     await h.humanSave("Human 1.\n");
-    assert.deepEqual(calls.map(call => call.args[0]), ["Note.md", "Backup/Note.md"], "the backup passed the wrapper");
+    assert.deepEqual(calls.map(call => call.args[0]), ["Note.md"], "the backup goes down, not back through the wrapper");
     assert.deepEqual(h.disk, [["vault/Backup/Note.md", "Human 1.\n"], ["vault/Note.md", "Human 1.\n"]]);
     assert.deepEqual(await h.journal(), [
       ["preimage", "Backup/Note.md", "modify", "Backup 0.\n"],
@@ -159,10 +163,10 @@ for (const asynchronous of [false, true]) {
     assert.deepEqual(h.failures, []);
   });
 
-  // Condition "same receiver" (mutant mB drops it). A wrapper that mirrors each note into another folder
-  // writes the same note name through a second receiver, before passing the save on. That call is a new
-  // one: it passes the wrapper and leaves the single reroute to the save, which keeps its editor capture.
-  test(`re-entry guard, receiver: the same note through another receiver is a new call (${kind} wrapper)`, async t => {
+  // Condition "same receiver". A wrapper that mirrors each note into another folder writes the same note
+  // name through a second receiver, before passing the save on: a new call, which does not use up the
+  // save's single passage. The save keeps its editor capture.
+  test(`capture layers, receiver: the same note through another receiver is a new call (${kind} wrapper)`, async t => {
     const h = harness(t);
     const mirror = Object.create(h.adapter, { getFullPath: { value: name => path.join(h.dir, "mirror", name) } });
     const calls = h.wrap("mirror-wrapper", function (below, name, text) {
@@ -172,7 +176,7 @@ for (const asynchronous of [false, true]) {
     assert.deepEqual(h.tick(), [true, true]);
     await h.humanSave("Human 1.\n");
     assert.deepEqual(calls.map(call => call.self === mirror ? "mirror" : call.self === h.adapter ? "adapter" : "other"),
-      ["adapter", "mirror"], "the mirror write passed the wrapper");
+      ["adapter"], "the mirror write goes down, not back through the wrapper");
     assert.deepEqual(h.disk, [["mirror/Note.md", "Human 1.\n"], ["vault/Note.md", "Human 1.\n"]]);
     assert.deepEqual(await h.journal(), [
       ["preimage", "Note.md", "modify", "Original.\n"],
@@ -183,10 +187,10 @@ for (const asynchronous of [false, true]) {
     assert.deepEqual(h.failures, []);
   });
 
-  // Condition "once" (mutant mE drops it). A wrapper that stamps the note writes it a second time after
-  // the save. The reroute was used by the save: the second write is a new call, passes the wrapper, and
-  // carries its own provenance (a plugin write, external), not the person's save.
-  test(`re-entry guard, once: a second write of the same note is a new call with its own provenance (${kind} wrapper)`, async t => {
+  // Condition "once". A wrapper that stamps the note writes it a second time after the save. The save used
+  // its single passage: the second write is a new call and carries its own provenance (a plugin write,
+  // external), not the person's save.
+  test(`capture layers, once: a second write of the same note is a new call with its own provenance (${kind} wrapper)`, async t => {
     const h = harness(t);
     const calls = h.wrap("stamp-wrapper", function (below, name, text) {
       return Promise.resolve(below.call(this, name, text)).then(() =>
@@ -194,7 +198,7 @@ for (const asynchronous of [false, true]) {
     }, asynchronous);
     assert.deepEqual(h.tick(), [true, true]);
     await h.humanSave("Human 1.\n");
-    assert.deepEqual(calls.map(call => call.args[1]), ["Human 1.\n", "Human 1.\n[stamped]\n"], "the stamp passed the wrapper");
+    assert.deepEqual(calls.map(call => call.args[1]), ["Human 1.\n"], "the stamp goes down, not back through the wrapper");
     assert.deepEqual(h.disk, [["vault/Note.md", "Human 1.\n"], ["vault/Note.md", "Human 1.\n[stamped]\n"]]);
     assert.deepEqual(await h.journal(), [
       ["preimage", "Note.md", "modify", "Original.\n"],
@@ -208,10 +212,9 @@ for (const asynchronous of [false, true]) {
   });
 }
 
-// Condition "depth bounded by the list" (mutant mF drops it). A plugin installed before the journal retries
-// a busy write once through adapter.write. That retry comes back into the hook from under every method of
-// the list: it is a new call through the whole chain, never an index past the end of the list.
-test("re-entry guard, depth: a call coming back from under the whole list is a new call", async t => {
+// A plugin installed before the journal retries a busy write once through adapter.write. That retry comes
+// back from under every layer: it is a new call through the whole chain.
+test("capture layers, retry: a call coming back from under every layer is a new call", async t => {
   let retries = 0;
   const h = harness(t, undefined, adapter => {
     const base = adapter.write;
@@ -243,10 +246,10 @@ test("re-entry guard, depth: a call coming back from under the whole list is a n
   assert.deepEqual(h.failures, []);
 });
 
-// Condition "an agent gate layer on top is a move" (mutant mC: anything foreign on top is one). The gate does
-// not cover MarkdownView.save. A plugin wrapper there keeps calling the hook: it is not a move. The hooks
+// Only a method from below, or a gate layer, on top is a move; a foreign wrapper is not. The gate does not
+// cover MarkdownView.save. A plugin wrapper there keeps calling the hook: it is not a move. The hooks
 // stay healthy and repair nothing, and a plugin that puts its wrapper back on top when displaced never stacks.
-test("re-entry guard, gate recognition: a wrapper on a method the gate does not cover is not a move", async t => {
+test("capture layers, gate recognition: a wrapper on a method the gate does not cover is not a move", async t => {
   const h = harness(t);
   const prototype = h.View.prototype;
   let calls = 0;
@@ -280,12 +283,11 @@ test("re-entry guard, gate recognition: a wrapper on a method the gate does not 
   assert.deepEqual(h.failures, []);
 });
 
-// Condition "a repair adds to the list only the method it moves the hook off" (mutant mD: it always adds).
-// While the journal has no directory, main.js repairs the gate and not the hooks: the new gate layer sits
+// A repair over the method the top layer already calls puts that layer back, without a new one. While the journal has no directory, main.js repairs the gate and not the hooks: the new gate layer sits
 // above the hooks, and a plugin can keep that reference and put it back after the hooks were repaired. That
-// layer is the hooks' own original: they go back on top of it without listing it twice, and the wrapper
-// under it still runs once per save.
-test("re-entry guard, list: a repair over the hooks' own original adds nothing to the list", async t => {
+// layer is the hooks' own original: they go back on top of it, and the wrapper under it still runs once
+// per save.
+test("capture layers, no stacking: a repair over the hooks' own original adds no layer", async t => {
   const h = harness(t);
   const calls = h.wrap("pass-wrapper", function (below, ...args) { return below.apply(this, args); });
   assert.equal(h.gate.repair(), true);
@@ -313,12 +315,10 @@ test("re-entry guard, list: a repair over the hooks' own original adds nothing t
   assert.deepEqual(h.failures, []);
 });
 
-// Limit (a), kept as it is. A third-party layer starts, in its own run, a write to the same note before it
-// passes the save on. The hook takes that write for the save coming back: it skips the layer that started it.
-// The lowest hook (fsPromises.writeFile) still captures it with its preimage, and when an agent makes it, the
-// gate layer under the wrapper refuses it. The provenance of either write is not pinned here: the nested
-// write uses the scope of the save in progress.
-test("limit (a): a nested write to the same note skips the layer that starts it, is still captured, and an agent is still refused", async t => {
+// A third-party layer starts, in its own run, a write to the same note before it passes the save on. That
+// write is a new call through the whole chain: it is captured with its preimage, and when an agent makes it,
+// the gate refuses it. The provenance of either write is not pinned here.
+test("a nested write to the same note is a new call, captured, and an agent is still refused", async t => {
   const h = harness(t);
   let listener;
   const calls = h.wrap("event-wrapper", async function (below, name, text) {
@@ -332,7 +332,7 @@ test("limit (a): a nested write to the same note skips the layer that starts it,
   // Another plugin reacts to the save by writing the note first.
   listener = () => h.as("plugin:metadata-menu", 'return adapter.write("Note.md", text);', undefined, "Listener.\n", h.adapter);
   await h.humanSave("Human 1.\n");
-  assert.ok(calls.every(call => call.args[1] === "Human 1.\n"), "the nested write skipped the layer that started it");
+  assert.deepEqual(calls.map(call => call.args[1]), ["Human 1.\n", "Listener.\n"], "each write passed the wrapper once");
   assert.deepEqual(h.disk, [["vault/Note.md", "Listener.\n"], ["vault/Note.md", "Human 1.\n"]]);
   assert.deepEqual((await h.journal()).map(([kind, name, , ...rest]) => [kind, name, ...rest]), [
     ["preimage", "Note.md", "Original.\n"],
@@ -356,3 +356,109 @@ test("limit (a): a nested write to the same note skips the layer that starts it,
   ]);
   assert.deepEqual(h.failures, []);
 });
+
+// Point 21. A method put back from below both layers (delete vault.modify, or the native method assigned
+// again) left the capture hooks and the gate bypassed while healthy() still said true, until the next
+// periodic check. It is now seen at once, and a repair of the hooks alone cannot leave the gate out.
+test("a native method put back under the gate is reported, and repairing the hooks first still restores the gate", async t => {
+  let write;
+  const h = harness(t, undefined, adapter => { write = adapter.write; });
+  h.adapter.write = write;
+  assert.equal(h.hooks.healthy(), false, "the bypassed hooks say so");
+  assert.equal(h.hooks.repair(), true);
+  assert.equal(h.hooks.healthy(), true);
+  assert.equal(h.gate.repair(), true, "the gate sees that the hooks no longer call it");
+  assert.deepEqual(h.tick(), [false, true], "the hooks go back over the gate");
+  assert.deepEqual(h.tick(), [false, false], "nothing left to repair, nothing stacks");
+  await h.humanSave("Human 1.\n");
+  assert.deepEqual(h.disk, [["vault/Note.md", "Human 1.\n"]]);
+  assert.deepEqual(await h.journal(), [
+    ["preimage", "Note.md", "modify", "Original.\n"],
+    ["capture", "Note.md", "editor-save", "Human 1.\n", "Original.\n"],
+  ]);
+  await h.agentRefused();
+});
+
+// Electron 43 and 45: once V8 has compiled AsyncLocalStorage.getStore() or run(), a call made in the renderer
+// during a person's click never returns, and Obsidian freezes. Node does not reproduce it, so the rule is
+// pinned instead: from installation to a repaired human save, the hooks never touch an AsyncLocalStorage.
+test("the capture hooks never use an AsyncLocalStorage, which freezes Obsidian on a person's click", async t => {
+  const { AsyncLocalStorage } = require("node:async_hooks");
+  const used = [];
+  for (const method of ["run", "getStore", "enterWith", "exit"]) {
+    const original = AsyncLocalStorage.prototype[method];
+    t.mock.method(AsyncLocalStorage.prototype, method, function (...args) {
+      if (/capture\.cjs/.test(new Error().stack)) used.push(method);
+      return original.apply(this, args);
+    });
+  }
+  const h = harness(t);
+  await h.humanSave("Human 1.\n");
+  h.wrap("pass-through", function (below, ...args) { return below.apply(this, args); });
+  assert.deepEqual(h.tick(), [true, true]);
+  await h.humanSave("Human 2.\n");
+  await h.agentRefused();
+  assert.deepEqual(h.disk.map(([, text]) => text), ["Human 1.\n", "Human 2.\n"]);
+  assert.deepEqual([...new Set(used)], []);
+});
+
+test("disabling the plugin gives Sync its own pull back, and never removes a wrapper put over it", async t => {
+  const sync = { syncFileDown: async server => server.pull("uid") };
+  const adapter = { files: {}, fsPromises: { async writeFile() {} }, async write() {}, getBasePath: () => os.tmpdir(), getFullPath: name => name };
+  class View { save() {} getViewData() { return ""; } }
+  const install = () => installNativeCapture({ adapter, configDir: ".obsidian", async modify() {} }, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: null }), release() {} }),
+    submit: () => "capture", failed() {}, degraded() {}, repairHooks: () => false,
+  }, undefined, undefined, { sync });
+  class Server { async pull(uid) { return new Uint8Array([uid.length]); } }
+  const native = Server.prototype.pull;
+
+  // Obsidian defines pull on the class; another build could set it on the object.
+  const inherited = new Server();
+  const direct = new Server();
+  direct.pull = native;
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const hooks = install();
+    for (const server of [inherited, direct]) {
+      assert.deepEqual(await sync.syncFileDown(server), new Uint8Array([3]));
+      assert.notEqual(server.pull, native, "pull is watched while the plugin is on");
+    }
+    hooks.uninstall();
+    assert.equal(inherited.pull, native);
+    assert.equal(Object.hasOwn(inherited, "pull"), false);
+    assert.equal(direct.pull, native);
+  }
+
+  const wrapped = new Server();
+  const hooks = install();
+  await sync.syncFileDown(wrapped);
+  const watched = wrapped.pull;
+  const other = wrapped.pull = function (...args) { return watched.apply(this, args); };
+  hooks.uninstall();
+  assert.equal(wrapped.pull, other, "another plugin's wrapper stays");
+  assert.deepEqual(await wrapped.pull("uid"), new Uint8Array([3]));
+});
+
+// Between the bypass and the repair, the lowest hook still keeps the bytes and asks for the repair.
+test("a write that goes around the adapter hooks is captured with its preimage and asks for a repair", async t => {
+  let write;
+  const h = harness(t, undefined, adapter => { write = adapter.write; });
+  h.adapter.write = write;
+  await h.as("plugin:metadata-menu", 'return adapter.write("Note.md", text);', undefined, "Bypassed.\n", h.adapter);
+  assert.equal(h.repairs(), 1);
+  assert.deepEqual(await h.journal(), [
+    ["preimage", "Note.md", "modify", "Original.\n"],
+    ["capture", "Note.md", "external", "Bypassed.\n", "Original.\n"],
+  ]);
+});
+
+// Obsidian writes a new note from createNewFile() up to 1.15 and from createFileAtPath() since 1.16. Taken for
+// an external write, a note a person creates and renames raises a false alert at the next plugin write.
+for (const caller of ["createNewFile", "createFileAtPath"]) {
+  test(`a note Obsidian creates from ${caller}() is a local write`, async t => {
+    const h = harness(t);
+    const create = `return (function ${caller}() { return view.create("New.md", text); })();`;
+    await h.as("app.js", create, h.vault, "New.\n");
+    assert.deepEqual((await h.journal()).at(-1), ["capture", "New.md", "local", "New.\n", "unlinked"]);
+  });
+}

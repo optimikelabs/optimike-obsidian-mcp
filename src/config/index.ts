@@ -175,6 +175,11 @@ const EnvSchema = z
     // (this repository's plugins/optimike-save-journal/store.cjs, never another module). Absent by default.
     OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: z.string().optional()
       .refine(value => !value?.trim() || path.isAbsolute(value.trim()), "Use an absolute save journal directory."),
+    // Optional: the identity of the one vault where note replacements may be published without the test vault marker.
+    // Empty by default. It is computed by a read-only command (docs/headless-server-profile.md), never guessed or shown.
+    OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY: z.string().optional().transform(value => value?.trim() || undefined)
+      .refine(value => value === undefined || /^[a-f0-9]{64}$/u.test(value),
+        "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY must be empty or the 64 lowercase hexadecimal digits the identity command prints."),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -412,6 +417,17 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB: z.string().optional(),
   })
   .superRefine((env, ctx) => {
+    // Without a directory the replacement tools would silently be absent: an authorized vault must name them.
+    if (env.OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY && env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem"
+      && env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(family => family.trim() === "note-replace")
+      && (!env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.some(Boolean)
+        || !env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS?.split(",").some(entry => entry.trim()))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY", "directories"],
+        message: "Name the allowed directories in OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS and OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES before authorizing note replacements in a vault.",
+      });
+    }
     try {
       semanticGenerationBudget(env);
     } catch (error) {
@@ -592,6 +608,8 @@ if (!parsedEnv.success) {
   for (const issue of parsedEnv.error.issues) {
     if (issue.path[0] === "SMART_ENV_GENERATION_MAX_ROWS" || issue.path[0] === "OBSIDIAN_HEADLESS_HYBRID_SEARCH_HEAP_MB")
       console.error("semantic_budget_invalid: " + issue.message);
+    if (issue.path[0] === "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY")
+      console.error((issue.path[1] === "directories" ? "headless_replace_directories_unset: " : "headless_replace_vault_identity_invalid: ") + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
     if (issue.path[0] === "OAUTH_RESOURCE_URL")
@@ -752,6 +770,7 @@ export const config = {
   headlessCreateProtection: env.OBSIDIAN_HEADLESS_CREATE_PROTECTION,
   headlessCreateStagingDirectory: env.OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY || undefined,
   headlessCreateSaveJournalDirectory: env.OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR?.trim() || undefined,
+  headlessReplaceVaultIdentity: env.OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY,
   headlessCreateSaveJournalModule: path.join(projectRoot, "plugins", "optimike-save-journal", "store.cjs"),
   headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
     .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>

@@ -2444,6 +2444,40 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         bytes, observedMs: now() });
     }
 
+    // The plans prepared for a note, so that a recovery finds the interrupted one among them by its staging name.
+    function preparedPlanIds(name) {
+      return hasPrepared.get() ? db.prepare("SELECT planId FROM prepared_versions WHERE path = ?").all(journalPath(name)).map(row => row.planId) : [];
+    }
+
+    // A server's exchange (plan planId) put `published` in the note and took out `bytes`, a version saved after its last
+    // check. No capture saw that version in the note, so no check would ever name it: the note's history gets both, in
+    // their order, and the second entry opens the loss of the first in its own transaction (displacementLoss). A plan
+    // exchanges once: repeated for the same plan and version, it adds nothing, even once a person closed the alert. It
+    // throws unless the alert is recorded; a capture the journal refuses keeps its own alert (recordRefusal), which
+    // names the note.
+    function recordDisplacement({ planId, path: requested, bytes, published }) {
+      const name = journalPath(requested);
+      const hash = sha256(bytes);
+      if (hash === sha256(published)) throw new Error("The published bytes displaced no other version");
+      if (db.prepare(`SELECT 1 FROM disappearances WHERE json_extract(report, '$.displacedByPlanId') = ?
+        AND json_extract(report, '$.sha256') = ? LIMIT 1`).get(planId, hash)) return;
+      reconcile(name, bytes);
+      const displaced = latestAtPath.get(name);
+      if (displaced?.sha256 !== hash) throw new Error("The displaced version is not the last one journaled for its note");
+      append({ path: name, origin: "external", event: "modify", bytes: published, observedMs: now(),
+        displaces: { planId, seq: displaced.seq, bytes } });
+    }
+    function displacementLoss({ planId, seq, bytes }, triggerSeq, headSha256) {
+      const entry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, event, sha256 FROM entries WHERE seq = ?`).get(seq);
+      const text = Buffer.from(bytes).toString("utf8", 0, 160).trimEnd();
+      record.run(seq, triggerSeq, JSON.stringify({ ...entry, fromPath: null, headSha256, fromHeadSha256: null,
+        reasonCode: "displaced-by-agent-write", displacedByPlanId: planId,
+        reason: "This version was saved while an agent's replacement of the note (plan " + planId + ") was being published, and that " +
+          "replacement took it out of the note. Its exact bytes are kept in this journal.",
+        details: { missing: [], revived: [], sourcePresent: false, savedExcerpt: text + (bytes.length > 160 ? "…" : "") },
+        checkedAt: new Date(now()).toISOString(), triggerSeq }));
+    }
+
     // A refused capture is an open alert with no saved bytes, kept until it is handled.
     // Its synthetic identity (seq 0, negative triggerSeq) never matches a journal entry.
     // Its table is created by the first refusal, inside the reserve.
@@ -3024,6 +3058,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId,
             contentSource, Number(localWrite), Number(unattested), editorBase, knowingProof);
           if (repaired) recordRepair(digest, seq, savedAt);
+          if (input.displaces) displacementLoss(input.displaces, seq, hash);
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
@@ -3112,7 +3147,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
-      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead,
+      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, preparedPlanIds, recordDisplacement, reconciliationHead,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,
@@ -3122,6 +3157,17 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
       forgetUnreadable: name => forgetUnreadable.run(name),
+      // A server's run over its watched notes: one transaction for all of them, and none when nothing changed.
+      // A path no longer watched (its plan was abandoned) is no longer one of them: no later run would clear it.
+      recordUnreadable({ watched: names, unread, settled }) {
+        const known = new Set(unreadable.all().map(row => row.path));
+        const added = unread.filter(name => !known.has(name)), read = new Set(settled);
+        const removed = [...known].filter(name => read.has(name) || !names.has(name));
+        if (added.length || removed.length) transaction(db, () => {
+          for (const name of added) rememberUnreadable.run(name);
+          for (const name of removed) forgetUnreadable.run(name);
+        });
+      },
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
       nextDeletion: () => nextDeletion.get().readyMs,
@@ -3155,7 +3201,8 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
 // caller resolved once (its realpath) and `vaultId` the id of the vault it read once: nothing is resolved here again.
 const OPERATOR_TABLES = ["entries", "blobs", "heads", "disappearances", "retention_active", "retention_clock", "journal_identity"];
 const OPERATOR_RESOLUTIONS = Object.freeze({ ignore: "ignored", restored: "restored", "confirm-deletion": "deletion-confirmed" });
-const ALERT_FIELDS = ["path", "sha256", "kind", "reasonCode", "vaultId", "entryVaultId", "savedAt", "event", "planId", "reason", "keptSha256", "confirmable"];
+const ALERT_FIELDS = ["path", "sha256", "kind", "reasonCode", "vaultId", "entryVaultId", "savedAt", "event", "planId", "reason", "keptSha256", "confirmable",
+  "refusals"];
 const sameList = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => value === right[index]);
 const SQLITE_MAGIC = Buffer.from("SQLite format 3\0");
 function assertRollbackSqliteHeader(file, refuse) {
@@ -3299,10 +3346,44 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
   const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
   const sameHeads = db.prepare(SAME_CONTENT_QUERY);
   const alertId = (seq, triggerSeq) => "loss:" + seq + ":" + triggerSeq;
+  // The two journal notices that keep a server's journal saturated until a person handles them (capacityStatus: openRefusals,
+  // unrecordedAlerts), as the store lists them: a refused capture (loss:0:-<id>), and the alerts a full journal could only
+  // count (loss:0:UNRECORDED_ALERT). `refusals` is how many refusals the notice stands for: one more, recorded while the
+  // person types, makes it another notice than the one shown. They keep no version, so there are no bytes to point to.
+  function describeNotice(triggerSeq) {
+    const notice = (fields, resolvedMs, resolution) => ({ seq: 0, triggerSeq, alertId: alertId(0, triggerSeq), sha256: null,
+      kind: "verification-impossible", vaultId, entryVaultId: vaultId, planId: null, identicalContentAt: [], open: resolvedMs === null,
+      resolution: resolution ?? null, resolvedAt: resolvedMs === null ? null : new Date(resolvedMs).toISOString(), deletionPins: 0,
+      deletionPinSeqs: [], confirmable: false, alsoCloses: [], keptSha256: null, notice: true, ...fields });
+    if (triggerSeq === UNRECORDED_ALERT) {
+      const m = db.prepare(`SELECT unrecorded, unrecordedHandled, unrecordedResolvedMs, unrecordedResolution, unrecordedRefusal,
+        unrecordedIntegrity FROM retention_clock WHERE slot = 1`).get();
+      const waiting = m ? m.unrecorded - m.unrecordedHandled : 0;
+      if (!m || (waiting <= 0 && m.unrecordedResolvedMs === null)) return null;
+      const last = text => { const report = text && JSON.parse(text); return report && report.n > m.unrecordedHandled ? report : null; };
+      const integrity = last(m.unrecordedIntegrity), refusal = last(m.unrecordedRefusal), shown = integrity ?? refusal;
+      return notice({ path: shown?.path ?? null, savedAt: shown?.savedAt ?? null, event: shown?.event ?? null, refusals: m.unrecorded,
+        reasonCode: integrity ? "blob-integrity" : "journal-capacity",
+        reason: waiting + (waiting === 1 ? " alert" : " alerts") + " a full journal could only count, not record in full." +
+          (integrity ? " Stored bytes failed their SHA-256 check (" + integrity.sha256 + ", " + integrity.path + ")." : "") +
+          (refusal ? " A version of " + refusal.path + " was not copied; other notes may also have uncopied versions." : "") },
+      waiting > 0 ? null : m.unrecordedResolvedMs, m.unrecordedResolution);
+    }
+    if (!isTable("main", "capture_refusals")) return null;
+    const row = db.prepare("SELECT * FROM capture_refusals WHERE id = ?").get(-triggerSeq);
+    if (!row) return null;
+    const cause = { limit: "the journal reached maxBytes", disk: "the disk was full",
+      error: "a storage error neither the size limit nor the disk explains" }[row.cause] ?? "the journal was full";
+    return notice({ path: row.path, savedAt: new Date(row.lastMs).toISOString(), event: row.event, refusals: row.count,
+      reasonCode: "journal-capacity", reason: row.count + (row.count === 1 ? " version" : " versions") + " of this note not copied (" + cause +
+        "); other notes may also have uncopied versions. Agent writes stay suspended until this alert is closed; closing it does not " +
+        "end a cause that lasts (no room, or an unexplained storage error)." }, row.resolvedMs, row.resolution);
+  }
   // One alert of the disappearances table (every family it holds: a loss, preimage-unknown, each blob-integrity
   // occurrence, the first one at triggerSeq 0 included), as the person is shown it. Read only: kept bytes are checked
   // against their SHA-256 without recording anything (restore in openJournal records an integrity alert; not here).
   function describe(seq, triggerSeq) {
+    if (seq === 0) return describeNotice(triggerSeq);
     const row = alertRow.get(seq, triggerSeq);
     if (!row) return null;
     const report = JSON.parse(row.report);
@@ -3382,12 +3463,20 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
           refuse("The deletion of " + id + " changed since it was shown (its open alerts or kept versions); nothing was changed.");
         }
       }
+      if (alert.notice && action !== "ignore") refuse("Alert " + id + " keeps no version to restore and is no deletion: use ignore. Nothing was changed.");
       beforeCommit?.();
       const { ageMs } = clock.observe();
       const at = now();
       let closed, releasedPins = null;
       if (action === "confirm-deletion") {
         ({ closed, released: releasedPins } = applyDeletionConfirmation(db, alert.triggerSeq, at, ageMs));
+      } else if (alert.triggerSeq === UNRECORDED_ALERT) {
+        const { changes } = db.prepare(`UPDATE retention_clock SET unrecordedHandled = unrecorded, unrecordedResolvedMs = ?,
+          unrecordedResolution = ? WHERE slot = 1 AND unrecordedHandled < unrecorded`).run(at, resolution);
+        closed = changes ? [{ seq: 0, triggerSeq: UNRECORDED_ALERT }] : [];
+      } else if (alert.notice) {
+        closed = db.prepare("UPDATE capture_refusals SET resolvedMs = ?, resolution = ? WHERE id = ? AND resolvedMs IS NULL RETURNING id")
+          .all(at, resolution, -alert.triggerSeq).map(row => ({ seq: 0, triggerSeq: -row.id }));
       } else {
         closed = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
           WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL RETURNING seq, triggerSeq`)
@@ -3408,4 +3497,4 @@ function openOperatorJournal({ directory, vaultId, readOnly = false, now = Date.
 }
 
 module.exports = { DB_NAME, DEVICE_NAME, FORMAT, GENERATION, AUTHORITY_NAME, journalName, openJournal, openOperatorJournal, OPERATOR_RESOLUTIONS,
-  preparePortable, preparePortably, SAME_CONTENT_QUERY, sameContentNames };
+  preparePortable, preparePortably, SAME_CONTENT_QUERY, sameContentNames, EARLIER_ALERT };

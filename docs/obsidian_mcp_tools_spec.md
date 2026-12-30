@@ -380,9 +380,9 @@ for counting, timestamp fallbacks and hash limits.
 - `bases_query`: query Bases via REST, or via the
   [disk selector](headless-server-profile.md#filesystem-bases-selection) in
   headless modes. The selector serves only a page it can prove and otherwise
-  returns `base_query_requires_obsidian`. In live queries with Bases Bridge 1.3.2, Obsidian's engine
-  applies Base and view filters, view sort and view limit in both `evaluate`
-  modes (`source: "engine"`). `evaluate: false` omits formula columns and
+  returns `base_query_requires_obsidian`. In live queries with Bases Bridge 1.3.2 or later, Obsidian's engine
+  applies Base and view filters and the view limit in both `evaluate` modes
+  (`source: "engine"`). The saved view sort requires Bases Bridge 1.3.3. `evaluate: false` omits formula columns and
   `computed`. Obsidian still evaluates formulas needed by the view. Request
   filters and sorts on `formula.*` also use computed values in both modes,
   in chunks of 100 up to 1,000 rows. Above that cap the Bridge skips the formula

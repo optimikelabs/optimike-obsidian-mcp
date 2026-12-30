@@ -17,6 +17,7 @@ import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
 import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
+import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
   APPLY_CONFIRMATION_REFUSAL_CODES,
@@ -305,8 +306,16 @@ const HEADLESS_SEARCH_MESSAGES = new Map([
   ["headless_search_cancelled", "Local filesystem search was cancelled."],
 ]);
 
-const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+/** Whether a reason code belongs to the closed list that can leave the server. */
+export function isPublicReasonCode(value: string): boolean {
+  return SAFE_PUBLIC_REASON_CODES.has(value);
+}
+
+/** Each one is classified in refusalGuidance.ts. */
+export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
+  "global_search_timeout",
+  "global_search_unreadable",
   "link_index_building",
   "link_index_refresh_failed",
   "link_index_version_newer",
@@ -317,6 +326,14 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "link_snapshot_timeout",
   "link_snapshot_unavailable",
   "invalid_tool_arguments",
+  "write_mode_readonly",
+  "write_protected_frontmatter_key",
+  "write_requires_full_mode",
+  "write_requires_file_path",
+  "write_content_too_large",
+  "write_batch_too_large",
+  "mcp_operon_mutations_disabled",
+  "operon_bridge_capability_unavailable",
   "path_normalization_collision",
   "headless_entry_changed",
   "headless_markdown_plan_changed",
@@ -747,7 +764,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   }
   if (field === "planDigest" || field === "observedSha256") return /^[a-f0-9]{64}$/u.test(value);
   if (field === "preparationCheck") return isDatePreparationCheck(value);
-  if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
+  if (field === "reasonCode") return isPublicReasonCode(value);
   if (field === "syncWriteRefusal") {
     return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
   }
@@ -853,6 +870,12 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown, retryable
 function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "operon_bridge_capability_unavailable")
+    return "The installed Operon Bridge does not offer this operation. Ask the vault owner to update it or check its permissions.";
+  if (reasonCode === "global_search_unreadable")
+    return "None of the candidate notes could be read. Check vault availability and retry.";
+  if (reasonCode === "global_search_timeout")
+    return "The search timed out and no note was examined. Retry or narrow searchInPath or the query.";
   if (reasonCode === "semantic_index_unavailable")
     return "No usable Smart Connections index: SMART_ENV_DIR is not set, or its store (.smart-env) is missing, empty or unreadable. Let Smart Connections build its index in Obsidian, or set SMART_ENV_DIR, then retry. Use text search meanwhile.";
   if (reasonCode === "semantic_vectors_incompatible")
@@ -1520,6 +1543,15 @@ export function publicMcpToolErrorPayload(
   const indexFreshness = code !== BaseErrorCode.SERVICE_UNAVAILABLE ? undefined
     : reasonCode === "link_index_building" ? { status: "building", relativeTo: "filesystem_cache" }
     : reasonCode === "link_index_refresh_failed" ? { status: "unavailable" } : undefined;
+  // From the public reason only: a masked one must not show through the guidance.
+  const guidance = refusalGuidance({
+    code,
+    toolName: options.toolName,
+    reasonCode,
+    dryRun: readOwnDataProperty(options.params, "dryRun") === true,
+    retryable: publicDetails.retryable,
+    mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
+  });
   return {
     ok: false,
     requestId:
@@ -1528,8 +1560,10 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: publicErrorMessage(code, reasonCode, publicDetails.retryable),
-      details: indexFreshness ? { ...publicDetails, indexFreshness } : publicDetails,
+      message: guidance.nextAction === "retry"
+        ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
+        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction."),
+      details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };
 }

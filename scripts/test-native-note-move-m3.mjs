@@ -72,6 +72,20 @@ try {
   assert.equal(afterRestart.recoveryAllowed, false);
   reopened.close(); assertions++;
 
+  {
+    // The Bridge is still moving the note: that answer decides nothing, and the operation must be asked about again.
+    const f = setup("in-flight"), p = await f.adapter.plan(request), { apply, status } = f.backend;
+    f.backend.apply = async value => { await apply(value); throw new Error("lost response"); };
+    await f.adapter.apply(p.planRef, request.idempotencyKey);
+    f.backend.status = async (...args) => ({ ...await status(...args), outcome: "outcome_unknown", reason: "in_flight", graphPostflight: "pending" });
+    const observed = await f.adapter.observe(p.planRef);
+    assert.equal(observed.conclusive, false); assert.equal(observed.receipt.outcome, "outcome_unknown");
+    f.backend.status = status;
+    const done = await f.adapter.observe(p.planRef);
+    assert.equal(done.conclusive, true); assert.equal(done.receipt.outcome, "committed");
+    f.journal.close(); assertions++;
+  }
+
   for (const after of [false, true]) {
     const f = setup("lost" + after);
     const p = await f.adapter.plan(request);

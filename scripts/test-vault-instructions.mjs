@@ -235,12 +235,12 @@ function registerFakeWriteTools(server) {
   );
 }
 
-async function connect(runtime, obsidian, { gateInstalled = true, instructions } = {}) {
+async function connect(runtime, obsidian, { gateInstalled = true, instructions, registerWriteTools = registerFakeWriteTools } = {}) {
   const server = new McpServer({ name: "vault-instructions-test", version: "0" }, { capabilities: {}, ...(instructions ? { instructions } : {}) });
   installMcpToolPublicErrorBoundary(server);
   if (gateInstalled) gate.installVaultInstructionsGate(server, runtime);
   await registerObsidianReadNoteTool(server, obsidian, undefined);
-  registerFakeWriteTools(server);
+  await registerWriteTools(server);
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "vault-instructions-client", version: "0" });
@@ -759,6 +759,68 @@ await check("filesystem source stays inside the vault", async () => {
   assert.equal(await source.read("Missing/AGENTS.md"), null);
   assert.equal(await source.read("Sub"), null, "a folder is not a file");
   assert.equal(await source.read(`../${path.basename(outside)}`), null);
+});
+
+await check("a refused recovery never says that the earlier write did not apply", async () => {
+  // Real text patch tools, journal and REST client against a loopback Bridge.
+  const { GovernedFrontmatterAtomicServer, FRONTMATTER_FIXTURE_PATH } = await import("./fixtures/governed-frontmatter-atomic-server.mjs");
+  const { config } = await import("../dist/config/index.js");
+  const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
+  const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
+  const { registerGovernedTextPatchTools } = await import("../dist/mcp-server/tools/governedTextPatchTools/index.js");
+  const bridge = new GovernedFrontmatterAtomicServer();
+  await bridge.listen();
+  const saved = { ...config };
+  Object.assign(config, { obsidianBaseUrl: bridge.baseUrl, mcpWriteMode: "full", obsidianNoteReplaceJournalPath: path.join(tempRoot, "recovery.sqlite") });
+  const rest = new ObsidianRestApiService();
+  // Once the write has applied, the Bridge can no longer be read.
+  const readNote = rest.readAtomicWriteNote.bind(rest);
+  let bridgeDown = false;
+  rest.readAtomicWriteNote = async (...args) => {
+    if (bridgeDown) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "unreachable");
+    return readNote(...args);
+  };
+  const replaceNote = rest.replaceAtomicWriteNote.bind(rest);
+  rest.replaceAtomicWriteNote = (...args) => { bridgeDown = true; return replaceNote(...args); };
+  const notes = createGovernedNoteReplaceRuntime(rest);
+  let readable = true;
+  const root = makeVault();
+  const runtime = makeRuntime(root, undefined, {
+    settings: { defaultMode: "enforce" },
+    source: { kind: "rest", read: async () => {
+      if (!readable) throw new core.VaultInstructionsUnavailableError("source_error");
+      return null;
+    } },
+  });
+  const session = await connect(runtime, fakeObsidian(root), { registerWriteTools: (server) => registerGovernedTextPatchTools(server, notes) });
+  try {
+    const before = bridge.content;
+    const planned = await session.call("obsidian_text_patch_plan", {
+      path: FRONTMATTER_FIXTURE_PATH, idempotencyKey: "lost", operations: [{ op: "append_body", text: "Applied line.\n" }],
+    });
+    assert.equal(planned.result.isError, false, planned.text);
+    const operation = { planRef: planned.json.planRef, idempotencyKey: "lost" };
+    bridge.loseResponseAfterWriteNext = true;
+    const applied = await session.call("obsidian_text_patch_apply", operation);
+    assert.equal(applied.json.outcome, "outcome_unknown", applied.text);
+    assert.notEqual(bridge.content, before, "the write applied although its answer was lost");
+    readable = false;
+    const refused = await session.call("obsidian_text_patch_recover", operation);
+    assert.equal(refused.result.isError, true);
+    const { reasonCode, nextAction, retryable, mutationMayHaveApplied } = refused.json.error.details;
+    assert.deepEqual({ reasonCode, nextAction, retryable, mutationMayHaveApplied }, {
+      reasonCode: "vault_instructions_unavailable", nextAction: "reread_state", retryable: true, mutationMayHaveApplied: true });
+    readable = true;
+    bridgeDown = false;
+    const recovered = await session.call("obsidian_text_patch_recover", operation);
+    assert.equal(recovered.json.outcome, "committed", recovered.text);
+  } finally {
+    await session.close();
+    runtime.closeSeals();
+    notes.close();
+    Object.assign(config, saved);
+    await bridge.close();
+  }
 });
 
 try {

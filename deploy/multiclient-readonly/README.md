@@ -31,7 +31,9 @@ read-only deployment template aligned with the
   `/var/lib/optimike-mcp/state`, and `/usr/src/app/logs` are pre-created and
   owned by `10001:10001` so new Docker named volumes inherit writable ownership.
   If you substitute host bind mounts, `chown` writable paths to `10001:10001`
-  and ensure read-only vault mounts are readable by UID/GID `10001`.
+  and ensure read-only vault mounts are readable by UID/GID `10001`. For volumes
+  created by an image up to 3.23.5, see
+  [Upgrading volumes from an older image](../../docs/headless-multiclient-pilot.md#upgrading-volumes-from-an-older-image).
 - **Log boundary:** `LOGS_DIR` must remain inside the application root
   (`/usr/src/app/logs` in the image, mounted directly as one named volume per
   group rather than a nested `logs/<group>` subdirectory). Any absolute path

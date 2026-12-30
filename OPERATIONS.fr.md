@@ -240,8 +240,18 @@ Les commandes complètes, états d’échec et gates de release vivent dans
 [Bundle des Bridges, mise à niveau et rollback](docs/bridge-packaging.fr.md).
 
 Mettre à niveau ensemble le MCP et le bundle des Bridges de la même release. Le
-MCP 3.23.2 livre Atomic Write Bridge 0.10.1, Operon Bridge 0.9.9 et Bases Bridge
-1.3.2. Avant de basculer ou de restaurer la paire, vider les opérations en
+bundle actuel livre Atomic Write Bridge 0.11.0, Operon Bridge 0.9.9 et Bases
+Bridge 1.3.3. Le serveur accepte encore Atomic Write Bridge 0.10.1 et Bases
+Bridge 1.3.2, avec deux différences :
+
+- Atomic Write Bridge 0.10.1 ne peut pas prouver la racine du coffre. Avec
+  `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`, le serveur journalise
+  `Vault instructions local binding failed (proof_rejected).` et lit les
+  fichiers d’instructions par Local REST API.
+- Bases Bridge 1.3.2 ignore le tri enregistré dans une vue. `bases_query` peut
+  renvoyer d’autres lignes pour une vue limitée, sans avertissement.
+
+Avant de basculer ou de restaurer la paire, vider les opérations en
 attente et les fences de préparation des dates
 ([Clore les opérations incertaines](#clore-les-opérations-incertaines)).
 
@@ -769,19 +779,176 @@ pour la voie et ce qu'elle remet.
 Réglages :
 
 - `MCP_SAVE_JOURNAL_DIR` : le dossier du journal sur cette machine (celui qui
-  contient `journal-format-4.sqlite`). Sans lui, l’outil n’est pas enregistré.
+  contient `journal-generation-1.sqlite`). Sans lui, l’outil n’est pas enregistré.
   Un dossier sans journal reçoit une erreur explicite `save_journal_absent`,
   jamais une liste vide.
 - `MCP_SAVE_JOURNAL_READER_MODULE` (facultatif) : le `reader.cjs` à charger.
   Par défaut, celui de ce dépôt (`plugins/optimike-save-journal`). Un module
   situé dans le coffre est refusé (`save_journal_reader_in_vault`) : aucun code
-  n’est chargé depuis le coffre. Une installation npm ne contient pas le
-  dossier de l’extension : réglez ce chemin, sinon l’outil répond
+  n’est chargé depuis le coffre. Une installation npm jusqu’à la version
+  3.23.5 ne le contient pas : réglez ce chemin, sinon l’outil répond
   `save_journal_reader_unavailable`.
 
 Limite : le serveur ne voit le journal que s’il tourne sur la même machine que
 l’Obsidian Desktop qui le tient. Aucun export, aucune copie ni aucun autre
 canal n’apporte le journal à un serveur situé ailleurs.
+
+### Être prévenu des alertes du journal de sauvegarde
+
+`scripts/notify-save-journal-alerts.mjs` prévient le propriétaire que le journal de
+sauvegarde a des alertes ouvertes, par exemple par e-mail, sans que personne
+n’interroge le serveur. Une tâche planifiée la lance sur l’ordinateur qui tient le
+journal. Elle est séparée du serveur MCP, et n’a besoin ni du serveur ni d’Obsidian.
+
+```bash
+node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
+  --journal /path/to/journal-folder --state /path/to/notifier/state.json \
+  --lang fr --mail-to you@example.com -- /path/to/program argument
+```
+
+- Elle compte tout ce que `obsidian_save_journal_alerts` donne comme ouvert :
+  pertes, publications à vérifier, causes de refus actives et notes non lues. Elle
+  ne fait que lire le journal, et ne marque rien comme vu ni traité.
+- Le message donne le nombre d’alertes et où les lire. Il ne contient jamais de nom
+  de note, chemin, contenu, empreinte, nom de coffre ni nom de machine.
+- Une alerte nouvelle est annoncée une fois, puis rappelée toutes les
+  `--remind-hours` (24 par défaut) tant qu’une alerte reste ouverte. Rien ne part
+  quand tout est traité.
+- Le programme est lancé sans shell et reçoit le message sur son entrée standard.
+  Après toute issue autre que le code de sortie `0`, le passage suivant renvoie : un
+  message peut arriver deux fois.
+- **Le programme doit sortir avec `0` seulement s’il a accepté le message.** La
+  commande se fie à ce code : un programme qui sort avec `0` sans lire le message est
+  compté comme l’ayant envoyé. N’utilisez pas d’enveloppe qui masque le code de sortie.
+- Un journal absent, illisible, d’une version inconnue, en mode WAL, ou qui n’est pas
+  celui que son registre de générations a inscrit, envoie « vérification impossible »
+  au lieu de rester silencieux. Un fichier d’état abîmé aussi.
+- `--state` est un petit fichier propre à la commande, un par journal. Il est refusé
+  dans le coffre et dans le stockage du journal. Si le dossier du journal est déplacé,
+  les alertes ouvertes sont annoncées de nouveau.
+- Les erreurs de la commande sont des textes fixes, et ce que le programme affiche est
+  écarté : un fichier de log ne garde ni chemin ni adresse. Quand un message n’est pas
+  remis, la sortie donne l’étape en échec (`start`, `input`, `exit`, `signal`,
+  `timeout`) et son code. Pour lire l’explication du programme lui-même, lancez-le à la
+  main dans un terminal.
+- `--dry-run` affiche ce qui partirait, sans rien lancer ni écrire. `--test-message`
+  envoie un message marqué TEST et ne lit aucun journal. `--lang fr` écrit en
+  français. `--help` liste les autres options.
+
+| Code de sortie | Sens |
+| --- | --- |
+| `0` | vérifié ; rien à envoyer, ou message accepté par le programme |
+| `1` | erreur imprévue ; rien n’est noté comme annoncé |
+| `2` | mauvais usage ; rien n’a été vérifié ni envoyé |
+| `3` | vérification impossible ; le propriétaire a été prévenu, maintenant ou avant |
+| `4` | remise du message non certaine, ou non notée ; renvoyé au passage suivant |
+| `5` | vérification impossible, et remise du message non certaine ou non notée |
+| `6` | un autre passage est en cours ; rien n’a été fait |
+
+La commande est livrée dans le paquet npm et dans le dépôt. Elle n’est pas dans
+l’image Docker, qui ne contient que le serveur : lancez-la sur l’hôte qui tient le
+journal.
+
+**Un dossier privé pour l’état.** Le fichier d’état contient des clés opaques et des
+dates, aucun nom de note. Gardez-le, avec le log, dans un dossier que seul votre compte
+peut lire :
+
+- macOS et Linux : `mkdir -p -m 700 /path/to/notifier`. Le fichier d’état est créé en
+  mode `0600`.
+- Windows : le fichier prend les droits de son dossier. Un dossier sous
+  `%LOCALAPPDATA%` ne donne normalement accès qu’à votre compte, à `SYSTEM` et aux
+  administrateurs. Ailleurs, retirez les droits hérités :
+  `icacls "C:\path\to\notifier" /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F"`
+  dans PowerShell. Vérifiez avec `icacls "C:\path\to\notifier"` qu’aucun autre
+  utilisateur ni groupe, comme `Utilisateurs` ou `Tout le monde`, n’apparaît.
+
+**E-mail avec msmtp.** La commande ne contient aucun code d’envoi.
+[msmtp](https://marlam.de/msmtp/) est un programme standard qui convient, avec ce
+`~/.msmtprc` (`chmod 600`) :
+
+```text
+account save-journal
+host smtp.example.com
+port 465
+tls on
+tls_starttls off
+auth on
+user you@example.com
+from you@example.com
+passwordeval "/usr/bin/security find-generic-password -s save-journal-mail -w </dev/null"
+```
+
+msmtp lit le mot de passe dans le trousseau du système ; il n’est dans aucun fichier
+ni aucun argument. Enregistrez-le une fois, en le tapant à l’invite :
+
+- macOS : `security add-generic-password -a you@example.com -s save-journal-mail -w`
+- Linux : `secret-tool store --label="Save journal mail" service save-journal-mail`,
+  avec `passwordeval "secret-tool lookup service save-journal-mail </dev/null"`
+- Windows : un programme d’envoi qui lit son mot de passe dans le Gestionnaire
+  d’identification. Un fichier `.cmd` ou `.bat` est refusé, car il exige un shell.
+
+Utilisez un mot de passe d’application si votre fournisseur en propose. Vérifiez avec
+`--test-message` avant de planifier, et planifiez la tâche pour l’utilisateur dont le
+trousseau contient le mot de passe.
+
+**macOS** : `~/Library/LaunchAgents/local.save-journal-alerts.plist`, chargé avec
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.save-journal-alerts.plist` :
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.save-journal-alerts</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs</string>
+    <string>--journal</string><string>/path/to/journal-folder</string>
+    <string>--state</string><string>/path/to/notifier/state.json</string>
+    <string>--lang</string><string>fr</string>
+    <string>--mail-to</string><string>you@example.com</string>
+    <string>--</string>
+    <string>/opt/homebrew/bin/msmtp</string>
+    <string>--account=save-journal</string>
+    <string>you@example.com</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardOutPath</key><string>/path/to/notifier/run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/notifier/run.log</string>
+</dict></plist>
+```
+
+**Linux** : deux unités utilisateur, démarrées avec `systemctl --user enable --now save-journal-alerts.timer` :
+
+```ini
+# ~/.config/systemd/user/save-journal-alerts.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs --journal /path/to/journal-folder --state /path/to/notifier/state.json --lang fr --mail-to you@example.com -- /usr/bin/msmtp --account=save-journal you@example.com
+
+# ~/.config/systemd/user/save-journal-alerts.timer
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+**Windows**, dans PowerShell :
+
+```powershell
+$action = New-ScheduledTaskAction -Execute 'C:\Program Files\nodejs\node.exe' -Argument '"C:\path\to\optimike-obsidian-mcp\scripts\notify-save-journal-alerts.mjs" --journal "C:\path\to\journal-folder" --state "C:\path\to\notifier\state.json" --lang fr --mail-to you@example.com -- "C:\path\to\mail-program.exe" you@example.com'
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'Save journal alerts' -Action $action -Trigger $trigger -Settings $settings
+```
+
+Limites : personne n’est prévenu si l’ordinateur est éteint ou en veille, si sa
+session est fermée ou s’il n’a pas de réseau. La tâche ne peut pas signaler sa propre
+absence : regardez de temps en temps son dernier passage. Elle dit ce que le
+journal a enregistré : elle ne vérifie pas qu’Obsidian et l’extension tournent. Elle
+compare un passage au suivant : une note redevenue lisible puis de nouveau illisible
+entre deux passages n’est pas annoncée de nouveau avant le prochain rappel.
 
 ### Journaux d’opérations orphelins
 
