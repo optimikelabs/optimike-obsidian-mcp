@@ -154,7 +154,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_before_image_capacity", "headless_create_allowed_directory_unresolved",
     "headless_create_protection_missing", "headless_create_protection_unavailable", "headless_create_protection_unset",
     "headless_create_source_mounted_twice", "headless_create_staging_invalid", "headless_create_staging_other_volume",
-    "headless_replace_save_journal_unset", "headless_replace_vault_unmarked", "headless_vault_lock_path_too_long",
+    "headless_replace_previous_unsettled", "headless_replace_save_journal_unset", "headless_replace_vault_unmarked", "headless_vault_lock_path_too_long",
   ],
   stop: [
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
@@ -222,7 +222,7 @@ const WRITE_NOT_EXCLUDED: ReasonCodesByAction = {
     "sealed_settlement_delay_missing",
     "headless_date_policy_unavailable", "headless_metadata_journal_blocked", "headless_operation_journal_full",
     "headless_recovery_database_blocked", "headless_recovery_path_blocked", "headless_replace_recovery_unproven",
-    "headless_vault_root_changed", "recovery_image_unavailable",
+    "headless_vault_root_changed", "displaced_version_kept_on_disk", "recovery_image_unavailable",
     "EXTERNAL_ROOT_CONFIGURATION_INVALID", "EXTERNAL_ROOT_ROOT_UNAVAILABLE", "EXTERNAL_ROOT_CAPABILITY_DENIED",
     "EXTERNAL_ROOT_PATH_NOT_ALLOWED", "EXTERNAL_ROOT_INACCESSIBLE", "EXTERNAL_ROOT_ENCRYPTED",
   ],
