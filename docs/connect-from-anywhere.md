@@ -406,13 +406,15 @@ $server | Format-List ProcessId, CommandLine
 On macOS and Linux:
 
 ```bash
-port=3011
-ps -o pid=,args= -p "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+pid="$(lsof -ti tcp:3011 -sTCP:LISTEN)"
+ps -o pid=,args= -p "$pid"
 ```
 
-The command must be `node` with `dist/index.js` (or `dist\index.js`), the Optimike
-server. **If it is another program, do not stop it**: check the port number. An error
-means that no server is running. Then, in the same window, stop it. In PowerShell:
+The command must contain the full path of **your** `optimike-obsidian-mcp` folder,
+then `dist/index.js` (or `dist\index.js`); for method B, the full path of your
+`remote.env`. **Otherwise, or if you are not sure, do not stop it**: check the port
+number, or restart the computer instead. An error means that no server is running.
+Then, in the same window, stop the program you have just seen. In PowerShell:
 
 ```powershell
 Stop-Process -Id $server.ProcessId
@@ -421,7 +423,7 @@ Stop-Process -Id $server.ProcessId
 On macOS and Linux:
 
 ```bash
-kill "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+kill "$pid"
 ```
 
 Restarting the computer does the same. Then ask for `writePolicy.mode` again.

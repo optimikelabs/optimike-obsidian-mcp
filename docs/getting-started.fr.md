@@ -140,14 +140,15 @@ $server | Format-List ProcessId, CommandLine
 Sous macOS et Linux :
 
 ```bash
-port=3010
-ps -o pid=,args= -p "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+pid="$(lsof -ti tcp:3010 -sTCP:LISTEN)"
+ps -o pid=,args= -p "$pid"
 ```
 
-La commande doit être `node` avec `dist/index.js` (ou `dist\index.js`), le serveur
-Optimike. **Si c’est un autre programme, ne l’arrêtez pas** : vérifiez le numéro de
-port. Une erreur veut dire qu’aucun serveur ne tourne. Ensuite, dans la même fenêtre,
-arrêtez-le. Dans PowerShell :
+La commande doit contenir le chemin complet de **votre** dossier
+`optimike-obsidian-mcp`, puis `dist/index.js` (ou `dist\index.js`). **Sinon, ou en cas
+de doute, ne l’arrêtez pas** : vérifiez le numéro de port, ou redémarrez plutôt
+l’ordinateur. Une erreur veut dire qu’aucun serveur ne tourne. Ensuite, dans la même
+fenêtre, arrêtez le programme que vous venez de voir. Dans PowerShell :
 
 ```powershell
 Stop-Process -Id $server.ProcessId
@@ -156,7 +157,7 @@ Stop-Process -Id $server.ProcessId
 Sous macOS et Linux :
 
 ```bash
-kill "$(lsof -ti tcp:$port -sTCP:LISTEN)"
+kill "$pid"
 ```
 
 Redémarrer l’ordinateur a le même effet.
