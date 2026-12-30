@@ -6,7 +6,18 @@ which bytes must stay recoverable. Every expected verdict comes from a written d
 #255, #285, #320, #321, #323, #324, #330, #331, #333, #334, #335, #337, #345 and #346 and from the counter-checks
 on a real Sync account; each one names its source. All notes are synthetic.
 
-The comparators are not on `main` yet: the save journal lives on `feat/optimike-save-journal` (and its retention/purge rules on `fix/save-journal-retention-rules`, PR #370), the Sync reconciler on `exp/headless-autonomy`, its alert notes and delay incidents from #331 on, and the headless journal sweep in #255. Run against `main`, every witness is reported **non couvert**.
+What `main` can be judged on: the save journal and its retention rules are there, in `plugins/optimike-save-journal`, so the `journal` and `purge` comparators run against a checkout of `main`. The Sync reconciler and its alert notes are not (they live on `exp/headless-autonomy`): against `main`, every witness of the `reconciler` and `alerts` comparators is reported **non couvert**, and a run that asks for them is **non conforme**.
+
+On `main` at `0a0526ba` (2026-12-29, Linux, Node 22):
+
+| Comparator | Verdict | Grounded witnesses | Pending a decision, apart | Documentary, never run |
+| --- | --- | --- | --- | --- |
+| `--journal` | conforme | 153 réussites, 0 échec | 4 réussites | 64 |
+| `--purge` | conforme | 19 réussites, 0 échec | 3 réussites | 8 |
+| `--reconciler` | non conforme (absent) | 49 non couverts | 5 | 21 |
+| `--alerts` | non conforme (absent) | 56 non couverts | 6 | 23 |
+
+The campaign that counts saves against the real server is in [`../r3-qualification-campaign`](../r3-qualification-campaign/README.md).
 
 ```sh
 node scripts/r3-regression-corpus/run.mjs --validate-only
@@ -31,12 +42,12 @@ counters, missing or unplayed calibrations, expectations that check nothing, lin
 members, unconfirmed writes, managed date keys, "non couvert" when nothing can be judged) with fake checkouts and a
 synthetic corpus; it never looks at a head under test.
 
-For example, with worktrees of the branches and pull requests:
+For example, `main` for the journal and a worktree of the branch that holds the reconciler:
 
 ```sh
-git worktree add --detach ../wt/journal origin/feat/optimike-save-journal
+git worktree add --detach ../wt/journal origin/main
 git worktree add --detach ../wt/reconciler origin/exp/headless-autonomy
-node scripts/r3-regression-corpus/run.mjs --journal ../wt/journal --work ../work --json ../work/journal.json
+node scripts/r3-regression-corpus/run.mjs --journal ../wt/journal --purge ../wt/journal --work ../work --json ../work/journal.json
 node scripts/r3-regression-corpus/run.mjs --reconciler ../wt/reconciler --alerts ../wt/reconciler --work ../work
 ```
 
@@ -184,9 +195,9 @@ A calibration witness is a grounded loss or refusal introduced on purpose: every
 
 ## Counts
 
-329 witnesses: 82 `line-order`, 65 `disappearance`, 34 `extension-exclusion`, 34 `retention`, 27 `extension-removal`,
+331 witnesses: 82 `line-order`, 65 `disappearance`, 36 `retention`, 34 `extension-exclusion`, 27 `extension-removal`,
 25 `reappearance`, 21 `identical-insertions`, 16 `sync-overwrite`, 8 `confirmation-delay`, 7 `path-purge`,
-7 `sync-delay`, 3 `alert-identity`. 223 run with a grounded verdict (13 of them calibration losses/refusals), 13 run
+7 `sync-delay`, 3 `alert-identity`. 225 run with a grounded verdict (13 of them calibration losses/refusals), 13 run
 with a verdict pending a decision of the owner, 93 are documentary (8 of them also pending, and 7 classified as
 `observationLimit`). The generators that turned the review extractions into these files are not part of the repository;
 the JSON files are the source of truth.
