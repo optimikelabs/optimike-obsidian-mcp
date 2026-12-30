@@ -95,6 +95,7 @@ import {
   type RateLimitDecision,
   resolveClientAddress,
 } from "./httpProtection.js";
+import { StartupFailure } from "../../utils/internal/startupFailure.js";
 import {
   activeHttpUserAgent,
   getHttpRequestState,
@@ -107,6 +108,7 @@ const HTTP_PORT = config.mcpHttpPort;
 const HTTP_HOST = config.mcpHttpHost;
 const MCP_ENDPOINT_PATH = "/mcp";
 const MAX_PORT_RETRIES = parsePortRetries();
+const MAX_PORT = 65_535;
 const httpRequestBodyGuardMiddleware = createHttpRequestBodyGuardMiddleware();
 const httpBackpressureMiddleware = createHttpBackpressureMiddleware();
 const LIVE_API_PROBE_MAX_INTERVAL_MS = 30_000;
@@ -643,7 +645,7 @@ async function isPortInUse(
   });
 }
 
-function startHttpServerWithRetry(
+async function startHttpServerWithRetry(
   app: Hono<{ Bindings: HttpBindings }>,
   initialPort: number,
   host: string,
@@ -655,83 +657,78 @@ function startHttpServerWithRetry(
     operation: "startHttpServerWithRetry",
   });
 
-  return new Promise(async (resolve, reject) => {
-    for (let i = 0; i <= maxRetries; i++) {
-      const currentPort = initialPort + i;
-      const attemptContext = {
-        ...startContext,
-        port: currentPort,
-        attempt: i + 1,
-      };
+  if (initialPort > MAX_PORT) {
+    throw new StartupFailure(`MCP_HTTP_PORT must be between 1 and ${MAX_PORT}.`);
+  }
+  const lastPort = Math.min(initialPort + maxRetries, MAX_PORT);
+  for (let currentPort = initialPort; currentPort <= lastPort; currentPort++) {
+    const attemptContext = {
+      ...startContext,
+      port: currentPort,
+      attempt: currentPort - initialPort + 1,
+    };
 
-      if (await isPortInUse(currentPort, host, attemptContext)) {
-        logger.warning(`Port ${currentPort} is in use.`, attemptContext);
-        continue;
-      }
-
-      try {
-        const fetch: typeof app.fetch = async (request, env, executionCtx) => {
-          const routed = rewriteProfiledMcpRequest(request);
-          const response = await (routed instanceof Response
-            ? earlyJsonRpcErrorResponse(
-                request,
-                new McpError(
-                  BaseErrorCode.NOT_FOUND,
-                  "The requested tool profile was not found.",
-                ),
-                { operation: "rewriteProfiledMcpRequest", status: 404 },
-              )
-            : app.fetch(routed, env, executionCtx));
-          const pathname = new URL(request.url).pathname;
-          if (
-            response.body &&
-            (pathname === MCP_ENDPOINT_PATH ||
-              pathname.startsWith(`${MCP_ENDPOINT_PATH}/`))
-          ) {
-            // Hono's Node adapter can buffer a short MCP response, then send its
-            // unframed body with a chunked header. Keep MCP on the streaming path.
-            const headers = new Headers(response.headers);
-            headers.delete("content-length");
-            headers.set("transfer-encoding", "chunked");
-            return new Response(response.body, {
-              status: response.status,
-              statusText: response.statusText,
-              headers,
-            });
-          }
-          return response;
-        };
-        const serverInstance = serve(
-          { fetch, port: currentPort, hostname: host },
-          (_info: { address: string; port: number }) => {
-            // Keep listener startup useful without exposing a bind URL or
-            // server address to console/log transports.
-            logger.info("HTTP transport listening.", {
-              ...attemptContext,
-              toolProfiles: [...TOOL_PROFILE_IDS],
-            });
-            if (process.stdout.isTTY) {
-              console.log("\n🚀 MCP Server running.\n");
-            }
-          },
-        );
-        resolve(serverInstance);
-        return;
-      } catch (err: any) {
-        if (err.code !== "EADDRINUSE") {
-          reject(err);
-          return;
-        }
-      }
+    if (await isPortInUse(currentPort, host, attemptContext)) {
+      logger.warning(`Port ${currentPort} is in use.`, attemptContext);
+      continue;
     }
-    reject(
-      new Error(
-        `Failed to bind HTTP transport at ${host}:${initialPort}${
-          maxRetries > 0 ? ` through ${initialPort + maxRetries}` : ""
-        }.`,
-      ),
-    );
-  });
+
+    try {
+      const fetch: typeof app.fetch = async (request, env, executionCtx) => {
+        const routed = rewriteProfiledMcpRequest(request);
+        const response = await (routed instanceof Response
+          ? earlyJsonRpcErrorResponse(
+              request,
+              new McpError(
+                BaseErrorCode.NOT_FOUND,
+                "The requested tool profile was not found.",
+              ),
+              { operation: "rewriteProfiledMcpRequest", status: 404 },
+            )
+          : app.fetch(routed, env, executionCtx));
+        const pathname = new URL(request.url).pathname;
+        if (
+          response.body &&
+          (pathname === MCP_ENDPOINT_PATH ||
+            pathname.startsWith(`${MCP_ENDPOINT_PATH}/`))
+        ) {
+          // Hono's Node adapter can buffer a short MCP response, then send its
+          // unframed body with a chunked header. Keep MCP on the streaming path.
+          const headers = new Headers(response.headers);
+          headers.delete("content-length");
+          headers.set("transfer-encoding", "chunked");
+          return new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+          });
+        }
+        return response;
+      };
+      const serverInstance = serve(
+        { fetch, port: currentPort, hostname: host },
+        (_info: { address: string; port: number }) => {
+          // Keep listener startup useful without exposing a bind URL or
+          // server address to console/log transports.
+          logger.info("HTTP transport listening.", {
+            ...attemptContext,
+            toolProfiles: [...TOOL_PROFILE_IDS],
+          });
+          if (process.stdout.isTTY) {
+            console.log("\n🚀 MCP Server running.\n");
+          }
+        },
+      );
+      return serverInstance;
+    } catch (err: any) {
+      if (err.code !== "EADDRINUSE") throw err;
+    }
+  }
+  throw new StartupFailure(
+    `HTTP port ${initialPort}${
+      lastPort > initialPort ? ` through ${lastPort}` : ""
+    } is already in use. Stop the other process or change MCP_HTTP_PORT.`,
+  );
 }
 
 export async function startHttpTransport(

@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 const npmCli = process.env.npm_execpath;
 const command = npmCli
@@ -94,6 +96,18 @@ const requiredFiles = [
   "scripts/test-bridge-packaging-p3.mjs",
   "scripts/smoke-bridge-packaging-live.mjs",
 ];
+
+// The save journal the server loads (config: store.cjs, reader.cjs) and the operator's command, with every module they
+// load in turn: one of them missing, a server installed from the package refuses every creation.
+const journal = "plugins/optimike-save-journal/";
+const journalFiles = new Set(["store.cjs", "reader.cjs", "resolve.cjs"].map((name) => journal + name));
+for (const file of journalFiles) {
+  for (const [, required] of readFileSync(file, "utf8").matchAll(/require\("(\.[^"]+)"\)/g)) {
+    journalFiles.add(path.posix.join(path.posix.dirname(file), required));
+  }
+  if (file.includes("/vendor-")) journalFiles.add(file.replace(/\.cjs$/, ".LICENSE"));
+}
+requiredFiles.push(...journalFiles, journal + "manifest.json");
 
 const missing = requiredFiles.filter((file) => !files.has(file));
 if (missing.length > 0) {

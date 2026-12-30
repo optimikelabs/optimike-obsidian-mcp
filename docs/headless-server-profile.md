@@ -859,8 +859,8 @@ effect on the vault. The journal module is this repository's
   prepares the copy under the vault lock, once it dated the bytes; if the
   journal's answer is uncertain, the worker abandons that copy and the
   creation is `rejected` the same way: nothing is written.
-- A refusal the journal's size limit or the free disk space explains ends by
-  itself once there is room. A refusal neither explains (class `error`)
+- A refused preparation the journal's size limit or the free disk space
+  explains ends by itself once there is room. A refusal neither explains (class `error`)
   suspends every agent write in the journal until a proof tied to the refused
   plan ends it. The server keeps the exact bytes of its own plan the journal
   refused this way (in its operation journal, up to 1 MiB each and 4 plans at
@@ -885,6 +885,28 @@ effect on the vault. The journal module is this repository's
   person lifted it, and a person's `resolution` only as a known code
   (`accepted-unattested`), any other value as `other`. The receipts of plan,
   apply and status do not change.
+- A version the journal could not copy from the vault at a reconciliation (a
+  refused capture) opens a notice in `losses`: `loss:0:-<number>`, with
+  `suspendsAgentWrites: true`. It refuses every agent write until a person
+  closes it, even once there is room again: a version may be missing from the
+  journal. So does `loss:0:-999999999999`, the count of the alerts a full
+  journal could not record in full. Give the room back, check the notes the
+  notice names, then close it on the journal's host with the command the tool
+  gives (`operatorCommand`):
+
+  ```sh
+  node plugins/optimike-save-journal/resolve.cjs ignore <journal-dir> loss:0:-1 --reason "<reason>" --vault <vault-path>
+  ```
+
+  The command asks for the `alertId` again and adds one line to its registry.
+  `ignore` is the only action: the notice keeps no bytes. It refuses if one
+  more refusal arrived since it was shown, and it lifts no cause: a journal
+  still full, or an active `error` cause, keeps refusing agent writes. It
+  does not check whether the refused version was copied since. No server tool
+  closes these notices, and the command refuses an input that is not a terminal
+  (a pipe, a file, no input): a person runs it in their own terminal (`ssh -t`,
+  `docker exec -it`). This is a deliberate act, not an authentication: an agent
+  with a shell on that host can simulate a terminal.
 - The server passes no sync folders to the journal: it refuses a directory
   inside the vault, but does not detect other synced folders. Do not put the
   directory in a synced folder.
@@ -926,6 +948,22 @@ effect on the vault. The journal module is this repository's
   that moment (the test vault still marked). The description of the tool in
   `tools/list` is fixed when the server registers it and cannot follow a marker
   added or removed later without `tools/list_changed`.
+- No timer runs the reconciliation, so the delay before a loss is signalled is
+  the time until the next of these events. A server whose tool profile has no
+  note creation (`tasks`), or whose clients neither plan nor apply one, records
+  a loss at its next startup only. If such a server must signal losses, restart
+  it at the interval you accept, then read `obsidian_save_journal_alerts`.
+- Set, change or remove the variable only when no creation is in flight. First
+  call `obsidian_note_create_status` on every plan already applied, until each
+  is final: `committed`, `conflict`, `rejected` or `failed`. A creation published
+  without the variable but not yet `committed` stays
+  `outcome_unknown` on a server that has it: the journal holds no copy of it and
+  invents none. A creation prepared with the variable stays `outcome_unknown`
+  (`save_journal_publication_pending`) on a server without it, until a server
+  with the same journal confirms it. In both cases the note in the vault is
+  untouched and the creation is never attempted again.
+- Creations `committed` before the variable was set are not watched: the journal
+  has no copy of them, and signals no loss of them.
 - What enters the journal from the vault (at a reconciliation, or when a
   publication is confirmed) comes only from the file that the kernel, once
   the note is open, resolves as exactly the note's real path in the vault
@@ -934,13 +972,26 @@ effect on the vault. The journal module is this repository's
   regular file with a single link, and its version (device, inode, size,
   mtime and ctime in nanoseconds) must not change during the read. A note
   that does not pass is skipped until the next event, never read elsewhere:
-  `last.unread` counts the skipped paths and `last.skipped` gives them by
-  reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
+  `last.unread` counts the skipped paths, `last.unreadPaths` names the first 50
+  with their reason, and `last.skipped` counts them by reason (`identity-mismatch`, `identity-unavailable`, `not-regular-file`,
   `link-count`, `too-large`, `recent-write`, `changed-while-read`,
-  `unreadable`). A publication whose note is skipped stays unconfirmed. This
+  `unreadable`). A skip that lasts (every reason but `recent-write` and
+  `changed-while-read`) is also kept in the journal, across restarts, until a
+  run reads the note, finds it absent or no longer watches it (its plan was
+  abandoned): each alerts read lists these paths in
+  `unreadNotes` (`total`, first 50 `paths`). Such a note is not verified: a loss
+  there would not be seen. It is an uncertainty, never counted as a loss, and it
+  does not suspend agent writes. Give the note back its folder, type or rights,
+  and the next event reads it. A publication whose note is skipped stays unconfirmed. This
   check needs Linux: on another system the identity cannot be read, every
   note is skipped (`identity-unavailable`), no loss is recorded and no
   publication is confirmed.
+- Each reconciliation reads every watched note again, so its cost grows with
+  the number of creations (laboratory measurement, 2 KiB notes: about 0.4 s at
+  1,000 creations). The journal keeps a copy of every version it records and
+  nothing is purged: about the size of the note plus 1 to 2 KiB each. At
+  `maxBytes` (512 MiB by default) it refuses new creations; raise `maxBytes` in
+  the journal's `settings.json` before that.
 - A note changed less than 2 seconds (mtime or ctime) before a
   reconciliation is not judged at it (`recent-write`): an in-place write can
   be caught half-way. A loss that happens less than 2 seconds before an event
@@ -955,8 +1006,10 @@ effect on the vault. The journal module is this repository's
   this journal unless `MCP_SAVE_JOURNAL_DIR` names another one. A loss of a
   version the server never received (another device's version, replaced
   before it reached this device) cannot be signalled here.
-- The npm package does not include `plugins/optimike-save-journal`. With this
-  variable set, a server installed from the package refuses every creation.
+- The npm package includes the journal files the server and its operator command
+  load (`store.cjs`, `reader.cjs`, `resolve.cjs` and their modules), not the
+  Obsidian extension itself. Up to 3.23.5 it included none: with this variable
+  set, a server installed from such a package refuses every creation.
 
 **Also required with `linux-mount`.**
 
@@ -1102,6 +1155,23 @@ replacements (the default, plans only, or a vault without its marker), neither
 tool reconciles and the description of `obsidian_save_journal_alerts` is
 unchanged.
 
+A version another writer saves between the last check and the exchange leaves
+the note. The plan then settles `conflict` with `displaced_version_kept`, and
+the save journal opens a loss alert on that version, not on the agent's: at the
+apply, or at the recovery when the worker stopped right after the exchange.
+`obsidian_save_journal_alerts` lists it under `losses`
+(`reasonCode: displaced-by-agent-write`, `report.displacedByPlanId`), gives its
+exact bytes back with `includeBytes`, and keeps it open until a person closes it
+(`resolve.cjs ignore` or `restored`). No alert opens when the displaced bytes
+are the ones the plan published, or when the note holds them again at that
+moment. If the save journal cannot record the version and its alert, the plan
+settles with `displaced_version_kept_on_disk` instead: rely on the file named by
+`refusal.keptFile`. A journal without room opens its refused-capture alert,
+which names the note; a journal that cannot be opened at that point holds no
+alert, and only the receipt and the listing at startup (stderr) name the file.
+A creation cannot displace a version: it publishes with one `link`, which fails
+when the name exists.
+
 Known limits, not closed. Before removing a staging file, the server re-reads its
 bytes to check them, and the file can change between the opening of that re-read
 and the `unlink`. The window exists on recovery and also on apply, right after
@@ -1242,8 +1312,10 @@ setting.
   preserves an older version's size, birthtime, modification time and change
   time (possible on Windows) can leave stale text eligible for reuse for up to
   60 seconds from the read.
-  A detected change during the search
-  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  When a note or folder changes during the search, including a folder date moved
+  by Obsidian Sync, the server scans once more within the same 30 seconds. If
+  that scan also meets a change, the search returns
+  `headless_search_snapshot_changed`. A cancelled search is not scanned again.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
@@ -1415,8 +1487,12 @@ change that starts the overflow worker, remain unverified.
 A generation that fails validation is refused until its identity changes. A
 failed or stalled worker or encoder reports `unavailable` with its reason and
 backs off for 30 seconds before another hybrid request can retry. The worker
-has 30 seconds for index preparation and 10 seconds for encoding and scoring.
-A timed-out worker is terminated even while requests continue.
+has 30 seconds for index preparation and 30 seconds for encoding and scoring.
+The first encoding also loads the model. Searches answer from lexical results
+meanwhile.
+A timed-out worker stops even while requests continue. If it is inside an
+encoder call, it stops when that call returns; until then searches stay lexical
+and no second semantic worker starts.
 
 `hybridSearch.freshness` reports `sha256` for producer byte digests matched to
 the search observation. Older generations and vectors imported using the 32-bit

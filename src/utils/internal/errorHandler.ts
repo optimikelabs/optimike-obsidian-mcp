@@ -305,8 +305,15 @@ const HEADLESS_SEARCH_MESSAGES = new Map([
   ["headless_search_cancelled", "Local filesystem search was cancelled."],
 ]);
 
+/** Whether a reason code belongs to the closed list that can leave the server. */
+export function isPublicReasonCode(value: string): boolean {
+  return SAFE_PUBLIC_REASON_CODES.has(value);
+}
+
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
+  "global_search_timeout",
+  "global_search_unreadable",
   "link_index_building",
   "link_index_refresh_failed",
   "link_index_version_newer",
@@ -747,7 +754,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   }
   if (field === "planDigest" || field === "observedSha256") return /^[a-f0-9]{64}$/u.test(value);
   if (field === "preparationCheck") return isDatePreparationCheck(value);
-  if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
+  if (field === "reasonCode") return isPublicReasonCode(value);
   if (field === "syncWriteRefusal") {
     return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
   }
@@ -853,6 +860,10 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown, retryable
 function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "global_search_unreadable")
+    return "None of the candidate notes could be read. Check vault availability and retry.";
+  if (reasonCode === "global_search_timeout")
+    return "The search timed out and no note was examined. Retry or narrow searchInPath or the query.";
   if (reasonCode === "semantic_index_unavailable")
     return "No usable Smart Connections index: SMART_ENV_DIR is not set, or its store (.smart-env) is missing, empty or unreadable. Let Smart Connections build its index in Obsidian, or set SMART_ENV_DIR, then retry. Use text search meanwhile.";
   if (reasonCode === "semantic_vectors_incompatible")

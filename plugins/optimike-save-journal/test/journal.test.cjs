@@ -849,6 +849,38 @@ test("actor attribution survives restart and old entries remain readable", t => 
   } finally { journal.close(); }
 });
 
+test("a note larger than one transport block keeps its previous content and its save", async t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  const keepAlive = setTimeout(() => {}, 30_000);
+  const receipts = [];
+  plugin.onload();
+  plugin.receipts.addEventListener("durable", event => receipts.push(event.detail.entry));
+  const until = async done => { while (!done()) await new Promise(resolve => setTimeout(resolve, 10)); };
+  try {
+    await until(() => plugin.directory && plugin.capacity);
+    const stopped = [];
+    const { workerStopped } = plugin;
+    plugin.workerStopped = function (generation, error, ...rest) {
+      stopped.push(error);
+      this.closing = true; // no restart: the test fails at once
+      return workerStopped.call(this, generation, error, ...rest);
+    };
+    for (const byte of [65, 66]) {
+      assert.ok(plugin.submit({ path: "Large.md", event: "modify", origin: "external", observedMs: Date.now() },
+        Buffer.alloc(300_000, byte)));
+    }
+    await until(() => plugin.pending.size === 0);
+    assert.deepEqual(stopped, []);
+    assert.equal(plugin.unconfirmedLosses, 0);
+    assert.deepEqual(receipts.map(entry => entry.sha256), [65, 66].map(byte => hex(Buffer.alloc(300_000, byte))));
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+    clearTimeout(keepAlive);
+  }
+});
+
 function pluginFixture(config, wrapWorker = startWorker => startWorker, {
   clock = performance, installCapture,
 } = {}) {
@@ -904,6 +936,9 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker, {
         start: () => port1.start(),
         close: () => port1.close(),
       };
+      // Electron delivers a message that transfers an ArrayBuffer from the renderer as null.
+      const post = port2.postMessage.bind(port2);
+      port2.postMessage = (data, transfer = []) => post(transfer.some(item => item instanceof ArrayBuffer) ? null : data);
       this.port2 = port2;
     }
   }
@@ -1430,7 +1465,7 @@ test("a full journal suspends agent writes with a visible reason, keeps human sa
   setLimit(128 * 1024);
   // Native capture is simulated as active; the gate, the worker and the journal are real.
   const { create } = pluginFixture(config, undefined, {
-    installCapture: () => ({ uninstall() {}, repair: () => false, duringEvent() {} }),
+    installCapture: () => ({ uninstall() {}, healthy: () => true, repair: () => false, duringEvent() {} }),
   });
   const keepAlive = setTimeout(() => {}, 60_000);
   const until = async (done, label) => {
@@ -2608,6 +2643,13 @@ test("native writes preserve intentional actions and detect a plugin dispatch th
   assert.equal(submitted.intentionalLocal, true);
   assert.equal(submitted.personAction, undefined);
   assert.deepEqual(journal.checkDisappearances(), []);
+  // Obsidian 1.16 renames a tag in every note, and rewrites the links of a merged note, from new methods.
+  await native('return (function renameTagInFile() { return vault.process(file, s => s.replace("[[Nouveau]]", "#tag")); })();');
+  assert.equal(latest.localWrite, true);
+  assert.equal(submitted.intentionalLocal, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  await native('return (function mergeInto() { return vault.process(file, s => s + "Merged\\n"); })();');
+  assert.equal(latest.localWrite, true);
   await save("Paragraphe sauvegardé\n");
   await native('return (function selectSuggestion() { return vault.modify(file, "Paragraphe sauvegardé ^bloc1\\n"); })();');
   assert.equal(latest.localWrite, true);
@@ -2746,6 +2788,56 @@ test("file actions require matching file-manager, adapter and Vault events", asy
     ["delete", "Incoming.md", "external"],
   ]);
 });
+
+// Windows refuses to rename or delete a folder while a file below it is open (EPERM): a preimage read that
+// outlives its budget must be closed before the person's own operation runs.
+for (const method of ["rename", "trashLocal"]) {
+  test("a folder " + method + " waits for its late preimage read to close, then succeeds", async t => {
+    const { installNativeCapture } = require("../capture.cjs");
+    const config = fixture(t);
+    const full = name => path.join(config.vault, name);
+    const folder = { path: "Folder", children: [{ path: "Folder/A.md" }] };
+    fs.mkdirSync(full("Folder"));
+    fs.writeFileSync(full("Folder/A.md"), "A");
+    let clock = 0;
+    t.mock.method(require("node:perf_hooks").performance, "now", () => clock);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let open = 0;
+    const move = destination => {
+      assert.equal(open, 0, "no file below the folder is still open");
+      fs.renameSync(full("Folder"), full(destination));
+    };
+    const adapter = {
+      files: { Folder: { type: "folder" } }, fsPromises: { writeFile() {} }, write() {},
+      getBasePath: () => config.vault, getFullPath: full,
+      async rename(_source, destination) { move(destination); },
+      async trashLocal() { move(".trash"); },
+      queue: run => Promise.resolve().then(run),
+    };
+    for (const name of ["rename", "trashLocal"]) {
+      const original = adapter[name];
+      adapter[name] = function (...args) { return this.queue(() => original.apply(this, args)); };
+    }
+    const vault = { adapter, modify() {}, getAbstractFileByPath: () => folder };
+    const manager = { renameFile: (item, name) => adapter.rename(item.path, name), trashFile: item => adapter.trashLocal(item.path) };
+    const warnings = [];
+    const hooks = installNativeCapture(vault, { save() {}, getViewData() {} }, {
+      snapshot(read) {
+        // The file is open once its size is known: the budget ends there.
+        const result = read(() => { open++; clock += 100; t.mock.timers.tick(100); })
+          .then(value => ({ value }), error => ({ error })).finally(() => { open--; });
+        return { result, release() {} };
+      },
+      submit() {},
+      failed: message => warnings.push(message),
+    }, manager);
+    try {
+      await (method === "rename" ? manager.renameFile(folder, "Renamed") : manager.trashFile(folder));
+      assert.equal(fs.existsSync(full("Folder")), false);
+      assert.deepEqual(warnings, ["Pre-write journal check timed out: Folder"]);
+    } finally { hooks.uninstall(); }
+  });
+}
 
 test("a folder deletion reads siblings and new children after one child moves during a snapshot", async t => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");

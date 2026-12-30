@@ -24,6 +24,7 @@ type AlertReader = {
   read<T>(run: () => T): T;
   publicationNotices(which: Which): Notice[];
   losses(which: Which): Loss[];
+  unreadNotes?(): string[];
   restoreAlert(identity: Identity): { sha256: string; bytes: Uint8Array | null } | null;
   close(): void;
 };
@@ -41,6 +42,8 @@ export class SaveJournalAlertsError extends Error {
 
 export const SAVE_JOURNAL_ALERTS_MAX_LIMIT = 200;
 export const SAVE_JOURNAL_ALERTS_DEFAULT_LIMIT = 50;
+/** Unread notes named in one answer; `total` counts them all. */
+const MAX_UNREAD_PATHS = 50;
 const MAX_RESTORED_BYTES = 8 * 1024 * 1024;
 /** Lifted refusal causes shown as history, most recent first. */
 export const SAVE_JOURNAL_REFUSAL_HISTORY = 10;
@@ -169,7 +172,12 @@ function projectNotice(notice: Notice, open: boolean, directory: string): Record
   };
 }
 
-function projectLoss(loss: Loss, open: boolean): Record<string, unknown> {
+/** A refused capture (seq 0, triggerSeq -id) and the alerts a full journal could only count keep the journal saturated, so
+ * they refuse every agent write until a person closes them; the notice of an earlier journal file (below) does not. */
+const EARLIER_NOTICE = -1_000_000_000_000;
+const suspendsAgentWrites = (loss: Loss) => loss.seq === 0 && loss.triggerSeq < 0 && loss.triggerSeq > EARLIER_NOTICE;
+
+function projectLoss(loss: Loss, open: boolean, directory: string): Record<string, unknown> {
   const { seq, triggerSeq, notifiedAt, resolvedAt, resolution, ...report } = loss;
   const alertId = `loss:${seq}:${triggerSeq}`;
   return {
@@ -182,6 +190,11 @@ function projectLoss(loss: Loss, open: boolean): Record<string, unknown> {
     restoration: { bytes: { tool: "obsidian_save_journal_alerts", arguments: { alertId, includeBytes: true } } },
     report,
     notifiedAt,
+    ...(open && suspendsAgentWrites(loss) ? {
+      suspendsAgentWrites: true,
+      operatorAction: "Only a person closes this notice: ask them to run operatorCommand in their own terminal on the journal's host, once room is back and the notes it names are checked. Do not run it yourself: it refuses an input that is not a terminal. <vault-path> is the server's OBSIDIAN_VAULT_PATH. Agent writes stay refused until then.",
+      operatorCommand: `node resolve.cjs ignore "${directory}" ${alertId} --reason "<reason>" --vault "<vault-path>"`,
+    } : {}),
     ...(open ? {} : { resolution, resolvedAt }),
   };
 }
@@ -248,7 +261,7 @@ export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request
           section: `publications-${which}` as Section, key: keyOf(`publications-${which}`, notice),
           value: projectNotice(notice, which === "open", directory) }));
         const losses = (which: Which) => reader.losses(which).map(loss => ({
-          section: `losses-${which}` as Section, key: keyOf(`losses-${which}`, loss), value: projectLoss(loss, which === "open") }));
+          section: `losses-${which}` as Section, key: keyOf(`losses-${which}`, loss), value: projectLoss(loss, which === "open", directory) }));
         return {
           "publications-open": notices("open"), "publications-closed": notices("closed"),
           "losses-open": losses("open"), "losses-closed": losses("closed"),
@@ -296,6 +309,7 @@ export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request
       .filter(item => !position || index > position.k || (index === position.k && after(item.key, position.a))));
     const page = remaining.slice(0, request.limit);
     const causes = refusalCausesOf(module, directory, file);
+    const unread = reader.unreadNotes?.();
     const last = page.at(-1);
     const nextCursor = remaining.length > page.length && last
       ? encodeCursor({ v: CURSOR_VERSION, s: request.state, j: journal, k: sections.indexOf(last.section as never), a: last.key })
@@ -308,6 +322,8 @@ export function readSaveJournalAlerts(options: SaveJournalAlertsOptions, request
       losses: page.filter(item => item.section.startsWith("losses-")).map(item => item.value),
       nextCursor,
       ...(causes ? { refusalCauses: causes } : {}),
+      ...(unread ? { unreadNotes: { total: unread.length, paths: unread.slice(0, MAX_UNREAD_PATHS),
+        note: "Watched notes the journal's runs could not read, and none has read since (a link, a folder, a missing right, too large). They are not verified: a loss there would not be seen. An uncertainty, not a loss." } } : {}),
     };
   } finally {
     reader.close();

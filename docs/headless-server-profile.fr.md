@@ -934,8 +934,9 @@ configurable.
   prépare la copie sous le verrou du coffre, une fois les octets datés ; si la
   réponse du magasin est incertaine, le worker abandonne cette copie et la
   création est `rejected` de la même façon : rien n’est écrit.
-- Un refus qu’expliquent la limite de taille du magasin ou la place libre du
-  disque prend fin de lui-même quand la place revient. Un refus que ni l’une
+- Une préparation refusée pour une raison qu’expliquent la limite de taille du
+  magasin ou la place libre du disque n’est plus refusée dès que la place
+  revient. Un refus que ni l’une
   ni l’autre n’explique (classe `error`) suspend toute écriture d’agent dans
   le magasin jusqu’à une preuve liée au plan refusé. Le serveur garde les
   octets exacts de son propre plan ainsi refusé (dans son journal
@@ -964,6 +965,30 @@ configurable.
   personne seulement sous un code connu (`accepted-unattested`), toute autre
   valeur sous `other`. Les reçus de plan, d’application et de statut ne
   changent pas.
+- Une version que le magasin n’a pas pu copier depuis le coffre à un
+  rapprochement (une capture refusée) ouvre un avis dans `losses` :
+  `loss:0:-<numéro>`, avec `suspendsAgentWrites: true`. Il refuse toute
+  écriture d’agent jusqu’à ce qu’une personne le ferme, même une fois la place
+  revenue : une version manque peut-être dans le magasin. Il en va de même de
+  `loss:0:-999999999999`, le compte des alertes qu’un magasin plein n’a pas pu
+  enregistrer en entier. Rendez la place, contrôlez les notes que l’avis
+  nomme, puis fermez-le sur l’hôte du magasin avec la commande que donne
+  l’outil (`operatorCommand`) :
+
+  ```sh
+  node plugins/optimike-save-journal/resolve.cjs ignore <dossier-journal> loss:0:-1 --reason "<raison>" --vault <chemin-du-coffre>
+  ```
+
+  La commande redemande l’`alertId` et ajoute une ligne à son registre.
+  `ignore` est la seule action : l’avis ne garde aucun octet. Elle refuse si un
+  refus de plus est arrivé depuis l’affichage, et ne lève aucune cause : un
+  magasin toujours plein, ou une cause `error` active, continue de refuser les
+  écritures d’agent. Elle ne vérifie pas si la version refusée a été copiée
+  depuis. Aucun outil du serveur ne ferme ces avis, et la commande refuse une
+  entrée qui n’est pas un terminal (un tube, un fichier, aucune entrée) : une
+  personne la lance dans son propre terminal (`ssh -t`, `docker exec -it`).
+  C’est un acte délibéré, pas une authentification : un agent qui dispose d’un
+  shell sur cet hôte peut simuler un terminal.
 - Le serveur ne transmet aucun dossier synchronisé au magasin : celui-ci
   refuse un dossier dans le coffre, mais ne détecte pas les autres dossiers
   synchronisés. Ne placez pas le dossier dans un dossier synchronisé.
@@ -1011,6 +1036,25 @@ configurable.
   moment (le coffre de test encore marqué). La description de l’outil dans
   `tools/list` est figée à l’enregistrement du serveur et ne peut pas suivre un
   marqueur ajouté ou retiré ensuite sans `tools/list_changed`.
+- Aucune minuterie ne lance le rapprochement : le délai avant qu’une perte soit
+  signalée est donc le temps qui sépare du prochain de ces événements. Un serveur
+  dont le profil d’outils n’a pas la création de note (`tasks`), ou dont les
+  clients n’en planifient ni n’en appliquent aucune, ne consigne une perte qu’à
+  son prochain démarrage. Si un tel serveur doit signaler les pertes,
+  redémarrez-le à l’intervalle que vous acceptez, puis lisez
+  `obsidian_save_journal_alerts`.
+- Ne posez, ne changez ou ne retirez la variable que si aucune création n’est en
+  vol. Appelez d’abord `obsidian_note_create_status` sur chaque plan déjà
+  appliqué, jusqu’à ce que chacun soit dans un état final : `committed`, `conflict`,
+  `rejected` ou `failed`. Une création publiée sans la variable
+  mais pas encore `committed` reste `outcome_unknown` sur un serveur qui l’a : le
+  magasin n’en garde aucune copie et n’en invente pas. Une création préparée avec
+  la variable reste `outcome_unknown` (`save_journal_publication_pending`) sur un
+  serveur sans elle, jusqu’à ce qu’un serveur avec le même magasin la confirme.
+  Dans les deux cas, la note du coffre n’est pas touchée et la création n’est
+  jamais retentée.
+- Les créations `committed` avant la pose de la variable ne sont pas
+  surveillées : le magasin n’en a aucune copie et n’en signale aucune perte.
 - Ce qui entre dans le magasin depuis le coffre (à un rapprochement, ou à la
   confirmation d’une publication) vient seulement du fichier que le noyau,
   une fois la note ouverte, résout exactement comme le chemin réel de la note
@@ -1020,13 +1064,28 @@ configurable.
   version (périphérique, inode, taille, mtime et ctime en nanosecondes) ne
   doit pas changer pendant la lecture. Une note qui ne passe pas est sautée
   jusqu’au prochain événement, jamais lue ailleurs : `last.unread` compte les
-  chemins sautés et `last.skipped` les donne par raison (`identity-mismatch`,
+  chemins sautés, `last.unreadPaths` nomme les 50 premiers avec leur raison, et
+  `last.skipped` les compte par raison (`identity-mismatch`,
   `identity-unavailable`, `not-regular-file`, `link-count`, `too-large`,
-  `recent-write`, `changed-while-read`, `unreadable`). Une publication dont
-  la note est sautée reste non confirmée. Ce contrôle exige Linux : sur un
+  `recent-write`, `changed-while-read`, `unreadable`). Un saut qui dure (toute
+  raison sauf `recent-write` et `changed-while-read`) est aussi gardé dans le
+  magasin, d’un démarrage à l’autre, jusqu’à ce qu’un passage lise la note, la
+  constate absente ou ne la surveille plus (son plan a été abandonné) : chaque lecture des alertes liste ces chemins dans
+  `unreadNotes` (`total`, 50 premiers `paths`). Une telle note n’est pas
+  vérifiée : une perte n’y serait pas vue. C’est une incertitude, jamais comptée
+  comme une perte, et elle ne suspend pas les écritures d’agent. Rendez à la note
+  son dossier, son type ou ses droits, et l’événement suivant la lit. Une
+  publication dont la note est sautée reste non confirmée. Ce contrôle exige Linux : sur un
   autre système, l’identité ne peut pas être lue, chaque note est sautée
   (`identity-unavailable`), aucune perte n’est enregistrée et aucune
   publication n’est confirmée.
+- Chaque rapprochement relit toutes les notes surveillées : son coût croît avec
+  le nombre de créations (mesure de laboratoire, notes de 2 Kio : environ 0,4 s
+  à 1 000 créations). Le magasin garde une copie de chaque version qu’il
+  consigne et rien n’est purgé : environ la taille de la note plus 1 à 2 Kio
+  chacune. À `maxBytes` (512 Mio par défaut), il refuse les nouvelles
+  créations ; relevez `maxBytes` dans le `settings.json` du magasin avant d’en
+  arriver là.
 - Une note modifiée moins de 2 secondes (mtime ou ctime) avant un
   rapprochement n’y est pas jugée (`recent-write`) : une écriture sur place
   peut être prise à mi-chemin. Une perte survenue moins de 2 secondes avant
@@ -1042,8 +1101,11 @@ configurable.
   magasin, sauf si `MCP_SAVE_JOURNAL_DIR` en nomme un autre. La perte d’une
   version que le serveur n’a jamais reçue (celle d’un autre appareil,
   remplacée avant d’atteindre cet appareil) ne peut pas être signalée ici.
-- Le paquet npm n’embarque pas `plugins/optimike-save-journal`. Avec cette
-  variable, un serveur installé depuis le paquet refuse toute création.
+- Le paquet npm embarque les fichiers du magasin que chargent le serveur et sa
+  commande opérateur (`store.cjs`, `reader.cjs`, `resolve.cjs` et leurs
+  modules), pas l’extension Obsidian elle-même. Jusqu’à la version 3.23.5, il
+  n’en embarquait aucun : avec cette variable, un serveur installé depuis un tel
+  paquet refuse toute création.
 
 **Également requis avec `linux-mount`.**
 
@@ -1201,6 +1263,24 @@ de l'appel. Sans remplacements publiés (par défaut, plans seuls, ou coffre san
 son marqueur), aucun de ces deux outils ne rapproche et la description de
 `obsidian_save_journal_alerts` ne change pas.
 
+Une version qu'un autre écrivain enregistre entre le dernier contrôle et
+l'échange sort de la note. Le plan se règle alors en `conflict` avec
+`displaced_version_kept`, et le journal de sauvegarde ouvre une alerte de perte
+sur cette version, pas sur celle de l'agent : à l'application, ou à la reprise
+si le worker s'est arrêté juste après l'échange. `obsidian_save_journal_alerts`
+la liste dans `losses` (`reasonCode: displaced-by-agent-write`,
+`report.displacedByPlanId`), rend ses octets exacts avec `includeBytes`, et la
+garde ouverte jusqu'à ce qu'une personne la ferme (`resolve.cjs ignore` ou
+`restored`). Aucune alerte ne s'ouvre si les octets écartés sont ceux que le
+plan a publiés, ou si la note les contient de nouveau à ce moment. Si le journal
+ne peut pas inscrire la version et son alerte, le plan se règle avec
+`displaced_version_kept_on_disk` : s'appuyer sur le fichier nommé par
+`refusal.keptFile`. Un journal sans place ouvre son alerte de capture refusée,
+qui nomme la note ; un journal impossible à ouvrir à ce moment ne porte aucune
+alerte, et seuls le reçu et le listage du démarrage (stderr) nomment le fichier.
+Une création ne peut écarter aucune version : elle publie par un seul `link`,
+qui échoue si le nom existe.
+
 Limites connues, non fermées. Avant de supprimer un fichier d'étape, le serveur
 relit ses octets pour les vérifier, et le fichier peut changer entre
 l'ouverture de cette relecture et l'`unlink`. La fenêtre existe à la reprise et
@@ -1350,9 +1430,12 @@ option.
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
   taille et les dates de naissance, de modification et de changement d’une
   version plus ancienne (c’est possible sous Windows) peut laisser un texte
-  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une nouvelle vérification
-  échoue après un changement, la recherche renvoie
-  `headless_search_snapshot_changed`. Les notes sont observées individuellement
+  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une note ou un
+  dossier change pendant la recherche, y compris la date d’un dossier modifiée
+  par Obsidian Sync, le serveur refait un seul parcours dans les mêmes
+  30 secondes. Si ce parcours rencontre aussi un changement, la recherche
+  renvoie `headless_search_snapshot_changed`. Une recherche annulée n’est pas
+  relancée. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
 - Le champ `createdTime` de la recherche provient du même relevé local que
@@ -1541,8 +1624,12 @@ Une génération invalide reste refusée jusqu’à ce que
 son identité change. Un worker ou un encodeur en panne indique `unavailable`
 avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
 puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
-10 secondes pour l’encodage et le calcul des scores. Il est arrêté en cas de
-dépassement, même si les requêtes continuent.
+30 secondes pour l’encodage et le calcul des scores. Le premier encodage charge
+aussi le modèle ; pendant ce temps, les recherches répondent avec les résultats
+lexicaux. Il est arrêté en cas de
+dépassement, même si les requêtes continuent. S’il est dans un appel de
+l’encodeur, il s’arrête au retour de cet appel ; d’ici là, les recherches
+restent lexicales et aucun second worker sémantique ne démarre.
 
 `hybridSearch.freshness` indique `sha256` quand l’empreinte des octets publiée
 par le producteur correspond au texte observé. Les anciennes générations et les

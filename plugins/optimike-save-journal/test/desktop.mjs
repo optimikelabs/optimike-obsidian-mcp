@@ -902,13 +902,27 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
     version.click();
     const buttons = version.closest(".modal").querySelectorAll(".modal-setting-titlebar-actions button");
     if (buttons.length !== 2) throw new Error("Unexpected File Recovery buttons");
+    // A persistent alert notice can cover the button in this small window: the click must reach the button.
+    for (const notice of document.querySelectorAll(".notice-container, .notice")) notice.style.pointerEvents = "none";
     const box = buttons[1].getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    if (!buttons[1].contains(document.elementFromPoint(point.x, point.y))) throw new Error("Restore button is covered");
+    return point;
   }, { recovery, prior });
   // Only a person's click is a restore: element.click() is untrusted, CDP mouse input is trusted.
   for (const type of ["mousePressed", "mouseReleased"]) {
-    await send("Input.dispatchMouseEvent", { type, ...restoreButton, button: "left", clickCount: 1 });
+    // A frozen renderer never answers: fail on it by name rather than at the session's time limit.
+    let timer;
+    const frozen = new Promise((_, reject) => {
+      timer = setTimeout(reject, 15_000, new Error("Obsidian froze on a person's click (" + type + ")"));
+    });
+    try {
+      await Promise.race([send("Input.dispatchMouseEvent", { type, ...restoreButton, button: "left", clickCount: 1 }), frozen]);
+    } finally { clearTimeout(timer); }
   }
+  await evaluate(() => {
+    for (const notice of document.querySelectorAll(".notice-container, .notice")) notice.style.pointerEvents = "";
+  });
   await localReceipt(recovery, prior);
 
   const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
@@ -1277,11 +1291,13 @@ async function reviewSyncAndLocalGestures({ evaluate, send, vault, mark }, reade
   });
   const hookStatus = await evaluate(id => {
     const plugin = app.plugins.plugins[id];
-    const wrapped = app.vault.modify;
     const notice = plugin.hookNotice;
-    return !plugin.checkCaptureHooks() && app.vault.modify === wrapped && plugin.hookNotice === notice;
+    const reported = plugin.checkCaptureHooks();
+    const top = app.vault.modify;
+    plugin.checkCaptureHooks();
+    return !reported && plugin.hookNotice === notice && app.vault.modify === top && plugin.nativeCapture.healthy();
   }, id);
-  assert.equal(hookStatus, true, "an intact inner hook stays in its chain without a notice");
+  assert.equal(hookStatus, true, "a wrapper over intact hooks raises no notice and nothing stacks");
   const scriptSave = await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
   await evaluate(() => window.fixtureScript(app.vault.getFileByPath("Script.md"), "A checked task\n- [x] Task\n"));
   await waitForAlert(scriptSave.seq);
@@ -2079,7 +2095,8 @@ await desktop(exe, async session => {
     assert.deepEqual(reader.restore(hash(resumed)), Buffer.from(resumed));
 
     mark("fallback after a different adapter write");
-    const fallback = await evaluate(async ({ id, note }) => {
+    const detour = "Saved through a different adapter write path\n";
+    const fallback = await evaluate(async ({ id, note, data }) => {
       const plugin = app.plugins.plugins[id];
       const nativeCapture = plugin.nativeCapture;
       const vault = app.vault;
@@ -2087,7 +2104,6 @@ await desktop(exe, async session => {
       const write = adapter.write;
       const modify = vault.modify;
       const ownModify = Object.getOwnPropertyDescriptor(vault, "modify");
-      const data = "Saved through a different adapter write path\n";
       let finish;
       let fail;
       const saved = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
@@ -2114,10 +2130,13 @@ await desktop(exe, async session => {
         adapter.write = write;
         nativeCapture.uninstall();
       }
-    }, { id, note });
+    }, { id, note, data: detour });
     assert.match(fallback.status, /: events only$/);
     assert.ok(fallback.notices.some(text => /after-the-fact events.*Fast overwrites can escape/.test(text)),
       "Desktop displays the fallback warning");
+    // Without the hooks, this save is read back from the disk. Wait for its receipt: overwritten during
+    // that read, it would be reported as a gap, and the next step would fail for this save, not for its own.
+    assert.equal((await receipt(evaluate, hash(detour))).entry.origin, "external");
 
     mark("event-only overwrite");
     const control = "Sync overwrite for event-only control\n";

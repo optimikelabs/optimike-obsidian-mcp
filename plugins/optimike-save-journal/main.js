@@ -89,7 +89,11 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         window.require(path.join(pluginDir, "capture.cjs"));
       // Agent writes are refused from the start, until the journal reports that captures are guaranteed.
       this.agentGate = installAgentGate?.(vault, this.app.fileManager, {
-        suspended: () => this.agentWriteSuspension(),
+        suspended: () => {
+          // An agent write is a reason to look now, not at the next periodic check.
+          if (this.nativeCapture) this.checkCaptureHooks();
+          return this.agentWriteSuspension();
+        },
         onRefused: refusal => this.agentWriteRefused(refusal),
         journalPlugin: this.manifest.id,
         journalDir: this.manifest.dir,
@@ -145,7 +149,6 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           composer: corePlugin("note-composer"),
           modalPrototype: Modal.prototype,
           buttonPrototype: ButtonComponent.prototype,
-          renderer: window,
           scriptSettings: () => {
             const plugins = this.app.plugins.plugins;
             const folder = name => typeof name === "string" && name.trim() && normalizePath(name);
@@ -167,7 +170,6 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true }, onMessage, onExit, onConnected);
       this.startWorker();
       this.registerInterval(window.setInterval(() => {
-        this.agentGate?.repair();
         this.checkCaptureHooks();
       }, HOOK_CHECK_MS));
       this.registerInterval(window.setInterval(() => {
@@ -217,9 +219,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   checkCaptureHooks() {
-    if (this.closing || !this.directory) return false;
+    if (this.closing) return false;
+    const intact = this.nativeCapture?.healthy();
+    // The gate first: the capture hooks go back over it, never under it.
+    this.agentGate?.repair();
+    if (!this.directory) return false;
     if (this.nativeCapture) {
-      if (!this.nativeCapture.repair()) return false;
+      // Another plugin's wrapper over intact hooks stays in the chain: nothing was missed, nothing to report.
+      if (!this.nativeCapture.repair() || intact) return false;
     } else {
       try { this.armNativeCapture(); } catch { /* retry on the next health check */ }
     }
@@ -1550,7 +1557,9 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit,
       sending.offset = end;
     }
     sending.awaiting = { field: index, offset: end };
-    port.postMessage({ type: "append-chunk", field: index, data }, field.text ? [] : [data.buffer]);
+    // Copied, never transferred: Electron's main process receives a message that transfers an ArrayBuffer
+    // from the renderer as null.
+    port.postMessage({ type: "append-chunk", field: index, data });
   }
 
   function receive(event) {

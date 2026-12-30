@@ -176,12 +176,16 @@ avec des indices à partir de zéro. Dans le MCP, l’erreur correspondante
 est `VALIDATION_ERROR`. Les tables de propriétés sont prises en charge à
 partir de Bases Bridge 1.3.1, avec `filterVersion: 1` dans la réponse REST.
 
-Avec le Bridge 1.3.2, les deux modes utilisent le moteur d’Obsidian
-pour appliquer les filtres globaux, les filtres de vue, le tri et la limite de
-la vue (`source: "engine"`). Le moteur évalue les formules nécessaires aux
+À partir du Bridge 1.3.2, les deux modes utilisent le moteur d’Obsidian
+pour appliquer les filtres globaux, les filtres de vue et la limite de la vue
+(`source: "engine"`). Le moteur évalue les formules nécessaires aux
 filtres ou au tri de la vue. Le Bridge applique ensuite `filter` et `sort` de
 la requête, puis la pagination. `baseSnapshot` décrit les octets exacts de la
 Base fournis au moteur.
+
+Le Bridge 1.3.3 applique le tri enregistré dans la vue avant sa limite, quand
+la colonne triée est affichée dans la vue. Le Bridge 1.3.2 ignorait ce tri sans
+avertissement : une vue limitée pouvait renvoyer d’autres lignes.
 
 - `evaluate: true` renvoie les valeurs de formule des lignes de la page dans
   `computed` et dans les clés de formule de `props`, sous la forme texte que

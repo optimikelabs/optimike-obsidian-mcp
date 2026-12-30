@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 // Read-only alerts of the save journal through the real MCP server, on synthetic vaults and journals.
 //   node scripts/test-save-journal-alerts.mjs [--only=M1,M2,...] [--scratch=<parent directory>]
@@ -25,7 +27,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 //   M12 a publication is not confirmed from a note that leads out of the vault
 //   M13 a symlink and a regular file swapped at each step of the read, or a hard link to a file out of the vault, never
 //       put the outside bytes into the journal (the bytes come from the file the kernel resolves as the note once open)
-// M7 to M13 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
+//   M14 a watched note no run can read is named across restarts, until it is read again, found absent or no longer watched
+//   M15 a reconciliation makes no thread-pool request for each watched note
+// M7 to M15 reconcile this server's creations at an obsidian_note_create_plan (never by an alerts read), with the
 // clock and the file-system ordering controlled from a preload of the server process. They run on Linux only.
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
@@ -43,7 +47,7 @@ const entry = path.join(repository, "dist", "index.js");
 const plugin = path.join(repository, "plugins", "optimike-save-journal");
 const localRequire = createRequire(import.meta.url);
 const { openJournal } = localRequire(path.join(plugin, "store.cjs"));
-const { openReader } = localRequire(path.join(plugin, "reader.cjs"));
+const { openReader, openAlertReader } = localRequire(path.join(plugin, "reader.cjs"));
 const { sha256: hashOf, vaultIdFor } = localRequire(path.join(plugin, "paths.cjs"));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const vault = path.join(scratch, "vault");
@@ -101,7 +105,7 @@ async function check(name, run) {
     console.log("FAIL " + name + "\n  " + String(error?.stack ?? error).split("\n").slice(0, 8).join("\n  "));
   }
 }
-// M7 to M13 exercise the guarded read of a created note (/proc/self/fd, symbolic links), which exists on Linux only.
+// M7 to M15 exercise the guarded read of a created note (/proc/self/fd, symbolic links), which exists on Linux only.
 // Elsewhere that read answers identity-unavailable, checked on Windows by test-headless-note-create.mjs: they are
 // listed as skipped, never counted as passed. M1 to M6 run on every platform.
 const skippedOffLinux = [];
@@ -435,11 +439,11 @@ try {
 
   // A creation this server prepared and confirmed, watched by the server's own reconciliation: it runs at startup and at
   // each obsidian_note_create_plan (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR), never by an alerts read.
-  async function createdNote(label, relative, content) {
+  async function createdNote(label, relative, content, journalLabel = label) {
     const file = path.join(vault, relative);
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, content);
-    const root = path.join(scratch, "r3-" + label);
+    const root = path.join(scratch, "r3-" + journalLabel);
     const bytes = Buffer.from(content);
     const j = openJournal({ root, vault, syncRoots: [] });
     try {
@@ -467,14 +471,13 @@ try {
   // moved past the 2 s write window (SJ_CLOCK_SHIFT_MS), or set from a file the test rewrites (SJ_CLOCK_FILE:
   // "<anchor ms> <set at, real ms> <rate>", read at each Date.now; always moved forward). A step of the guarded read on
   // the note hands control to a swap at its most unfavorable moment, once armed (the reconciliation of the server's
-  // startup has passed, the one of the next plan is the one that is swapped): after the stat, real path or open of the
-  // note's path, after the first stat of the descriptor opened on it (fstat: its version taken), or after a readlink of
+  // startup has passed, the one of the next plan is the one that is swapped): after the open of the note's path, after the first stat of the descriptor opened on it (fstat: its version taken), or after a readlink of
   // that descriptor in /proc/self/fd. SJ_SWAP_AFTER=each swaps after every one of these steps (toggle: a symlink out of
   // the vault and a regular file replace each other). The mark lists the steps at which a swap happened.
   const preload = path.join(scratch, "reconcile-preload.mjs");
   await writeFile(preload, `import { createRequire, syncBuiltinESMExports } from "node:module";
 const require = createRequire(import.meta.url);
-const fs = require("node:fs"), fsp = require("node:fs/promises"), path = require("node:path");
+const fs = require("node:fs"), path = require("node:path");
 const shift = Number(process.env.SJ_CLOCK_SHIFT_MS) || 0, clock = process.env.SJ_CLOCK_FILE;
 if (shift || clock) {
   const now = Date.now.bind(Date);
@@ -499,36 +502,35 @@ if (file) {
     if (!fs.existsSync(process.env.SJ_SWAP_ARM) || (after !== "each" && (after !== name || log.length))) return;
     record(name + ": " + (swap() ?? process.env.SJ_SWAP_ACTION));
   };
-  const handles = new WeakSet(), fds = new Set();
-  const probe = await fsp.open(process.execPath), proto = Object.getPrototypeOf(probe); await probe.close();
-  for (const name of ["stat", "lstat", "realpath"]) {
-    const real = fsp[name];
-    fsp[name] = async function (target, ...rest) { const result = await real.call(this, target, ...rest); if (String(target) === file) step(name); return result; };
-  }
-  const realOpen = fsp.open;
-  fsp.open = async function (target, ...rest) {
-    let handle;
+  // The descriptors the guarded read opened on the note, and whether their version was taken. A swap goes through the
+  // same functions (its writes open the note too): it is never taken for the read.
+  const read = new Map();
+  let swapping = false;
+  const during = name => { swapping = true; try { step(name); } finally { swapping = false; } };
+  const realOpen = fs.openSync, realStat = fs.fstatSync, realReadlink = fs.readlinkSync, realClose = fs.closeSync;
+  fs.openSync = function (target, ...rest) {
+    if (swapping || String(target) !== file) return realOpen.call(this, target, ...rest);
+    let fd;
     // An open of the note that is refused is recorded (no swap: there is no descriptor to swap under).
-    try { handle = await realOpen.call(this, target, ...rest); } catch (error) {
-      if (String(target) === file && after === "each" && fs.existsSync(process.env.SJ_SWAP_ARM)) record("open refused: " + error.code);
+    try { fd = realOpen.call(this, target, ...rest); } catch (error) {
+      if (after === "each" && fs.existsSync(process.env.SJ_SWAP_ARM)) record("open refused: " + error.code);
       throw error;
     }
-    if (String(target) === file) { handles.add(handle); fds.add(handle.fd); step("open"); }
-    return handle;
+    read.set(fd, false);
+    during("open");
+    return fd;
   };
-  const realReadlink = fsp.readlink;
-  fsp.readlink = async function (target, ...rest) {
-    const result = await realReadlink.call(this, target, ...rest);
-    if (fds.has(Number(/^\\/proc\\/self\\/fd\\/(\\d+)$/.exec(String(target))?.[1]))) step("readlink");
+  fs.fstatSync = function (fd, ...rest) {
+    const result = realStat.call(this, fd, ...rest);
+    if (!swapping && read.get(fd) === false) { read.set(fd, true); during("fstat"); }
     return result;
   };
-  const realStat = proto.stat, realClose = proto.close, stated = new WeakSet();
-  proto.stat = async function (...rest) {
-    const result = await realStat.apply(this, rest);
-    if (handles.has(this) && !stated.has(this)) { stated.add(this); step("fstat"); }
+  fs.readlinkSync = function (target, ...rest) {
+    const result = realReadlink.call(this, target, ...rest);
+    if (!swapping && read.has(Number(/^\\/proc\\/self\\/fd\\/(\\d+)$/.exec(String(target))?.[1]))) during("readlink");
     return result;
   };
-  proto.close = function (...rest) { if (handles.has(this)) fds.delete(this.fd); return realClose.apply(this, rest); };
+  fs.closeSync = function (fd) { if (!swapping) read.delete(fd); return realClose.call(this, fd); };
   syncBuiltinESMExports();
 }
 `);
@@ -651,6 +653,8 @@ if (file) {
     try {
       const first = await reconcileNow(instance);
       assert.deepEqual([first.unread, first.skipped], [1, { "recent-write": 1 }], JSON.stringify(first));
+      assert.deepEqual(first.unreadPaths, [{ path: note.relative, reason: "recent-write" }]);
+      assert.equal((await call(instance, {})).body.unreadNotes?.total, 0, "a note being written leaves no lasting trace");
       assert.deepEqual(await openLossesOf(instance, note.relative), [], "just written: not judged yet");
       await setClock(clock, changed + 10_000);                            // the same server's next trigger, past the window
       const second = await reconcileNow(instance);
@@ -689,6 +693,44 @@ if (file) {
     assert.equal((await confirmTrialPublication(linked)).confirmed, false, "a note that leads out of the vault is not confirmed");
   });
 
+  // Every plan and apply reads every watched note: a read through the thread pool costs over ten times a direct one, for
+  // each note. Counted, not timed: no thread-pool file request for each note, and the server still answers in between.
+  await checkOnLinux("M15 a reconciliation reads its watched notes without a thread-pool request for each, and lets the server run", async () => {
+    const notes = 300, journalRoot = path.join(scratch, "r3-cost");
+    Object.assign(process.env, env({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: journalRoot }));
+    await mkdir(path.join(vault, "Allowed", "Cost"), { recursive: true });
+    const j = openJournal({ root: journalRoot, vault, syncRoots: [] });
+    try {
+      for (let index = 0; index < notes; index++) {
+        const relative = `Allowed/Cost/${index}.md`, bytes = Buffer.from(`Agent creation ${index}.\n`);
+        await writeFile(path.join(vault, relative), bytes);
+        j.preparePublication({ planId: "plan-cost-" + index, vaultId: vaultIdFor(vault), path: relative, bytes, sha256: hashOf(bytes), baseSha256: null, observedMs: Date.now() });
+        j.confirmPublication({ planId: "plan-cost-" + index, bytes });
+      }
+    } finally { j.close(); }
+    // A process of its own: the configuration is read once, at import.
+    const probe = path.join(scratch, "cost-probe.mjs");
+    await writeFile(probe, `import { createHook } from "node:async_hooks";
+const now = Date.now.bind(Date); Date.now = () => now() + 10_000;
+// The reconciliation pauses once a turn has lasted long enough: a clock of its own, whatever the speed of the machine.
+let clock = 0; performance.now = () => clock += 5;
+const { reconcileServerCreations } = await import(${JSON.stringify(new URL("../dist/services/operations/publicationJournalTrial.js", import.meta.url).href)});
+let requests = 0, turns = 0, running = true;
+const turn = () => { turns++; if (running) setImmediate(turn); };
+createHook({ init(id, type) { if (type === "FSREQPROMISE") requests++; } }).enable();
+setImmediate(turn);
+const result = await reconcileServerCreations("startup");
+running = false;
+console.log("PROBE " + JSON.stringify({ requests, turns, done: result.done, unread: result.unread }));
+process.exit(0);
+`);
+    const { stdout } = await promisify(execFile)(process.execPath, [probe], { env: { ...process.env, MCP_TRANSPORT_TYPE: "stdio" }, maxBuffer: 1 << 26 });
+    const seen = JSON.parse(/^PROBE (.*)$/m.exec(stdout)[1]);
+    assert.deepEqual([seen.done, seen.unread], [true, 0], JSON.stringify(seen));
+    assert.ok(seen.requests < notes, `${seen.requests} thread-pool requests for ${notes} notes`);
+    assert.ok(seen.turns > 1, "the server's event loop ran during the reconciliation");
+  });
+
   // One invariant for the whole family: the bytes that enter the journal come from the file the kernel resolves, once
   // open, as exactly the note's real path in the vault. Two substitutions in a row (the double substitution: a symlink at
   // one step, a regular file at the next, the symlink again at the open) or a hard link sharing a file out of the vault
@@ -724,6 +766,50 @@ if (file) {
       else assert.equal(last.unread, 1, label + ": the note is left unread " + JSON.stringify(last));
     }
     assert.deepEqual(leaks, [], "the outside bytes were read back from the journal");
+  });
+
+  // A watched note no run can read is not verified. That must be named, survive the process that saw it, stay apart from
+  // the losses, and end only when a run reads the note again or finds it absent.
+  await checkOnLinux("M14 a watched note that stays unreadable is named across restarts, until it is read again, found absent or no longer watched", async () => {
+    const add = (name, content = "Agent creation " + name + ".\n") => createdNote("unread-" + name, `Allowed/Unread/${name}.md`, content, "unread");
+    const healthy = await add("Healthy"), folder = await add("Folder"), linked = await add("Linked"), hard = await add("Hard");
+    const elsewhere = path.join(outside, "unread-target.md");
+    await writeFile(elsewhere, secret);
+    for (const note of [folder, linked, hard]) await rm(note.file);
+    await mkdir(folder.file);
+    await symlink(elsewhere, linked.file);
+    await link(elsewhere, hard.file);
+    // A plan this journal holds unsettled is watched too, until a server abandons it.
+    const dropped = "Allowed/Unread/Dropped.md", droppedPlan = "unread-dropped";
+    const inJournal = act => { const journal = openJournal({ root: healthy.root, vault, syncRoots: [] }); try { act(journal); } finally { journal.close(); } };
+    inJournal(journal => journal.preparePublication({ planId: droppedPlan, path: dropped, bytes: Buffer.from("Never written.\n") }));
+    await mkdir(path.join(vault, dropped));
+    const settings = preloaded({ OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: healthy.root, ...PAST_WINDOW });
+    const unreadOf = async instance => (await call(instance, {})).body.unreadNotes;
+    const first = await server(settings);
+    try {
+      const last = await reconcileNow(first);
+      assert.deepEqual(last.unreadPaths?.toSorted((a, b) => a.path < b.path ? -1 : 1), [
+        { path: dropped, reason: "not-regular-file" }, { path: folder.relative, reason: "not-regular-file" }, { path: hard.relative, reason: "link-count" },
+        { path: linked.relative, reason: "identity-mismatch" }]);
+      const { body } = await call(first, {});
+      assert.deepEqual([body.unreadNotes.total, body.unreadNotes.paths], [4, [dropped, folder.relative, hard.relative, linked.relative]]);
+      assert.deepEqual(body.losses, [], "not verified is not lost");
+    } finally { await first.close(); }
+    // No server runs: the journal itself still names them.
+    const reader = openAlertReader(healthy.directory);
+    try { assert.equal(reader.unreadNotes().length, 4); } finally { reader.close(); }
+    await rm(linked.file);
+    await writeFile(linked.file, "Agent creation Linked.\n");      // the note is back
+    await rm(folder.file, { recursive: true });                     // the note is gone
+    inJournal(journal => journal.abandonPublication({ planId: droppedPlan }));   // still a folder, no longer watched
+    const second = await server(settings);
+    try {
+      await reconcileNow(second);
+      const unread = await unreadOf(second);
+      assert.deepEqual([unread.total, unread.paths], [1, [hard.relative]]);
+      assert.deepEqual([(await openLossesOf(second, linked.relative)).length, (await openLossesOf(second, folder.relative)).length], [0, 1]);
+    } finally { await second.close(); }
   });
 } finally {
   const failed = outcomes.filter(item => !item.ok);

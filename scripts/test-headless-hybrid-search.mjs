@@ -687,6 +687,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   // loads[0] counts generation loads; while loads[1] is 1 each load waits at that gate after announcing itself.
   const loads = new Int32Array(new SharedArrayBuffer(8));
   Atomics.store(loads, 1, 1);
+  // While native[0] is 1, an encoder call holds the semantic worker's thread. native[1] is 1 once inside, 2 once out.
+  const native = new Int32Array(new SharedArrayBuffer(8));
   const hold = new Int32Array(new SharedArrayBuffer(4));
   // The 150 ms semantic grace runs in the lexical worker. The test owns it: it never expires unless grace[0] is 1,
   // then it expires at once. grace[1] counts the grace timers armed, to show that the interception still matches.
@@ -728,7 +730,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       // The gates can delay a real vector read or model a stopped worker.
       super([
         "const { MessagePort, parentPort, workerData } = require('node:worker_threads');",
-        "const { hold, loads, crash, mode, url } = workerData;",
+        "const { hold, loads, crash, native, mode, url } = workerData;",
         "if (mode === 'crash' || mode === 'port-close' || mode === 'stall') {",
         "  parentPort.on('message', ({ port }) => {",
         "    if (mode === 'port-close') { port.close(); return; }",
@@ -744,12 +746,19 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
         "    if (message === 'loading') Atomics.add(loads, 0, 1);",
         "    const sent = post.call(this, message, ...args);",
         "    if (message === 'loading') Atomics.wait(loads, 1, 1);",
+        // Stands for a native call, which holds the thread: ONNX Runtime loads and runs a model that way.
+        "    if (message === 'encoding' && Atomics.load(native, 0)) {",
+        "      Atomics.store(native, 1, 1);",
+        "      Atomics.notify(native, 1);",
+        "      Atomics.wait(native, 0, 1);",
+        "      Atomics.store(native, 1, 2);",
+        "    }",
         "    return sent;",
         "  };",
         "  import(url);",
         "}",
       ].join("\n"), { ...options, eval: true,
-        workerData: { hold, loads, crash, mode: semanticMode, url: url.href } });
+        workerData: { ...options.workerData, hold, loads, crash, native, mode: semanticMode, url: url.href } });
       active = this;
       this.semantic = true;
     }
@@ -1252,6 +1261,25 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     await writeFile(firstManifest, goodManifest + "\n");
     await expectReady();
 
+    // A cold encoder that answers 20 seconds after it started is in time: the next search is semantic. Meanwhile a
+    // search is lexical at once: the grace, held open, would keep it waiting.
+    const reached = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    beforeReply = () => { reached.resolve(); return answer.promise; };
+    const loading = notice(active, message => message === "encoding");
+    const coldStarts = semanticStarts;
+    Atomics.store(grace, 0, 1);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    Atomics.store(grace, 0, 0);
+    await Promise.all([reached.promise, loading]);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    const encoded20s = outcome;
+    if (expireJob.ms <= 20_000) expireJob.callback();
+    answer.resolve();
+    await Promise.race([encoded20s, once(active, "exit")]);
+    await expectReady();
+    assert.equal(semanticStarts, coldStarts, "the worker and its encoder stay loaded");
+
     // A black-holed encoder times out after the lexical request has returned.
     mode = "hang";
     const called = Promise.withResolvers();
@@ -1261,7 +1289,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
     Atomics.store(grace, 0, 0);
     await Promise.all([called.promise, encoding]);
-    assert.equal(expireJob?.ms, 10_000);
+    assert.equal(expireJob?.ms, 30_000);
     const hungCalls = embeds;
     const hungExit = workerExit();
     expireJob.callback();
@@ -1270,6 +1298,32 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(embeds, hungCalls);
     advanceRetry();
     mode = "ok";
+    await expectReady();
+
+    // An encoder call that holds its thread past the deadline ends before its worker does: terminating the
+    // worker inside a native ONNX Runtime call aborts the whole server.
+    const held = notice(active, message => message === "encoding");
+    const inside = Atomics.waitAsync(native, 1, 0).value;
+    Atomics.store(native, 0, 1);
+    Atomics.store(grace, 0, 1);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    Atomics.store(grace, 0, 0);
+    await Promise.all([held, inside]);
+    assert.equal(expireJob.ms, 30_000);
+    const heldStarts = semanticStarts;
+    // The supervisor chooses between "stop" and terminate() inside this callback.
+    const terminate = t.mock.method(active, "terminate");
+    expireJob.callback();
+    assert.equal(terminate.mock.callCount(), 0, "the worker was terminated inside its encoder call");
+    advanceRetry();
+    await expectFailure(/encoder timed out/);
+    assert.equal(semanticStarts, heldStarts, "no second semantic worker starts next to the held one");
+    const heldExit = workerExit();
+    Atomics.store(native, 0, 0);
+    Atomics.notify(native, 0);
+    await heldExit;
+    assert.equal(Atomics.load(native, 1), 2, "the encoder call returned before its worker left");
+    advanceRetry();
     await expectReady();
 
     await stopIdle();
@@ -1320,6 +1374,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     Atomics.notify(hold, 0);
     Atomics.store(loads, 1, 0);
     Atomics.notify(loads, 1);
+    Atomics.store(native, 0, 0);
+    Atomics.notify(native, 0);
     await active?.terminate();
     workerThreads.Worker = NativeWorker;
     syncBuiltinESMExports();

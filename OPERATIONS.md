@@ -238,8 +238,18 @@ the install receipt; rollback refuses any managed file changed after install.
 The full commands, failure states and release gate are in
 [Bridge Bundle, Upgrade and Rollback](docs/bridge-packaging.md).
 
-Upgrade the MCP and the Bridge bundle of the same release together. MCP 3.23.2
-ships Atomic Write Bridge 0.10.1, Operon Bridge 0.9.9 and Bases Bridge 1.3.2.
+Upgrade the MCP and the Bridge bundle of the same release together. The
+current bundle ships Atomic Write Bridge 0.11.0, Operon Bridge 0.9.9 and Bases
+Bridge 1.3.3. The server still accepts Atomic Write Bridge 0.10.1 and Bases
+Bridge 1.3.2, with two differences:
+
+- Atomic Write Bridge 0.10.1 cannot prove the vault root. With
+  `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`, the server logs
+  `Vault instructions local binding failed (proof_rejected).` and reads the
+  instruction files through Local REST API.
+- Bases Bridge 1.3.2 ignores the sort saved in a view. `bases_query` can return
+  other rows for a view with a limit, without a warning.
+
 Before switching or rolling back the pair, drain pending operations and date
 preparation fences ([Closing uncertain operations](#closing-uncertain-operations)).
 
@@ -720,14 +730,14 @@ for the route and what it restores.
 Settings:
 
 - `MCP_SAVE_JOURNAL_DIR`: the journal folder of this machine (the folder that
-  holds `journal-format-4.sqlite`). Without it, the tool is not registered. A
+  holds `journal-generation-1.sqlite`). Without it, the tool is not registered. A
   folder without a journal gets an explicit `save_journal_absent` error, never
   an empty list.
 - `MCP_SAVE_JOURNAL_READER_MODULE` (optional): the `reader.cjs` to load. By
   default, the one of this repository (`plugins/optimike-save-journal`). A
   module inside the vault is refused (`save_journal_reader_in_vault`): no code
-  is loaded from the vault. An npm installation does not ship the plugin
-  folder: set this path, or the tool answers `save_journal_reader_unavailable`.
+  is loaded from the vault. An npm installation up to 3.23.5 does not ship it:
+  set this path, or the tool answers `save_journal_reader_unavailable`.
 
 Limit: the server sees the journal only when it runs on the same machine as the
 Obsidian Desktop that keeps it. No export, copy or other channel brings the

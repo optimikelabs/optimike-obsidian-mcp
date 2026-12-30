@@ -27,7 +27,7 @@ Une valeur invalide arrête le serveur au démarrage, sans recopier la valeur.
 
 ### Vérifier les instructions sur le disque local
 
-Sur le backend, définir `OBSIDIAN_VAULT` sur le chemin absolu canonique du coffre ouvert dans Obsidian, puis `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Le serveur MCP et le plugin Desktop **Optimike Atomic Write Bridge** doivent tous deux prendre en charge la preuve de racine et communiquer directement sur la même machine. Aucune autorisation d’écriture du Bridge n’est nécessaire.
+Sur le backend, définir `OBSIDIAN_VAULT` sur le chemin absolu canonique du coffre ouvert dans Obsidian, puis `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Le serveur MCP et le plugin Desktop **Optimike Atomic Write Bridge** (0.11.0 ou plus récent) doivent tous deux prendre en charge la preuve de racine et communiquer directement sur la même machine. Aucune autorisation d’écriture du Bridge n’est nécessaire.
 
 Dans `OBSIDIAN_BASE_URL`, utiliser une adresse de boucle locale numérique qui correspond à celle du serveur Local REST API. Si le serveur écoute uniquement en IPv4, utiliser `127.0.0.1` avec le protocole et le port configurés. Sous Windows, la résolution de `localhost` peut entraîner deux tentatives de connexion et empêcher la vérification de l’extrémité distante.
 

@@ -18,9 +18,10 @@ RUN npm ci --only=production
 # Build the application
 FROM base AS builder
 WORKDIR /usr/src/app
-# Copy dependency manifests and install *all* dependencies (including dev)
+# Copy dependency manifests and install *all* dependencies (including dev).
+# NODE_ENV=production would otherwise leave out TypeScript.
 COPY package.json package-lock.json* ./
-RUN npm ci
+RUN npm ci --include=dev
 # Copy the rest of the source code
 COPY . .
 # Build the TypeScript project

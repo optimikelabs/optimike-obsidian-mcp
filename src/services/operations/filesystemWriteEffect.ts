@@ -169,7 +169,7 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
 /** The exchange displaced bytes other than the version checked: they stay under the staging name and in the
  * save journal, and the operation is never committed. */
 export const DISPLACED_VERSION_KEPT = "displaced_version_kept";
-/** The same, when the save journal could not keep that version: the staging file is its only copy. */
+/** The same, when the save journal could not keep that version or open its alert: the staging file is the only copy to rely on. */
 export const DISPLACED_VERSION_ON_DISK = "displaced_version_kept_on_disk";
 /** The exchange ran (the staging name held the replaced version), then the note changed again. */
 export const CHANGED_AFTER_EXCHANGE = "changed_after_exchange";
@@ -202,6 +202,16 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   phase: Exclude<FilesystemWriteResult["phase"], "idle">, reason?: string): FilesystemWriteResult {
   journal.transaction(tx => tx.finishWrite(row, phase, reason), true);
   return { operationId: row.id, phase, ...(reason ? { reason } : {}) };
+}
+
+/** The exchange took `displaced`, another writer's version, out of the note. Unless those bytes are the ones published,
+ * or are in the note again (`current`, its digest now), the save journal opens the loss that names them. */
+function settleDisplaced(context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, image: BeforeWrite,
+  saveJournal: ReplacePublication, displaced: Uint8Array, current: string | null | undefined): FilesystemWriteResult {
+  const hash = digest(displaced);
+  const lost = hash !== digest(image.after) && hash !== current;
+  const captured = captureDisplaced(saveJournal, context.root, image.relativePath, displaced, lost ? image.after : undefined);
+  return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
 }
 
 async function stageFor(context: FilesystemWriteWorkerContext, image: BeforeWrite) {
@@ -249,8 +259,8 @@ async function finishEffect(
         if (publication) journal.transaction(tx => tx.markStaged(row.id));
       }, exchange);
       if (displaced && digest(displaced) !== from) {
-        const captured = captureDisplaced(publication!.journal, context.root, image.relativePath, displaced);
-        return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+        const current = await currentFile(context.root, image.relativePath).catch(() => undefined);
+        return settleDisplaced(context, journal, row, image, publication!.journal, displaced, current?.state.digest);
       }
       if (displaced) await clearStage(stage, image.relativePath, publication!.copies.before);
     }
@@ -353,8 +363,7 @@ async function resolvePublished(
   // The exchange may have run: any bytes other than the two sealed versions are a version it displaced, even bytes
   // that look like a fragment.
   if (staged && digest(staged) !== before && digest(staged) !== after) {
-    const captured = captureDisplaced(saveJournal, context.root, image.relativePath, staged);
-    return settle(journal, row, "conflict", captured ? DISPLACED_VERSION_KEPT : DISPLACED_VERSION_ON_DISK);
+    return settleDisplaced(context, journal, row, image, saveJournal, staged, from);
   }
   if (staged) {
     const proof = provenKept(saveJournal, context.root, staged);

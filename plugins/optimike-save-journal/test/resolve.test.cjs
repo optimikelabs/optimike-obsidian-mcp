@@ -47,13 +47,15 @@ function twoAtOneDeletion({ put }) {
   put("Notes/Twice.md", null, { event: "delete" });
 }
 
-function fixture(t, populate = defaultAlerts) {
+function fixture(t, populate = defaultAlerts, maxBytes = null) {
   const parent = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "save-journal-resolve-"));
   const vault = path.join(dir, "vault");
   const root = path.join(dir, "local");
   fs.mkdirSync(path.join(vault, "Notes"), { recursive: true });
   fs.writeFileSync(path.join(vault, "Notes", "Present.md"), "A note of the vault.\n");
+  const limit = bytes => fs.writeFileSync(path.join(root, "settings.json"), JSON.stringify({ retentionDays: 30, maxBytes: bytes }));
+  if (maxBytes) { fs.mkdirSync(root); limit(maxBytes); }
   let clock = Date.now() - 3_600_000;
   let journal = null;
   const open = () => journal = openJournal({ root, vault, syncRoots: [], now: () => clock, monotonicNow: () => clock });
@@ -74,7 +76,7 @@ function fixture(t, populate = defaultAlerts) {
   const folder = j.directory;
   close();
   const id = name => "loss:" + alerts[name].seq + ":" + alerts[name].triggerSeq;
-  return { dir, vault, root, folder, file: path.join(folder, DB_NAME), alerts, all, id, open, close, put, save };
+  return { dir, vault, root, folder, file: path.join(folder, DB_NAME), alerts, all, id, open, close, put, save, limit };
 }
 
 // A stdin that delivers its input only after `during` ran: what happens while the person types.
@@ -89,10 +91,16 @@ function typed(input, during) {
 async function run(argv, input, { during, hooks, io } = {}) {
   let out = "", err = "";
   const sink = append => new Writable({ write(chunk, _encoding, done) { append(chunk.toString()); done(); } });
-  const stdin = during ? typed(input, during) : Readable.from(input == null ? [] : [input]);
+  const stdin = Object.assign(during ? typed(input, during) : Readable.from(input == null ? [] : [input]), { isTTY: true });
   const code = await runResolve(argv, { stdin, stdout: sink(text => out += text), stderr: sink(text => err += text), env: {}, hooks, io });
   return { code, out, err };
 }
+// The same confirmation in another process: the function on an input that says it is a terminal (no pseudo-terminal here).
+const childResolve = (argv, input) => spawnSync(process.execPath, ["-e", `const { Readable } = require("node:stream");
+  const [argv, input] = JSON.parse(process.env.RESOLVE_TEST_INPUT);
+  require(${JSON.stringify(RESOLVE)}).runResolve(argv, { stdin: Object.assign(Readable.from([input]), { isTTY: true }) })
+    .then(code => { process.exitCode = code; });`],
+{ env: { ...process.env, RESOLVE_TEST_INPUT: JSON.stringify([argv, input]) }, encoding: "utf8", timeout: 60_000 });
 const argsFor = (s, action, alertId, reason = "r") => [action, s.folder, alertId, "--reason", reason, "--vault", s.vault];
 
 const journalBytes = folder => sha256(fs.readFileSync(path.join(folder, DB_NAME)));
@@ -291,7 +299,8 @@ test("unknown, malformed, non-canonical, publication and synthetic alertIds are 
     ["loss:1:-2", /Malformed/], ["loss:1:2:3", /Malformed/], ["loss:99999999999999999:1", /Malformed/], ["", /Malformed/],
     ["loss:01:02", /Malformed/], ["loss:0" + seq + ":" + triggerSeq, /Malformed/], ["loss:" + seq + ":0" + triggerSeq, /Malformed/],
     ["loss:+" + seq + ":" + triggerSeq, /Malformed/], [" loss:" + seq + ":" + triggerSeq, /Malformed/], ["LOSS:" + seq + ":" + triggerSeq, /Malformed/],
-    ["publication:plan-1", /obsidian_note_create_status/], ["loss:0:-5", /journal notice/], ["loss:0:-1000000000001", /journal notice/],
+    ["publication:plan-1", /obsidian_note_create_status/], ["loss:0:-1000000000001", /earlier journal file/],
+    ["loss:0:-5", /No open loss alert/], ["loss:0:-999999999999", /No open loss alert/], ["loss:0:-05", /Malformed/], ["loss:0:5", /Malformed/], ["loss:0:0", /Malformed/],
   ];
   for (const [alertId, pattern] of cases) {
     await unchanged(s, argsFor(s, "ignore", alertId), alertId + "\n", EXIT.refused, pattern);
@@ -346,7 +355,7 @@ test("H1: another process closes the alert just before the transaction: refused,
   const alertId = s.id("Notes/Restored.md");
   let child;
   const result = await run(argsFor(s, "restored", alertId, "mine"), alertId + "\n", { hooks: { beforeTransaction: () => {
-    child = spawnSync(process.execPath, [RESOLVE, ...argsFor(s, "ignore", alertId, "other")], { input: alertId + "\n", encoding: "utf8", timeout: 60_000 });
+    child = childResolve(argsFor(s, "ignore", alertId, "other"), alertId + "\n");
   } } });
   assert.equal(child.status, EXIT.done, child.stderr);
   assert.equal(result.code, EXIT.refused, result.err);
@@ -653,13 +662,27 @@ test("M3: a preimage-unknown alert announces no kept bytes, and closes like any 
   assert.equal(statusOf(s.folder, alert), "restored");
 });
 
-test("the real command: piped confirmation closes the alert while the server keeps its journal open; a wrong one cancels", t => {
+test("the real command refuses a confirmation that is not typed in a terminal, for every action and every kind of alert", async t => {
+  const s = fixture(t), full = fixture(t, refusedCapture, 256 * KIB);
+  for (const [at, action, alertId] of [[s, "ignore", s.id("Notes/Modified.md")], [s, "restored", s.id("Notes/Restored.md")],
+    [s, "confirm-deletion", s.id("Notes/Deleted.md")], [full, "ignore", "loss:0:-1"]]) {
+    const files = fs.readdirSync(at.folder), bytes = journalBytes(at.folder);
+    for (const input of [alertId + "\n", ""]) {
+      const result = spawnSync(process.execPath, [RESOLVE, ...argsFor(at, action, alertId)], { input, encoding: "utf8", timeout: 60_000 });
+      assert.equal(result.status, EXIT.refused, result.stdout + result.stderr);
+      assert.match(result.stderr, /typed by a person in a terminal/);
+      assert.equal(result.stdout, "", "nothing is asked");
+    }
+    assert.deepEqual([fs.readdirSync(at.folder), journalBytes(at.folder)], [files, bytes]);
+  }
+});
+
+test("another process closes the alert while the server keeps its journal open; a wrong confirmation cancels", t => {
   const s = fixture(t);
   const server = s.open();
   const alertId = s.id("Notes/Modified.md");
   const env = { ...process.env, OBSIDIAN_VAULT_PATH: s.vault };
-  const command = input => spawnSync(process.execPath, [RESOLVE, "ignore", s.folder, alertId, "--reason", "phone tidy-up"],
-    { input, env, encoding: "utf8", timeout: 60_000 });
+  const command = input => childResolve(argsFor(s, "ignore", alertId, "phone tidy-up"), input);
   const cancelled = command("not the id\n");
   assert.equal(cancelled.status, EXIT.cancelled, cancelled.stderr);
   assert.deepEqual(registryLines(s.folder), []);
@@ -748,7 +771,7 @@ test("R2-H2a: operator lock serializes concurrent resolutions and a 10-byte part
     const { Readable, Writable } = require("node:stream");
     const { runResolve } = require(${JSON.stringify(RESOLVE)});
     const argv = JSON.parse(process.env.K12_ARGV);
-    const input = Readable.from([process.env.K12_INPUT]);
+    const input = Object.assign(Readable.from([process.env.K12_INPUT]), { isTTY: true });
     const sink = () => new Writable({ write(_c, _e, cb) { cb(); } });
     runResolve(argv, {
       stdin: input, stdout: sink(), stderr: sink(), env: {},
@@ -962,4 +985,139 @@ test("R3-LOW-late-refusal: server closes alert while typing -> refused without c
   assert.equal(res.code, EXIT.refused, res.err);
   assert.match(res.err, /closed meanwhile/);
   assert.equal(fs.existsSync(path.join(s.folder, REGISTRY_NAME)), false, "no empty registry file created on late refusal");
+});
+
+// A full journal refuses captures. The refusal stays open, and agent writes stay refused, after room is back.
+const KIB = 1024, NO_ROOM = "Notes/No room.md";
+const refuse = (j, name) => assert.throws(() => j.append({ path: name, event: "create", origin: "external", observedMs: Date.now(),
+  bytes: Buffer.from("x".repeat(300 * KIB)) }), { code: "JOURNAL_CAPACITY" });
+const refusedCapture = ({ j }) => refuse(j, NO_ROOM);
+function refuseAgain(s, name) {
+  try { refuse(s.open(), name); } finally { s.close(); }
+}
+function capacity(s) {
+  try { return s.open().capacityStatus(); } finally { s.close(); }
+}
+
+test("ignore closes a refused capture, the only thing that kept the journal saturated once room is back", async t => {
+  const s = fixture(t, refusedCapture, 256 * KIB);
+  s.limit(8 * 1024 * KIB);
+  const before = capacity(s);
+  assert.deepEqual([before.saturated, before.causes.openRefusals, before.causes.refusedCapture], [true, 1, null], "only the open refusal is left");
+  if (fs.existsSync(SERVICE)) {
+    const { readSaveJournalAlerts } = await import(pathToFileURL(SERVICE).href);
+    const [loss] = readSaveJournalAlerts({ directory: s.folder, readerModule: path.join(PLUGIN, "reader.cjs"), vaultPath: s.vault },
+      { state: "open", limit: 50 }).losses;
+    assert.equal(loss.suspendsAgentWrites, true);
+    assert.match(loss.operatorCommand, /resolve\.cjs ignore .* loss:0:-1 --reason .* --vault "<vault-path>"$/);
+    assert.match(loss.operatorAction, /ask them to run operatorCommand in their own terminal/);
+    assert.ok(!JSON.stringify(loss).includes(JSON.stringify(s.vault).slice(1, -1)), "the vault path stays private");
+  }
+  const [notice] = lists(s.folder).open;
+  const { line, result } = await closes(t, s, "ignore", NO_ROOM, "ignored", notice);
+  assert.equal(line.reasonCode, "journal-capacity");
+  assert.match(result.out, /this version was refused, not copied then/);
+  assert.match(result.out, /Not checked +whether a version this notice stands for was copied since/);
+  const after = capacity(s);
+  assert.deepEqual([after.saturated, after.causes.openRefusals], [false, 0]);
+});
+
+test("closing a refused capture lifts no cause that lasts: a journal still full stays saturated", async t => {
+  const s = fixture(t, refusedCapture, 256 * KIB);
+  assert.equal((await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n")).code, EXIT.done);
+  const status = capacity(s);
+  assert.deepEqual([status.saturated, status.causes.openRefusals, status.causes.refusedCapture], [true, 0, "limit"]);
+});
+
+test("a refused capture is closed only by ignore, once, and only as it was shown", async t => {
+  const s = fixture(t, refusedCapture, 256 * KIB);
+  for (const action of ["restored", "confirm-deletion"]) {
+    await unchanged(s, argsFor(s, action, "loss:0:-1"), "loss:0:-1\n", EXIT.refused, /use ignore/);
+  }
+  await unchanged(s, argsFor(s, "ignore", "loss:0:-1"), "loss:0:-2\n", EXIT.cancelled);
+  // The same note refused once more while the person types: another refusal than the one shown.
+  const again = () => refuseAgain(s, NO_ROOM);
+  const raced = await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n", { during: again });
+  assert.equal(raced.code, EXIT.refused);
+  assert.match(raced.err, /not the alert that was shown/);
+  assert.equal(lists(s.folder).open.length, 1);
+  assert.equal((await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n")).code, EXIT.done);
+  const twice = await run(argsFor(s, "ignore", "loss:0:-1"), "loss:0:-1\n");
+  assert.equal(twice.code, EXIT.refused);
+  assert.match(twice.err, /already closed/);
+  assert.equal(registryLines(s.folder).length, 1);
+});
+
+test("ignore closes the alerts a full journal could only count, and no more than the count shown", async t => {
+  const s = fixture(t, ({ j, put }) => {
+    // Refusals a person handled stay as history in the reserve, until it can hold no more.
+    for (let index = 0, counted = false; !counted; index++) {
+      assert.ok(index < 400, "the reserve filled");
+      try { put("Notes/" + String(index).padStart(4, "0") + "x".repeat(180) + ".md", "x".repeat(300 * KIB), { event: "create" }); }
+      catch (error) { assert.equal(error.code, "JOURNAL_CAPACITY"); counted = error.persisted === false; }
+      const own = j.openDisappearances().filter(alert => alert.unrecorded === undefined);
+      try { j.resolveDisappearances(own.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })), "ignored"); }
+      catch (error) { if (error.code !== "JOURNAL_CAPACITY") throw error; }
+    }
+  }, 128 * KIB);
+  const id = "loss:0:-999999999999";
+  const before = capacity(s);
+  assert.equal(before.causes.unrecordedAlerts, 1);
+  const again = () => refuseAgain(s, "Notes/Later" + "x".repeat(180) + ".md");
+  const raced = await run(argsFor(s, "ignore", id), id + "\n", { during: again });
+  assert.equal(raced.code, EXIT.refused, raced.out);
+  assert.match(raced.err, /not the alert that was shown/);
+  assert.equal(capacity(s).causes.unrecordedAlerts, 2);
+  // The last alert it counted is a damaged stored copy: that version was copied, so it is not called refused.
+  const db = new DatabaseSync(s.file);
+  try {
+    db.prepare("UPDATE retention_clock SET unrecordedIntegrity = ? WHERE slot = 1").run(JSON.stringify({ n: 2, sha256: "a".repeat(64), path: "Notes/Damaged.md" }));
+  } finally { db.close(); }
+  const damaged = await run(argsFor(s, "ignore", id), "no\n");
+  assert.equal(damaged.code, EXIT.cancelled, damaged.err);
+  assert.match(damaged.out, /Kept bytes +none this command can point to \(a stored copy failed its SHA-256 check\)/);
+  const closed = await run(argsFor(s, "ignore", id), id + "\n");
+  assert.equal(closed.code, EXIT.done, closed.err);
+  assert.equal(capacity(s).causes.unrecordedAlerts, 0);
+});
+
+test("ignore closes the loss of a version an agent's replacement displaced; only a person closes it, and it never reopens", async t => {
+  const external = Buffer.from("A person saved this.\r\nExactly \u00e9.");
+  const displacement = { planId: "plan-1", path: "Notes/Displaced.md", bytes: external, published: Buffer.from("Published.\n") };
+  const s = fixture(t, ({ j, put }) => {
+    put("Notes/Displaced.md", "Before.\n", { event: "create" });
+    j.recordDisplacement(displacement);
+    // The note's history goes on, and the server's recovery may record the same displacement again.
+    j.reconcile("Notes/Displaced.md", Buffer.from("Published.\nThen edited.\n"));
+    j.recordDisplacement(displacement);
+  });
+  assert.equal(s.all.length, 1);
+  const [alert] = s.all;
+  assert.equal(alert.sha256, sha256(external));
+  assert.equal(alert.headSha256, sha256(displacement.published));
+  assert.equal(alert.recoveredAt, undefined);
+  const reader = openAlertReader(s.folder);
+  try { assert.deepEqual(Buffer.from(reader.restoreAlert(alert).bytes), external); } finally { reader.close(); }
+  const alertId = s.id("Notes/Displaced.md");
+  const cancelled = await run(argsFor(s, "ignore", alertId), "another\n");
+  assert.equal(cancelled.code, EXIT.cancelled);
+  assert.equal(statusOf(s.folder, alert), "open");
+  const closed = await run(argsFor(s, "ignore", alertId), alertId + "\n");
+  assert.equal(closed.code, 0, closed.err);
+  assert.equal(statusOf(s.folder, alert), "ignored");
+  const j = s.open();
+  j.recordDisplacement(displacement);
+  assert.deepEqual(j.openDisappearances(), []);
+  s.close();
+});
+
+test("a displaced version the journal has no room for keeps an alert that names its note", t => {
+  const external = Buffer.from("A person saved this.\n" + "x".repeat(4 * 1024 * 1024));
+  const s = fixture(t, ({ j, put }) => {
+    put("Notes/Displaced.md", "Before.\n", { event: "create" });
+    assert.throws(() => j.recordDisplacement({ planId: "plan-1", path: "Notes/Displaced.md", bytes: external,
+      published: Buffer.from("Published.\n") }), { code: "JOURNAL_CAPACITY" });
+  }, 2 * 1024 * 1024);
+  const { open } = lists(s.folder);
+  assert.deepEqual(open.map(alert => [alert.path, alert.reasonCode]), [["Notes/Displaced.md", "journal-capacity"]]);
 });

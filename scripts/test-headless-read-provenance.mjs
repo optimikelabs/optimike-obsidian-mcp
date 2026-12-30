@@ -337,10 +337,14 @@ if (modes.includes(mode)) {
       }
 
       const stale = await reloadedClient.call("obsidian_global_search", searchArguments);
-      assert.equal(stale.payload.provenance.lastRefreshAt, loaded.lastRefreshAt);
-      assert.equal(stale.payload.provenance.upstreamSync, "current");
+      assert.equal(stale.isError, true, "no candidate was readable: an empty result list would read as an absence");
+      assert.equal(stale.payload.error.code, "SERVICE_UNAVAILABLE");
+      assert.equal(stale.payload.error.details.reasonCode, "global_search_unreadable");
       assert.equal(stale.payload.provenance.partial, true);
-      assert.equal(stale.payload.results.length, 0, "reject contents from another inventory generation");
+      assert.equal(stale.payload.results, undefined, "reject contents from another inventory generation");
+      const staleList = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.equal(staleList.lastRefreshAt, loaded.lastRefreshAt);
+      assert.equal(staleList.upstreamSync, "current");
       config.upstreamSyncHeartbeatFile = undefined;
       const foreignCommit = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
       assert.equal(foreignCommit.partial, true, "a foreign commit invalidates the process inventory independently of Sync");
