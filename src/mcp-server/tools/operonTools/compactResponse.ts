@@ -133,10 +133,15 @@ function compactConfiguration(value: Json): Json {
 }
 
 /**
- * Requested values next to the current ones, for a dry-run. A value that does
- * not exist yet has no `before`: undefined is not serialized, null is.
+ * Requested values next to the current ones, for a dry-run. The receipt cannot
+ * tell why it holds no current value under a requested name: the value may not
+ * exist, may not have been read, or may be kept under Operon's canonical key.
  */
 function plannedChanges(before: Json, requested: Json): Json {
+  const planned = (current: unknown, item: unknown) =>
+    current === undefined
+      ? { beforeUnknown: true, requested: item }
+      : { before: current, requested: item };
   const changes: Json = {};
   for (const [group, value] of Object.entries(requested)) {
     if ((group === "fields" || group === "properties") && isRecord(value)) {
@@ -144,14 +149,11 @@ function plannedChanges(before: Json, requested: Json): Json {
       changes[group] = Object.fromEntries(
         Object.entries(value).map(([key, item]) => [
           key,
-          // Unread properties are unknown, not absent.
-          isRecord(current)
-            ? { before: current[key], requested: item }
-            : { beforeUnread: true, requested: item },
+          planned(isRecord(current) ? current[key] : undefined, item),
         ]),
       );
     } else {
-      changes[group] = { before: before[group], requested: value };
+      changes[group] = planned(before[group], value);
     }
   }
   return changes;

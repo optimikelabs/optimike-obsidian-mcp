@@ -305,18 +305,23 @@ try {
   assert.equal(dryRun.compact.planDigest, DIGEST);
   assert.equal(dryRun.compact.recoveryRef, RECOVERY_REF);
 
-  // Absent, null and unread are three different states.
+  // A dry-run never reads a missing current value as an absent one; null stays null.
   const absent = await call("operon_update_task", {
     ...update("absent-key", { patch: { fields: { taskType: "article" } } }), responseMode: "compact",
   });
-  assert.deepEqual(absent.value.changes, { fields: { taskType: { requested: "article" } } });
+  assert.deepEqual(absent.value.changes, { fields: { taskType: { beforeUnknown: true, requested: "article" } } });
+  // `echeance` names dateDue, which has a value: the receipt only holds it under the canonical key.
+  const visibleName = await call("operon_update_task", {
+    ...update("visible-key", { patch: { fields: { echeance: "2099-02-01" } } }), responseMode: "compact",
+  });
+  assert.deepEqual(visibleName.value.changes, { fields: { echeance: { beforeUnknown: true, requested: "2099-02-01" } } });
   const setAudience = { patch: { properties: { audience: "team" } }, responseMode: "compact" };
   const wasNull = await call("operon_update_task", update("null-key", setAudience));
   assert.deepEqual(wasNull.value.changes, { properties: { audience: { before: null, requested: "team" } } });
   const { properties: _unread, ...unreadTask } = task;
   state.before = unreadTask;
   const unread = await call("operon_update_task", update("unread-key", setAudience));
-  assert.deepEqual(unread.value.changes, { properties: { audience: { beforeUnread: true, requested: "team" } } });
+  assert.deepEqual(unread.value.changes, { properties: { audience: { beforeUnknown: true, requested: "team" } } });
   state.before = task;
 
   // Apply. The compact call replays the receipt: one native mutation only.
