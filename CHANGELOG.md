@@ -13,8 +13,8 @@ Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Ba
 
 ### Fixed
 
-- `operon_query_tasks` and `operon_list_tasks` find tasks by the visible label of a status (`Planned`) as well as its full value (`Project.Planned`), with and without Obsidian. A label used in several pipelines matches all of them, and composed and decomposed accents are equal. The label used to return `total: 0` without a warning.
-- With Obsidian, an unknown value in `statuses`, `statusIds`, `pipelines` or `pipelineIds` is refused with `reasonCode: operon_unknown_workflow_value`. `unknownFilters` names the refused values and the known ones. A known status without a task still returns 0, and a status that a task carries but the configuration does not have is found by its full value or its label. Without Obsidian, or from the stale snapshot, the configuration may be late: the query answers, and `limitations` names the unknown values and lists the known ones.
+- `operon_query_tasks` and `operon_list_tasks` find tasks by the visible label of a status (`Planned`) as well as its full value (`Project.Planned`), with and without Obsidian. A label used in several pipelines matches all of them, and composed and decomposed accents are equal. A full value selects its own status only. The label used to return `total: 0` without a warning.
+- With Obsidian, an unknown value in `statuses`, `statusIds`, `pipelines` or `pipelineIds` is refused with `reasonCode: operon_unknown_workflow_value`. `unknownFilters` names the refused values and the known ones. A known status without a task still returns 0, and a status that a task carries but the configuration does not have is found by its full value, which the known values include. Without Obsidian, or from the stale snapshot, the configuration may be late: the query answers, and `limitations` names the unknown values and lists the known ones.
 - Without Obsidian and without readable Operon pipelines, a `statuses` filter now answers from the stored values, with a warning. It was refused. `statusIds`, `pipelines` and `pipelineIds` are still refused in that case.
 
 ### Changed

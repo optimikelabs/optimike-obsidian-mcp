@@ -2968,10 +2968,26 @@ try {
       status: "Project.Retired", statusId: null, statusLabel: null, pipeline: null, pipelineId: null,
     });
     state.generation += 1;
-    for (const value of ["project.retired", "Retired"]) {
-      const retired = await legacyService.query({ statuses: [value] });
-      assert.deepEqual(retired.tasks.map((task) => task.operonId), ["bcd2345"], value);
+    const retired = await legacyService.query({ statuses: ["project.retired"] });
+    assert.deepEqual(retired.tasks.map((task) => task.operonId), ["bcd2345"]);
+    // Its label is not declared: refused, with the full value among the known ones.
+    await assert.rejects(legacyService.query({ statuses: ["Retired"] }), (error) =>
+      error.details?.reasonCode === "operon_unknown_workflow_value" &&
+      error.details.unknownFilters[0].known.includes("Project.Retired"), "Retired");
+    // A full value selects its own status only: not a longer stored value that
+    // ends with it, nor a declared label with the same text.
+    for (const [status, statusLabel] of [["Old.Project.InProgress", null], ["Alt.Project.InProgress", "Project.InProgress"]]) {
+      tasks[1] = makeTask("bcd2345", { status, statusId: null, statusLabel, pipeline: null, pipelineId: null });
+      state.generation += 1;
+      const exact = await legacyService.query({ statuses: ["Project.InProgress"] });
+      assert.deepEqual(exact.tasks.map((task) => task.operonId), ["abc1234"], status);
+      const long = await legacyService.query({ statuses: [status] });
+      assert.deepEqual(long.tasks.map((task) => task.operonId), ["bcd2345"], status);
     }
+    tasks[1] = makeTask("bcd2345", { status: "Prod.UK.Later", statusId: null, statusLabel: null, pipeline: null, pipelineId: null });
+    state.generation += 1;
+    await assert.rejects(legacyService.query({ statuses: ["UK.Later"] }), (error) =>
+      error.details?.reasonCode === "operon_unknown_workflow_value", "UK.Later");
     tasks[1] = current;
     state.generation += 1;
   }

@@ -155,12 +155,14 @@ anglais ne sont pas des identifiants d’automatisation durables.
 
 `statuses` accepte la valeur complète (`Project.Planned`) ou le libellé visible
 (`Planned`, dans tous les pipelines qui l’ont), sans tenir compte de la casse.
+La valeur complète d’un statut ne sélectionne que lui, même si un autre statut a
+ce texte comme libellé.
 Avec la configuration live, une valeur inconnue dans `statuses`, `statusIds`, `pipelines` ou `pipelineIds`
 renvoie `VALIDATION_ERROR` avec `reasonCode: "operon_unknown_workflow_value"` ;
 `unknownFilters` donne, par filtre, les valeurs inconnues (`unknown`) et connues
 (`known`, 200 au plus, puis `knownTruncated: true`). Un statut porté par une
-tâche mais absent de la configuration reste trouvable, par sa valeur complète ou
-par le libellé qu’elle contient (`Planned` dans `Old.Planned`).
+tâche mais absent de la configuration reste trouvable par sa valeur complète, que
+`known` liste. Il n’a pas de libellé déclaré : son libellé seul est inconnu.
 
 Un repli périmé ou une copie synchronisée peut être plus ancien que les tâches.
 La requête répond alors au lieu de refuser, et `limitations` nomme les valeurs

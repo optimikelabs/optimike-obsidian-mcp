@@ -820,18 +820,21 @@ assert.equal("properties" in stripped.tasks[0], false);
 }
 
 // statuses matches the full value or the visible label, in every pipeline that
-// has it. A status the configuration does not know is read from its stored value.
+// has it. Only declared labels count, and a full value goes before a label.
 {
   const withStatus = (operonId, status, statusLabel) => ({ ...task, operonId, status, statusLabel });
   const envelope = {
     source: "operon-live", stale: false, snapshotAt: "2026-07-20T12:00:00.000Z", snapshotAgeMs: 0,
     operonVersion: "4.4.0", bridgeVersion: "0.9.7", contractVersion: OPERON_CONTRACT_VERSION,
     snapshotSchemaVersion: 2, settingsSignature: "fnv1a32:01234567", generation: 42, capabilities, limitations: [],
+    workflow: { pipelines: [{ name: "Prod", statuses: [{ label: "Later", value: "Prod.Later" }] }] },
     tasks: [
       withStatus("proj001", "Project.Planned", "Planned"),
       withStatus("cont001", "Content.Planned", "Planned"),
       withStatus("retire1", "Old.Shelved", null),
-      withStatus("accent1", "Project.Planifie\u0301", null),
+      withStatus("accent1", "Project.Planifie\u0301", "Planifie\u0301"),
+      // This label is the full value of another status, declared without a task.
+      withStatus("nested1", "Alt.Prod.Later", "Prod.Later"),
       withStatus("nostat1", null, null),
     ],
   };
@@ -840,7 +843,9 @@ assert.equal("properties" in stripped.tasks[0], false);
     [["pLANNED"], ["proj001", "cont001"]],
     [["content.planned"], ["cont001"]],
     [["Old.Shelved"], ["retire1"]],
-    [["shelved"], ["retire1"]],
+    [["shelved"], []],
+    [["Prod.Later"], []],
+    [["Alt.Prod.Later"], ["nested1"]],
     [["Planifi\u00e9"], ["accent1"]],
     [[""], ["nostat1"]],
   ]) {

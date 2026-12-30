@@ -451,15 +451,34 @@ try {
         const retired = await read("query_tasks", { statuses: ["cn.retired"], forceRefresh: true });
         assert.deepEqual(retired.tasks.map(task => task.operonId), ["wrong01"]);
         // The settings copy may be older than the notes: a status it does not know
-        // is found by its label too, and its pipeline total says it may be too low.
+        // is found by its full value, which the warning lists when the label is
+        // asked, and its pipeline total says it may be too low.
         await writeFile(invalidStatus, "- [ ] New {{operonId:: wrong01}} {{status:: CN.Nouveau}}", "utf8");
-        for (const value of ["CN.Nouveau", "Nouveau"]) {
-          const recent = await read("query_tasks", { statuses: [value], forceRefresh: true });
-          assert.deepEqual(recent.tasks.map(task => task.operonId), ["wrong01"], value);
-        }
+        const recent = await read("query_tasks", { statuses: ["CN.Nouveau"], forceRefresh: true });
+        assert.deepEqual(recent.tasks.map(task => task.operonId), ["wrong01"]);
+        const byLabel = await read("query_tasks", { statuses: ["Nouveau"] });
+        assert.equal(byLabel.total, 0, "Nouveau");
+        assert.match(byLabel.limitations.join("\n"), /unknown value "Nouveau".*"CN\.Nouveau"/u);
         const pipelinePage = await read("query_tasks", { pipelines: ["CN"] });
         assert.equal(pipelinePage.tasks.some(task => task.operonId === "wrong01"), false);
         assert.match(pipelinePage.limitations.join("\n"), /belong to no pipeline here, so the total may be too low/u);
+        // A full value selects its own status only: not a longer stored value that
+        // ends with it, nor a declared label with the same text.
+        await writeFile(invalidStatus, [
+          "- [ ] Old {{operonId:: wrong01}} {{status:: Old.CN.Planifié}}",
+          "- [ ] Later {{operonId:: wrong02}} {{status:: Prod.UK.Later}}",
+          "- [ ] Alt {{operonId:: wrong03}} {{status:: Alt.CN.Planifié}}",
+        ].join("\n"), "utf8");
+        const altSettings = structuredClone(pluginData);
+        altSettings.taxonomy.pipelines.pipelines.push({ id: "pipeline_alt", name: "Alt", description: null,
+          statuses: [{ ...statuses[0], id: "alt0", label: "CN.Planifié" }] });
+        await writeFile(configurationFile, JSON.stringify(altSettings), "utf8");
+        for (const [value, ids] of [["CN.Planifié", ["child01"]], ["Old.CN.Planifié", ["wrong01"]],
+          ["Alt.CN.Planifié", ["wrong03"]], ["UK.Later", []], ["Prod.UK.Later", ["wrong02"]]]) {
+          const page = await read("query_tasks", { statuses: [value], forceRefresh: true });
+          assert.deepEqual(page.tasks.map(task => task.operonId), ids, "exact " + value);
+        }
+        await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
         await rm(invalidStatus);
         await rm(path.join(vault, notesPath));
         assert.equal((await read("list_tasks", { forceRefresh: true })).total, 1);
@@ -1277,7 +1296,7 @@ try {
           await assert.rejects(synchronized.query(query), error =>
             error.details.reasonCode === "operon_filesystem_filter_unsupported", JSON.stringify(query));
         }
-        for (const [value, total] of [["CN.Open", 1], ["Open", 1], ["Unheard", 0]]) {
+        for (const [value, total] of [["CN.Open", 1], ["Open", 0]]) {
           const page = await synchronized.query({ statuses: [value] });
           assert.equal(page.total, total, value);
           assert.match(page.limitations.join("\n"), /workflow configuration is unavailable/u, value);

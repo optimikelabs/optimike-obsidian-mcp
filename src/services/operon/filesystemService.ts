@@ -531,8 +531,8 @@ export class FilesystemOperonService {
         (id === null || !query.operonIds?.length || query.operonIds.includes(id))));
     this.checkQueryFields(query, view);
     if (!single) this.checkDuplicates(view.snapshot.tasks);
-    const projectedSnapshot = { ...view.snapshot, tasks: view.snapshot.tasks.map(filesystemTaskForRead) };
     const workflow = view.snapshot.capabilities.configuration && !view.legacyWithoutPipelines ? view.configuration.workflow : null;
+    const projectedSnapshot = { ...view.snapshot, workflow, tasks: view.snapshot.tasks.map(filesystemTaskForRead) };
     // The synchronized settings may be older than the notes: never authoritative.
     const warnings = checkWorkflowFilters(projectedSnapshot.tasks, query, workflow, false);
     const page = queryOperonSnapshot(projectedSnapshot, query);

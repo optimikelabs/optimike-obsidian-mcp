@@ -1718,16 +1718,6 @@ export function normalizeWorkflowName(value: unknown): string {
   return normalizeNeedle(String(value ?? "").normalize("NFC"));
 }
 
-/**
- * The visible label of a task's status. A status the configuration does not
- * know has no declared label: it is read from the stored "Pipeline.Label".
- */
-export function operonStatusLabel(task: Pick<OperonTask, "status" | "statusLabel">): string | null {
-  if (task.statusLabel) return task.statusLabel;
-  const dot = task.status?.indexOf(".") ?? -1;
-  return dot < 0 ? null : task.status!.slice(dot + 1).trim() || null;
-}
-
 function fieldValueIncludes(
   actual: OperonFieldValue | undefined,
   expected: string | string[],
@@ -1813,11 +1803,20 @@ export function matchesOperonTaskPath(path: string, query: Pick<OperonQuery, "pa
 export function filterOperonTasks(
   tasks: OperonTask[],
   query: Omit<OperonQuery, "limit" | "includeProperties" | "forceRefresh">,
+  workflow?: OperonConfiguration["configuration"]["workflow"] | null,
 ): OperonTask[] {
   const ids = new Set(query.operonIds ?? []);
   const sources = new Set(query.sources ?? []);
   const checkboxes = new Set(query.checkboxes ?? []);
   const statuses = new Set((query.statuses ?? []).map(normalizeWorkflowName));
+  // A requested full value ("Project.Planned") selects that status only. Any
+  // other value is compared with the labels declared in the configuration.
+  const statusLabels = new Set(statuses);
+  if (statuses.size > 0) {
+    for (const pipeline of workflow?.pipelines ?? [])
+      for (const status of pipeline.statuses) statusLabels.delete(normalizeWorkflowName(status.value));
+    for (const task of tasks) statusLabels.delete(normalizeWorkflowName(task.status));
+  }
   const statusIds = new Set((query.statusIds ?? []).map(normalizeWorkflowName));
   const pipelines = new Set((query.pipelines ?? []).map(normalizeWorkflowName));
   const pipelineIds = new Set((query.pipelineIds ?? []).map(normalizeWorkflowName));
@@ -1829,11 +1828,12 @@ export function filterOperonTasks(
     if (ids.size > 0 && !ids.has(task.operonId)) return false;
     if (sources.size > 0 && !sources.has(task.source)) return false;
     if (checkboxes.size > 0 && !checkboxes.has(task.checkbox)) return false;
-    // The full value ("Project.Planned") or the visible label ("Planned").
-    if (statuses.size > 0 && !statuses.has(normalizeWorkflowName(task.status))) {
-      const label = operonStatusLabel(task);
-      if (!label || !statuses.has(normalizeWorkflowName(label))) return false;
-    }
+    if (
+      statuses.size > 0 &&
+      !statuses.has(normalizeWorkflowName(task.status)) &&
+      !(task.statusLabel && statusLabels.has(normalizeWorkflowName(task.statusLabel)))
+    )
+      return false;
     if (statusIds.size > 0 && !statusIds.has(normalizeWorkflowName(task.statusId)))
       return false;
     if (pipelines.size > 0 && !pipelines.has(normalizeWorkflowName(task.pipeline)))
@@ -1985,7 +1985,7 @@ export function queryOperonSnapshot(
 ): OperonTaskPage {
   const query = OperonQuerySchema.parse(queryInput);
   const filtered = sortOperonTasks(
-    filterOperonTasks(snapshot.tasks, query),
+    filterOperonTasks(snapshot.tasks, query, snapshot.workflow),
     query,
     compareIdentity,
   );

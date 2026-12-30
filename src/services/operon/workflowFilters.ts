@@ -1,7 +1,6 @@
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import {
   normalizeWorkflowName,
-  operonStatusLabel,
   type OperonConfiguration,
   type OperonQuery,
   type OperonTask,
@@ -57,7 +56,7 @@ export function checkWorkflowFilters(
     pipelines: [...pipelines.map((pipeline) => pipeline.name), ...tasks.map((task) => task.pipeline)],
     pipelineIds: [...pipelines.map((pipeline) => pipeline.id), ...tasks.map((task) => task.pipelineId)],
   };
-  const labels = [...statuses.map((status) => status.label), ...tasks.map(operonStatusLabel)];
+  const labels = [...statuses.map((status) => status.label), ...tasks.map((task) => task.statusLabel)];
   const requested = (Object.keys(known) as WorkflowFilter[]).filter((filter) => query[filter]?.length);
   const refused: UnknownWorkflowFilter[] = [];
   for (const filter of requested) {
@@ -86,7 +85,7 @@ export function checkWorkflowFilters(
     `${filter}: unknown value ${quote(unknown)}. It may be misspelled, or newer than this copy of the Operon configuration. ` +
       `Known values: ${quote(known) || "none"}${knownTruncated ? ", and more" : ""}.`);
   if (!workflow && query.statuses?.length)
-    warnings.push("The Operon workflow configuration is unavailable. A status stored under a renamed property is not read, so the total may be too low.");
+    warnings.push("The Operon workflow configuration is unavailable. Labels cannot be resolved, so use the full stored value. A status stored under a renamed property is not read, so the total may be too low.");
   if (!authoritative && (query.pipelines?.length || query.pipelineIds?.length) &&
       tasks.some((task) => task.status?.trim() && !task.pipeline))
     warnings.push("Some tasks have a status that this copy of the Operon configuration does not know. They belong to no pipeline here, so the total may be too low.");
