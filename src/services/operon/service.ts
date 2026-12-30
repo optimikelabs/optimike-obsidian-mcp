@@ -1136,6 +1136,7 @@ export class OperonService {
         `Operon Bridge capability is unavailable: ${action}.`,
         this.requestContext(`operon_${action}`, {
           operonId,
+          reasonCode: "operon_bridge_capability_unavailable",
           capabilities: status.capabilities,
         }),
       );
@@ -1911,7 +1912,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Operon Bridge does not expose the required read capabilities.",
-        this.requestContext("fetchLiveOperonStatus"),
+        this.requestContext("fetchLiveOperonStatus", { reasonCode: "operon_bridge_capability_unavailable" }),
       );
     }
     if (status.index.duplicateConflictCount > 0) {
@@ -2609,6 +2610,7 @@ export class OperonService {
         BaseErrorCode.SERVICE_UNAVAILABLE,
         `Operon Bridge capability is unavailable: ${operation}.`,
         this.requestContext(`operon_${operation}`, {
+          reasonCode: "operon_bridge_capability_unavailable",
           capabilities: status.capabilities,
         }),
       );
@@ -2943,7 +2945,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Operon Bridge does not expose task-workflow recovery.",
-        this.requestContext("operonPendingRecoveries"),
+        this.requestContext("operonPendingRecoveries", { reasonCode: "operon_bridge_capability_unavailable" }),
       );
     }
     const requests: Array<{
@@ -2968,7 +2970,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Operon Bridge does not expose official Developer API recovery.",
-        this.requestContext("operonPendingRecoveries"),
+        this.requestContext("operonPendingRecoveries", { reasonCode: "operon_bridge_capability_unavailable" }),
       );
     }
     const recoveries: Record<string, unknown>[] = [];
@@ -3103,6 +3105,7 @@ export class OperonService {
           ? "Operon Bridge does not expose task-workflow recovery."
           : "Operon Bridge does not expose official Developer API recovery.",
         this.requestContext("operon_recover_mutation", {
+          reasonCode: "operon_bridge_capability_unavailable",
           recoveryRef: params.recoveryRef,
         }),
       );

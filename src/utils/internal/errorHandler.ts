@@ -333,6 +333,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "write_content_too_large",
   "write_batch_too_large",
   "mcp_operon_mutations_disabled",
+  "operon_bridge_capability_unavailable",
   "path_normalization_collision",
   "headless_entry_changed",
   "headless_markdown_plan_changed",
@@ -869,6 +870,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown, retryable
 function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
+  if (reasonCode === "operon_bridge_capability_unavailable")
+    return "The installed Operon Bridge does not offer this operation. Ask the vault owner to update it or check its permissions.";
   if (reasonCode === "global_search_unreadable")
     return "None of the candidate notes could be read. Check vault availability and retry.";
   if (reasonCode === "global_search_timeout")
@@ -1540,12 +1543,11 @@ export function publicMcpToolErrorPayload(
   const indexFreshness = code !== BaseErrorCode.SERVICE_UNAVAILABLE ? undefined
     : reasonCode === "link_index_building" ? { status: "building", relativeTo: "filesystem_cache" }
     : reasonCode === "link_index_refresh_failed" ? { status: "unavailable" } : undefined;
-  // Classified from the original reason: a masked one still guides, unnamed.
-  const originalDetails = safeMcpErrorDetails(error);
+  // From the public reason only: a masked one must not show through the guidance.
   const guidance = refusalGuidance({
     code,
     toolName: options.toolName,
-    reasonCode: readOwnDataProperty(originalDetails, "reasonCode") ?? readOwnDataProperty(originalDetails, "reason"),
+    reasonCode,
     dryRun: readOwnDataProperty(options.params, "dryRun") === true,
     retryable: publicDetails.retryable,
     mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
@@ -1558,7 +1560,9 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: publicErrorMessage(code, reasonCode, publicDetails.retryable),
+      message: guidance.nextAction === "retry"
+        ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
+        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction."),
       details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };

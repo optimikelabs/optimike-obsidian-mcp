@@ -1,5 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { emittedReasonCodes } from "./test-support/emitted-reason-codes.mjs";
@@ -29,7 +31,7 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
   // journal row, or filters a Bridge answer that is public only when listed in
   // SAFE_PUBLIC_REASON_CODES. Before adding a line, check that its values are classified.
   const relayed = new Set([
-    'src/utils/internal/errorHandler.ts: readOwnDataProperty(originalDetails, "reasonCode") ?? readOwnDataProperty(originalDetails, "reason")',
+    "src/utils/internal/errorHandler.ts: reasonCode",
     "src/services/operations/headlessNoteReplaceApply.ts: failure",
     "src/services/operations/headlessNoteCreateApply.ts: failure",
     "src/services/obsidianRestAPI/service.ts: bridgeReasonCode",
@@ -51,6 +53,28 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
   assert.deepEqual([...SAFE_PUBLIC_REASON_CODES].filter((code) => !REFUSAL_CLASSES.has(code)), [], "classify these public reasons");
 }
 
+// The scan reads every way a reason is written. One unclassified code each.
+{
+  const fixture = mkdtempSync(path.join(tmpdir(), "emitted-reason-codes-"));
+  try {
+    mkdirSync(path.join(fixture, "src"));
+    writeFileSync(path.join(fixture, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, types: [] }, include: ["src"] }));
+    writeFileSync(path.join(fixture, "src", "refusals.ts"), `
+      class McpError { constructor(code: string, message: string, details?: Record<string, unknown>) {} }
+      function fail(message: string, details: Record<string, unknown> = {}): never { throw new McpError("CONFLICT", message, details); }
+      function spread(details: { reason: string }): never { throw new McpError("CONFLICT", "x", { ...details, more: 1 }); }
+      function log(details: Record<string, unknown>) { console.log(details); }
+      export const plain = () => new McpError("CONFLICT", "x", { reasonCode: "injected_plain" });
+      export const quoted = () => new McpError("CONFLICT", "x", { "reasonCode": "injected_quoted" });
+      export const handed = () => fail("x", { reason: "injected_handed" });
+      export const spreaded = () => spread({ reason: "injected_spread" });
+      export const logged = () => log({ reason: "not_a_refusal" });
+    `);
+    assert.deepEqual([...emittedReasonCodes(fixture).codes.keys()].sort(),
+      ["injected_handed", "injected_plain", "injected_quoted", "injected_spread"]);
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+}
+
 // 2. Whatever the reason, the code, the tool and the emitted flags: closed
 // values, emitted flags kept, and never "retry" when a write may have happened.
 const tools = ["obsidian_read_note", "obsidian_update_note", "obsidian_text_patch_plan", "obsidian_text_patch_apply",
@@ -63,7 +87,9 @@ for (const reasonCode of [...REFUSAL_CLASSES.keys(), "reason_added_later", undef
       const label = JSON.stringify({ given, guidance });
       assert.ok(REFUSAL_NEXT_ACTIONS.includes(guidance.nextAction), label);
       assert.equal(guidance.retryable, retryable ?? guidance.nextAction === "retry", label);
-      if (mutationMayHaveApplied !== undefined) assert.equal(guidance.mutationMayHaveApplied, mutationMayHaveApplied, label);
+      // A refused recovery proves nothing about the write it was called to settle.
+      if (toolName.includes("recover")) assert.equal(guidance.mutationMayHaveApplied, true, label);
+      else if (mutationMayHaveApplied !== undefined) assert.equal(guidance.mutationMayHaveApplied, mutationMayHaveApplied, label);
       if (guidance.mutationMayHaveApplied) assert.ok(["reread_state", "ask_person"].includes(guidance.nextAction), label);
       if (guidance.nextAction === "retry") assert.equal(guidance.retryable, true, label);
       if (reasonCode === "reason_added_later" && toolName !== "obsidian_read_note" && mutationMayHaveApplied === undefined)
@@ -86,14 +112,18 @@ assert.deepEqual(guidanceOf(refuse("obsidian_note_replace_recover", CONFLICT, { 
 // The emission site knows better than the table.
 assert.deepEqual(guidanceOf(refuse("operon_create_task", CONFLICT, { reasonCode: "revision_conflict", retryable: true, mutationMayHaveApplied: false })),
   ["reread_state", true, false]);
-// A masked reason still guides, and stays unnamed.
-{
-  const masked = [...REFUSAL_CLASSES].find(([code, { nextAction, writeExcluded }]) =>
-    !SAFE_PUBLIC_REASON_CODES.has(code) && nextAction === "ask_person" && writeExcluded)[0];
-  const payload = refuse("obsidian_update_note", CONFLICT, { reasonCode: masked });
-  assert.deepEqual(guidanceOf(payload), ["ask_person", false, false]);
-  assert.ok(!JSON.stringify(payload).includes(masked));
-}
+// A masked reason answers exactly like no reason, for every call.
+for (const reasonCode of [...REFUSAL_CLASSES.keys()].filter((code) => !SAFE_PUBLIC_REASON_CODES.has(code)))
+  for (const code of [CONFLICT, SERVICE_UNAVAILABLE]) for (const toolName of ["obsidian_canvas_patch_plan", "obsidian_update_note"])
+    for (const key of ["reasonCode", "reason"]) {
+      const answer = ({ error: { message, details: { requestId, ...details } } }) => ({ message, details });
+      assert.deepEqual(answer(refuse(toolName, code, { [key]: reasonCode })), answer(refuse(toolName, code)), reasonCode);
+    }
+// The message agrees with the action.
+assert.match(refuse("obsidian_read_note", SERVICE_UNAVAILABLE).error.message, /Retry later/u);
+assert.match(refuse("obsidian_update_note", SERVICE_UNAVAILABLE).error.message, /Follow nextAction/u);
+assert.deepEqual(guidanceOf(refuse("operon_update_task", SERVICE_UNAVAILABLE, { reasonCode: "operon_bridge_capability_unavailable" }, { dryRun: true })),
+  ["ask_person", false, false], "a missing Bridge capability is not worth a retry");
 
 // 4. Released fields and texts stay as they were: the guidance only adds keys.
 for (const [toolName, code, details, message, released] of [

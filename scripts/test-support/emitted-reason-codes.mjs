@@ -6,7 +6,8 @@ const relative = (root, file) => path.relative(root, file).replaceAll("\\", "/")
 /**
  * Every reason code the server source can put in a refusal, resolved with the
  * type checker: `reasonCode` in any object literal, `reason` in the details of
- * a `new McpError(...)`. A parameter is followed to its call sites, so
+ * a `new McpError(...)` or of a function that hands them to one.
+ * A parameter is followed to its call sites, so
  * `fail("...", "canvas_node_missing")` counts, as does a prefix joined to a
  * closed set. `unresolved` lists the expressions whose value is not a closed
  * set of strings; callers must account for each of them.
@@ -31,8 +32,8 @@ export function emittedReasonCodes(root, { skip = [] } = {}) {
     if (ts.isNewExpression(node) && node.expression.getText() === "SaveJournalAlertsError")
       emissions.push(node.arguments[0]);
     if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isObjectLiteralExpression(node.parent)) {
-      const name = node.name.getText();
-      if (name === "reasonCode" || (name === "reason" && insideMcpError(node)))
+      const name = ts.isComputedPropertyName(node.name) ? undefined : node.name.text;
+      if (name === "reasonCode" || (name === "reason" && reachesMcpError(node, checker)))
         emissions.push(ts.isPropertyAssignment(node) ? node.initializer : node.name);
     }
     ts.forEachChild(node, visit);
@@ -106,8 +107,22 @@ function calleeName(expression) {
   return ts.isPropertyAccessExpression(expression) ? expression.name.text : expression.getText();
 }
 
-function insideMcpError(node) {
-  for (let parent = node.parent; parent && !ts.isStatement(parent); parent = parent.parent)
+function reachesMcpError(node, checker) {
+  for (let child = node, parent = node.parent; parent && !ts.isStatement(parent); child = parent, parent = parent.parent) {
     if (ts.isNewExpression(parent) && parent.expression.getText() === "McpError") return true;
+    if (!ts.isCallExpression(parent) || !parent.arguments.includes(child)) continue;
+    const callee = checker.getResolvedSignature(parent)?.declaration;
+    const parameter = callee?.parameters[parent.arguments.indexOf(child)];
+    if (parameter && callee.body && handsToMcpError(callee.body, checker.getSymbolAtLocation(parameter.name), checker)) return true;
+  }
   return false;
+}
+
+/** `new McpError(code, message, details)` or `{ ...details }` with this parameter. */
+function handsToMcpError(body, parameter, checker) {
+  const uses = (node) => (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === parameter) ||
+    ts.forEachChild(node, uses) === true;
+  const visit = (node) => (ts.isNewExpression(node) && node.expression.getText() === "McpError" &&
+    node.arguments?.slice(2).some(uses)) || ts.forEachChild(node, visit) === true;
+  return visit(body);
 }

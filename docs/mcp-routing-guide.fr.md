@@ -120,20 +120,20 @@ autorité de récupération.
 
 ## Après un refus
 
-Chaque appel d’outil refusé (`isError: true`) dit quoi faire ensuite, dans
-`error.details`, à côté de `reasonCode` :
+Un appel d’outil refusé avec `isError: true` dit quoi faire ensuite, dans
+`error.details`, à côté de `reasonCode` (exceptions plus bas) :
 
 | Champ                    | Sens                                                                                                                                 |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `nextAction`             | Ce qu’il faut faire maintenant, dans la liste fermée ci-dessous.                                                                     |
 | `retryable`              | Indique si la même requête, renvoyée, peut réussir.                                                                                  |
-| `mutationMayHaveApplied` | `true` si cet appel, ou l’écriture qu’il récupère, a pu modifier le coffre, ou si rien ne prouve le contraire. |
+| `mutationMayHaveApplied` | `true` si cet appel a pu modifier le coffre, ou si rien ne prouve le contraire. Une récupération refusée répond toujours `true`. |
 
 | `nextAction`   | À faire                                                                                                                              |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `retry`        | Renvoyer la même requête après une courte attente.                                                                                   |
 | `fix_request`  | Corriger la requête. La même serait refusée de nouveau.                                                                              |
-| `reread_state` | Relire d’abord l’état actuel (le statut de l’opération, puis la cible), puis replanifier. Ne pas renvoyer la même écriture.          |
+| `reread_state` | Relire d’abord le statut de l’opération, puis la cible. Replanifier seulement si ce statut montre que rien n’a été appliqué : jamais après `committed`, ni tant que le résultat reste incertain. |
 | `ask_person`   | S’arrêter et demander à une personne : il faut un réglage, un accord, Obsidian Desktop ou une réparation.                            |
 | `stop`         | Ni un nouvel essai ni une correction ne feront aboutir cette requête. Signaler le refus.                                             |
 
@@ -142,6 +142,12 @@ Suivre `nextAction` quand il diffère de `retryable`. Par exemple,
 l’écriture peut réussir, mais seulement après une nouvelle lecture. Quand
 `mutationMayHaveApplied` vaut `true`, `nextAction` vaut toujours `reread_state`
 ou `ask_person`.
+
+Une récupération refusée (`*_recover`, `operon_recover_mutation`) ne prouve rien
+sur l’écriture qu’elle devait régler. Elle répond toujours
+`mutationMayHaveApplied: true`, même quand le refus précède tout travail de
+récupération. `false` sur un statut ou une lecture ne concerne que cet appel, pas
+une écriture antérieure.
 
 Un refus sans `reasonCode` public porte aussi ces trois champs. Quelques refus
 n’ont pas d’objet `details` et les portent à côté du code d’erreur.
@@ -152,6 +158,10 @@ Exceptions :
   son propre `nextAction` : le nom de l’outil de statut à appeler.
 - Les reçus (`plan`, `apply`, `status`, `recover`) et les résultats de clôture
   gardent leurs propres valeurs de `nextAction`.
+- Les reçus de mutation Operon avec `ok: false` (`conflict`, `outcome-unknown`)
+  arrivent avec `isError: false` et n’ont pas de `nextAction`. Suivre leurs champs
+  `status`, `retryable` et `mutationMayHaveApplied`. Après `outcome-unknown`, relire
+  la tâche et les récupérations en attente avant toute autre écriture.
 - Les erreurs HTTP renvoyées avant l’exécution d’un outil ne portent pas
   `nextAction`.
 

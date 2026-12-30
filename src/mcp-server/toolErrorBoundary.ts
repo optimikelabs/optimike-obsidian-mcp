@@ -68,7 +68,7 @@ export function publicationToolRefusal(name: string) {
   const error = new McpError(BaseErrorCode.FORBIDDEN, "Only the configured Markdown note families may be published headlessly.",
     { reasonCode: "headless_publication_create_only" });
   return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(
-    publicMcpToolErrorPayload(error, { operation: "headlessPublicationAdmission", toolName: "headlessPublicationAdmission", params: {}, requestId: activeHttpRequestId() }),
+    publicMcpToolErrorPayload(error, { operation: "headlessPublicationAdmission", toolName: name, params: {}, requestId: activeHttpRequestId() }),
   ) }] };
 }
 

@@ -5,8 +5,8 @@ import { BaseErrorCode } from "../types-global/errors.js";
  * What an agent does after a refusal. Closed list, always in public refusals:
  * - retry: send the same request again, after a short wait;
  * - fix_request: change the request; the same one is refused again;
- * - reread_state: read the current state (operation status, then target), then
- *   plan again. The only answer, with ask_person, when a write may have happened;
+ * - reread_state: read the operation status, then the target; plan again only if
+ *   nothing was applied. With ask_person, the only answer when a write may have happened;
  * - ask_person: a setting, an approval or a repair needs a person;
  * - stop: neither a retry nor a correction makes this request succeed.
  */
@@ -119,7 +119,8 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "operon_filesystem_desktop_required", "operon_filesystem_filter_unsupported",
     "operon_filesystem_stored_schedule_unsupported",
     "write_mode_readonly", "write_requires_full_mode", "mcp_operon_mutations_disabled",
-    "operon_recovery_blocked_by_path_scope", "legacy_base_config_writes_enabled",
+    "operon_bridge_capability_unavailable", "operon_recovery_blocked_by_path_scope",
+    "legacy_base_config_writes_enabled",
     "headless_publication_create_only", "headless_markdown_plan_forbidden", "headless_markdown_publish_path_forbidden",
     "asset_import_disabled", "asset_file_ingress_disabled", "asset_file_host_not_allowed", "asset_policy_invalid",
     "asset_source_unavailable", "vault_timezone_conflict",
@@ -239,11 +240,14 @@ for (const [table, writeExcluded] of [[REFUSED_BEFORE_ANY_WRITE, true], [WRITE_N
   for (const nextAction of REFUSAL_NEXT_ACTIONS)
     for (const reasonCode of table[nextAction]) classified.push([reasonCode, { nextAction, writeExcluded }]);
 
-/** The one classification of refusal reasons, public or masked. */
+/**
+ * The one classification of refusal reasons. A masked reason is classified for
+ * the day it becomes public; until then its refusal is guided by the error code.
+ */
 export const REFUSAL_CLASSES: ReadonlyMap<string, RefusalClass> = new Map(classified);
 if (REFUSAL_CLASSES.size !== classified.length) throw new Error("A refusal reason is classified twice.");
 
-/** A refusal without a classified reason: only its error code is known. */
+/** A refusal without a public reason: only its error code is known. */
 const ACTION_BY_ERROR_CODE: Readonly<Record<BaseErrorCode, RefusalNextAction>> = {
   [BaseErrorCode.VALIDATION_ERROR]: "fix_request",
   [BaseErrorCode.NOT_FOUND]: "reread_state",
@@ -268,7 +272,7 @@ function callCannotWrite(toolName: string, dryRun: boolean): boolean {
   if (!tool) return false;
   return tool.annotationClass.startsWith("read-only") ||
     (tool.lifecycleRole === "plan" && !DATE_PREPARING_FAMILIES.has(tool.family)) ||
-    (tool.group === "tasks.operon.write" && toolName !== "operon_recover_mutation" && dryRun);
+    (tool.group === "tasks.operon.write" && dryRun);
 }
 
 function isRecovery(toolName: string): boolean {
@@ -282,9 +286,14 @@ export type RefusalGuidance = {
 };
 
 /**
- * Guidance of one refusal. `retryable` and `mutationMayHaveApplied` given by
- * the emission site are kept as they are; only missing ones are filled in.
- * Without proof, a call that can write may have written, and is never "retry".
+ * Guidance of one refusal, from public facts only: a masked reason must not be
+ * passed, or the answer would tell it apart. `retryable` and
+ * `mutationMayHaveApplied` given by the emission site are kept; missing ones are
+ * filled in. Without proof, a call that can write may have written, and is
+ * never "retry".
+ *
+ * One exception: a refused recovery proves nothing about the write it was
+ * called to settle, so it always says that this write may have applied.
  */
 export function refusalGuidance(refusal: {
   code: BaseErrorCode;
@@ -302,11 +311,9 @@ export function refusalGuidance(refusal: {
   if (!reason && refusal.retryable === true) nextAction = "retry";
   if (nextAction === "retry" && refusal.retryable === false) nextAction = "stop";
 
-  const mutationMayHaveApplied = typeof refusal.mutationMayHaveApplied === "boolean"
+  const mutationMayHaveApplied = isRecovery(toolName) || (typeof refusal.mutationMayHaveApplied === "boolean"
     ? refusal.mutationMayHaveApplied
-    : !callCannotWrite(toolName, refusal.dryRun === true) &&
-      // A refused recovery leaves the earlier write as uncertain as it was.
-      (!reason?.writeExcluded || (isRecovery(toolName) && nextAction !== "fix_request"));
+    : !callCannotWrite(toolName, refusal.dryRun === true) && !reason?.writeExcluded);
   if (mutationMayHaveApplied && nextAction !== "ask_person") nextAction = "reread_state";
   return {
     nextAction,
