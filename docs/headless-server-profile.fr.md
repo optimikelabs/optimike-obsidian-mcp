@@ -1234,7 +1234,10 @@ faut :
   garde les deux versions avant l'effet ; la reprise ne supprime un fichier
   d'étape qu'après que ce journal en a relu les octets exacts, et le garde
   sinon.
-- Un coffre de test : sa racine contient `.optimike-headless-test-vault`, qui
+- Un coffre autorisé : soit celui dont la configuration du serveur nomme
+  l'identité (voir « Autoriser un coffre par son identité » plus bas), soit un
+  coffre de test. La racine d'un coffre de test contient
+  `.optimike-headless-test-vault`, qui
   porte l'identité que le serveur calcule pour ce coffre (`vaultIdentity` dans
   `dist/services/operations/filesystemVaultIdentity.js` : chemin, périphérique,
   inode, date de naissance). Une copie dans un autre coffre ne correspond pas :
@@ -1259,8 +1262,8 @@ créations ci-dessus. Il tourne au démarrage, à chaque
 chaque `obsidian_note_replace_apply` (avant l'apply, jamais après), jamais à
 `obsidian_note_replace_status` ni à `obsidian_note_replace_recover`. Il n'écrit
 que le journal de sauvegarde, jamais le coffre, et ne change jamais la réponse
-de l'appel. Sans remplacements publiés (par défaut, plans seuls, ou coffre sans
-son marqueur), aucun de ces deux outils ne rapproche et la description de
+de l'appel. Sans remplacements publiés (par défaut, plans seuls, ou coffre non
+autorisé), aucun de ces deux outils ne rapproche et la description de
 `obsidian_save_journal_alerts` ne change pas.
 
 Une version qu'un autre écrivain enregistre entre le dernier contrôle et
@@ -1334,6 +1337,64 @@ le dossier renommé à sa place, puis appeler `obsidian_note_replace_recover`.
 Après un redémarrage, `obsidian_note_replace_status` peut aussi répondre
 `publication_unverified` sans `keptFile` tant que
 `obsidian_note_replace_recover` n'a pas tourné.
+
+#### Autoriser un coffre par son identité
+
+`OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY` nomme le seul coffre où ce serveur
+peut publier des remplacements de notes sans le marqueur de coffre de test. Le
+réglage est vide par défaut. Rempli, il décide seul : le marqueur est ignoré. Il
+vit dans la configuration du serveur : rien de ce qui écrit dans le coffre ne
+peut l'accorder, et une copie du coffre ne l'emporte pas.
+
+Calculer l'identité avec une commande qui ne fait que lire, sous le compte du
+serveur, dans son environnement (même conteneur, même `OBSIDIAN_VAULT`), depuis
+le dossier d'installation :
+
+```bash
+node --input-type=module -e 'const { realpathSync } = await import("node:fs"); const { vaultIdentity } = await import("./dist/services/operations/filesystemVaultIdentity.js"); console.log(vaultIdentity(realpathSync.native(process.env.OBSIDIAN_VAULT)))'
+```
+
+Copier ses 64 caractères dans le réglage. Le serveur n'affiche jamais
+l'identité ni le chemin du coffre au démarrage.
+
+Avec ce réglage et `note-replace` publié, le serveur refuse de démarrer, sans
+rien changer aux notes du coffre, sauf si tout ceci est vrai :
+
+| Vérifié au démarrage | Motif du refus |
+| --- | --- |
+| Le réglage est vide ou bien formé | `headless_replace_vault_identity_invalid` |
+| C'est l'identité de ce coffre | `headless_replace_vault_identity_mismatch` |
+| Les dossiers autorisés sont nommés | `headless_replace_directories_unset` |
+| Le reçu Sync et son âge maximal sont configurés | `headless_replace_sync_receipt_unset` |
+| Le journal de sauvegarde est configuré | `headless_replace_save_journal_unset` |
+| Il s'ouvre, accepte une écriture et n'est pas saturé | `headless_replace_save_journal_unavailable` |
+| Deux fichiers s'échangent vraiment dans chaque dossier autorisé | `headless_atomic_exchange_unavailable` |
+
+Le dernier contrôle crée deux fichiers cachés,
+`.optimike-exchange-check-<uuid>-a` et `-b`, les échange et les supprime : seul
+le système de fichiers du coffre peut répondre. Un serveur tué à cet instant
+peut les laisser ; ils ne contiennent que leur propre nom. Un reçu Sync périmé
+n'empêche pas le démarrage : il refuse chaque écriture.
+
+L'identité couvre le chemin du coffre, son numéro de périphérique, son inode et
+sa date de naissance. Un coffre déplacé ou restauré, ou un disque qui revient
+sous un autre numéro, a une autre identité, et le serveur refuse de démarrer
+tant qu'une personne ne l'a pas recalculée. Redémarrer ou recréer un conteneur
+sur le même montage la conserve. Un redémarrage de la machine ou de la machine
+virtuelle peut changer le numéro de périphérique. Avant de compter sur ce
+réglage, lancer la commande ci-dessus et
+`stat -c '%d %i %W' "$OBSIDIAN_VAULT"` avant et après un redémarrage complet,
+puis comparer. L'état du worker porte le nom de cette même identité : si elle
+change, les opérations interrompues avant ne sont plus retrouvées.
+
+Pour ne plus publier de remplacements, vider le réglage et redémarrer. Les
+outils disparaissent. Un remplacement interrompu juste avant n'est ni écrit ni
+réglé : chaque démarrage le signale sur stderr (`headless_replace_unsettled`)
+avec le fichier gardé à côté de la note, et le journal de sauvegarde contient
+toujours la version d'avant et le remplacement. Remettre le réglage et
+redémarrer le règle sans réécrire la note. Ensuite, vider le réglage et retirer
+`note-replace` des deux listes de familles. Si les deux listes sont vides dès le
+premier redémarrage, ce signalement n'apparaît pas.
 
 #### Revenir à une version du journal de sauvegarde
 

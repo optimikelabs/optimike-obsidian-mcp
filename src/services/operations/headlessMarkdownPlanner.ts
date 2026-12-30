@@ -1,12 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { PUBLICATION_SCOPE } from "./headlessPublicationScope.js";
-import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { constants, existsSync, type BigIntStats } from "node:fs";
+import { lstat, open, readdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { config } from "../../config/index.js";
 import { logger } from "../../utils/internal/logger.js";
+import { StartupFailure } from "../../utils/internal/startupFailure.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
@@ -22,7 +23,8 @@ import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentit
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { PUBLISHED_REPLACEMENT } from "./filesystemWriteEffect.js";
-import { markedTestVault } from "./headlessReplacePublication.js";
+import { ATOMIC_EXCHANGE_UNAVAILABLE, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
+import { replacementAuthorized, saveJournalRefusal } from "./headlessReplacePublication.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
@@ -347,7 +349,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       expectedBefore: seal.basis.sha256, bytes: Buffer.from(plan.nextContent, "utf8"),
       publication: {
         journal: { planId: plan.operationId, journalRoot: config.headlessCreateSaveJournalDirectory,
-          journalModule: config.headlessCreateSaveJournalModule },
+          journalModule: config.headlessCreateSaveJournalModule,
+          ...(config.headlessReplaceVaultIdentity ? { vaultIdentity: config.headlessReplaceVaultIdentity } : {}) },
         sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
       } } };
   }
@@ -412,8 +415,74 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (found.length) process.stderr.write(`Kept staging files of note replacements, never removed by this server (one may hold another version of a note; check before removing): ${found.join(", ")}\n`);
   }
 
-  /** The vault root holds the test vault marker with this vault's identity (the worker checks it again under the lock). */
-  testVaultMarked() { return markedTestVault(this.authority.root, this.authority.binding); }
+  /** Replacements may be published in this vault: its identity is the one set in the configuration or, without that
+   * setting, its root holds the test vault marker. The worker asks the same function again under the lock. */
+  testVaultMarked() { return replacementAuthorized(this.authority.root, this.authority.binding, config.headlessReplaceVaultIdentity); }
+
+  /** Startup of a vault authorized by its identity in the configuration: every guarantee a replacement needs is checked
+   * now, and a missing one refuses to start. A stale Sync receipt does not: each replacement checks it. The messages name
+   * settings, never the identity nor the vault's path. */
+  private async checkAuthorizedVault(journalRoot: string) {
+    const refuse = (reasonCode: string, message: string) => new StartupFailure(`${reasonCode}: ${message}`);
+    if (!this.testVaultMarked()) throw refuse("headless_replace_vault_identity_mismatch",
+      "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY is not the identity of this server's vault: another vault, a copy, a moved vault, or a disk whose number changed. Compute it again only if this is the vault you mean to authorize.");
+    if (!config.upstreamSyncHeartbeatFile || !path.isAbsolute(config.upstreamSyncHeartbeatFile) || config.upstreamSyncWriteMaxAgeSeconds === undefined) {
+      throw refuse("headless_replace_sync_receipt_unset",
+        "Set OBSIDIAN_SYNC_HEARTBEAT_FILE (absolute path) and OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS before authorizing note replacements in a vault: each one needs a fresh Sync receipt.");
+    }
+    const cause = saveJournalRefusal({ planId: "startup-check", journalRoot, journalModule: config.headlessCreateSaveJournalModule },
+      this.authority.root, new HeadlessOperationJournal(this.authority).refusedPreparations());
+    if (cause) throw refuse("headless_replace_save_journal_unavailable",
+      `The save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR cannot keep both versions of a note now (${cause}): it must open, accept a write and not be saturated.`);
+    const failure = await this.exchangeFailure();
+    if (failure) throw refuse(ATOMIC_EXCHANGE_UNAVAILABLE,
+      `The allowed directories of this vault cannot atomically exchange two files (${failure}): Linux renameat2 and a filesystem that supports RENAME_EXCHANGE are required.`);
+  }
+
+  /** Whether the exchange really answers where notes would be replaced: only the vault's own filesystem can tell, so two
+   * private hidden files are created, exchanged and removed in each allowed directory (the root when none exists yet). */
+  private async exchangeFailure(): Promise<string | undefined> {
+    const exchange = nativeFilesystemExchange();
+    if (!exchange) return "UNAVAILABLE";
+    const { root } = this.authority;
+    const directories: string[] = [];
+    for (const prefix of config.headlessMarkdownApplyAllowedPathPrefixes) {
+      const directory = path.join(root, prefix);
+      // Never through a link, nor outside the vault: a replacement there is refused anyway.
+      if (await realpath(directory).catch(() => undefined) === directory && (await lstat(directory)).isDirectory()) directories.push(directory);
+    }
+    for (const directory of directories.length ? directories : [root]) {
+      const id = randomUUID();
+      const pair = ["a", "b"].map(name => path.join(directory, `.optimike-exchange-check-${id}-${name}`));
+      const created: string[] = [];
+      try {
+        for (const file of pair) { await writeFile(file, path.basename(file), { flag: "wx", mode: 0o600 }); created.push(file); }
+        exchange(pair[0], pair[1]);
+        if (await readFile(pair[0], "utf8") !== path.basename(pair[1]) || await readFile(pair[1], "utf8") !== path.basename(pair[0])) return "NOT_EXCHANGED";
+      } catch (error) {
+        const code = error instanceof McpError ? error.details?.reasonCode : (error as NodeJS.ErrnoException)?.code;
+        return code === ATOMIC_EXCHANGE_UNAVAILABLE ? "UNSUPPORTED" : typeof code === "string" ? code : "UNKNOWN";
+      } finally {
+        for (const file of created) await unlink(file).catch(() => {});
+      }
+    }
+    return undefined;
+  }
+
+  /** A replacement interrupted before its settlement, in a vault where replacements are no longer authorized or published:
+   * it is left exactly as it is and named on stderr, for a person. True when there is one. */
+  private reportUnsettledReplacement(): boolean {
+    try {
+      if (!existsSync(this.authority.journal)) return false;
+      const pending = new HeadlessOperationJournal(this.authority).transaction(tx => tx.pending());
+      if (!pending) return false;
+      process.stderr.write(`headless_replace_unsettled: a note replacement was interrupted (operation ${pending.slice(0, 12)}) and note replacements are no longer enabled for this vault, so nothing was written and nothing was settled. The note holds its earlier version, the replacement, or a later change. The save journal keeps the first two; a staging file next to the note, listed below when there is one, may be the only copy of another version, so do not remove it. To settle the replacement without writing the note again, restore the authorization and the note-replace family, then restart.\n`);
+      return true;
+    } catch (error) {
+      logger.warning(`The state of interrupted headless replacements could not be read (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`);
+      return false;
+    }
+  }
 
   /** The worker's row of a replacement, read only. */
   replacementRow(plan: ObsidianNoteReplacePlan) {
@@ -426,10 +495,18 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       const root = config.headlessCreateSaveJournalDirectory;
       // Fail closed: without the save journal, recovery can prove nothing about a staging file, so it keeps them all.
       if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
-      try { await this.recoverReplacements(); }
-      catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
+      if (config.headlessReplaceVaultIdentity) {
+        // A refusal still names the staging files an interrupted replacement left: no later step of this start would.
+        try { await this.checkAuthorizedVault(root); } catch (error) { await this.reportStagingFiles(); throw error; }
+      }
+      // Without authorization (setting emptied, marker removed), an interrupted replacement is reported, never settled.
+      if (!this.testVaultMarked()) this.reportUnsettledReplacement();
+      else {
+        try { await this.recoverReplacements(); }
+        catch (error) { logger.warning(`Startup recovery of headless replacements failed (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`); }
+      }
       await this.reportStagingFiles();
-    }
+    } else if (this.reportUnsettledReplacement()) await this.reportStagingFiles();
     if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
     // A loss while the server was stopped opens its alert now, for creations and replacements alike: what each
     // prepared path holds is recorded before any status confirms it (save journal setting only; never throws).
