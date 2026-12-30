@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DAMAGE, IDENTICAL_DAMAGE, KILLED_DAMAGE, KILLED_LIVE, LIVE, PENDING_DAMAGE, PENDING_LIVE, STOP_FAULTS, SUPERSEDED_DAMAGE, UNREADABLE, addDisplacedAlerts, addSupersededAlert, damage } from "./faults.mjs";
+import { DAMAGE, DATED_LIVE, IDENTICAL_DAMAGE, KILLED_DAMAGE, KILLED_LIVE, LIVE, PENDING_DAMAGE, PENDING_LIVE, STOP_FAULTS, SUPERSEDED_DAMAGE, TWICE_DAMAGE, UNREADABLE, addDisplacedAlerts, addSupersededAlert, damage } from "./faults.mjs";
 import { fingerprints } from "./fingerprint.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -53,7 +53,7 @@ async function stopOf(key) {
 const stopKeys = [...controls, ...STOP_FAULTS.map(fault => STOPPED + "|" + fault)];
 await each([undefined, ...Object.keys(LIVE)], live);
 await each(stopKeys, stopOf);
-await each(["identical", "pending", "killed", "superseded", "neighbour", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name === "identical" ? "displaced" : name, name));
+await each(["identical", "pending", "killed", "superseded", "neighbour", "twice", "dated", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE), ...Object.keys(DATED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in DATED_LIVE ? live(name, "dated") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name === "identical" ? "displaced" : name, name));
 // The product under test may not signal every displaced version of a person yet. The judge must say so, and the calibration
 // goes on from the same tranche with the alerts a correct product would store. It says nothing good about the product.
 async function control(name, what) {
@@ -119,6 +119,15 @@ for (const [name, what] of [["superseded", "version confirmée, puis deux écrit
 }
 if (supersededProven) await each(Object.keys(SUPERSEDED_DAMAGE), name => damaged(name, "superseded"));
 for (const [name, wanted] of Object.entries(supersededProven ? SUPERSEDED_DAMAGE : {})) row("tolérée", name, wanted, results.get(name));
+// A loss signalled at the first of two changes: green under the older version that first held the line.
+const twice = results.get("twice"), twiceProven = twice.verdict === "GREEN" && twice.disappearances.byAlertOnOlderVersion === 1;
+console.log(`${twiceProven ? "vert    " : "INVALIDE"}  contrôle deux changements d’une personne : ${show(twice)} ${JSON.stringify(twice.disappearances ?? {})}`);
+if (twiceProven) await each(Object.keys(TWICE_DAMAGE), name => damaged(name, "twice"));
+for (const [name, wanted] of Object.entries(twiceProven ? TWICE_DAMAGE : {})) row("changes", name, wanted, results.get(name));
+// The normal update of the dates the server sets is no loss, once the save journal knows these fields.
+const dated = results.get("dated"), datedProven = dated.verdict === "GREEN" && dated.disappearances.causes.displaced === 2;
+console.log(`${datedProven ? "vert    " : "INVALIDE"}  contrôle dates du serveur : ${show(dated)} ${JSON.stringify(dated.disappearances ?? {})}`);
+for (const [name, wanted] of Object.entries(datedProven ? DATED_LIVE : {})) row("dates", name, wanted, results.get(name));
 const stopsReached = controls.every(name => results.get(name).reached === true);
 for (const name of controls) console.log(`${results.get(name).reached ? "vert    " : "INVALIDE"}  arrêt    ${name} : ${JSON.stringify(results.get(name))}`);
 for (const fault of STOP_FAULTS) {
@@ -126,9 +135,9 @@ for (const fault of STOP_FAULTS) {
   rows.push({ family: "arrêt", name: fault, wanted: "not reached", caught, passage });
   console.log(`${caught ? "pris    " : "NON PRIS"}  arrêt    ${fault.padEnd(28)} attendu non atteint      -> ${JSON.stringify(passage)}`);
 }
-const caught = rows.filter(entry => entry.caught).length, planned = Object.keys(LIVE).length + Object.keys(DAMAGE).length + UNREADABLE.length + STOP_FAULTS.length + Object.keys(PENDING_DAMAGE).length + Object.keys(PENDING_LIVE).length + Object.keys(IDENTICAL_DAMAGE).length + Object.keys(KILLED_DAMAGE).length + Object.keys(KILLED_LIVE).length + Object.keys(SUPERSEDED_DAMAGE).length;
-const valid = reached && stopsReached && pendingProven && killedProven && identicalProven && supersededProven && caught === planned;
-console.log(`\nÉtalonnage : ${caught}/${planned} défauts pris, contrôles ${reached && stopsReached && pendingProven && killedProven && identicalProven && supersededProven ? "verts" : "invalides"} -> juge ${valid ? "VALIDE" : "NON VALIDE"}`);
+const caught = rows.filter(entry => entry.caught).length, planned = Object.keys(LIVE).length + Object.keys(DAMAGE).length + UNREADABLE.length + STOP_FAULTS.length + Object.keys(PENDING_DAMAGE).length + Object.keys(PENDING_LIVE).length + Object.keys(IDENTICAL_DAMAGE).length + Object.keys(KILLED_DAMAGE).length + Object.keys(KILLED_LIVE).length + Object.keys(SUPERSEDED_DAMAGE).length + Object.keys(TWICE_DAMAGE).length + Object.keys(DATED_LIVE).length;
+const proven = reached && stopsReached && pendingProven && killedProven && identicalProven && supersededProven && twiceProven && datedProven, valid = proven && caught === planned;
+console.log(`\nÉtalonnage : ${caught}/${planned} défauts pris, contrôles ${proven ? "verts" : "invalides"} -> juge ${valid ? "VALIDE" : "NON VALIDE"}`);
 const json = option("json", path.join(work, "calibration.json"));
 writeFileSync(json, JSON.stringify({ valid, caught, planned, productSignalsDisplaced, productSignalsIdentical, seed, ...fingerprints(repo), healthy, rows }, null, 2));
 process.exitCode = valid ? 0 : 1;

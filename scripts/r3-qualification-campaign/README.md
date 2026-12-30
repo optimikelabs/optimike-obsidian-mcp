@@ -95,10 +95,22 @@ every campaign already started.
 - **Made precise before the freeze (2026-12-30), after a red pilot; not the original text.** On `670ee358`, a confirmed agent
   version was rewritten twice without confirmation: the first rewrite kept its lines, the second dropped some. The server
   rightly opened an alert on the confirmed version; the judge only looked at the agent's previous write and called it false.
-  An alert on a confirmed agent version that is not required is now tolerated only if the head it names really lost one of
-  that version's lines: if that head kept them all, it is a `false-alert`. It is tolerated too on an older confirmed version
+  An alert on a confirmed agent version that is not required is a `false-alert` when the head it names kept every line of
+  that version. It is tolerated when that head lost one of them, and, counted apart, when the campaign does not know that head. It is tolerated too on an older confirmed version
   that already carried the lost lines, since the journal reports a line under the version that first held it. No alert that
   was required stops being so.
+- **Made precise after a red campaign (2026-12-30); not the original text.** On the frozen candidate `b3ef4480`, after 153
+  saves and no lost byte, a person dropped a line that two confirmed agent versions held. The server opened a right alert:
+  it quoted the line and named the version that dropped it. The person then saved again and lost nothing. The judge
+  compared the alert with the last content only, and counted a loss without an alert. An alert under an older agent
+  version now counts when its head is one of the changes that took lines of this version away, and every line missing
+  from the last content must be quoted by an open alert whose own head lacks it. No alert, a closed one, one that does not
+  quote the line, or one whose head is a content from before the loss keeps the verdict `ROUGE`. An alert under the exact
+  version still covers that version, even if more lines leave later.
+- **Setting added the same day.** The server sets the dates of some notes in fields named `created_at` and `updated_at`.
+  The save journal excuses the normal update of the date fields it knows, and its README asks for `managedDateFields` when
+  they do not have the default names. The campaign had not set it, so a version displaced on a dated note opened one alert
+  too many. It sets it now; `dates-undeclared` shows what happens without it.
 - **Stop.** The first blocking defect stops the campaign and gives back its cause. Any correction of the server, the
   journal or the judge starts the count again. If the same family of defect comes back on a corrected version, the
   launcher refuses to start: the owner decides, and `--arbitrated` records that decision.
@@ -110,12 +122,14 @@ every campaign already started.
 - `judge.mjs` runs in its own process while no server runs. It imports nothing of the product. It looks for every expected
   version itself, on the disk and in a private copy of the journal's SQLite files, and recomputes every digest. An answer
   of the server is a claim to check, never a proof. What it cannot read makes the run invalid, never green.
-- `calibrate.mjs` proves the judge before any measure. 44 faults must each be caught **for its own reason**: 7 faulty
+- `calibrate.mjs` proves the judge before any measure. 48 faults must each be caught **for its own reason**: 7 faulty
   servers, 20 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of
   an unknown outcome, 1 unknown outcome without its race, 3 on identical versions, 3 on a creation answered `failed`, 2
-  alerts opened on an agent's version whose lines were all still there. The untouched system, the real stop points, one
+  alerts opened on an agent's version whose lines were all still there, 3 on an alert that names an earlier change than the
+  last one, 1 save journal that was not told which fields hold the dates. The untouched system, the real stop points, one
   proven unknown outcome, the identical versions, one creation killed too early, and a right alert that is not required
-  (one confirmed version, then two) must be green. One fault missed, and the launcher does not start. When the product
+  (one confirmed version, then two), a person's second save after a signalled loss, and the dates the server sets must be
+  green. One fault missed, and the launcher does not start. When the product
   does not raise the alert on a displaced version, or opens it under another plan, the control stores the alert a
   correct product would store, says so, and records `productSignalsDisplaced: false`: the judge is then proven, and the
   campaign will be red.

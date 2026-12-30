@@ -561,6 +561,33 @@ async function supersededRound(random, neighbour) {
   await displacedOnce(random, name, base => drop(random, base, first));
 }
 
+/** For calibration: a person drops a line that two confirmed agent versions held, the server sees it, then the person saves
+ * again without losing anything. The alert names the change that took the line away, not the last one. */
+async function twiceRound(random) {
+  await up();
+  scenario = "a person drops a line, then saves again";
+  const name = freshName(random, false), first = fresh(random, { eol: "\n" });
+  await apply(await seal("create", name, first, null));
+  const base = look(name);
+  await apply(await seal("replace", name, append(random, String(base)), base));
+  humanWrite(random, name, drop(random, String(read(name)), first), { inPlace: false });
+  look(name);
+  await reconcile(random);
+  humanWrite(random, name, append(random, String(read(name))), { inPlace: false });
+  look(name);
+}
+/** For calibration: on two notes whose dates the server sets, an agent's exchange displaces a person's version, without then
+ * with a stop right after it. The agent's first version only lost its modification date, which the server moved forward. */
+async function datedRound(random) {
+  await up({ NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_FAULT_DIR: path.join(dirs.root, "seams") });
+  scenario = "dated note, displaced version";
+  const names = [freshName(random, true), freshName(random, true)];
+  for (const name of names) await apply(await seal("create", name, fresh(random, { dated: true, eol: "\n" }), null));
+  await delay(31_000);   // the date manager's default interval between two updates of that field
+  await displacedOnce(random, names[0], base => append(random, base));
+  passage("dated note, then a stop", (await stopAt(random, AFTER_EXCHANGE, () => names[1], { text: base => append(random, base) })).reached, { notes: names });
+}
+
 /** Fills a small filesystem to its last byte, and gives the function that empties it again. */
 function fill(place) {
   const ballast = path.join(disks[place], "ballast"), fd = openSync(ballast, "w");
@@ -639,7 +666,7 @@ async function main() {
     serial = nonce = created = 0;
     const random = stream(seed, tranche, round), startedAt = Date.now();
     record({ t: "round", round, resumed });
-    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, displaced: displacedRound, killed: killedRound, superseded: supersededRound, neighbour: random => supersededRound(random, true), full: fullRound })[profile](random);
+    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, displaced: displacedRound, killed: killedRound, superseded: supersededRound, twice: twiceRound, dated: datedRound, neighbour: random => supersededRound(random, true), full: fullRound })[profile](random);
     scenario = "checkpoint"; await settle(); await reconcile(random);
     await lists();
     await down();

@@ -161,6 +161,9 @@ export function judge(directory) {
       if (after && matches(first.save, after.sha256) && !matches(second.save, after.sha256)) { items[i] = second; items[i + 1] = first; }
     }
     let current = null, agent = null, confirmed = null;
+    // Every change that took lines of the last agent's version away, in order: the journal names as head the content it
+    // read at its reconciliation, which is the change that lost the line or any later one.
+    let since = [];
     const committed = [];
     items.forEach((item, position) => {
       const next = items[position + 1];
@@ -178,7 +181,7 @@ export function judge(directory) {
           for (const earlier of committed) if (gone.some(line => linesOf(bytesOf.get(earlier.id)).has(line))) transient.add(earlier.id);
         }
         if (save.committed) { confirmed = save; committed.push(save); }
-        agent = save; current = item;
+        agent = save; current = item; since = [];
         return;
       }
       const content = item.save ? bytesOf.get(item.save.id) : item.step.blob ? observedBytes(item.step.sha256) : null;
@@ -186,10 +189,11 @@ export function judge(directory) {
       if (current?.save?.by === "human" && current.save.announced && unasked(name, item.from)) outOfReach.add(current.save.id);
       if (agent && agent.committed && (content === null || !keeps(content, bytesOf.get(agent.id)))) {
         // Required once a settled reconciliation saw the loss, or once a governed write was planned on the lossy version.
+        since.push(content);
         const until = next ? records[next.to]?.at ?? Infinity : Infinity;
         const judged = triggers.some(trigger => trigger.index > item.to && trigger.startedAt >= item.at + SETTLED_MS && trigger.startedAt < until);
         const absorbed = next?.save?.by === "agent" && next.save.committed && item.save && isBase(next.save, item.save);
-        if (judged || absorbed || !next) needSignal.set(agent.id, { save: agent, cause: absorbed && !judged ? "overwritten-then-rewritten" : content === null ? "removed" : "overwritten", by: content, why: absorbed && !judged ? "lost, then replaced by " + next.save.id + " before a reconciliation" : "lost" });
+        if (judged || absorbed || !next) needSignal.set(agent.id, { save: agent, cause: absorbed && !judged ? "overwritten-then-rewritten" : content === null ? "removed" : "overwritten", by: content, heads: [...since], why: absorbed && !judged ? "lost, then replaced by " + next.save.id + " before a reconciliation" : "lost" });
         else transient.add(agent.id);
       }
       current = item;
@@ -223,11 +227,14 @@ export function judge(directory) {
   const names = (alert, save) => alert.path === save.path && (alert.sha256 === save.sha256 || (save.dated && store.blobs.has(alert.sha256) && isSave(save, store.blobs.get(alert.sha256))));
   // A line an agent's version took over from an earlier agent's version of the same note is reported under that earlier
   // one. The loss is then signalled only if open alerts on this very change quote every line that is gone.
-  const quoted = (save, by) => {
+  const quoted = (save, by, heads) => {
     if (!by) return false;
-    const older = store.alerts.filter(alert => alert.open && alert.path === save.path && alert.head === sha(by)
+    // The head of such an alert is one of the changes that took lines of this version away, never an older content; and a
+    // line counts as quoted only by an alert whose own head lacks it.
+    const lacking = new Map(heads.filter(Boolean).map(bytes => [sha(bytes), linesOf(bytes)]));
+    const older = store.alerts.filter(alert => alert.open && alert.path === save.path && lacking.has(alert.head)
       && [...saves.values()].some(other => other.committed && other.index < save.index && names(alert, other)));
-    const after = linesOf(by), all = new Set(older.flatMap(alert => alert.missing));
+    const after = linesOf(by), all = new Set(older.flatMap(alert => alert.missing.filter(line => !lacking.get(alert.head).has(line))));
     return older.length > 0 && [...linesOf(bytesOf.get(save.id))].every(line => after.has(line) || all.has(line));
   };
   // Any other form of alert counts too, if the server lists it for this note with this version's digest, and the journal
@@ -244,9 +251,9 @@ export function judge(directory) {
   const required = [...needSignal.values()].sort((a, b) => a.save.index - b.save.index);
   // Every alert under its own plan first: what is left over can only be an alert under another one.
   for (const entry of required) { entry.alert = own(entry.save, entry.plan); if (entry.alert && entry.plan) used.add(entry.alert.id); }
-  for (const { save, why, by, cause, plan, alert } of required) {
+  for (const { save, why, by, cause, plan, alert, heads } of required) {
     if (alert) { signals.alert++; continue; }
-    if (save.by === "agent" && quoted(save, by)) { signals.olderVersion++; continue; }
+    if (save.by === "agent" && quoted(save, by, heads)) { signals.olderVersion++; continue; }
     const other = plan && own(save);
     if (other) { used.add(other.id); violate("misnamed-alert", save, `${why}: its alert ${other.id} names plan ${String(other.plan).slice(0, 16)}, not ${plan.slice(0, 16)}`, cause, { plan, alert: other.id }); }
     else violate("unsignalled", save, why + ": no open alert names this version at this path", cause, { plan });

@@ -16,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fingerprints } from "./fingerprint.mjs";
 import { readRegistry } from "./judge.mjs";
-import { COUNTED_BY_EXCHANGE, DISK_CASES, DISPLACED, EXCHANGES, KILLED, LIMITS, MAX_MINUTES, MINIMUMS, NOT_REQUIRED, PENDING, familyName, familyOf, leastOf, OUT_OF_REACH, SAVES, STOPS, STOP_RULE } from "./rules.mjs";
+import { COUNTED_BY_EXCHANGE, DATES, DISK_CASES, DISPLACED, EARLIER_CHANGE, EXCHANGES, KILLED, LIMITS, MAX_MINUTES, MINIMUMS, NOT_REQUIRED, PENDING, familyName, familyOf, leastOf, OUT_OF_REACH, SAVES, STOPS, STOP_RULE } from "./rules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const option = (name, fallback) => { const at = process.argv.indexOf("--" + name); return at < 0 ? fallback : process.argv[at + 1]; };
@@ -192,6 +192,8 @@ ${table}
 - ${PENDING}
 - ${KILLED}
 - ${NOT_REQUIRED}
+- ${EARLIER_CHANGE}
+- ${DATES}
 - ${STOP_RULE}
 
 ## Passages obligatoires${manifest.pilot ? " (un pilote ne les exige pas)" : ""}

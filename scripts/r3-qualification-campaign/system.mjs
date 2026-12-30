@@ -29,6 +29,9 @@ export async function prepareVault(repo, dirs) {
   writeFileSync(path.join(manager, "data.json"), JSON.stringify({ enableAutoUpdate: true, enableCreateTime: true,
     headerCreated: DATE_FIELDS[0], headerUpdated: DATE_FIELDS[1], dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: RAW, hashTrackingMode: "both" }));
   writeFileSync(path.join(dirs.vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
+  // The save journal excuses the normal update of the date fields it knows. Its README asks for this setting when they do
+  // not have the default names.
+  writeFileSync(path.join(dirs.journal, "settings.json"), JSON.stringify({ managedDateFields: DATE_FIELDS }));
   const { vaultIdentity } = await import(pathToFileURL(path.join(repo, "dist/services/operations/filesystemVaultIdentity.js")).href);
   writeFileSync(path.join(dirs.vault, ".optimike-headless-test-vault"), vaultIdentity(dirs.vault) + "\n");
 }

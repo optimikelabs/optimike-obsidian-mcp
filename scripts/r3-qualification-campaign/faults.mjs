@@ -38,6 +38,11 @@ export const IDENTICAL_DAMAGE = { "identical-other-note-omitted": "unsignalled:d
 /** Faults on an agent's version whose disappearance is not required (rules.mjs, NOT_REQUIRED): its alert, or a second one, names
  * a head that still holds all its lines. */
 export const SUPERSEDED_DAMAGE = { "superseded-alert-too-early": "false-alert", "superseded-alert-twice": "false-alert" };
+/** Faults on an alert that names an earlier change than the last one, played on a tranche where a person dropped a line, then saved
+ * again: the alert is missing, it quotes no line, or its head is an older content that still held the line. */
+export const TWICE_DAMAGE = { "first-change-omitted": "unsignalled:overwritten", "first-change-quotes-nothing": "unsignalled:overwritten", "first-change-names-an-older-head": "unsignalled:overwritten" };
+/** A save journal that was not told which fields hold the dates: it reports their normal update as a loss. */
+export const DATED_LIVE = { "dates-undeclared": "false-alert" };
 export const DAMAGE = {
   "silent-loss": "unrecoverable",             // the replaced version is no longer in the journal
   "altered-same-length": "altered-bytes",     // one byte of a kept version differs, same length
@@ -165,7 +170,16 @@ export function damage(directory, name) {
   };
   const forget = row => { sql(db => db.prepare("DELETE FROM disappearances WHERE seq = ? AND triggerSeq = ?").run(row.seq, row.triggerSeq)); const registry = path.join(directory, "registry.jsonl"), id = `loss:${row.seq}:${row.triggerSeq}`;
     writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => { if (!line.includes('"t":"listed"')) return line; const entry = JSON.parse(line); entry.ids = entry.ids.filter(other => other !== id); entry.items = entry.items.filter(item => item.id !== id); return JSON.stringify(entry); }).join("\n")); };
+  // The alert on the line a person dropped before saving again.
+  const firstChange = edit => { const last = need(saves.filter(save => save.scenario === "a person drops a line, then saves again" && save.outcome === "committed").at(-1), "agent version before the two changes");
+    const row = sql(db => need(db.prepare("SELECT seq, triggerSeq, report FROM disappearances WHERE resolvedMs IS NULL").all().find(entry => JSON.parse(entry.report).path === last.path), "alert on the dropped line"));
+    if (!edit) return forget(row);
+    const value = JSON.parse(row.report); edit(value, last);
+    return sql(db => db.prepare("UPDATE disappearances SET report = ? WHERE seq = ? AND triggerSeq = ?").run(JSON.stringify(value), row.seq, row.triggerSeq)); };
   switch (name) {
+    case "first-change-omitted": return firstChange();
+    case "first-change-quotes-nothing": return firstChange(value => { value.details.missing = []; });
+    case "first-change-names-an-older-head": return firstChange((value, last) => { value.headSha256 = last.sha256; });
     case "failed-bytes-lost": {
       const save = need(saves.find(candidate => candidate.outcome === "failed"), "failed creation"), staging = path.join(directory, "staging");
       for (const entry of readdirSync(staging)) rmSync(path.join(staging, entry), { recursive: true });
@@ -247,9 +261,10 @@ if (storeFault) {
 // ---- the faulty server: `node faults.mjs <fault> <checkout> <tranche directory>` ----
 if (process.argv[1] && path.resolve(process.argv[1]) === self) {
   const [, , fault, repo, root] = process.argv;
-  if (!(fault in LIVE) && !(fault in PENDING_LIVE) && !(fault in KILLED_LIVE) && !STOP_FAULTS.includes(fault)) throw new Error("unknown live fault " + fault);
+  if (!(fault in LIVE) && !(fault in PENDING_LIVE) && !(fault in KILLED_LIVE) && !(fault in DATED_LIVE) && !STOP_FAULTS.includes(fault)) throw new Error("unknown live fault " + fault);
   const vault = process.env.OBSIDIAN_VAULT, store = path.join(root, "save-journal");
   if (fault === "forget-on-restart") for (const name of existsSync(store) ? readdirSync(store) : []) rmSync(path.join(store, name), { recursive: true });
+  if (fault === "dates-undeclared") rmSync(path.join(store, "settings.json"), { force: true });
   const env = { ...process.env, ...(fault.startsWith("store-") ? { R3_CAMPAIGN_STORE_FAULT: fault, NODE_OPTIONS: "--no-warnings --import=" + pathToFileURL(self).href } : {}) };
   // The stop point never fires; with "slow-answer", its apply is not answered either, as after a real stop.
   if (STOP_FAULTS.includes(fault)) { env.R3_FAULT_STOP = env.OPTIMIKE_TEST_R3_CRASH ? "1" : ""; delete env.OPTIMIKE_TEST_R3_CRASH; }
