@@ -53,15 +53,29 @@ every campaign already started.
 - **A person's version displaced by an agent's exchange** needs an open alert, stored and listed, that names the note and
   the digest of *that* version. The agent's receipt, or a notice that names only the agent's version, does not count: it is
   a disappearance without an alert.
+- **One alert for each exchange.** An alert on one note does not cover another note, even with the same bytes, and an alert
+  a person closed does not cover a later exchange on the same note. Two alerts for one loss are counted apart: a defect to
+  report, not a loss, and it does not stop the campaign.
 - **Minimum passages**, on top of the random draw, counted only when really reached: 10 for each of the 11 stop points,
-  30 deletions, 30 renames, 3 for each of the 7 full-disk cases. A missing one leaves the campaign `INCOMPLET`.
+  30 deletions, 30 renames, 3 for each of the 7 full-disk cases, and 10 of each case of identical versions: one text
+  displaced on two notes, then again on the first one after its alert was closed. A missing one leaves the campaign
+  `INCOMPLET`.
   "Reached" is never deduced from a refusal, a timeout or a missing answer: the process that stops itself leaves a witness
   naming the point (`witness.mjs`), and a write placed just before an exchange must have been consumed there.
 - **Unknown outcomes.** One can be accepted, outside the 3,000: `save_journal_publication_pending`, when a person saved
   after the exchange and before its confirmation. The registry must show that race, the exact bytes of both must be found,
   and an open notice must name this plan and this note after a restart. A missing proof is a violation
   (`unproven-unknown`); the same answer without the race, or any other unknown outcome, leaves the campaign `INCOMPLET`.
-  `failed` is accepted, outside the 3,000 too, only at the stop point `create linking_recorded`, with the bytes found.
+  `failed` is accepted, outside the 3,000 too, only at the stop point `create linking_recorded`, with the bytes found,
+  and in the case added below.
+- **Changed before the freeze (2026-12-30), not an original rule.** `failed / publication_private_file_unidentified`, after
+  a kill, is accepted too, outside the 3,000 and counted apart. The first rule left the campaign `INCOMPLET` for it. It was
+  seen once on `b37da3ed`, for 30 creations killed at random: the creation was killed before its private file was
+  identified, and the server says for good that it cannot certify it. That answer is documented and loses nothing. It is
+  accepted only if the registry shows the campaign's own kill between the start and that answer, if the exact bytes are
+  found (the report says where: journal, private file or note), and if the path holds nothing or those exact bytes, with no
+  person's note touched. Missing bytes or any other content is a violation; without a proven kill, or for any other reason,
+  the campaign stays `INCOMPLET`. The report gives the number out of the creations killed.
 - **Not required.** Some disappearances of an agent's version cannot be asked of the server (replaced again before it had
   any occasion to look). Their bytes are still required, and the report prints how many there were.
 - **Stop.** The first blocking defect stops the campaign and gives back its cause. Any correction of the server, the
@@ -75,10 +89,11 @@ every campaign already started.
 - `judge.mjs` runs in its own process while no server runs. It imports nothing of the product. It looks for every expected
   version itself, on the disk and in a private copy of the journal's SQLite files, and recomputes every digest. An answer
   of the server is a claim to check, never a proof. What it cannot read makes the run invalid, never green.
-- `calibrate.mjs` proves the judge before any measure. 30 faults must each be caught **for its own reason**: 7 faulty
+- `calibrate.mjs` proves the judge before any measure. 36 faults must each be caught **for its own reason**: 7 faulty
   servers, 14 damaged stores or disks, 4 unreadable inputs, 2 stop points wrongly held for reached, 2 missing proofs of an
-  unknown outcome, 1 unknown outcome without its race. The untouched system, the real stop points and one proven unknown
-  outcome must be green. One fault missed, and the launcher does not start. When the product does not raise the alert on a
+  unknown outcome, 1 unknown outcome without its race, 3 on identical versions, 3 on a creation answered `failed`. The
+  untouched system, the real stop points, one proven unknown outcome, the identical versions and one creation killed too
+  early must be green. One fault missed, and the launcher does not start. When the product does not raise the alert on a
   displaced version, the control adds the alert a correct product would store, says so, and records
   `productSignalsDisplaced: false`: the judge is then proven, and the campaign will be red.
 - `faults.mjs` holds those faults, `system.mjs` drives the server, `fingerprint.mjs` binds a result to the exact server,
@@ -89,6 +104,10 @@ A round mixes creations, replacements, a person's saves (in place or by rename),
 brought back, stale plans, two agents on one base, concurrent saves, SIGKILL at a random moment to the server, its
 worker or both, one of the product's stop points, restarts, and a checkpoint judged at its end.
 
+To displace one text again, the campaign first closes the alert of its synthetic journal through the store, as the
+extension does. The operator command `resolve.cjs` only takes an answer typed by a person in a terminal, and the campaign
+does not get around that.
+
 A full disk is a real one: the vault with its staging directory, the save journal and the server's state each live in a
 small memory filesystem, filled to its last byte between a plan and its apply.
 
@@ -96,5 +115,6 @@ small memory filesystem, filled to its last byte between a plan and its apply.
 
 Other devices are simulated by writes to one disk; no real Sync; no phone; no capture inside Obsidian; a killed process
 is not a power cut. An alert is checked up to the answer of the tool, not up to a person who sees it, and nobody plays the
-restoration of a version: the judge checks that its exact bytes are there. Two limits documented by the product are not reached either: a writer that holds the note open by
-descriptor across the exchange, and a version of another device that never arrived.
+restoration of a version: the judge checks that its exact bytes are there. Two limits documented by the product are not
+reached either: a writer that holds the note open by descriptor across the exchange, and a version of another device that
+never arrived.

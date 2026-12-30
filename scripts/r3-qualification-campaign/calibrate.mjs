@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DAMAGE, LIVE, PENDING_DAMAGE, PENDING_LIVE, STOP_FAULTS, UNREADABLE, addDisplacedAlert, damage } from "./faults.mjs";
+import { DAMAGE, IDENTICAL_DAMAGE, KILLED_DAMAGE, KILLED_LIVE, LIVE, PENDING_DAMAGE, PENDING_LIVE, STOP_FAULTS, UNREADABLE, addDisplacedAlerts, damage } from "./faults.mjs";
 import { fingerprints } from "./fingerprint.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +32,7 @@ async function live(fault, profile = "calibration", folder = fault ?? "healthy")
 }
 const show = result => result.verdict + " " + JSON.stringify(result.violationsByKind ?? result.reason?.slice(-300) ?? {});
 function row(family, name, wanted, result) {
-  const caught = wanted === "INVALID" || wanted === "INCOMPLETE" ? result.verdict === wanted : result.verdict === "RED" && result.violations.some(({ kind, cause }) => wanted === (wanted.includes(":") ? kind + ":" + cause : kind));
+  const caught = wanted === "DUPLICATE" ? result.verdict === "GREEN" && result.duplicateAlerts === 1 : wanted === "INVALID" || wanted === "INCOMPLETE" ? result.verdict === wanted : result.verdict === "RED" && result.violations.some(({ kind, cause }) => wanted === (wanted.includes(":") ? kind + ":" + cause : kind));
   rows.push({ family, name, wanted, caught, verdict: result.verdict, violationsByKind: result.violationsByKind ?? null, reason: result.reason ?? null });
   console.log(`${caught ? "pris    " : "NON PRIS"}  ${family.padEnd(8)} ${name.padEnd(28)} attendu ${String(wanted).padEnd(16)} -> ${show(result)}`);
 }
@@ -53,17 +53,20 @@ async function stopOf(key) {
 const stopKeys = [...controls, ...STOP_FAULTS.map(fault => STOPPED + "|" + fault)];
 await each([undefined, ...Object.keys(LIVE)], live);
 await each(stopKeys, stopOf);
-await each(["pending", ...Object.keys(PENDING_LIVE)], name => name === "pending" ? live(undefined, "pending", "pending") : live(name, "pending"));
-let healthy = results.get(undefined);
-// The product under test may not signal a person's displaced version yet. The judge must say so, and the calibration goes
-// on from the same tranche with the alert a correct product would store. It says nothing good about the product.
-const productSignalsDisplaced = !healthy.violations?.some(violation => violation.cause === "displaced");
-if (!productSignalsDisplaced && healthy.violations.length === 1) {
-  console.log("à noter   le produit jugé ne nomme pas la version humaine déplacée : la campagne sera ROUGE sur cette version. Le contrôle continue avec cette alerte ajoutée.");
-  addDisplacedAlert(path.join(work, "healthy"));
-  await node([path.join(here, "judge.mjs"), path.join(work, "healthy"), "--json", path.join(work, "healthy/control.json")]);
-  healthy = JSON.parse(readFileSync(path.join(work, "healthy/control.json"), "utf8"));
+await each(["identical", "pending", "killed", ...Object.keys(PENDING_LIVE), ...Object.keys(KILLED_LIVE)], name => name in PENDING_LIVE ? live(name, "pending") : name in KILLED_LIVE ? live(name, "killed") : live(undefined, name, name));
+// The product under test may not signal every displaced version of a person yet. The judge must say so, and the calibration
+// goes on from the same tranche with the alerts a correct product would store. It says nothing good about the product.
+async function control(name, what) {
+  const result = results.get(name === "healthy" ? undefined : name);
+  const silent = result.violations?.filter(violation => violation.cause === "displaced") ?? [];
+  if (!silent.length || silent.length !== result.violations.length) return { result, signals: !silent.length };
+  console.log(`à noter   le produit jugé ne signale pas ${what} (${silent.length}) : la campagne sera ROUGE sur cette version. Le contrôle continue avec les alertes ajoutées.`);
+  addDisplacedAlerts(path.join(work, name), silent);
+  await node([path.join(here, "judge.mjs"), path.join(work, name), "--json", path.join(work, name, "control.json")]);
+  return { result: JSON.parse(readFileSync(path.join(work, name, "control.json"), "utf8")), signals: false };
 }
+const { result: healthy, signals: productSignalsDisplaced } = await control("healthy", "la version humaine déplacée");
+const { result: identical, signals: productSignalsIdentical } = await control("identical", "chaque version humaine déplacée aux octets identiques");
 // A green control proves something only if the round reached every obligation.
 const reached = healthy.verdict === "GREEN" && healthy.recovery.journal > 0 && healthy.disappearances.byAlert > 0 && healthy.disappearances.causes.displaced > 0 && healthy.outOfReach.total > 0 && healthy.saves.byHuman > 0;
 console.log(`${reached ? "vert    " : "INVALIDE"}  contrôle vrai système : ${show(healthy)} ${JSON.stringify(healthy.saves ?? {})} ${JSON.stringify(healthy.disappearances ?? {})}`);
@@ -88,6 +91,17 @@ const pending = results.get("pending"), pendingProven = pending.verdict === "GRE
 console.log(`${pendingProven ? "vert    " : "INVALIDE"}  contrôle issue inconnue admise : ${show(pending)} ${JSON.stringify(pending.saves ?? {})}`);
 if (pendingProven) await each(Object.keys(PENDING_DAMAGE), name => damaged(name, "pending"));
 for (const [name, wanted] of [...Object.entries(pendingProven ? PENDING_DAMAGE : {}), ...Object.entries(PENDING_LIVE)]) row("inconnue", name, wanted, results.get(name));
+// A creation answered "failed" after the campaign's own kill: admitted with its bytes and nothing else in its place.
+const killed = results.get("killed"), killedProven = killed.verdict === "GREEN" && killed.saves.killed.failed === 1;
+console.log(`${killedProven ? "vert    " : "INVALIDE"}  contrôle création « failed » après arrêt brutal : ${show(killed)} ${JSON.stringify(killed.saves?.killed ?? {})}`);
+if (killedProven) await each(Object.keys(KILLED_DAMAGE), name => damaged(name, "killed"));
+for (const [name, wanted] of [...Object.entries(killedProven ? KILLED_DAMAGE : {}), ...Object.entries(KILLED_LIVE)]) row("arrêtée", name, wanted, results.get(name));
+// Identical versions: three exchanges displaced one text, two of them still open, one closed by the campaign.
+const identicalPassages = existsSync(path.join(work, "identical/registry.jsonl")) ? readFileSync(path.join(work, "identical/registry.jsonl"), "utf8").split("\n").filter(line => line.includes('"t":"passage"') && line.includes('"reached":true')).length : 0;
+const identicalProven = identical.verdict === "GREEN" && identicalPassages === 2 && identical.disappearances.causes.displaced === 3 && identical.duplicateAlerts === 0;
+console.log(`${identicalProven ? "vert    " : "INVALIDE"}  contrôle versions identiques : ${show(identical)} ${identicalPassages}/2 cas atteints ${JSON.stringify(identical.disappearances ?? {})}`);
+if (identicalProven) await each(Object.keys(IDENTICAL_DAMAGE), name => damaged(name, "identical"));
+for (const [name, wanted] of Object.entries(identicalProven ? IDENTICAL_DAMAGE : {})) row("jumelles", name, wanted, results.get(name));
 const stopsReached = controls.every(name => results.get(name).reached === true);
 for (const name of controls) console.log(`${results.get(name).reached ? "vert    " : "INVALIDE"}  arrêt    ${name} : ${JSON.stringify(results.get(name))}`);
 for (const fault of STOP_FAULTS) {
@@ -95,9 +109,9 @@ for (const fault of STOP_FAULTS) {
   rows.push({ family: "arrêt", name: fault, wanted: "not reached", caught, passage });
   console.log(`${caught ? "pris    " : "NON PRIS"}  arrêt    ${fault.padEnd(28)} attendu non atteint      -> ${JSON.stringify(passage)}`);
 }
-const caught = rows.filter(entry => entry.caught).length, planned = Object.keys(LIVE).length + Object.keys(DAMAGE).length + UNREADABLE.length + STOP_FAULTS.length + Object.keys(PENDING_DAMAGE).length + Object.keys(PENDING_LIVE).length;
-const valid = reached && stopsReached && pendingProven && caught === planned;
-console.log(`\nÉtalonnage : ${caught}/${planned} défauts pris, contrôles ${reached && stopsReached && pendingProven ? "verts" : "invalides"} -> juge ${valid ? "VALIDE" : "NON VALIDE"}`);
+const caught = rows.filter(entry => entry.caught).length, planned = Object.keys(LIVE).length + Object.keys(DAMAGE).length + UNREADABLE.length + STOP_FAULTS.length + Object.keys(PENDING_DAMAGE).length + Object.keys(PENDING_LIVE).length + Object.keys(IDENTICAL_DAMAGE).length + Object.keys(KILLED_DAMAGE).length + Object.keys(KILLED_LIVE).length;
+const valid = reached && stopsReached && pendingProven && killedProven && identicalProven && caught === planned;
+console.log(`\nÉtalonnage : ${caught}/${planned} défauts pris, contrôles ${reached && stopsReached && pendingProven && killedProven && identicalProven ? "verts" : "invalides"} -> juge ${valid ? "VALIDE" : "NON VALIDE"}`);
 const json = option("json", path.join(work, "calibration.json"));
-writeFileSync(json, JSON.stringify({ valid, caught, planned, productSignalsDisplaced, seed, ...fingerprints(repo), healthy, rows }, null, 2));
+writeFileSync(json, JSON.stringify({ valid, caught, planned, productSignalsDisplaced, productSignalsIdentical, seed, ...fingerprints(repo), healthy, rows }, null, 2));
 process.exitCode = valid ? 0 : 1;

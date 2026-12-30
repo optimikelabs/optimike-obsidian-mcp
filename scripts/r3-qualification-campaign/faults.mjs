@@ -28,6 +28,13 @@ export const STOP_FAULTS = ["stop-disabled", "slow-answer"];
 /** Faults of the one unknown outcome the rules admit (rules.mjs, PENDING), played on a tranche that holds a proven one. */
 export const PENDING_DAMAGE = { "pending-notice-omitted": "unproven-unknown", "pending-notice-names-another-note": "unproven-unknown" };
 export const PENDING_LIVE = { "unknown-without-race": "INCOMPLETE" };
+/** Faults of a creation answered "failed" after a kill (rules.mjs, KILLED): its bytes are nowhere, a part of them is in
+ * the note, or the campaign killed nothing. */
+export const KILLED_DAMAGE = { "failed-bytes-lost": "unrecoverable", "failed-partial-note": "failed-wrong-content" };
+export const KILLED_LIVE = { "failed-without-kill": "INCOMPLETE" };
+/** Faults on identical versions (rules.mjs, COUNTED_BY_EXCHANGE), played on a tranche that displaced one text three times:
+ * the other note's alert is missing, the new alert after a closed one is missing, one loss has two alerts. */
+export const IDENTICAL_DAMAGE = { "identical-other-note-omitted": "unsignalled:displaced", "identical-second-time-omitted": "unsignalled:displaced", "loss-alerted-twice": "DUPLICATE" };
 export const DAMAGE = {
   "silent-loss": "unrecoverable",             // the replaced version is no longer in the journal
   "altered-same-length": "altered-bytes",     // one byte of a kept version differs, same length
@@ -87,20 +94,22 @@ function editAlerts(directory, sql, from, to) {
     return JSON.stringify(entry);
   }).join("\n"));
 }
-/** The alert a correct product stores for a person's displaced version. Used only to calibrate the judge on a version of
- * the product that does not have it yet: the control must then turn green, and the faults above must turn it red again. */
-export function addDisplacedAlert(directory) {
-  const saves = registryOf(directory), need = (value, what) => { if (!value) throw new Error("no " + what); return value; };
-  const { plan, person } = displaced(saves, need), db = new DatabaseSync(journalFile(path.join(directory, "save-journal")));
-  try {
-    const entry = db.prepare("SELECT seq FROM entries WHERE path = ? AND sha256 = ? LIMIT 1").get(person.path, person.sha256);
-    db.prepare("INSERT INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)").run(entry.seq, 888_888, JSON.stringify({ seq: entry.seq, path: person.path, sha256: person.sha256, headSha256: plan.sha256, triggerSeq: 888_888 }));
-    const file = path.join(directory, "registry.jsonl"), lines = readFileSync(file, "utf8").trimEnd().split("\n");
-    const last = lines.findLastIndex(line => line.includes('"t":"listed"')), listed = JSON.parse(lines[last]), id = `loss:${entry.seq}:888888`;
-    listed.ids.push(id); listed.items.push({ id, path: person.path, hashes: [person.sha256] });
-    lines[last] = JSON.stringify(listed);
-    writeFileSync(file, lines.join("\n") + "\n");
-  } finally { db.close(); }
+/** Stores and lists one more alert on a version, as the server would. */
+function addAlert(directory, db, { path: name, sha256 }, head, trigger) {
+  const entry = db.prepare("SELECT seq FROM entries WHERE sha256 = ? ORDER BY path = ? DESC, seq DESC LIMIT 1").get(sha256, name);
+  db.prepare("INSERT INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)").run(entry.seq, trigger, JSON.stringify({ seq: entry.seq, path: name, sha256, headSha256: head, triggerSeq: trigger }));
+  const file = path.join(directory, "registry.jsonl"), lines = readFileSync(file, "utf8").trimEnd().split("\n");
+  const last = lines.findLastIndex(line => line.includes('"t":"listed"')), listed = JSON.parse(lines[last]), id = `loss:${entry.seq}:${trigger}`;
+  listed.ids.push(id); listed.items.push({ id, path: name, hashes: [sha256] });
+  lines[last] = JSON.stringify(listed);
+  writeFileSync(file, lines.join("\n") + "\n");
+}
+/** The alerts a correct product stores for a person's displaced versions, where the judge found none. Used only to
+ * calibrate the judge on a version of the product that does not have them yet: the control must then turn green, and the
+ * faults must turn it red again. */
+export function addDisplacedAlerts(directory, violations) {
+  const saves = registryOf(directory), db = new DatabaseSync(journalFile(path.join(directory, "save-journal")));
+  try { violations.forEach(({ id }, index) => addAlert(directory, db, saves.find(save => save.id === id), null, 888_888 + index)); } finally { db.close(); }
 }
 export function damage(directory, name) {
   const file = journalFile(path.join(directory, "save-journal")), saves = registryOf(directory);
@@ -116,7 +125,26 @@ export function damage(directory, name) {
   const report = (edit) => sql(db => { const row = alert(db); const value = JSON.parse(row.report); edit(value, db); db.prepare("UPDATE disappearances SET report = ? WHERE seq = ? AND triggerSeq = ?").run(JSON.stringify(value), row.seq, row.triggerSeq); });
   const notices = edit => { const registry = path.join(directory, "registry.jsonl"); writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => { if (!line.includes('"t":"listed"')) return line; const entry = JSON.parse(line); entry.items = edit(entry.items); return JSON.stringify(entry); }).join("\n")); };
   const isNotice = item => String(item.id).startsWith("publication:");
+  // The three displaced saves of one text: first note, other note, first note again after its alert was closed.
+  const open = want => {
+    const texts = saves.filter(save => save.by === "human" && save.done && save.scenario === "same text, two notes"), first = need(texts[0], "identical versions").path;
+    return sql(db => {
+      const row = need(db.prepare("SELECT seq, triggerSeq, report FROM disappearances WHERE resolvedMs IS NULL").all().find(entry => { const value = JSON.parse(entry.report); return value.sha256 === texts[0].sha256 && (value.path === first) === want; }), "open alert on that text");
+      return { ...row, report: JSON.parse(row.report) };
+    });
+  };
+  const forget = row => { sql(db => db.prepare("DELETE FROM disappearances WHERE seq = ? AND triggerSeq = ?").run(row.seq, row.triggerSeq)); const registry = path.join(directory, "registry.jsonl"), id = `loss:${row.seq}:${row.triggerSeq}`;
+    writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => { if (!line.includes('"t":"listed"')) return line; const entry = JSON.parse(line); entry.ids = entry.ids.filter(other => other !== id); entry.items = entry.items.filter(item => item.id !== id); return JSON.stringify(entry); }).join("\n")); };
   switch (name) {
+    case "failed-bytes-lost": {
+      const save = need(saves.find(candidate => candidate.outcome === "failed"), "failed creation"), staging = path.join(directory, "staging");
+      for (const entry of readdirSync(staging)) rmSync(path.join(staging, entry), { recursive: true });
+      return sql(db => db.prepare("DELETE FROM blobs WHERE sha256 = ?").run(save.sha256));
+    }
+    case "failed-partial-note": { const save = need(saves.find(candidate => candidate.outcome === "failed"), "failed creation"); return writeFileSync(note(save), readFileSync(path.join(directory, "expected", save.id)).subarray(0, 40)); }
+    case "identical-other-note-omitted": return forget(open(false));
+    case "identical-second-time-omitted": return forget(open(true));
+    case "loss-alerted-twice": { const { report } = open(false); return sql(db => addAlert(directory, db, report, report.headSha256 ?? null, 777_777)); }
     case "pending-notice-omitted": return notices(items => items.filter(item => !isNotice(item)));
     case "pending-notice-names-another-note": return notices(items => items.map(item => isNotice(item) ? { ...item, path: "Agents/Brut/Autre note.md" } : item));
     case "silent-loss": return sql(db => db.prepare("DELETE FROM blobs WHERE sha256 = ?").run(replaced().sha256));
@@ -178,7 +206,7 @@ if (storeFault) {
 // ---- the faulty server: `node faults.mjs <fault> <checkout> <tranche directory>` ----
 if (process.argv[1] && path.resolve(process.argv[1]) === self) {
   const [, , fault, repo, root] = process.argv;
-  if (!(fault in LIVE) && !(fault in PENDING_LIVE) && !STOP_FAULTS.includes(fault)) throw new Error("unknown live fault " + fault);
+  if (!(fault in LIVE) && !(fault in PENDING_LIVE) && !(fault in KILLED_LIVE) && !STOP_FAULTS.includes(fault)) throw new Error("unknown live fault " + fault);
   const vault = process.env.OBSIDIAN_VAULT, store = path.join(root, "save-journal");
   if (fault === "forget-on-restart") for (const name of existsSync(store) ? readdirSync(store) : []) rmSync(path.join(store, name), { recursive: true });
   const env = { ...process.env, ...(fault.startsWith("store-") ? { R3_CAMPAIGN_STORE_FAULT: fault, NODE_OPTIONS: "--no-warnings --import=" + pathToFileURL(self).href } : {}) };
@@ -213,6 +241,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === self) {
     if (fault === "slow-answer" && env.R3_FAULT_STOP && call?.name.endsWith("_replace_apply")) return;
     if (fault === "unknown-without-race" && body?.outcome === "committed" && /_note_replace_(?:apply|status|recover)$/u.test(call?.name ?? "")) {
       return answer(message.id, { ...body, outcome: "outcome_unknown", refusal: { reasonCode: "save_journal_publication_pending", mutationMayHaveApplied: true } });
+    }
+    if (fault === "failed-without-kill" && body?.outcome === "committed" && call?.name === "obsidian_note_create_apply" && ++commits === 1) {
+      return answer(message.id, { ...body, outcome: "failed", refusal: { reasonCode: "publication_private_file_unidentified", mutationMayHaveApplied: true } });
     }
     if (call && body) {
       if (call.name === "obsidian_note_replace_plan" && body.planRef) plans.set(body.planRef, call.arguments);

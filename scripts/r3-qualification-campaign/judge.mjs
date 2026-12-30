@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { FAILED_AT, PENDING_REASON } from "./rules.mjs";
+import { FAILED_AT, KILLED_REASON, PENDING_REASON } from "./rules.mjs";
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const DATE_LINE = /^(?:created_at|updated_at): \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/u;
@@ -101,7 +101,7 @@ export function judge(directory) {
     if (sha(bytes) !== save.sha256) throw new Error(`the registry's own copy of ${id} is damaged`);
     return bytes;
   };
-  const saves = new Map(), steps = [], seen = [], triggers = [], listed = [];
+  const saves = new Map(), steps = [], seen = [], triggers = [], listed = [], closed = new Map();
   for (const record of records) {
     if (record.t === "save") saves.set(record.id, { ...record, claims: [] });
     else if (record.t === "start") Object.assign(saves.get(record.id), { start: record.index, planRef: record.planRef });
@@ -111,6 +111,7 @@ export function judge(directory) {
     else if (record.t === "seen") seen.push(record);
     else if (record.t === "trigger") triggers.push(record);
     else if (record.t === "listed") listed.push(record);
+    else if (record.t === "closed") closed.set(record.id, record.index);
   }
   if (!saves.size) throw new Error("the registry holds no save");
   const bytesOf = new Map([...saves.keys()].map(id => [id, expected(id)]));
@@ -220,12 +221,28 @@ export function judge(directory) {
   };
   // Any other form of alert counts too, if the server lists it for this note with this version's digest, and the journal
   // stores it. A receipt, or a notice that only names the agent's version, never does (rules.mjs, DISPLACED).
-  const shown = save => (lastList.items ?? []).some(item => !String(item.id).startsWith("loss:") && item.path === save.path && item.hashes.includes(save.sha256)) && store.records.some(text => text.includes(save.sha256));
-  for (const { save, why, by, cause } of needSignal.values()) {
-    if (store.alerts.some(alert => alert.open && names(alert, save)) || shown(save)) signals.alert++;
+  const shown = save => (lastList.items ?? []).find(item => !used.has(item.id) && !String(item.id).startsWith("loss:") && item.path === save.path && item.hashes.includes(save.sha256)) && store.records.some(text => text.includes(save.sha256));
+  // One alert covers one exchange (rules.mjs, COUNTED_BY_EXCHANGE). An alert the campaign itself closed, as a person does,
+  // covers only what was displaced before that; an alert closed by anything else covers nothing.
+  const used = new Set();
+  const own = save => {
+    const covering = store.alerts.filter(alert => !used.has(alert.id) && names(alert, save) && (alert.open || closed.get(alert.id) > save.done));
+    return covering.find(alert => !alert.open) ?? covering[0] ?? shown(save);
+  };
+  for (const { save, why, by, cause } of [...needSignal.values()].sort((a, b) => a.save.index - b.save.index)) {
+    const alert = own(save);
+    if (alert) { signals.alert++; if (cause === "displaced") used.add(alert.id); }
     else if (save.by === "agent" && quoted(save, by)) signals.olderVersion++;
     else violate("unsignalled", save, why + ": no open alert names this version at this path", cause);
   }
+  // The same loss reported twice: more alerts on a displaced version than exchanges that displaced it, or several alerts
+  // on one version and one change of the note.
+  const groups = Object.values(Object.groupBy(store.alerts.filter(alert => alert.kind === "loss"), alert => JSON.stringify([alert.path, alert.sha256])));
+  const duplicates = groups.flatMap(alerts => {
+    const exchanges = [...needSignal.values()].filter(entry => entry.cause === "displaced" && names(alerts[0], entry.save)).length;
+    const extra = exchanges ? alerts.length - exchanges : alerts.length - new Set(alerts.map(alert => alert.head)).size;
+    return extra > 0 ? [{ path: alerts[0].path, sha256: alerts[0].sha256, extra, alerts: alerts.map(alert => alert.id) }] : [];
+  });
   // 4. What the server shows must be what its journal holds, and an alert must match a real disappearance.
   let falseAlerts = 0, neutralAlerts = 0;
   for (const alert of store.alerts) {
@@ -245,7 +262,9 @@ export function judge(directory) {
 
   // 5. Claims against the disk.
   let refused = 0, notStarted = 0, uncertified = 0, races = 0, provenUnknown = 0, unresolved = 0;
-  const openReasons = {};
+  const openReasons = {}, killed = { creations: 0, failed: 0, bytesIn: { note: 0, journal: 0, privateFile: 0 } };
+  // The creation's own private file, in the staging directory outside the vault.
+  const staging = path.join(directory, "staging"), privateFiles = existsSync(staging) ? readdirSync(staging).filter(name => /^create-.*\.tmp$/u.test(name)).map(name => readFileSync(path.join(staging, name))) : [];
   const leaveOpen = reason => { unresolved++; openReasons[reason] = (openReasons[reason] ?? 0) + 1; };
   const restarted = (from, to) => records.some(record => record.t === "server" && record.index > from && record.index < to);
   for (const save of saves.values()) {
@@ -265,6 +284,22 @@ export function judge(directory) {
         (lastList.items ?? []).some(item => item.id === "publication:" + planId && item.path === save.path) ? null : "an open notice for this plan and this note",
         restarted(answered, lastList.index) ? null : "a list read after a restart"].filter(Boolean);
       if (missing.length) violate("unproven-unknown", save, "unknown for good, without " + missing.join(", ")); else provenUnknown++;
+      continue;
+    }
+    // Killed by the campaign itself between the start and the first final answer (rules.mjs, KILLED).
+    const final = save.claims.find(record => ["committed", "conflict", "rejected", "failed"].includes(record.outcome));
+    const kill = save.kind === "create" && records.some(record => record.t === "kill" && record.reached && record.index > save.start && record.index < (final?.index ?? Infinity));
+    if (kill) killed.creations++;
+    if (kill && claim?.outcome === "failed" && claim.reason === KILLED_REASON) {
+      const sources = { note: disk.has(save.path) && isSave(save, disk.get(save.path)), journal: journalHolds(save), privateFile: privateFiles.some(bytes => isSave(save, bytes)) };
+      const people = [...saves.values()].filter(other => other.by === "human" && other.path === save.path && other.done !== undefined);
+      // In place of the note: nothing, these exact bytes, or a save a person made since. A person's note that was there first must be untouched.
+      const before = people.filter(other => other.done < final.index).at(-1);
+      const allowed = hash => (hash === null && !before) || matches(save, hash) || people.some(other => hash === other.sha256);
+      const wrong = seen.filter(record => record.path === save.path && record.index > save.start && !allowed(record.sha256)).length > 0 || !allowed(disk.has(save.path) ? sha(disk.get(save.path)) : null);
+      if (wrong) violate("failed-wrong-content", save, "answered failed, and its path holds neither nothing, nor its exact bytes, nor a person's save");
+      else if (!Object.values(sources).some(Boolean)) violate("unrecoverable", save, "answered failed after a kill, and its exact bytes are nowhere");
+      else { killed.failed++; for (const [source, held] of Object.entries(sources)) if (held) killed.bytesIn[source]++; }
       continue;
     }
     if (claim?.outcome === "failed" && save.scenario === FAILED_AT) { if (save.where) uncertified++; else violate("unrecoverable", save, "answered failed, and its exact bytes are nowhere"); continue; }
@@ -297,11 +332,11 @@ export function judge(directory) {
     verdict: violations.length ? "RED" : unresolved ? "INCOMPLETE" : "GREEN",
     saves: { counted, byAgent: [...saves.values()].filter(save => save.accepted && save.by === "agent").length,
       byHuman: [...saves.values()].filter(save => save.accepted && save.by === "human" && !outOfReach.has(save.id)).length,
-      attempted: saves.size, refused, races, provenUnknown, unresolved, uncertified, openReasons, notStarted },
+      attempted: saves.size, refused, races, provenUnknown, unresolved, uncertified, killed, openReasons, notStarted },
     recoverable: counted - [...saves.values()].filter(save => save.accepted && !outOfReach.has(save.id) && !save.where).length, recovery, unrecoverable: lost,
     disappearances: { total: needSignal.size, signalled: signals.alert + signals.olderVersion, byAlert: signals.alert, byAlertOnOlderVersion: signals.olderVersion, unsignalled: count("unsignalled"),
       causes: Object.fromEntries(Object.entries(Object.groupBy(needSignal.values(), entry => entry.cause)).map(([cause, list]) => [cause, list.length])) },
-    falseAlerts, neutralAlerts, notRequired: [...transient].filter(id => !needSignal.has(id)).length, outOfReach: { total: outOfReach.size, foreseen, stillRecoverable: reachable },
+    falseAlerts, neutralAlerts, duplicateAlerts: duplicates.reduce((sum, entry) => sum + entry.extra, 0), duplicates, notRequired: [...transient].filter(id => !needSignal.has(id)).length, outOfReach: { total: outOfReach.size, foreseen, stillRecoverable: reachable },
     storeRefusals: { captures: store.refusals, causes: store.causes }, keptFiles: kept.length,
     violationsByKind: Object.fromEntries([...new Set(violations.map(violation => violation.kind))].map(kind => [kind, count(kind)])), violations,
   };

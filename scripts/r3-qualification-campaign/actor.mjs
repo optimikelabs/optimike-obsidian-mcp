@@ -8,9 +8,10 @@
 // resumes at the next round; the saves of the interrupted round stay in the registry and are still judged.
 import { spawnSync } from "node:child_process";
 import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { MINIMUMS, PENDING_REASON, STOPS } from "./rules.mjs";
+import { IDENTICAL, MINIMUMS, PENDING_REASON, STOPS } from "./rules.mjs";
 import { DATED, RAW, freshReceipt, layout, prepareVault, reasonOf, sha, startServer } from "./system.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -199,6 +200,7 @@ async function readAlerts() {
     cursor = answer.body.nextCursor;
   } while (cursor);
   record({ t: "listed", ids, items });
+  return items;
 }
 
 // A notice must still be there after a restart (rules.mjs, PENDING).
@@ -340,39 +342,67 @@ async function interrupted(random, used) {
 }
 
 /** One stop point of the product (rules.mjs), reached for certain or not counted. */
-async function stopped(random, used, { name: stop, kind, env, intruder }) {
-  scenario = "stop: " + stop;
+async function stopped(random, used, stop) {
+  scenario = "stop: " + stop.name;
+  const { reached, ...proof } = await stopAt(random, stop, () => stop.kind === "replace" ? pickNote(random, used) : freshName(random, random.chance(0.3)));
+  if (proof.name) passage(stop.name, reached, proof);
+}
+function passage(name, reached, proof) {
+  record({ t: "passage", ...proof, name, reached });
+  if (reached) passages.set(name, (passages.get(name) ?? 0) + 1);
+}
+/** Starts the server with that stop point, plays one write into it, then restarts and settles. */
+async function stopAt(random, { kind, env, intruder }, choose, { text, person: personText } = {}) {
   const seams = path.join(dirs.root, "seams");
   await down();
   rmSync(seams, { recursive: true, force: true });
   mkdirSync(seams);
   await up({ NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_FAULT_DIR: seams, ...env, R3_CAMPAIGN_WITNESS: seams,
     NODE_OPTIONS: "--no-warnings --import=" + pathToFileURL(path.join(here, "witness.mjs")).href });
-  const name = kind === "replace" ? pickNote(random, used) : freshName(random, random.chance(0.3));
-  if (name) {
-    const base = kind === "replace" ? look(name) : null;
-    const plan = await seal(kind, name, base ? rewrite(random, String(base)) : fresh(random, { eol: "\n" }), base);
-    let person;
-    if (intruder) {
-      const bytes = Buffer.from(append(random, String(base)), "utf8");
-      person = intend("human", name, bytes, { inPlace: true });
-      durable(path.join(seams, "before-exchange"), bytes);
-    }
-    const outcome = await apply(plan, { during: true });
-    const placed = person && !existsSync(path.join(seams, "before-exchange"));
-    if (placed) record({ t: "done", id: person });
-    // Reached, never deduced from an answer: the product's own seam consumed the person's save (it removes the file), and
-    // the process the point kills wrote down, from inside the product, that this very point was killing it.
-    const point = Object.values(env)[0], witnesses = readdirSync(seams).filter(entry => /^stopped-\d+\.json$/u.test(entry)).map(entry => JSON.parse(readFileSync(path.join(seams, entry), "utf8")));
-    const witness = witnesses.find(entry => entry.point === point && entry.stack.some(frame => frame.includes("/dist/services/operations/")));
-    const reached = (!intruder || Boolean(placed)) && (!point || Boolean(witness));
-    record({ t: "passage", name: stop, reached, answered: outcome, ...(witness ? { witness } : {}) });
-    if (reached) passages.set(stop, (passages.get(stop) ?? 0) + 1);
-    await down();
-    await up();
-    await settle();
-    look(name, { id: plan.id });
-  } else { await down(); await up(); }
+  const name = choose();
+  if (!name) { await down(); await up(); return { reached: false }; }
+  const base = kind === "replace" ? look(name) : null;
+  const plan = await seal(kind, name, base ? text?.(String(base)) ?? rewrite(random, String(base)) : fresh(random, { eol: "\n" }), base);
+  let person;
+  if (intruder) {
+    const bytes = Buffer.from(personText ?? append(random, String(base)), "utf8");
+    person = intend("human", name, bytes, { inPlace: true });
+    durable(path.join(seams, "before-exchange"), bytes);
+  }
+  const outcome = await apply(plan, { during: true });
+  const placed = person && !existsSync(path.join(seams, "before-exchange"));
+  if (placed) record({ t: "done", id: person });
+  // Reached, never deduced from an answer: the product's own seam consumed the person's save (it removes the file), and
+  // the process the point kills wrote down, from inside the product, that this very point was killing it.
+  const point = Object.values(env)[0], witnesses = readdirSync(seams).filter(entry => /^stopped-\d+\.json$/u.test(entry)).map(entry => JSON.parse(readFileSync(path.join(seams, entry), "utf8")));
+  const witness = witnesses.find(entry => entry.point === point && entry.stack.some(frame => frame.includes("/dist/services/operations/")));
+  const reached = (!intruder || Boolean(placed)) && (!point || Boolean(witness));
+  await down();
+  await up();
+  await settle();
+  look(name, { id: plan.id });
+  return { reached, name, answered: outcome, ...(witness ? { witness } : {}) };
+}
+/** Two notes made from one text; a person saves the same bytes in both, and an agent's exchange displaces them in both.
+ * Then a person closes the first alert, and the same bytes are displaced again in the first note (rules.mjs, IDENTICAL). */
+async function identical(random) {
+  scenario = "same text, two notes";
+  const stop = STOPS.find(entry => entry.intruder && entry.env.OPTIMIKE_TEST_R3_CRASH === "after_exchange");
+  const model = fresh(random, { eol: "\n" }), person = append(random, model), names = [freshName(random, false), freshName(random, false)];
+  for (const name of names) await apply(await seal("create", name, model, null));
+  const displace = name => stopAt(random, stop, () => name, { person, text: base => append(random, base) });
+  const pair = [await displace(names[0]), await displace(names[1])];
+  passage(IDENTICAL.pair, pair.every(entry => entry.reached), { notes: names, sha256: sha(Buffer.from(person)) });
+  const first = (await readAlerts()).find(item => String(item.id).startsWith("loss:") && item.path === names[0] && item.hashes.includes(sha(Buffer.from(person))));
+  if (!first) return;   // the judge says so
+  // The product's operator command only takes an answer typed by a person in a terminal, and the campaign does not get
+  // around that: it closes the alert of its synthetic journal through the store, as the Obsidian extension does.
+  await down();
+  const [, seq, triggerSeq] = first.id.split(":").map(Number);
+  const journal = createRequire(import.meta.url)(path.join(repo, "plugins/optimike-save-journal/store.cjs")).openJournal({ root: dirs.journal, vault: dirs.vault, syncRoots: [] });
+  try { journal.resolveDisappearance(seq, triggerSeq, "ignored"); } finally { journal.close(); }
+  record({ t: "closed", id: first.id, path: first.path });
+  passage(IDENTICAL.again, (await displace(names[0])).reached, { notes: names.slice(0, 1), closed: first.id });
 }
 
 // ---- the minimums of rules.mjs, shared out between the tranches ----
@@ -384,6 +414,7 @@ function owed() {
   const all = STOPS.flatMap(stop => Array.from({ length: MINIMUMS.stop }, () => stop.name)), mine = new Map();
   all.forEach((name, index) => { if (index % tranches === tranche) mine.set(name, (mine.get(name) ?? 0) + 1); });
   mine.set("delete", share(MINIMUMS.delete)); mine.set("rename", share(MINIMUMS.rename));
+  for (const name of Object.values(IDENTICAL)) mine.set(name, share(MINIMUMS.identical));
   return [...mine].filter(([name, wanted]) => (passages.get(name) ?? 0) < wanted).map(([name]) => name);
 }
 
@@ -412,6 +443,7 @@ async function fullRound(random) {
   await interrupted(random, used);
   // One stop point per round: first those this tranche still owes, then each in turn.
   const due = owed();
+  if (minimums ? Object.values(IDENTICAL).some(name => due.includes(name)) : tranche === 0 && round === 1) await identical(random);
   await stopped(random, used, STOPS.find(stop => due.includes(stop.name)) ?? STOPS[(tranche * 5 + round - 1) % STOPS.length]);
 }
 /** One stop point alone, for calibration. */
@@ -420,6 +452,8 @@ async function stopRound(random) {
   scenario = "create"; await scenarios.create(random, 1);
   await stopped(random, new Set(), STOPS.find(stop => stop.name === option("stop")));
 }
+/** The identical versions alone, for calibration. */
+async function identicalRound(random) { await up(); await identical(random); }
 /** For calibration: the server stops between an exchange and its confirmation, and a person saves before it is back. */
 async function pendingRound(random) {
   const race = fault !== "unknown-without-race";
@@ -432,6 +466,17 @@ async function pendingRound(random) {
   await apply(plan, { during: true });
   if (race) { humanWrite(random, name, append(random, String(read(name)))); await down(); await up(); }
   for (let tries = 0; tries < 20 && unsettled.length; tries++) { await delay(3_000); await settle(); }
+}
+/** For calibration: a creation whose worker stops before its private file is identified, then the campaign's own SIGKILL
+ * to the server before any final answer (rules.mjs, KILLED). */
+async function killedRound(random) {
+  const kill = fault !== "failed-without-kill";
+  await up(kill ? { NODE_ENV: "test", OPTIMIKE_TEST_HEADLESS_CREATE_CRASH: "after_intent" } : {});
+  scenario = "killed during an apply";
+  const plan = await seal("create", freshName(random, false), fresh(random, { eol: "\n" }), null);
+  await apply(plan, { during: true });
+  if (kill) { record({ t: "kill", target: "group", reached: server.kill("group") }); await down(); await up(); }
+  for (let tries = 0; tries < 20 && unsettled.length; tries++) { await settle(); if (unsettled.length) await delay(3_000); }
 }
 /** A short fixed round that reaches every obligation of the judge, for calibration. */
 async function calibrationRound(random) {
@@ -533,7 +578,7 @@ async function main() {
     serial = nonce = created = 0;
     const random = stream(seed, tranche, round), startedAt = Date.now();
     record({ t: "round", round, resumed });
-    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, full: fullRound })[profile](random);
+    await ({ calibration: calibrationRound, disk: diskRound, stop: stopRound, pending: pendingRound, identical: identicalRound, killed: killedRound, full: fullRound })[profile](random);
     scenario = "checkpoint"; await settle(); await reconcile(random);
     await lists();
     await down();

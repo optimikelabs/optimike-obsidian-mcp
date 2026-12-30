@@ -16,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fingerprints } from "./fingerprint.mjs";
 import { readRegistry } from "./judge.mjs";
-import { DISK_CASES, DISPLACED, LIMITS, MAX_MINUTES, MINIMUMS, NOT_REQUIRED, PENDING, familyName, familyOf, OUT_OF_REACH, SAVES, STOPS, STOP_RULE } from "./rules.mjs";
+import { COUNTED_BY_EXCHANGE, DISK_CASES, DISPLACED, IDENTICAL, KILLED, LIMITS, MAX_MINUTES, MINIMUMS, NOT_REQUIRED, PENDING, familyName, familyOf, OUT_OF_REACH, SAVES, STOPS, STOP_RULE } from "./rules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const option = (name, fallback) => { const at = process.argv.indexOf("--" + name); return at < 0 ? fallback : process.argv[at + 1]; };
@@ -110,8 +110,8 @@ if (!process.argv.includes("--report") && !halted) {
 }
 
 // ---- the report ----
-const total = { counted: 0, diskCounted: 0, byAgent: 0, byHuman: 0, refused: 0, races: 0, unresolved: 0, provenUnknown: 0, uncertified: 0, notRequired: 0, recoverable: 0, unrecoverable: 0, disappearances: 0, byAlert: 0, byAlertOnOlderVersion: 0, unsignalled: 0, falseAlerts: 0, neutralAlerts: 0, outOfReach: 0, foreseen: 0, outOfReachRecoverable: 0, keptFiles: 0 };
-const violations = [], tranches = [], coverage = {}, causes = {}, passages = {}, openReasons = {};
+const total = { counted: 0, diskCounted: 0, byAgent: 0, byHuman: 0, refused: 0, races: 0, unresolved: 0, provenUnknown: 0, uncertified: 0, killedCreations: 0, killedFailed: 0, notRequired: 0, recoverable: 0, unrecoverable: 0, disappearances: 0, byAlert: 0, byAlertOnOlderVersion: 0, unsignalled: 0, falseAlerts: 0, neutralAlerts: 0, duplicateAlerts: 0, outOfReach: 0, foreseen: 0, outOfReachRecoverable: 0, keptFiles: 0 };
+const violations = [], duplicates = [], tranches = [], coverage = {}, causes = {}, passages = {}, openReasons = {}, bytesIn = { note: 0, journal: 0, privateFile: 0 };
 let seconds = 0, rounds = 0;
 for (const task of tasks) {
   const dir = directory(task), index = task.key;
@@ -122,11 +122,13 @@ for (const task of tasks) {
   if (!task.disk) { seconds += spent; rounds += played.length; }
   tranches.push({ index, state: result.verdict, counted: result.saves?.counted ?? 0, rounds: played.length, seconds: Math.round(spent) });
   if (result.verdict === "INVALID") continue;
-  for (const [name, value] of Object.entries({ [task.disk ? "diskCounted" : "counted"]: result.saves.counted, byAgent: result.saves.byAgent, byHuman: result.saves.byHuman, refused: result.saves.refused, races: result.saves.races, unresolved: result.saves.unresolved, provenUnknown: result.saves.provenUnknown, uncertified: result.saves.uncertified, notRequired: result.notRequired,
+  for (const [name, value] of Object.entries({ [task.disk ? "diskCounted" : "counted"]: result.saves.counted, byAgent: result.saves.byAgent, byHuman: result.saves.byHuman, refused: result.saves.refused, races: result.saves.races, unresolved: result.saves.unresolved, provenUnknown: result.saves.provenUnknown, uncertified: result.saves.uncertified, killedCreations: result.saves.killed.creations, killedFailed: result.saves.killed.failed, notRequired: result.notRequired,
     recoverable: result.recoverable, unrecoverable: result.unrecoverable, disappearances: result.disappearances.total, byAlert: result.disappearances.byAlert, byAlertOnOlderVersion: result.disappearances.byAlertOnOlderVersion,
-    unsignalled: result.disappearances.unsignalled, falseAlerts: result.falseAlerts, neutralAlerts: result.neutralAlerts, outOfReach: result.outOfReach.total, foreseen: result.outOfReach.foreseen, outOfReachRecoverable: result.outOfReach.stillRecoverable, keptFiles: result.keptFiles })) total[name] += value;
+    unsignalled: result.disappearances.unsignalled, falseAlerts: result.falseAlerts, neutralAlerts: result.neutralAlerts, duplicateAlerts: result.duplicateAlerts, outOfReach: result.outOfReach.total, foreseen: result.outOfReach.foreseen, outOfReachRecoverable: result.outOfReach.stillRecoverable, keptFiles: result.keptFiles })) total[name] += value;
   for (const [cause, n] of Object.entries(result.disappearances.causes)) causes[cause] = (causes[cause] ?? 0) + n;
+  for (const [source, n] of Object.entries(result.saves.killed.bytesIn)) bytesIn[source] += n;
   for (const [reason, n] of Object.entries(result.saves.openReasons)) openReasons[reason] = (openReasons[reason] ?? 0) + n;
+  duplicates.push(...result.duplicates.map(entry => ({ tranche: index, ...entry })));
   violations.push(...result.violations.map(violation => ({ tranche: index, ...violation })));
   // What each scenario really produced: a scenario that never reached its case proves nothing.
   const last = new Map(), scenario = new Map();
@@ -141,7 +143,7 @@ for (const task of tasks) {
 }
 const calibrationFile = option("calibration"), calibration = calibrationFile && existsSync(calibrationFile) ? read(calibrationFile) : null;
 const calibrated = Boolean(calibration?.valid && calibration.product === manifest.product && calibration.campaign === manifest.campaign);
-const wanted = { ...Object.fromEntries(STOPS.map(stop => [stop.name, MINIMUMS.stop])), delete: MINIMUMS.delete, rename: MINIMUMS.rename, ...Object.fromEntries(DISK_CASES.map(name => ["disk " + name, MINIMUMS.disk])) };
+const wanted = { ...Object.fromEntries(STOPS.map(stop => [stop.name, MINIMUMS.stop])), delete: MINIMUMS.delete, rename: MINIMUMS.rename, ...Object.fromEntries(Object.values(IDENTICAL).map(name => [name, MINIMUMS.identical])), ...Object.fromEntries(DISK_CASES.map(name => ["disk " + name, MINIMUMS.disk])) };
 const missing = Object.entries(wanted).filter(([name, least]) => (passages[name] ?? 0) < least).map(([name]) => name);
 const stopped = existsSync(stoppedFile) ? read(stoppedFile) : null;
 const { unresolved } = total;
@@ -150,15 +152,16 @@ const verdict = violations.length ? "ROUGE" : tranches.some(entry => entry.state
   : !complete ? `INCOMPLET${overtime ? ` (arrêt à ${maximum} minutes)` : unresolved ? ` (${unresolved} écriture(s) à l’issue inconnue non admise)` : ""}` : manifest.pilot ? "PILOTE SANS ÉCART (ne qualifie rien)" : "VERT";
 const byKind = Object.groupBy(violations, violation => violation.kind);
 const share = total.races ? (100 * total.provenUnknown / total.races).toFixed(1).replace(".", ",") + " %" : "0 %";
-const headline = `${total.counted} sauvegardes reconnues ; ${total.unrecoverable} irrécupérable(s) ; ${total.unsignalled} disparition(s) non signalée(s) ; à part : ${total.outOfReach} hors de portée (attendues : ${total.foreseen}), ${total.provenUnknown} issue(s) inconnue(s) admise(s) (${share} des ${total.races} courses), ${total.uncertified} création(s) « failed »`;
-const report = { verdict, headline, stopped, passages, missing, unresolved, overtime, families: [...new Set(violations.map(familyOf))], openReasons, limits: LIMITS, manifest, calibrated, complete, total, violationsByKind: Object.fromEntries(Object.entries(byKind).map(([kind, list]) => [kind, list.length])), violations, causes, coverage, tranches, rounds, cumulatedSeconds: Math.round(seconds), secondsPerSave: total.counted ? Number((seconds / total.counted).toFixed(2)) : null };
+const headline = `${total.counted} sauvegardes reconnues ; ${total.unrecoverable} irrécupérable(s) ; ${total.unsignalled} disparition(s) non signalée(s) ; à part : ${total.outOfReach} hors de portée (attendues : ${total.foreseen}), ${total.provenUnknown} issue(s) inconnue(s) admise(s) (${share} des ${total.races} courses), ${total.uncertified} création(s) « failed » au point d’arrêt prévu, ${total.killedFailed} après un arrêt brutal (sur ${total.killedCreations} créations arrêtées)${total.duplicateAlerts ? ` ; DÉFAUT À SIGNALER : ${total.duplicateAlerts} alerte(s) en double` : ""}`;
+const report = { verdict, headline, stopped, passages, missing, unresolved, overtime, families: [...new Set(violations.map(familyOf))], openReasons, limits: LIMITS, manifest, calibrated, complete, total, duplicates, violationsByKind: Object.fromEntries(Object.entries(byKind).map(([kind, list]) => [kind, list.length])), violations, causes, coverage, tranches, rounds, cumulatedSeconds: Math.round(seconds), secondsPerSave: total.counted ? Number((seconds / total.counted).toFixed(2)) : null };
 writeFileSync(path.join(work, "report.json"), JSON.stringify(report, null, 2));
 const table = Object.entries({ "Sauvegardes acceptées, dans la portée du serveur": `${total.counted} / ${manifest.saves}`, "Écrites par un agent / par une personne, disque plein compris": `${total.byAgent} / ${total.byHuman}`,
   "Récupérables à l’octet près, disque plein compris": total.recoverable, "**Irrécupérables, dans la portée du serveur**": `**${total.unrecoverable}**`, "**Hors de portée du serveur**, comptées à part": `**${total.outOfReach}** (attendues : ${total.foreseen} ; encore récupérables : ${total.outOfReachRecoverable})`,
   "Sauvegardes en plus, sur disque plein": total.diskCounted, "Disparitions": `${total.disappearances} ${JSON.stringify(causes)}`, "signalées par une alerte stockée qui nomme la version": total.byAlert, "signalées par une alerte qui cite les lignes, sous une version antérieure": total.byAlertOnOlderVersion,
-  "**Disparitions non signalées**": `**${total.unsignalled}**`, "Fausses alertes": total.falseAlerts, "Alertes neutres (non exigées, non fausses)": total.neutralAlerts,
+  "**Disparitions non signalées**": `**${total.unsignalled}**`, "Fausses alertes": total.falseAlerts, "**Alertes en double pour une même perte** (défaut à signaler, pas une perte)": `**${total.duplicateAlerts}** ${duplicates.length ? JSON.stringify(duplicates.slice(0, 5)) : ""}`, "Alertes neutres (non exigées, non fausses)": total.neutralAlerts,
   "**Issues inconnues admises**, prouvées, hors du compte": `**${total.provenUnknown}**, soit ${share} des ${total.races} courses jouées entre une personne et un agent`,
   "**Issues inconnues non admises**": `**${unresolved}** ${unresolved ? JSON.stringify(openReasons) : ""}`, "Écritures refusées": total.refused, "Créations `failed` à « linking_recorded », octets retrouvés, hors du compte": total.uncertified,
+  "**Créations `failed` après un arrêt brutal**, hors du compte": `**${total.killedFailed} sur ${total.killedCreations}** créations arrêtées ; octets retrouvés dans : magasin ${bytesIn.journal}, fichier privé ${bytesIn.privateFile}, note ${bytesIn.note}`,
   "Disparitions que le juge n’exige pas de signaler": total.notRequired,
   "Fichiers gardés à côté des notes": total.keptFiles }).map(([name, value]) => `| ${name} | ${value} |`).join("\n");
 writeFileSync(path.join(work, "report.md"), `# Campagne R3 : ${verdict}
@@ -185,7 +188,9 @@ ${table}
 
 - ${OUT_OF_REACH}
 - ${DISPLACED}
+- ${COUNTED_BY_EXCHANGE}
 - ${PENDING}
+- ${KILLED}
 - ${NOT_REQUIRED}
 - ${STOP_RULE}
 
