@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A note, Base or Canvas creation whose folder was later moved or deleted is now observed as absent. Atomic Write Bridge answered HTTP 500 (404 for a Base or a Canvas), so the server read the same operation again every 30 seconds and logged an error each time. Creating a file in a missing folder is still refused. (#476)
+- The server spaces out its own reads of an uncertain operation that teach nothing: after 20 reads of an unchanged journal row, it waits longer each time, up to about two hours. This also applies with an older Bridge. (#476)
+
 ## [4.0.0] - 2026-12-30
 
 Update the MCP server and reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.0, Bases Bridge 1.3.3 and Operon Bridge 0.9.9 (unchanged). Until Bases Bridge 1.3.3 is installed, a view with a saved sort and a limit can return the wrong rows without an error. Compared with 3.23.5. See the [English](docs/releases/4.0.0.md) and [French](docs/releases/4.0.0.fr.md) release notes.

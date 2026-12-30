@@ -12,19 +12,28 @@ export class ExclusiveNoteCreateFiles {
   /** `validatePath` selects the file kind; Markdown by default. */
   constructor(private readonly configuredRoot: string,
     private readonly validatePath: (logical: string) => string = nativeNotePath) { this.root = realpathSync(configuredRoot); }
-  private location(logical: string): string {
+  /** `undefined` when a parent folder is missing: nothing can exist at that path. Unsafe parents still throw. */
+  private find(logical: string): string | undefined {
     this.validatePath(logical);
     if (realpathSync(this.configuredRoot) !== this.root) throw new Error("create_root_changed");
     const parts = logical.split("/");
     let current = this.root;
     for (const part of parts.slice(0, -1)) {
       current = path.join(current, part);
-      const stat = lstatSync(current);
+      let stat;
+      try { stat = lstatSync(current); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
       if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(current) !== current) {
         throw new Error("create_parent_unsupported");
       }
     }
     return path.join(current, parts.at(-1)!);
+  }
+  /** For a creation: its parent folders must exist. */
+  private location(logical: string): string {
+    const filename = this.find(logical);
+    if (filename === undefined) throw Object.assign(new Error("create_parent_missing"), { code: "ENOENT" });
+    return filename;
   }
   /** True when a sibling differs only by case or Unicode form (same file on Windows/macOS, a sync trap elsewhere). */
   hasFoldedSibling(logical: string): boolean {
@@ -34,8 +43,10 @@ export class ExclusiveNoteCreateFiles {
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
     return hasFoldedNameCollision(path.basename(filename), names);
   }
+  /** Observation only: a note whose folder was moved or deleted since is absent, not unreadable. */
   inspect(logical: string): { exists: false } | { exists: true; content: string; sha256: string } {
-    const filename = this.location(logical);
+    const filename = this.find(logical);
+    if (filename === undefined) return { exists: false };
     let stat;
     try { stat = lstatSync(filename); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false }; throw error; }

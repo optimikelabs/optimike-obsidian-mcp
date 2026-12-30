@@ -17,6 +17,13 @@ export type UnsettledOperationObserverOptions = {
 const DEFAULT_INTERVAL_MS = 30_000;
 const DEFAULT_BATCH_SIZE = 10;
 const MAX_SKIPPED_PASSES = 20;
+/**
+ * Reads of one unchanged row that may teach nothing before they are spaced out: ten minutes for a recent write, longer
+ * than any sealed delay or completion proof.
+ */
+const UNSPACED_READS = 20;
+/** Then the row waits twice as long each time, up to about two hours. */
+const MAX_ROW_WAIT_PASSES = 240;
 /** The first pass comes one interval after the start, plus a random share of this. */
 const MAX_FIRST_PASS_SPREAD_MS = 120_000;
 
@@ -33,6 +40,8 @@ export class UnsettledOperationObserver {
   /** Revision of each uncertain row this process has read after its sealed delay: read again only if the row changes. */
   private readonly observed = new Map<string, string>();
   private readonly lastPass = new Map<string, number>();
+  /** Rows read without a conclusion: how often at this revision, and the first pass that may read them again. */
+  private readonly inconclusive = new Map<string, { updatedAt: string; reads: number; due: number }>();
   private readonly batchSize: number;
   private readonly intervalMs: number;
   private readonly random: () => number;
@@ -95,11 +104,11 @@ export class UnsettledOperationObserver {
   async pass(): Promise<number> {
     if (this.running || this.stopped) return 0;
     this.running = true;
+    this.passes += 1;
     try {
       const batch = this.next(this.journal.listUnsettledOperations());
       if (batch.length === 0) return 0;
       const bridge = await this.probe();
-      this.passes += 1;
       let observed = 0;
       for (const row of batch) {
         if (this.stopped) break;
@@ -111,17 +120,35 @@ export class UnsettledOperationObserver {
         // Another vault answers on this port, or this Bridge lacks the family: nothing it says concerns this row.
         if (!family || family.binding(bridge) !== plan.bindingFingerprint) continue;
         observed += 1;
+        let concluded = false;
         try {
-          // Not read, or read too early: the row comes back in a later pass. The vault may also have been switched
-          // during the read, so its identity is checked again before the row is put aside.
-          if (await family.reconcile(row.operationId) !== true || row.status !== "outcome_unknown") continue;
-          if (family.binding(await this.probe()) === plan.bindingFingerprint) this.observed.set(row.operationId, row.updatedAt);
+          // The vault may have been switched during the read, so its identity is checked again before the row is put
+          // aside.
+          concluded = await family.reconcile(row.operationId) === true && row.status === "outcome_unknown" &&
+            family.binding(await this.probe()) === plan.bindingFingerprint;
         } catch { /* Unreadable note or damaged row: it keeps its state, and the next rows still get their turn. */ }
+        // Not read, or read too early: the row comes back in a later pass.
+        if (concluded) this.observed.set(row.operationId, row.updatedAt);
+        else this.postpone(row);
       }
       return observed;
     } finally {
       this.running = false;
     }
+  }
+
+  /** A family reports a failed read and an early one alike: only their number tells a row that will not settle. */
+  private postpone(row: UnsettledOperation): void {
+    const last = this.inconclusive.get(row.operationId);
+    const reads = last?.updatedAt === row.updatedAt ? last.reads + 1 : 1;
+    const wait = reads < UNSPACED_READS ? 1 : Math.min(2 ** (reads - UNSPACED_READS + 1), MAX_ROW_WAIT_PASSES);
+    this.inconclusive.set(row.operationId, { updatedAt: row.updatedAt, reads, due: this.passes + wait });
+  }
+
+  private isDue(row: UnsettledOperation): boolean {
+    if (row.status !== "applying" && this.observed.get(row.operationId) === row.updatedAt) return false;
+    const last = this.inconclusive.get(row.operationId);
+    return last?.updatedAt !== row.updatedAt || this.passes >= last.due;
   }
 
   /**
@@ -130,11 +157,11 @@ export class UnsettledOperationObserver {
    */
   private next(rows: UnsettledOperation[]): UnsettledOperation[] {
     const present = new Set(rows.map((row) => row.operationId));
-    for (const map of [this.observed, this.lastPass]) {
+    for (const map of [this.observed, this.lastPass, this.inconclusive]) {
       for (const id of map.keys()) if (!present.has(id)) map.delete(id);
     }
     // The journal lists the newest row first.
-    const due = rows.filter((row) => row.status === "applying" || this.observed.get(row.operationId) !== row.updatedAt);
+    const due = rows.filter((row) => this.isDue(row));
     const newest = due.splice(0, Math.floor(this.batchSize / 2));
     due.sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0));
     return [...newest, ...due.slice(0, this.batchSize - newest.length)];

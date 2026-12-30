@@ -31,6 +31,39 @@ test("exclusive create preserves existing bytes and never creates suffixes or mi
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("a note whose folder is gone is observed as absent, while creations still need the folder", t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "note-create-orphan-"));
+  try {
+    const files = new ExclusiveNoteCreateFiles(root);
+    mkdirSync(path.join(root, "Old", "Sub"), { recursive: true });
+    files.create("Old/Sub/A.md", "kept\n");
+    assert.equal(files.inspect("Old/Sub/A.md").exists, true);
+    rmSync(path.join(root, "Old", "Sub"), { recursive: true });
+    assert.deepEqual(files.inspect("Old/Sub/A.md"), { exists: false }, "the last folder is gone");
+    rmSync(path.join(root, "Old"), { recursive: true });
+    assert.deepEqual(files.inspect("Old/Sub/A.md"), { exists: false }, "every folder is gone");
+    for (const refused of [() => files.create("Old/Sub/A.md", ""), () => files.hasFoldedSibling("Old/Sub/A.md")]) {
+      assert.throws(refused, (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+    }
+    assert.deepEqual(readdirSync(root), [], "nothing is created on the way");
+    // An unsafe parent says nothing about the note: it is never reported as an absence.
+    writeFileSync(path.join(root, "File"), "");
+    assert.throws(() => files.inspect("File/A.md"), /create_parent_unsupported/);
+    mkdirSync(path.join(root, "real"));
+    try { symlinkSync(path.join(root, "real"), path.join(root, "alias"), process.platform === "win32" ? "junction" : "dir"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.diagnostic("symlink creation not permitted"); return; } throw error; }
+    assert.throws(() => files.inspect("alias/A.md"), /create_parent_unsupported/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a vault root that disappeared is an error, not an absence", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "note-create-root-"));
+  const files = new ExclusiveNoteCreateFiles(root);
+  rmSync(root, { recursive: true, force: true });
+  assert.throws(() => files.inspect("A.md"));
+  assert.throws(() => files.inspect("Old/A.md"));
+});
+
 test("physical creation rejects symlink parents and symlink leaves", t => {
   const root = mkdtempSync(path.join(os.tmpdir(), "note-create-links-"));
   try {

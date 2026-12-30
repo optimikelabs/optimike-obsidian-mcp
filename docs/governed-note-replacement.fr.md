@@ -333,7 +333,9 @@ jamais dans le coffre, ne rejoue, ne récupère et ne clôt aucune opération. U
 opération scellée pour un autre coffre que celui qui répond reste inchangée. Une
 opération incertaine lue après son délai scellé n’est plus relue pendant la même
 exécution du serveur, sauf si sa ligne de journal change ; une lecture en échec
-ou trop précoce ne compte pas. L’observateur reste actif avec
+ou trop précoce ne compte pas. Après 20 lectures de ce type sur une ligne
+inchangée, le serveur attend de plus en plus longtemps avant la suivante,
+jusqu’à deux heures environ. L’observateur reste actif avec
 `MCP_WRITE_MODE=readonly` et n’y met à jour, là aussi, que le journal des
 opérations. L’appelant doit toujours appeler `status` pour obtenir son propre
 reçu. Les journaux des modifications de configuration de Base, de formules de

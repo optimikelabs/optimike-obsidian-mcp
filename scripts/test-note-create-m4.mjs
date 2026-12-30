@@ -393,6 +393,39 @@ try {
     observer.stop(); assert.equal(await observer.pass(), 0);
     f.journal.close(); cases++;
   }
+  for (const failure of ["throws", "is swallowed by the family"]) {
+    // A read that keeps failing (an old Bridge answers 500 for a note whose folder is gone) is spaced out, never dropped.
+    const row = { operationId: "stuck", status: "outcome_unknown", updatedAt: "1" }, rows = [row], reads = [];
+    let pass = 0, readable = false;
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => rows.map(item => ({ ...item })),
+      get: operationId => ({ operationId, status: "outcome_unknown", projection: { kind: "obsidian.note.create" }, bindingFingerprint: "vault" }),
+    }, async () => "vault", new Map([["obsidian.note.create", { binding: status => status, reconcile: async id => {
+      if (id === "stuck") reads.push(pass);
+      if (readable) return true;
+      if (failure === "throws") throw new Error("500");
+      return false;
+    } }]]));
+    const run = async count => { for (let i = 0; i < count; i++) { pass++; await observer.pass(); } };
+    await run(20);
+    assert.equal(reads.length, 20, "a recent write is read at every pass for ten minutes");
+    await run(2880 - 20);
+    const gaps = reads.slice(1).map((at, i) => at - reads[i]).slice(19);
+    assert.deepEqual(gaps.slice(0, 8), [2, 4, 8, 16, 32, 64, 128, 240], "then it waits twice as long each time");
+    assert.ok(gaps.slice(7).every(gap => gap === 240), "and still comes back");
+    assert.ok(reads.length < 45, `${reads.length} reads in a day instead of 2880`);
+    // Another row is not slowed down by the stuck one.
+    rows.unshift({ operationId: "recent", status: "applying", updatedAt: "2" });
+    assert.equal(await observer.pass(), 1); pass++;
+    rows.shift();
+    // A change of the row ends the wait at once.
+    let before = reads.length; row.updatedAt = "3"; await run(1);
+    assert.equal(reads.length, before + 1, "a changed row is read at the next pass");
+    // Once readable, it is read one last time.
+    readable = true; before = reads.length; await run(300);
+    assert.equal(reads.length, before + 1);
+    observer.stop(); cases++;
+  }
   {
     const f = fixture("verified-settles", updated), p = await f.adapter.plan(input);
     try {
