@@ -323,8 +323,8 @@ certification. Les API Base-row, Canvas et Base-formula conservent leurs défaut
 
 Tant qu’Obsidian répond, le serveur appelle lui-même le `status` correspondant
 pour les écritures différées et les opérations `outcome_unknown` qu’aucun
-appelant n’a réglées : 10 opérations au plus toutes les 30 secondes, les plus
-récentes d’abord. La première passe vient 30 à 150 secondes après le démarrage,
+appelant n’a réglées : 10 opérations au plus toutes les 30 secondes, la moitié
+parmi les plus récentes, le reste parmi les moins récemment lues. La première passe vient 30 à 150 secondes après le démarrage,
 au hasard, pour que plusieurs serveurs ne lisent pas ensemble. C’est la même
 observation en lecture seule que pour un appelant. Elle n’inscrit `committed`
 que sur la preuve scellée et laisse sinon `outcome_unknown` ; elle n’écrit
