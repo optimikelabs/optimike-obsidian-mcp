@@ -13,7 +13,7 @@ Update the MCP server, then reinstall the Bridge bundle. This release includes A
 
 ### Changed
 
-- The settings of the three Bridges are in English, and in French when Obsidian runs in French. They were only in French. Saved settings and defaults are unchanged: every write stays off until you turn it on.
+- The settings of the three Bridges are in English, and in French when Obsidian runs in French. They were only in French. Saved settings and defaults are unchanged.
 - The Operon Bridge is now named "Optimike Operon Bridge" in Obsidian. Its plugin id is unchanged.
 
 ### Fixed
@@ -21,6 +21,7 @@ Update the MCP server, then reinstall the Bridge bundle. This release includes A
 - When Obsidian cannot be reached, refuses the API key or lacks the required Bridge, a refused call now says what to check. `error.details.reasonCode` is `local_rest_unreachable`, `local_rest_unauthorized` or `bridge_unavailable`. Error codes are unchanged, and a call that may have written still says so.
 - A refused API key or a missing Bridge now answers `nextAction: ask_person`. Some calls used to answer `retry`, `reread_state` or `stop`.
 - The descriptions of the Bases tools and of their parameters are all in English.
+- `bases_upsert_rows` no longer reports `mtime_conflict` and no change when an earlier attempt of the same call may have written the note. The row answers `request_failed_outcome_unknown`.
 
 ## [4.0.1] - 2026-12-30
 
