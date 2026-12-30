@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, writeFileSync, readdirSync, symlinkSync, mkdirSync, readFileSync } from "node:fs";
+import fs, { mkdtempSync, rmSync, writeFileSync, readdirSync, symlinkSync, mkdirSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { ExclusiveNoteCreateFiles, NoteCreateExists } from "./exclusiveNoteCreate.js";
@@ -56,6 +57,25 @@ test("a note whose folder is gone is observed as absent, while creations still n
     catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.diagnostic("symlink creation not permitted"); return; } throw error; }
     assert.throws(() => files.observe("alias/A.md"), /create_parent_unsupported/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a folder that goes away while a creation is checked is an error, not a free name", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "note-create-race-")), real = fs.lstatSync;
+  const mutable = fs as { lstatSync: unknown };
+  try {
+    const files = new ExclusiveNoteCreateFiles(root);
+    mkdirSync(path.join(root, "Old"));
+    assert.deepEqual(files.inspect("Old/A.md"), { exists: false });
+    mutable.lstatSync = (target: fs.PathLike) => {
+      if (String(target).endsWith("A.md")) rmSync(path.join(root, "Old"), { recursive: true, force: true });
+      return real(target);
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => files.inspect("Old/A.md"), (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+  } finally {
+    mutable.lstatSync = real; syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a vault root that disappeared or became a file is an error, not an absence", () => {

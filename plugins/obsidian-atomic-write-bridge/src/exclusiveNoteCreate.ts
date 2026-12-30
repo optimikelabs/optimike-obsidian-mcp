@@ -54,7 +54,11 @@ export class ExclusiveNoteCreateFiles {
     const filename = this.location(logical);
     let stat;
     try { stat = lstatSync(filename); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false }; throw error; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.location(logical); // The folder may have gone since it was checked.
+      return { exists: false };
+    }
     if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || stat.size > NOTE_CREATE_MAX_BYTES) throw new Error("create_target_unsupported");
     const fd = openSync(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {

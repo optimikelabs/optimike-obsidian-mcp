@@ -455,13 +455,41 @@ try {
         bindingFingerprint: operationId.startsWith("foreign") ? "other" : "vault" }),
     }, async () => open, new Map([["obsidian.note.create", { binding: status => status,
       reconcile: async id => { reads.push([pass, id]); return false; } }]]));
-    for (; pass < 11; pass++) await observer.pass();
-    const recent = reads.filter(([, id]) => id === "recent").map(([at]) => at);
-    assert.ok(recent.length >= 10, `read at passes ${recent}`);
-    assert.ok(recent.every((at, i) => i === 0 || at - recent[i - 1] === 1), "at every pass from its first turn");
-    assert.ok(!reads.some(([, id]) => id.startsWith("foreign")), "the other vault's rows are not read");
-    open = "other"; for (; pass < 80; pass++) await observer.pass();
-    assert.equal(new Set(reads.map(([, id]) => id).filter(id => id.startsWith("foreign"))).size, 5, "until their own vault is back");
+    const readIn = async vault => { open = vault; const from = reads.length; assert.ok(await observer.pass() <= 10); pass++; return reads.slice(from).map(([, id]) => id); };
+    for (let i = 0; i < 10; i++) {
+      const ids = await readIn("vault");
+      assert.ok(ids.includes("recent"), "read at every pass, from the first one"); assert.equal(ids.length, 10, "no turn is wasted");
+      assert.ok(!ids.some(id => id.startsWith("foreign")), "the other vault's rows are not read");
+    }
+    // Whether a row concerns the open vault is never remembered: each vault's rows are read as soon as it is back.
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual((await readIn("other")).sort(), foreign.map(row => row.operationId).sort());
+      assert.ok((await readIn("vault")).includes("recent"), "at the first pass after its own vault is back");
+    }
+    observer.stop(); cases++;
+  }
+  {
+    // A damaged row, a kind this server does not observe and a long foreign history cost one payload read each.
+    const foreign = Array.from({ length: 450 }, (_, i) => ({ operationId: `foreign-${i}`, status: "outcome_unknown", updatedAt: "2026-03-01" }));
+    const gets = new Map(), reads = [];
+    let busy = false;
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => [{ operationId: "damaged", status: "outcome_unknown", updatedAt: "4" },
+        { operationId: "unknown-kind", status: "outcome_unknown", updatedAt: "4" }, ...foreign, { operationId: "own", status: "outcome_unknown", updatedAt: "1" }],
+      get: operationId => {
+        gets.set(operationId, (gets.get(operationId) ?? 0) + 1);
+        if (busy) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR" });
+        if (operationId === "damaged") throw new SyntaxError("Unexpected token");
+        return { operationId, status: "outcome_unknown", projection: { kind: operationId === "unknown-kind" ? "obsidian.other" : "obsidian.note.create" },
+          bindingFingerprint: operationId.startsWith("foreign") ? "other" : "vault" };
+      },
+    }, async () => "vault", new Map([["obsidian.note.create", { binding: status => status, reconcile: async id => { reads.push(id); return true; } }]]));
+    busy = true; await assert.rejects(observer.pass(), /locked/); assert.equal(gets.size, 1, "an unreadable journal ends the pass"); busy = false; gets.clear();
+    for (let pass = 0; pass < 3; pass++) await observer.pass();
+    assert.deepEqual(reads, ["own"], "found behind 452 rows within three passes");
+    for (let pass = 0; pass < 5; pass++) await observer.pass();
+    assert.equal(gets.get("damaged"), 1); assert.equal(gets.get("unknown-kind"), 1);
+    assert.ok(foreign.every(row => gets.get(row.operationId) === 1), "each payload is read once");
     observer.stop(); cases++;
   }
   {

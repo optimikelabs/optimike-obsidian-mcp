@@ -26,6 +26,8 @@ const UNSPACED_READS = 20;
 const MAX_UNCERTAIN_WAIT_PASSES = 240;
 /** Someone may still be waiting for a returned write: ten minutes at most. */
 const MAX_APPLYING_WAIT_PASSES = 20;
+/** Payloads read in one pass to learn which vault rows were sealed for; each row is read once. */
+const MAX_SEAL_READS = 200;
 /** The first pass comes one interval after the start, plus a random share of this. */
 const MAX_FIRST_PASS_SPREAD_MS = 120_000;
 
@@ -44,8 +46,9 @@ export class UnsettledOperationObserver {
   private readonly lastPass = new Map<string, number>();
   /** Rows read without a conclusion: how often at this revision, and the first pass that may read them again. */
   private readonly inconclusive = new Map<string, { updatedAt: string; reads: number; due: number }>();
-  /** Rows sealed for another vault when they last had their turn: they never take the place of a recent write. */
-  private readonly foreign = new Set<string>();
+  /** What each row was sealed for. It never changes, so whether a row concerns the open vault is decided afresh in
+   * every pass. No family: a kind this server does not observe, or a damaged row. */
+  private readonly sealed = new Map<string, { family?: ObservedFamily; binding?: string }>();
   private readonly batchSize: number;
   private readonly intervalMs: number;
   private readonly random: () => number;
@@ -110,23 +113,16 @@ export class UnsettledOperationObserver {
     this.running = true;
     this.passes += 1;
     try {
-      const batch = this.next(this.journal.listUnsettledOperations());
-      if (batch.length === 0) return 0;
-      const bridge = await this.probe();
+      const due = this.due(this.journal.listUnsettledOperations());
+      if (due.length === 0) return 0;
+      const batch = this.next(due, await this.probe());
       let observed = 0;
-      for (const row of batch) {
+      for (const { row, family } of batch) {
         if (this.stopped) break;
         this.lastPass.set(row.operationId, this.passes);
         const plan = this.journal.get(row.operationId);
         // An executor may still own an `applying` row until its write attempt has returned: leave it alone.
         if (!plan || (plan.status === "applying" && !plan.settlementDeferred)) continue;
-        const family = this.families.get(plan.projection?.kind ?? "obsidian.note.replace");
-        // Another vault answers on this port, or this Bridge lacks the family: nothing it says concerns this row.
-        if (!family || family.binding(bridge) !== plan.bindingFingerprint) {
-          this.foreign.add(row.operationId);
-          continue;
-        }
-        this.foreign.delete(row.operationId);
         observed += 1;
         let concluded = false;
         try {
@@ -154,26 +150,59 @@ export class UnsettledOperationObserver {
     this.inconclusive.set(row.operationId, { updatedAt: row.updatedAt, reads, due: this.passes + wait });
   }
 
+  /** The family that can read this row in the vault that answers; none when the row concerns another vault. */
+  private familyFor(row: UnsettledOperation, bridge: unknown, budget: { seals: number }): ObservedFamily | undefined {
+    let sealed = this.sealed.get(row.operationId);
+    if (!sealed) {
+      if (budget.seals <= 0) return undefined;
+      budget.seals -= 1;
+      sealed = {};
+      try {
+        const plan = this.journal.get(row.operationId);
+        if (!plan) return undefined;
+        sealed = { family: this.families.get(plan.projection?.kind ?? "obsidian.note.replace"), binding: plan.bindingFingerprint };
+      } catch (error) {
+        // A journal that cannot be read ends the pass; a damaged row only loses its own turn.
+        if ((error as NodeJS.ErrnoException).code === "ERR_SQLITE_ERROR") throw error;
+      }
+      this.sealed.set(row.operationId, sealed);
+    }
+    return sealed.family?.binding(bridge) === sealed.binding ? sealed.family : undefined;
+  }
+
   private isDue(row: UnsettledOperation): boolean {
     if (row.status !== "applying" && this.observed.get(row.operationId) === row.updatedAt) return false;
     const last = this.inconclusive.get(row.operationId);
     return last?.updatedAt !== row.updatedAt || this.passes >= last.due;
   }
 
-  /**
-   * Half a pass for the newest rows, because the proof of a recent write expires; the rest for the least recently
-   * observed ones, so that a row that cannot settle never blocks the others.
-   */
-  private next(rows: UnsettledOperation[]): UnsettledOperation[] {
+  private due(rows: UnsettledOperation[]): UnsettledOperation[] {
     const present = new Set(rows.map((row) => row.operationId));
-    for (const map of [this.observed, this.lastPass, this.inconclusive, this.foreign]) {
+    for (const map of [this.observed, this.lastPass, this.inconclusive, this.sealed]) {
       for (const id of map.keys()) if (!present.has(id)) map.delete(id);
     }
+    return rows.filter((row) => this.isDue(row));
+  }
+
+  /**
+   * Half a pass for the newest rows, because the proof of a recent write expires; the rest for the least recently
+   * observed ones, so that a row that cannot settle never blocks the others. Another vault may answer on this port, or
+   * this Bridge may lack a family: nothing it says concerns such a row, which takes nobody's place.
+   */
+  private next(due: UnsettledOperation[], bridge: unknown): Array<{ row: UnsettledOperation; family: ObservedFamily }> {
+    const batch: Array<{ row: UnsettledOperation; family: ObservedFamily }> = [], budget = { seals: MAX_SEAL_READS };
+    const fill = (rows: UnsettledOperation[], size: number) => {
+      for (const row of rows) {
+        if (batch.length >= size) return;
+        const family = this.familyFor(row, bridge, budget);
+        if (family) batch.push({ row, family });
+      }
+    };
     // The journal lists the newest row first.
-    const due = rows.filter((row) => this.isDue(row));
-    const newest = due.filter((row) => !this.foreign.has(row.operationId)).slice(0, Math.floor(this.batchSize / 2));
-    const others = due.filter((row) => !newest.includes(row));
-    others.sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0));
-    return [...newest, ...others.slice(0, this.batchSize - newest.length)];
+    fill(due, Math.floor(this.batchSize / 2));
+    const newest = new Set(batch.map(({ row }) => row));
+    fill(due.filter((row) => !newest.has(row))
+      .sort((a, b) => (this.lastPass.get(a.operationId) ?? 0) - (this.lastPass.get(b.operationId) ?? 0)), this.batchSize);
+    return batch;
   }
 }
