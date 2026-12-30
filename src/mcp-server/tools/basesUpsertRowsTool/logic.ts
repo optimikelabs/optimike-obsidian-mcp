@@ -187,6 +187,16 @@ function makeFailedResults(
   }));
 }
 
+function outcomeUnknown(operation: BaseUpsertOperation): BaseUpsertResult {
+  const code = "request_failed_outcome_unknown";
+  return makeFailedResults([operation], code, publicErrorMessage(code))[0]!;
+}
+
+/** Only a connection that was never opened proves that the Bridge received nothing. */
+function wasNotDelivered(error: unknown): boolean {
+  return error instanceof McpError && error.details?.reasonCode === "local_rest_unreachable";
+}
+
 function buildSummary(
   totalCount: number,
   results: BaseUpsertResult[],
@@ -332,7 +342,7 @@ const OperationSchema = z
       .number()
       .optional()
       .describe(
-        "Expected mtime timestamp (optimistic lock). Conflict => 409 returned by the bridge.",
+        "Expected mtime timestamp (optimistic lock). If the note changed since, its row answers mtime_conflict and is not written.",
       ),
   })
   .describe("Frontmatter upsert operation for one note.");
@@ -486,6 +496,9 @@ export async function processBasesUpsertRows(
   );
   const effectiveChunkSize = params.continueOnError ? params.chunkSize : 1;
   const allResultsByIndex = new Map<number, BaseUpsertResult>();
+  // Rows whose earlier attempt may already be in the note: no later refusal, such
+  // as an mtime conflict with our own write, can then say that nothing changed.
+  const mayHaveApplied = new Set<number>();
   let retriedCount = 0;
   let retryableErrorCount = 0;
   let stoppedAfterIndex: number | undefined;
@@ -554,6 +567,7 @@ export async function processBasesUpsertRows(
         if (!result) {
           const message =
             "Bases Bridge returned fewer results than requested; operation outcome is unknown.";
+          if (!params.dryRun) mayHaveApplied.add(item.index);
           retryItems.push(item);
           recordResult(
             item,
@@ -573,12 +587,17 @@ export async function processBasesUpsertRows(
 
         if (result.error) {
           const code = classifyResultError(result);
+          if (code === "write_timeout" && !params.dryRun) mayHaveApplied.add(item.index);
           const retryable = isRetryableError(code);
           if (retryable) {
             retryableErrorCount++;
           }
           if (retryable && attempt < params.maxRetries) {
             retryItems.push(item);
+            continue;
+          }
+          if (code !== "write_timeout" && mayHaveApplied.has(item.index)) {
+            recordResult(item, outcomeUnknown(item.operation), attempt + 1);
             continue;
           }
         }
@@ -597,6 +616,8 @@ export async function processBasesUpsertRows(
         ...chunkContext,
         reasonCode: code,
       });
+      if (!params.dryRun && !wasNotDelivered(error))
+        for (const item of chunk) mayHaveApplied.add(item.index);
       if (isRetryableError(code) && attempt < params.maxRetries) {
         retryableErrorCount += chunk.length;
         return chunk;
