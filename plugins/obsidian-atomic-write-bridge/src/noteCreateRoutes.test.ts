@@ -69,6 +69,13 @@ test("M4 routes reject stale bindings with request identity and never create or 
     const existing = call("preflight", { contractVersion: 1, path: "A.md" });
     assert.equal(existing.code, 409);
     assert.equal(existing.result.error.reasonCode, "note_create_target_exists");
+    const gone = call("inspect", { contractVersion: 1, path: "Moved/A.md" });
+    assert.equal(gone.code, 200, "a note whose folder is gone is observed as absent");
+    assert.equal(LegacyCreateInspection.safeParse(gone.result).success, true);
+    assert.equal(gone.result.exists, false);
+    assert.notEqual(call("preflight", { contractVersion: 1, path: "Moved/A.md" }).code, 200, "a creation still needs its folder");
+    assert.equal(call("apply", { ...request, operationId: randomUUID(), path: "Moved/A.md" }).result.outcome, "conflict");
+    assert.deepEqual(readdirSync(root), ["A.md"]);
     const invalid = call("apply", { ...request, path: "../private.md" });
     assert.equal(invalid.code, 400);
     assert.equal(invalid.result.error.reasonCode, "note_create_request_invalid");

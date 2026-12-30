@@ -75,6 +75,25 @@ export type ClosureItemResult = {
   nextAction: "none" | "retry_later" | "manual_review";
 };
 
+/**
+ * What the evidence may say about a created file. The vault can be switched between the fence proof and this read: an
+ * answer for another vault, path or kind says nothing about the file.
+ */
+export function createdFileObservation(
+  row: Pick<ObsidianNoteReplacePlan, "path" | "bindingFingerprint" | "afterSha256">,
+  answer: unknown,
+  kind?: string,
+): AdministrativeClosureEvidence["observation"] {
+  const observed = answer as { path?: unknown; bindingFingerprint?: unknown; kind?: unknown; exists?: unknown; sha256?: unknown } | null | undefined;
+  if (observed?.path !== row.path || observed.bindingFingerprint !== row.bindingFingerprint || observed.kind !== kind) {
+    return { kind: "unavailable" };
+  }
+  if (observed.exists === false) return { kind: "note-absent" };
+  return typeof observed.sha256 === "string"
+    ? { kind: "note-sha256", sha256: observed.sha256, matches: observed.sha256 === row.afterSha256 ? "after" : "neither" }
+    : { kind: "unavailable" };
+}
+
 export type DatePreparationReviewEvidence = Omit<
   AdministrativeClosureEvidence,
   "previousOutcome"

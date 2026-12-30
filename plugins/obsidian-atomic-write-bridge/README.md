@@ -116,6 +116,13 @@ Copy `build/main.js` and `build/manifest.json` to:
 
 Enable Local REST API first, then enable Optimike Atomic Write Bridge.
 
+## Version 0.11.1 — creations whose folder is gone
+
+The `inspect` routes for created notes, Bases and Canvases answer
+`exists: false` when a parent folder is missing. They used to answer HTTP 500
+or 404. A creation still needs its folder, and a linked or unsafe folder is
+still refused.
+
 ## Version 0.11.0 — vault root proof
 
 The status route can prove that the MCP server and Obsidian use the same vault

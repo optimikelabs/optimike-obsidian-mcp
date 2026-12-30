@@ -58,7 +58,7 @@ export function createVaultFileCreateRoutes(app: App, options: {
     return { contractVersion: 1 as const, kind: options.kind, path, bindingFingerprint, absent: true as const, enabled: true as const };
   }
   function inspect(path: string) {
-    return { contractVersion: 1 as const, kind: options.kind, path, bindingFingerprint, ...files.inspect(path) };
+    return { contractVersion: 1 as const, kind: options.kind, path, bindingFingerprint, ...files.observe(path) };
   }
   function apply(request: VaultFileCreateApply & { fence?: EffectFenceToken }) {
     const common = { contractVersion: 1 as const, kind: options.kind, operationId: request.operationId, path: request.path,

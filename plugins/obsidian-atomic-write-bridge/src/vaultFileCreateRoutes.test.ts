@@ -86,6 +86,9 @@ test("Base creation refuses other kinds, invalid YAML, a disabled grant and unsa
     const orphan = h.call("preflight", { contractVersion: 1, path: "Dossier/A.base" });
     assert.equal(orphan.code, 404);
     assert.equal(orphan.result.error.reasonCode, "file_create_parent_missing");
+    const gone = h.call("inspect", { contractVersion: 1, path: "Dossier/A.base" });
+    assert.equal(gone.code, 200, "observing a Base whose folder is gone is an answer, not a failure");
+    assert.equal(gone.result.exists, false);
     const invalid = h.call("apply", h.request("A.base", "views: [unclosed\n", binding));
     assert.equal(invalid.result.outcome, "conflict");
     const scalar = h.call("apply", h.request("A.base", "just text\n", binding));

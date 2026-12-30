@@ -393,6 +393,105 @@ try {
     observer.stop(); assert.equal(await observer.pass(), 0);
     f.journal.close(); cases++;
   }
+  for (const failure of ["throws", "is swallowed by the family"]) {
+    // A read that keeps failing (an old Bridge answers 500 for a note whose folder is gone) is spaced out, never dropped.
+    const row = { operationId: "stuck", status: "outcome_unknown", updatedAt: "1" }, rows = [row], reads = [];
+    let pass = 0, readable = false;
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => rows.map(item => ({ ...item })),
+      get: operationId => ({ operationId, status: "outcome_unknown", projection: { kind: "obsidian.note.create" }, bindingFingerprint: "vault" }),
+    }, async () => "vault", new Map([["obsidian.note.create", { binding: status => status, reconcile: async id => {
+      if (id === "stuck") reads.push(pass);
+      if (readable) return true;
+      if (failure === "throws") throw new Error("500");
+      return false;
+    } }]]));
+    const run = async count => { for (let i = 0; i < count; i++) { pass++; await observer.pass(); } };
+    await run(20);
+    assert.equal(reads.length, 20, "a recent write is read at every pass for ten minutes");
+    await run(2880 - 20);
+    const gaps = reads.slice(1).map((at, i) => at - reads[i]).slice(19);
+    assert.deepEqual(gaps.slice(0, 8), [2, 4, 8, 16, 32, 64, 128, 240], "then it waits twice as long each time");
+    assert.ok(gaps.slice(7).every(gap => gap === 240), "and still comes back");
+    assert.ok(reads.length < 45, `${reads.length} reads in a day instead of 2880`);
+    // Another row is not slowed down by the stuck one.
+    rows.unshift({ operationId: "recent", status: "applying", updatedAt: "2" });
+    assert.equal(await observer.pass(), 1); pass++;
+    rows.shift();
+    // A change of the row ends the wait at once.
+    let before = reads.length; row.updatedAt = "3"; await run(1);
+    assert.equal(reads.length, before + 1, "a changed row is read at the next pass");
+    // Once readable, it is read one last time.
+    readable = true; before = reads.length; await run(300);
+    assert.equal(reads.length, before + 1);
+    observer.stop(); cases++;
+  }
+  {
+    // A returned creation still waits for its receipt: after a long failure, it is read again within ten minutes.
+    const f = fixture("observer-applying-wait", updated), inspect = f.backend.inspect;
+    withPluginDate(f);
+    const p = await f.adapter.plan(input);
+    await f.adapter.apply(p.planRef, input.idempotencyKey);
+    f.tick(2250); f.backend.inspect = async () => { throw new Error("offline"); };
+    const observer = new UnsettledOperationObserver(f.journal, async () => {}, createFamily(f.adapter));
+    for (let pass = 0; pass < 275; pass++) await observer.pass();
+    assert.equal(f.journal.get(p.operationId).status, "applying");
+    f.backend.inspect = inspect;
+    let waited = 0;
+    while (f.journal.get(p.operationId).status === "applying" && waited < 300) { await observer.pass(); waited++; }
+    assert.equal(f.journal.get(p.operationId).status, "committed");
+    assert.ok(waited <= 20, `${waited} passes`);
+    f.journal.close(); cases++;
+  }
+  {
+    // Newer rows of another vault never take the place of a recent write, whose proof expires after five minutes.
+    const rows = Array.from({ length: 300 }, (_, i) => ({ operationId: `old-${i}`, status: "outcome_unknown", updatedAt: "2026-01-01" }));
+    const foreign = Array.from({ length: 5 }, (_, i) => ({ operationId: `foreign-${i}`, status: "outcome_unknown", updatedAt: "2026-03-01" }));
+    const reads = [];
+    let pass = 0, open = "vault";
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => [...foreign, { operationId: "recent", status: "applying", updatedAt: "2026-02-01" }, ...rows],
+      get: operationId => ({ operationId, status: "applying", settlementDeferred: true, projection: { kind: "obsidian.note.create" },
+        bindingFingerprint: operationId.startsWith("foreign") ? "other" : "vault" }),
+    }, async () => open, new Map([["obsidian.note.create", { binding: status => status,
+      reconcile: async id => { reads.push([pass, id]); return false; } }]]));
+    const readIn = async vault => { open = vault; const from = reads.length; assert.ok(await observer.pass() <= 10); pass++; return reads.slice(from).map(([, id]) => id); };
+    for (let i = 0; i < 10; i++) {
+      const ids = await readIn("vault");
+      assert.ok(ids.includes("recent"), "read at every pass, from the first one"); assert.equal(ids.length, 10, "no turn is wasted");
+      assert.ok(!ids.some(id => id.startsWith("foreign")), "the other vault's rows are not read");
+    }
+    // Whether a row concerns the open vault is never remembered: each vault's rows are read as soon as it is back.
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual((await readIn("other")).sort(), foreign.map(row => row.operationId).sort());
+      assert.ok((await readIn("vault")).includes("recent"), "at the first pass after its own vault is back");
+    }
+    observer.stop(); cases++;
+  }
+  {
+    // A damaged row, a kind this server does not observe and a long foreign history cost one payload read each.
+    const foreign = Array.from({ length: 450 }, (_, i) => ({ operationId: `foreign-${i}`, status: "outcome_unknown", updatedAt: "2026-03-01" }));
+    const gets = new Map(), reads = [];
+    let busy = false;
+    const observer = new UnsettledOperationObserver({
+      listUnsettledOperations: () => [{ operationId: "damaged", status: "outcome_unknown", updatedAt: "4" },
+        { operationId: "unknown-kind", status: "outcome_unknown", updatedAt: "4" }, ...foreign, { operationId: "own", status: "outcome_unknown", updatedAt: "1" }],
+      get: operationId => {
+        gets.set(operationId, (gets.get(operationId) ?? 0) + 1);
+        if (busy) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR" });
+        if (operationId === "damaged") throw new SyntaxError("Unexpected token");
+        return { operationId, status: "outcome_unknown", projection: { kind: operationId === "unknown-kind" ? "obsidian.other" : "obsidian.note.create" },
+          bindingFingerprint: operationId.startsWith("foreign") ? "other" : "vault" };
+      },
+    }, async () => "vault", new Map([["obsidian.note.create", { binding: status => status, reconcile: async id => { reads.push(id); return true; } }]]));
+    busy = true; await assert.rejects(observer.pass(), /locked/); assert.equal(gets.size, 1, "an unreadable journal ends the pass"); busy = false; gets.clear();
+    for (let pass = 0; pass < 3; pass++) await observer.pass();
+    assert.deepEqual(reads, ["own"], "found behind 452 rows within three passes");
+    for (let pass = 0; pass < 5; pass++) await observer.pass();
+    assert.equal(gets.get("damaged"), 1); assert.equal(gets.get("unknown-kind"), 1);
+    assert.ok(foreign.every(row => gets.get(row.operationId) === 1), "each payload is read once");
+    observer.stop(); cases++;
+  }
   {
     const f = fixture("verified-settles", updated), p = await f.adapter.plan(input);
     try {

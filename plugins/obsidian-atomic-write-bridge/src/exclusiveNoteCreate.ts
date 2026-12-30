@@ -5,6 +5,7 @@ import { hasFoldedNameCollision } from "../../../src/services/noteNameRules.js";
 import { NOTE_CREATE_MAX_BYTES, noteCreateHash } from "../../../src/services/noteCreateContract.js";
 
 export class NoteCreateExists extends Error {}
+type Inspection = { exists: false } | { exists: true; content: string; sha256: string };
 
 /** Local filesystem only. Parent directories must already exist and remain ordinary. */
 export class ExclusiveNoteCreateFiles {
@@ -12,19 +13,29 @@ export class ExclusiveNoteCreateFiles {
   /** `validatePath` selects the file kind; Markdown by default. */
   constructor(private readonly configuredRoot: string,
     private readonly validatePath: (logical: string) => string = nativeNotePath) { this.root = realpathSync(configuredRoot); }
-  private location(logical: string): string {
+  /** `undefined` when a parent folder is missing: nothing can exist at that path. Unsafe parents still throw. */
+  private find(logical: string): string | undefined {
     this.validatePath(logical);
-    if (realpathSync(this.configuredRoot) !== this.root) throw new Error("create_root_changed");
+    // Windows answers ENOENT below a file: a replaced root must not pass for a missing folder.
+    if (realpathSync(this.configuredRoot) !== this.root || !lstatSync(this.root).isDirectory()) throw new Error("create_root_changed");
     const parts = logical.split("/");
     let current = this.root;
     for (const part of parts.slice(0, -1)) {
       current = path.join(current, part);
-      const stat = lstatSync(current);
+      let stat;
+      try { stat = lstatSync(current); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
       if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(current) !== current) {
         throw new Error("create_parent_unsupported");
       }
     }
     return path.join(current, parts.at(-1)!);
+  }
+  /** For a creation: its parent folders must exist. */
+  private location(logical: string): string {
+    const filename = this.find(logical);
+    if (filename === undefined) throw Object.assign(new Error("create_parent_missing"), { code: "ENOENT" });
+    return filename;
   }
   /** True when a sibling differs only by case or Unicode form (same file on Windows/macOS, a sync trap elsewhere). */
   hasFoldedSibling(logical: string): boolean {
@@ -34,11 +45,20 @@ export class ExclusiveNoteCreateFiles {
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
     return hasFoldedNameCollision(path.basename(filename), names);
   }
-  inspect(logical: string): { exists: false } | { exists: true; content: string; sha256: string } {
+  /** After the fact: a note whose folder was moved or deleted since is absent, not unreadable. */
+  observe(logical: string): Inspection {
+    return this.find(logical) === undefined ? { exists: false } : this.inspect(logical);
+  }
+  /** Before a creation: a missing parent folder is an error. */
+  inspect(logical: string): Inspection {
     const filename = this.location(logical);
     let stat;
     try { stat = lstatSync(filename); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false }; throw error; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.location(logical); // The folder may have gone since it was checked.
+      return { exists: false };
+    }
     if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || stat.size > NOTE_CREATE_MAX_BYTES) throw new Error("create_target_unsupported");
     const fd = openSync(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {

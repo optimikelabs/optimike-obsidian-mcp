@@ -71,6 +71,7 @@ import {
   type AdministrativeClosureReasonCode,
   type ClosureItemResult,
   type ClosureKindProfile,
+  createdFileObservation,
 } from "../../../services/operations/administrativeClosure.js";
 import { UnsettledOperationObserver } from "../../../services/operations/unsettledOperationObserver.js";
 import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
@@ -967,13 +968,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         operationKind: "obsidian.note.create", planRefPrefix: NOTE_CREATE_PREFIX,
         binding: (status) => statusField(status, "noteCreate"),
         reconcile: async (operationId) => (await this.noteCreate?.observe(NOTE_CREATE_PREFIX + operationId))?.conclusive,
-        observe: async (row) => {
-          const observed = await noteCreateBackend?.inspect(row.path) as { exists?: unknown; sha256?: unknown } | undefined;
-          if (observed?.exists === false) return { kind: "note-absent" as const };
-          return typeof observed?.sha256 === "string"
-            ? { kind: "note-sha256" as const, sha256: observed.sha256, matches: observed.sha256 === row.afterSha256 ? "after" as const : "neither" as const }
-            : { kind: "unavailable" as const };
-        },
+        observe: async (row) => createdFileObservation(row, await noteCreateBackend?.inspect(row.path)),
       },
       ...fileCreateBackends.map((fileBackend): ClosureKindProfile => {
         const profile = VAULT_FILE_CREATE_PROFILES[fileBackend.kind];
@@ -982,13 +977,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
           operationKind: profile.operationKind, planRefPrefix: profile.planRefPrefix,
           binding: (status) => statusField(status, profile.statusField),
           reconcile: async (operationId) => (await runtime()?.observe(profile.planRefPrefix + operationId))?.conclusive,
-          observe: async (row) => {
-            const observed = await fileBackend.inspect(row.path) as { exists?: unknown; sha256?: unknown } | undefined;
-            if (observed?.exists === false) return { kind: "note-absent" as const };
-            return typeof observed?.sha256 === "string"
-              ? { kind: "note-sha256" as const, sha256: observed.sha256, matches: observed.sha256 === row.afterSha256 ? "after" as const : "neither" as const }
-              : { kind: "unavailable" as const };
-          },
+          observe: async (row) => createdFileObservation(row, await fileBackend.inspect(row.path), fileBackend.kind),
         };
       }),
       {

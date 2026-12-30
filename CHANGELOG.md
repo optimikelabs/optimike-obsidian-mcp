@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-30
+
+Update the MCP server, then reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.1. Bases Bridge 1.3.3 and Operon Bridge 0.9.9 are unchanged. See the [English](docs/releases/4.0.1.md) and [French](docs/releases/4.0.1.fr.md) release notes.
+
+### Fixed
+
+- A note, Base or Canvas creation whose folder was later moved or deleted is now observed as absent. Atomic Write Bridge answered HTTP 500 (404 for a Base or a Canvas), so the server read the same operation again every 30 seconds and logged an error each time. Creating a file in a missing folder is still refused. (#476)
+- The server spaces out its own reads of an uncertain operation that teach nothing: after 20 reads of an unchanged journal row, it waits longer each time, up to about two hours, or ten minutes for a write that is still settling. This also applies with an older Bridge. (#476)
+- Unsettled operations of another vault no longer take the place of a recent write in the server's own checks. With five or more of them, a recent write could be read again after its completion proof had expired. (PR #477)
+- `obsidian_operation_close` records what it read of a created note, Base or Canvas only when the answer comes from the vault, path and kind of the operation. (PR #477)
+
 ## [4.0.0] - 2026-12-30
 
 Update the MCP server and reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.0, Bases Bridge 1.3.3 and Operon Bridge 0.9.9 (unchanged). Until Bases Bridge 1.3.3 is installed, a view with a saved sort and a limit can return the wrong rows without an error. Compared with 3.23.5. See the [English](docs/releases/4.0.0.md) and [French](docs/releases/4.0.0.fr.md) release notes.
