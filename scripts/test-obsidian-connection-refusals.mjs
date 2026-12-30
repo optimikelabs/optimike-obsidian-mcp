@@ -13,6 +13,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 const API_KEY = "fixture-secret-key";
 const NOTE = "Private/Client.md";
 let setup = "bridge missing";
+const received = [];
 const server = http.createServer((request, response) => {
   request.resume();
   const send = (status, body) => {
@@ -20,6 +21,19 @@ const server = http.createServer((request, response) => {
     response.end(JSON.stringify(body));
   };
   if (setup === "connection dropped") return request.socket.destroy();
+  // Another program on this port: its refusals say nothing about Obsidian.
+  if (setup.startsWith("another server")) {
+    response.writeHead(setup.endsWith("401") ? 401 : 404, { "content-type": "text/html", connection: "close" });
+    return response.end("<h1>proxy</h1>");
+  }
+  if (setup === "write reply lost" && request.url.startsWith("/vault/")) {
+    if (request.method === "PUT") return request.on("end", () => { received.push(request.url); request.socket.destroy(); });
+    if (!String(request.headers.accept).includes("note+json")) {
+      response.writeHead(200, { "content-type": "text/markdown" });
+      return response.end("before\n");
+    }
+    return send(200, { path: NOTE, content: "before\n", frontmatter: {}, tags: [], stat: { ctime: 1, mtime: 1, size: 7 } });
+  }
   if (request.url === "/")
     return send(200, { service: "Obsidian Local REST API", authenticated: setup !== "key refused", versions: { obsidian: "1.13.0", self: "5.3.0" } });
   if (setup === "key refused") return send(401, { errorCode: 40101, message: "Authorization required." });
@@ -131,6 +145,20 @@ try {
     assert.equal(error.details.reasonCode, undefined, `${setup}: ${call}`);
     assert.equal(error.details.mutationMayHaveApplied, MAY_WRITE.has(call), `${setup}: ${call}`);
   }
+
+  setup = "write reply lost";
+  const lost = await refusal("append to a note");
+  assert.equal(received.length, 1, "the write reached the server once");
+  assert.equal(lost.code, "SERVICE_UNAVAILABLE");
+  assert.deepEqual(
+    [lost.details.reasonCode, lost.details.mutationMayHaveApplied, lost.details.nextAction, lost.details.retryable],
+    [undefined, true, "reread_state", false],
+  );
+  assert.doesNotMatch(lost.message, /retry later|nothing was (?:written|changed)/iu);
+
+  for (setup of ["another server 401", "another server 404"])
+    for (const call of ["list Bases", "plan a new note", "read a task"])
+      assert.equal((await refusal(call)).details.reasonCode, undefined, `${setup}: ${call}`);
 
   setup = "Obsidian closed";
   server.closeAllConnections();

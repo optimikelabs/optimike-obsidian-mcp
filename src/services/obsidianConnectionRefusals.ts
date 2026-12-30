@@ -1,4 +1,4 @@
-import type { AxiosError } from "axios";
+import type { AxiosError, AxiosResponse } from "axios";
 
 /**
  * Closed, content-free reasons why Obsidian could not serve a call at all. Each
@@ -29,15 +29,23 @@ export function isObsidianConnectionReason(value: unknown): value is ObsidianCon
 const NOT_CONNECTED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
 const BRIDGE_ROUTE = /^\/(?:extensions|bases)(?:[/?]|$)/u;
 
+/**
+ * What a refusal of Local REST API itself means. It numbers its own refusals in
+ * `errorCode`; a Bridge, a proxy or another program on this port does not.
+ */
+export function obsidianAnswerReason(
+  { status, data, config }: Pick<AxiosResponse<unknown>, "status" | "data"> & { config?: { url?: string } },
+): ObsidianConnectionReason | undefined {
+  const fromLocalRest = data !== null && typeof data === "object" && "errorCode" in data && typeof data.errorCode === "number";
+  if (!fromLocalRest) return undefined;
+  if (status === 401) return "local_rest_unauthorized";
+  return status === 404 && BRIDGE_ROUTE.test(config?.url ?? "") ? "bridge_unavailable" : undefined;
+}
+
 /** Why a raw request to Local REST API or a Bridge could not be served, if that is known. */
 export function obsidianConnectionReason(error: unknown): ObsidianConnectionReason | undefined {
   const { isAxiosError, code, config, response } = (error ?? {}) as Partial<AxiosError<unknown>>;
   if (!isAxiosError) return undefined;
-  if (!response) return code && NOT_CONNECTED.has(code) ? "local_rest_unreachable" : undefined;
-  if (response.status === 401) return "local_rest_unauthorized";
-  // A Bridge names its own 404 in `error`. Without it, Local REST API has no such route.
-  const body = response.data;
-  const answeredByBridge = body !== null && typeof body === "object" && "error" in body;
-  return response.status === 404 && !answeredByBridge && BRIDGE_ROUTE.test(config?.url ?? "")
-    ? "bridge_unavailable" : undefined;
+  if (response) return obsidianAnswerReason({ status: response.status, data: response.data, config });
+  return code && NOT_CONNECTED.has(code) ? "local_rest_unreachable" : undefined;
 }

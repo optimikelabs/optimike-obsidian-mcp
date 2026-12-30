@@ -9,7 +9,7 @@ import { logger, requestContextService } from "../../utils/index.js";
 import { parseToolInput } from "../../utils/internal/toolInputValidation.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { applyWalSizeLimit } from "../sqliteWal.js";
-import { obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
+import { obsidianAnswerReason, obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
 import { PUBLIC_OPERON_BRIDGE_REFUSAL_CODES } from "./refusalCodes.js";
 import {
   OPERON_CONTRACT_VERSION,
@@ -1277,6 +1277,7 @@ export class OperonService {
         `Invalid Operon mutation response (${response.status}).`,
         this.requestContext(operation, {
           operonId,
+          reasonCode: obsidianAnswerReason(response),
           responseStatus: response.status,
           responseShapeValid: false,
           issueCount: parsed.error.issues.length,
@@ -3210,6 +3211,7 @@ export class OperonService {
         `Invalid Operon recovery response (${response.status}).`,
         this.requestContext("operon_recover_mutation", {
           recoveryRef: params.recoveryRef,
+          reasonCode: obsidianAnswerReason(response),
           issueCount: parsed.error.issues.length,
         }),
       );

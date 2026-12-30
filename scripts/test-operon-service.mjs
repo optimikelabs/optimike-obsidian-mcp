@@ -191,6 +191,7 @@ const state = {
   workflowGrantPending: false,
   preDispatchUpdatePending: false,
   preDispatchReceiptOverride: null,
+  localRestRefusal: null,
   taxonomy: semanticConfiguration.workflow,
 };
 
@@ -566,6 +567,10 @@ const server = http.createServer((request, response) => {
     });
     request.on("end", () => {
       const params = body ? JSON.parse(body) : {};
+      if (state.localRestRefusal) {
+        sendJson(response, state.localRestRefusal, { errorCode: state.localRestRefusal * 100 + 1, message: "fixture" });
+        return;
+      }
       if (state.preDispatchReceiptOverride) {
         sendJson(response, 503, state.preDispatchReceiptOverride(params));
         return;
@@ -619,6 +624,10 @@ const server = http.createServer((request, response) => {
     });
     request.on("end", () => {
       const params = body ? JSON.parse(body) : {};
+      if (state.localRestRefusal) {
+        sendJson(response, state.localRestRefusal, { errorCode: state.localRestRefusal * 100 + 1, message: "fixture" });
+        return;
+      }
       if (state.preDispatchReceiptOverride) {
         sendJson(response, 503, state.preDispatchReceiptOverride(params));
         return;
@@ -872,6 +881,10 @@ const server = http.createServer((request, response) => {
       const params = body ? JSON.parse(body) : {};
       const operonId =
         /\/tasks\/([^/]+)\/update$/u.exec(url.pathname)?.[1] ?? "abc1234";
+      if (state.localRestRefusal) {
+        sendJson(response, state.localRestRefusal, { errorCode: state.localRestRefusal * 100 + 1, message: "fixture" });
+        return;
+      }
       if (state.preDispatchReceiptOverride) {
         sendJson(response, 503, state.preDispatchReceiptOverride(params));
         return;
@@ -2197,6 +2210,25 @@ try {
     );
   }
   state.preDispatchReceiptOverride = null;
+
+  // Local REST API itself refuses after a status that succeeded: say why, and
+  // keep the reservation because this answer is not a Bridge receipt.
+  for (const [status, reasonCode] of [[401, "local_rest_unauthorized"], [404, "bridge_unavailable"]]) {
+    state.localRestRefusal = status;
+    for (const [idempotencyKey, call] of [
+      [`test-local-rest-refusal-${status}`, (key) => service.updateTask({
+        idempotencyKey: key, dryRun: false, operonId: "abc1234", expectedRevision: tasks[0].revision, patch: { fields: { priority: "B" } },
+      })],
+      [`test-local-rest-recovery-refusal-${status}`, (key) => service.recoverMutation({
+        idempotencyKey: key, recoveryRef: `dvr1_${"5".repeat(48)}`, recovery: { kind: "developer-api" },
+      })],
+    ]) {
+      await assert.rejects(call(idempotencyKey), (error) =>
+        error?.code === "PARSING_ERROR" && error?.details?.reasonCode === reasonCode, idempotencyKey);
+      assert.equal(readJournalStatus(idempotencyKey), "in_progress", idempotencyKey);
+    }
+  }
+  state.localRestRefusal = null;
 
   const hostileRecoveryKey = "test-hostile-recovery-pre-dispatch";
   state.preDispatchReceiptOverride = (params) =>
