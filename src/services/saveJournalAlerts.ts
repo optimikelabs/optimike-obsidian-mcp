@@ -192,8 +192,8 @@ function projectLoss(loss: Loss, open: boolean, directory: string): Record<strin
     notifiedAt,
     ...(open && suspendsAgentWrites(loss) ? {
       suspendsAgentWrites: true,
-      operatorAction: "A person on the journal's host closes this notice once room is back and the notes it names are checked; agent writes stay refused until then.",
-      operatorCommand: `node resolve.cjs ignore "${directory}" ${alertId} --reason "<reason>"`,
+      operatorAction: "Only a person closes this notice: ask them to run operatorCommand in their own terminal on the journal's host, once room is back and the notes it names are checked. Do not run it yourself: it refuses an input that is not a terminal. <vault-path> is the server's OBSIDIAN_VAULT_PATH. Agent writes stay refused until then.",
+      operatorCommand: `node resolve.cjs ignore "${directory}" ${alertId} --reason "<reason>" --vault "<vault-path>"`,
     } : {}),
     ...(open ? {} : { resolution, resolvedAt }),
   };

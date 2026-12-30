@@ -983,7 +983,12 @@ configurable.
   `ignore` est la seule action : l’avis ne garde aucun octet. Elle refuse si un
   refus de plus est arrivé depuis l’affichage, et ne lève aucune cause : un
   magasin toujours plein, ou une cause `error` active, continue de refuser les
-  écritures d’agent. Rien ne ferme ces avis sans une personne.
+  écritures d’agent. Elle ne vérifie pas si la version refusée a été copiée
+  depuis. Aucun outil du serveur ne ferme ces avis, et la commande refuse une
+  entrée qui n’est pas un terminal (un tube, un fichier, aucune entrée) : une
+  personne la lance dans son propre terminal (`ssh -t`, `docker exec -it`).
+  C’est un acte délibéré, pas une authentification : un agent qui dispose d’un
+  shell sur cet hôte peut simuler un terminal.
 - Le serveur ne transmet aucun dossier synchronisé au magasin : celui-ci
   refuse un dossier dans le coffre, mais ne détecte pas les autres dossiers
   synchronisés. Ne placez pas le dossier dans un dossier synchronisé.
