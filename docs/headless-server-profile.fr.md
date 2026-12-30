@@ -1263,6 +1263,24 @@ de l'appel. Sans remplacements publiés (par défaut, plans seuls, ou coffre san
 son marqueur), aucun de ces deux outils ne rapproche et la description de
 `obsidian_save_journal_alerts` ne change pas.
 
+Une version qu'un autre écrivain enregistre entre le dernier contrôle et
+l'échange sort de la note. Le plan se règle alors en `conflict` avec
+`displaced_version_kept`, et le journal de sauvegarde ouvre une alerte de perte
+sur cette version, pas sur celle de l'agent : à l'application, ou à la reprise
+si le worker s'est arrêté juste après l'échange. `obsidian_save_journal_alerts`
+la liste dans `losses` (`reasonCode: displaced-by-agent-write`,
+`report.displacedByPlanId`), rend ses octets exacts avec `includeBytes`, et la
+garde ouverte jusqu'à ce qu'une personne la ferme (`resolve.cjs ignore` ou
+`restored`). Aucune alerte ne s'ouvre si les octets écartés sont ceux que le
+plan a publiés, ou si la note les contient de nouveau à ce moment. Si le journal
+ne peut pas inscrire la version et son alerte, le plan se règle avec
+`displaced_version_kept_on_disk` : s'appuyer sur le fichier nommé par
+`refusal.keptFile`. Un journal sans place ouvre son alerte de capture refusée,
+qui nomme la note ; un journal impossible à ouvrir à ce moment ne porte aucune
+alerte, et seuls le reçu et le listage du démarrage (stderr) nomment le fichier.
+Une création ne peut écarter aucune version : elle publie par un seul `link`,
+qui échoue si le nom existe.
+
 Limites connues, non fermées. Avant de supprimer un fichier d'étape, le serveur
 relit ses octets pour les vérifier, et le fichier peut changer entre
 l'ouverture de cette relecture et l'`unlink`. La fenêtre existe à la reprise et

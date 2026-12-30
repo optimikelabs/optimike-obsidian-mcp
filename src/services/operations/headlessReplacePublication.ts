@@ -13,6 +13,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string };
 type Journal = {
   reconcile(name: string, bytes: Buffer | null): void;
+  recordDisplacement(displacement: { planId: string; path: string; bytes: Buffer; published: Buffer }): void;
   preparePublication(request: { planId: string; path: string; bytes: Buffer; sha256: string; baseSha256: string | null }): unknown;
   preparedStatus(planId: string): { copy: string; abandonedAt?: string; publishedSeq?: number } | null;
   abandonPublication(request: { planId: string }): unknown;
@@ -220,15 +221,21 @@ export function stagingNameOf(planId: string) {
   return `.optimike-${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20, 32)}.tmp`;
 }
 
-/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. True only once the
- * save journal reads them back; the displaced file stays on disk under its staging name either way. */
-export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array) {
+/** Keep the bytes an exchange displaced when they are not the version checked: a concurrent write. With `published`, the
+ * bytes that took their place, the save journal also opens the lasting loss that names the displaced version. True only
+ * once that is recorded and the bytes are read back; the displaced file stays on disk under its staging name either way. */
+export function captureDisplaced(publication: ReplacePublication, vault: string, relativePath: string, displaced: Uint8Array,
+  published?: Uint8Array) {
   // Test seam, inert unless NODE_ENV=test: the save journal refuses this capture.
   const faults = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_FAULT_DIR : undefined;
   if (faults && existsSync(path.join(faults, "fail-capture"))) return false;
   try {
     const { journal } = open(publication, vault);
-    try { journal.reconcile(relativePath, Buffer.from(displaced)); } finally { journal.close(); }
+    const bytes = Buffer.from(displaced);
+    try {
+      if (published) journal.recordDisplacement({ planId: publication.planId, path: relativePath, bytes, published: Buffer.from(published) });
+      else journal.reconcile(relativePath, bytes);
+    } finally { journal.close(); }
   } catch { return false; }
   return provenKept(publication, vault, displaced) !== undefined;
 }

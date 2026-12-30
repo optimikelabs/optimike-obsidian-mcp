@@ -2444,6 +2444,34 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
         bytes, observedMs: now() });
     }
 
+    // A server's exchange (plan planId) put `published` in the note and took out `bytes`, a version saved after its last
+    // check. No capture saw that version in the note, so no check would ever name it: the note's history gets both, in
+    // their order, and the second entry opens the loss of the first in its own transaction (displacementLoss). Repeated
+    // for the same plan and version, it adds nothing, even once a person closed the alert. It throws unless the alert
+    // is recorded; a capture the journal refuses keeps its own alert (recordRefusal), which names the note.
+    function recordDisplacement({ planId, path: requested, bytes, published }) {
+      const name = journalPath(requested);
+      const hash = sha256(bytes);
+      if (hash === sha256(published)) throw new Error("The published bytes displaced no other version");
+      if (db.prepare(`SELECT 1 FROM disappearances WHERE json_extract(report, '$.displacedByPlanId') = ?
+        AND json_extract(report, '$.sha256') = ? LIMIT 1`).get(planId, hash)) return;
+      reconcile(name, bytes);
+      const displaced = latestAtPath.get(name);
+      if (displaced?.sha256 !== hash) throw new Error("The displaced version is not the last one journaled for its note");
+      append({ path: name, origin: "external", event: "modify", bytes: published, observedMs: now(),
+        displaces: { planId, seq: displaced.seq, bytes } });
+    }
+    function displacementLoss({ planId, seq, bytes }, triggerSeq, headSha256) {
+      const entry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, event, sha256 FROM entries WHERE seq = ?`).get(seq);
+      const text = Buffer.from(bytes).toString("utf8", 0, 160).trimEnd();
+      record.run(seq, triggerSeq, JSON.stringify({ ...entry, fromPath: null, headSha256, fromHeadSha256: null,
+        reasonCode: "displaced-by-agent-write", displacedByPlanId: planId,
+        reason: "This version was saved while an agent's replacement of the note (plan " + planId + ") was being published, and that " +
+          "replacement took it out of the note. Its exact bytes are kept in this journal.",
+        details: { missing: [], revived: [], sourcePresent: false, savedExcerpt: text + (bytes.length > 160 ? "…" : "") },
+        checkedAt: new Date(now()).toISOString(), triggerSeq }));
+    }
+
     // A refused capture is an open alert with no saved bytes, kept until it is handled.
     // Its synthetic identity (seq 0, negative triggerSeq) never matches a journal entry.
     // Its table is created by the first refusal, inside the reserve.
@@ -3024,6 +3052,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId,
             contentSource, Number(localWrite), Number(unattested), editorBase, knowingProof);
           if (repaired) recordRepair(digest, seq, savedAt);
+          if (input.displaces) displacementLoss(input.displaces, seq, hash);
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
@@ -3112,7 +3141,7 @@ function openGeneration({ root, vault, syncRoots, settings, generation: journalG
     }
 
     return { append, prune, releaseVersions, capacityStatus, unconfirmedDeletions, confirmDeletion, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
-      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead,
+      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, recordDisplacement, reconciliationHead,
       preparePublication, confirmPublication, abandonPublication, preparedStatus, publicationOf,
       generation: journalGeneration, generationStatus, inheritedCauses, liftInheritedCause,
       refusalCauses, recoverRefusals, resolveRefusalCause,

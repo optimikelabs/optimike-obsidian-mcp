@@ -1155,6 +1155,23 @@ replacements (the default, plans only, or a vault without its marker), neither
 tool reconciles and the description of `obsidian_save_journal_alerts` is
 unchanged.
 
+A version another writer saves between the last check and the exchange leaves
+the note. The plan then settles `conflict` with `displaced_version_kept`, and
+the save journal opens a loss alert on that version, not on the agent's: at the
+apply, or at the recovery when the worker stopped right after the exchange.
+`obsidian_save_journal_alerts` lists it under `losses`
+(`reasonCode: displaced-by-agent-write`, `report.displacedByPlanId`), gives its
+exact bytes back with `includeBytes`, and keeps it open until a person closes it
+(`resolve.cjs ignore` or `restored`). No alert opens when the displaced bytes
+are the ones the plan published, or when the note holds them again at that
+moment. If the save journal cannot record the version and its alert, the plan
+settles with `displaced_version_kept_on_disk` instead: rely on the file named by
+`refusal.keptFile`. A journal without room opens its refused-capture alert,
+which names the note; a journal that cannot be opened at that point holds no
+alert, and only the receipt and the listing at startup (stderr) name the file.
+A creation cannot displace a version: it publishes with one `link`, which fails
+when the name exists.
+
 Known limits, not closed. Before removing a staging file, the server re-reads its
 bytes to check them, and the file can change between the opening of that re-read
 and the `unlink`. The window exists on recovery and also on apply, right after

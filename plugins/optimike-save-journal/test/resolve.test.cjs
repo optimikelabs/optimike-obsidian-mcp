@@ -1080,3 +1080,44 @@ test("ignore closes the alerts a full journal could only count, and no more than
   assert.equal(closed.code, EXIT.done, closed.err);
   assert.equal(capacity(s).causes.unrecordedAlerts, 0);
 });
+
+test("ignore closes the loss of a version an agent's replacement displaced; only a person closes it, and it never reopens", async t => {
+  const external = Buffer.from("A person saved this.\r\nExactly \u00e9.");
+  const displacement = { planId: "plan-1", path: "Notes/Displaced.md", bytes: external, published: Buffer.from("Published.\n") };
+  const s = fixture(t, ({ j, put }) => {
+    put("Notes/Displaced.md", "Before.\n", { event: "create" });
+    j.recordDisplacement(displacement);
+    // The note's history goes on, and the server's recovery may record the same displacement again.
+    j.reconcile("Notes/Displaced.md", Buffer.from("Published.\nThen edited.\n"));
+    j.recordDisplacement(displacement);
+  });
+  assert.equal(s.all.length, 1);
+  const [alert] = s.all;
+  assert.equal(alert.sha256, sha256(external));
+  assert.equal(alert.headSha256, sha256(displacement.published));
+  assert.equal(alert.recoveredAt, undefined);
+  const reader = openAlertReader(s.folder);
+  try { assert.deepEqual(Buffer.from(reader.restoreAlert(alert).bytes), external); } finally { reader.close(); }
+  const alertId = s.id("Notes/Displaced.md");
+  const cancelled = await run(argsFor(s, "ignore", alertId), "another\n");
+  assert.equal(cancelled.code, EXIT.cancelled);
+  assert.equal(statusOf(s.folder, alert), "open");
+  const closed = await run(argsFor(s, "ignore", alertId), alertId + "\n");
+  assert.equal(closed.code, 0, closed.err);
+  assert.equal(statusOf(s.folder, alert), "ignored");
+  const j = s.open();
+  j.recordDisplacement(displacement);
+  assert.deepEqual(j.openDisappearances(), []);
+  s.close();
+});
+
+test("a displaced version the journal has no room for keeps an alert that names its note", t => {
+  const external = Buffer.from("A person saved this.\n" + "x".repeat(4 * 1024 * 1024));
+  const s = fixture(t, ({ j, put }) => {
+    put("Notes/Displaced.md", "Before.\n", { event: "create" });
+    assert.throws(() => j.recordDisplacement({ planId: "plan-1", path: "Notes/Displaced.md", bytes: external,
+      published: Buffer.from("Published.\n") }), { code: "JOURNAL_CAPACITY" });
+  }, 2 * 1024 * 1024);
+  const { open } = lists(s.folder);
+  assert.deepEqual(open.map(alert => [alert.path, alert.reasonCode]), [["Notes/Displaced.md", "journal-capacity"]]);
+});
