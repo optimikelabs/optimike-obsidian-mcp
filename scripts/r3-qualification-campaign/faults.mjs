@@ -171,7 +171,7 @@ export function damage(directory, name) {
   const forget = row => { sql(db => db.prepare("DELETE FROM disappearances WHERE seq = ? AND triggerSeq = ?").run(row.seq, row.triggerSeq)); const registry = path.join(directory, "registry.jsonl"), id = `loss:${row.seq}:${row.triggerSeq}`;
     writeFileSync(registry, readFileSync(registry, "utf8").split("\n").map(line => { if (!line.includes('"t":"listed"')) return line; const entry = JSON.parse(line); entry.ids = entry.ids.filter(other => other !== id); entry.items = entry.items.filter(item => item.id !== id); return JSON.stringify(entry); }).join("\n")); };
   // The alert on the line a person dropped before saving again.
-  const firstChange = edit => { const last = need(saves.filter(save => save.scenario === "a person drops a line, then saves again" && save.outcome === "committed").at(-1), "agent version before the two changes");
+  const firstChange = edit => { const last = need(saves.filter(save => save.scenario === "a person drops a line, then saves again" && save.kind === "replace" && save.outcome === "committed").at(-1), "agent version before the two changes");
     const row = sql(db => need(db.prepare("SELECT seq, triggerSeq, report FROM disappearances WHERE resolvedMs IS NULL").all().find(entry => JSON.parse(entry.report).path === last.path), "alert on the dropped line"));
     if (!edit) return forget(row);
     const value = JSON.parse(row.report); edit(value, last);
