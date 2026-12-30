@@ -992,6 +992,14 @@ effect on the vault. The journal module is this repository's
   nothing is purged: about the size of the note plus 1 to 2 KiB each. At
   `maxBytes` (512 MiB by default) it refuses new creations; raise `maxBytes` in
   the journal's `settings.json` before that.
+- The journal excuses the normal update of the date fields it knows: `création`
+  and `modification` by default. If Frontmatter Date Manager uses other names
+  (`headerCreated`, `headerUpdated`), list them in `managedDateFields` in the
+  journal's `settings.json`, for example
+  `{"managedDateFields": ["created_at", "updated_at"]}`. The server does not
+  copy these names by itself. Without them, the normal update of a date in
+  a note an agent wrote can open an alert for the old date alone: no text is
+  missing. A date that goes back or disappears always alerts.
 - A note changed less than 2 seconds (mtime or ctime) before a
   reconciliation is not judged at it (`recent-write`): an in-place write can
   be caught half-way. A loss that happens less than 2 seconds before an event

@@ -1086,6 +1086,15 @@ configurable.
   chacune. À `maxBytes` (512 Mio par défaut), il refuse les nouvelles
   créations ; relevez `maxBytes` dans le `settings.json` du magasin avant d’en
   arriver là.
+- Le magasin admet la mise à jour normale des champs de date qu’il connaît :
+  `création` et `modification` par défaut. Si Frontmatter Date Manager utilise
+  d’autres noms (`headerCreated`, `headerUpdated`), donnez-les dans
+  `managedDateFields`, dans le `settings.json` du magasin, par exemple
+  `{"managedDateFields": ["created_at", "updated_at"]}`. Le serveur ne recopie
+  pas ces noms de lui-même. Sans eux, la mise à jour normale d’une date dans
+  une note écrite par un agent peut ouvrir une alerte pour l’ancienne date
+  seule : aucun texte ne manque. Une date qui recule ou disparaît alerte
+  toujours.
 - Une note modifiée moins de 2 secondes (mtime ou ctime) avant un
   rapprochement n’y est pas jugée (`recent-write`) : une écriture sur place
   peut être prise à mi-chemin. Une perte survenue moins de 2 secondes avant
