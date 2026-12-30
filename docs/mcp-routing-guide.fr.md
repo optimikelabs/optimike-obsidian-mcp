@@ -118,6 +118,43 @@ Un profil expose toujours la famille complète `plan → apply → status → re
 ou aucune de ses opérations. Le profil qui a créé le plan ne devient jamais son
 autorité de récupération.
 
+## Après un refus
+
+Chaque appel d’outil refusé (`isError: true`) dit quoi faire ensuite, dans
+`error.details`, à côté de `reasonCode` :
+
+| Champ                    | Sens                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `nextAction`             | Ce qu’il faut faire maintenant, dans la liste fermée ci-dessous.                                                                     |
+| `retryable`              | Indique si la même requête, renvoyée, peut réussir.                                                                                  |
+| `mutationMayHaveApplied` | `true` si cet appel, ou l’écriture qu’il récupère, a pu modifier le coffre, ou si rien ne prouve le contraire. |
+
+| `nextAction`   | À faire                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `retry`        | Renvoyer la même requête après une courte attente.                                                                                   |
+| `fix_request`  | Corriger la requête. La même serait refusée de nouveau.                                                                              |
+| `reread_state` | Relire d’abord l’état actuel (le statut de l’opération, puis la cible), puis replanifier. Ne pas renvoyer la même écriture.          |
+| `ask_person`   | S’arrêter et demander à une personne : il faut un réglage, un accord, Obsidian Desktop ou une réparation.                            |
+| `stop`         | Ni un nouvel essai ni une correction ne feront aboutir cette requête. Signaler le refus.                                             |
+
+Suivre `nextAction` quand il diffère de `retryable`. Par exemple,
+`revision_conflict` peut porter `retryable: true` et `nextAction: reread_state` :
+l’écriture peut réussir, mais seulement après une nouvelle lecture. Quand
+`mutationMayHaveApplied` vaut `true`, `nextAction` vaut toujours `reread_state`
+ou `ask_person`.
+
+Un refus sans `reasonCode` public porte aussi ces trois champs. Quelques refus
+n’ont pas d’objet `details` et les portent à côté du code d’erreur.
+
+Exceptions :
+
+- `OUTCOME_UNKNOWN`, renvoyé par le proxy stdio après une connexion perdue, garde
+  son propre `nextAction` : le nom de l’outil de statut à appeler.
+- Les reçus (`plan`, `apply`, `status`, `recover`) et les résultats de clôture
+  gardent leurs propres valeurs de `nextAction`.
+- Les erreurs HTTP renvoyées avant l’exécution d’un outil ne portent pas
+  `nextAction`.
+
 ## Validation de format
 
 Utiliser `obsidian_validate_format` avant une écriture risquée ou du contenu généré :

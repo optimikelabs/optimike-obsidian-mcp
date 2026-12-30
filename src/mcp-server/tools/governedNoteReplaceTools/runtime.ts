@@ -385,7 +385,7 @@ function validateReplacement(
     throw new McpError(
       BaseErrorCode.FORBIDDEN,
       `Atomic note replacement cannot modify protected frontmatter keys: ${changed.join(", ")}`,
-      { protectedKeys: changed },
+      { reasonCode: "write_protected_frontmatter_key", protectedKeys: changed },
     );
   }
 }

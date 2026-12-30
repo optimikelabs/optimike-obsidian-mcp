@@ -19,6 +19,7 @@ import {
 } from "./toolCallRefusals.js";
 import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
+import { refusalGuidance } from "../services/refusalGuidance.js";
 import { deferToolInputValidation } from "./mcpSchema.js";
 import { parseToolInputAsync } from "../utils/internal/toolInputValidation.js";
 import { OPERON_PUBLIC_INPUT_MESSAGES } from "../services/operon/contract.js";
@@ -35,7 +36,7 @@ const applicationBoundaries = new WeakSet<McpServer>();
 type Callback = (...args: any[]) => any;
 type Registrar = (...args: any[]) => any;
 
-function opaqueSdkFailure() {
+function opaqueSdkFailure(toolName: string) {
   const requestId = activeHttpRequestId() ?? randomUUID();
   const handled = ErrorHandler.handleError(
     new Error("MCP SDK tool execution failed."),
@@ -45,6 +46,8 @@ function opaqueSdkFailure() {
       includeStack: false,
     },
   );
+  const error = ErrorHandler.formatError(handled);
+  const guidance = refusalGuidance({ code: BaseErrorCode.INTERNAL_ERROR, toolName });
   return {
     content: [
       {
@@ -52,7 +55,7 @@ function opaqueSdkFailure() {
         text: JSON.stringify({
           ok: false,
           requestId,
-          error: ErrorHandler.formatError(handled),
+          error: { ...error, details: { ...(error.details as object), ...guidance } },
         }),
       },
     ],
@@ -117,7 +120,7 @@ export function installMcpSdkToolErrorPrivacyBoundary(
               result?.isError === true &&
               !toolInvocation.getStore()?.applicationError
             ) {
-              return opaqueSdkFailure();
+              return opaqueSdkFailure(request.params.name);
             }
             captureShadow?.(request, result);
             return result;
@@ -141,7 +144,7 @@ export function installMcpSdkToolErrorPrivacyBoundary(
                 { requestId: activeHttpRequestId() ?? randomUUID() },
               );
             }
-            return opaqueSdkFailure();
+            return opaqueSdkFailure(request.params.name);
           }
         });
       },

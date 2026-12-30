@@ -21,6 +21,10 @@ Update the MCP server and reinstall the Bridge bundle. This release includes Ato
 
 ### Added
 
+#### Every mode
+
+- Every refused tool call carries `nextAction` (`retry`, `fix_request`, `reread_state`, `ask_person` or `stop`), `retryable` and `mutationMayHaveApplied`. When a write may have applied, `nextAction` is never `retry`. Existing fields, codes and texts are unchanged, except for the invalid `operon_transition_task` input listed under Fixed. See [after a refusal](docs/mcp-routing-guide.md#after-a-refusal). (#155)
+
 #### With Obsidian open
 
 - `obsidian_global_search` in live and shared-cache modes reports its `source` and flags incomplete results in `coverage`. Each request has a 40-second budget. Live search scans up to 1,000 candidates and shared-cache search keeps up to 1,000 matching notes. Abandoned searches stop waiting for outstanding reads. External-move inventory refuses partial search results. A quarter of the budget is kept for the shared cache when live search has examined nothing. A search that examined no note fails with `TIMEOUT` (`global_search_timeout`) or `SERVICE_UNAVAILABLE` (`global_search_unreadable`) instead of returning an empty result. Without Obsidian, this includes a cache whose notes all belong to another inventory generation. (PRs #387 and #440)
@@ -84,6 +88,7 @@ The [headless server profile](docs/headless-server-profile.md#creating-new-notes
 - `smart_semantic_search` returns only notes that a direct read would serve, in every mode. Hidden, excluded, linked, outside, non-Markdown, deleted and unreadable paths are withheld before `top_k`, and the count appears only in server logs. `folders` matches whole path segments. Without a readable vault, search fails with `semantic_vault_unavailable`. (PR #368)
 - `smart_semantic_search` without a usable Smart Connections store refuses with `semantic_index_unavailable` and names what is missing, instead of `INTERNAL_ERROR`.
 - An argument that does not match a tool's input schema returns `VALIDATION_ERROR` with `reasonCode: invalid_tool_arguments` and the field name in `validationIssues`, in every mode. Received values are never echoed.
+- A write refused by the write policy names the rule: `write_mode_readonly`, `write_requires_full_mode`, `write_requires_file_path`, `write_content_too_large`, `write_batch_too_large` or `write_protected_frontmatter_key`. Operon writes switched off on the server return `mcp_operon_mutations_disabled`. An invalid `operon_transition_task` input returns `invalid_tool_arguments` with `validationIssues`, like the other Operon tools. (#155)
 - A call with a string argument longer than 4,096 characters keeps its `reasonCode` and, over HTTP, its request ID. A refusal with `retryable: false` no longer says "Retry later". A request cancelled before admission says that it was not run and carries no `Retry-After`. (PR #385)
 - A ChatGPT image import refused because of its download host returns `asset_file_host_not_allowed`, the refused hostname and the setting to change. (PR #373)
 - When live mode is not configured, Operon mutations refuse with `operon_filesystem_desktop_required` and `retryable: false`, instead of asking to retry.

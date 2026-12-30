@@ -7,6 +7,8 @@ import {
   SAVE_JOURNAL_ALERTS_MAX_LIMIT,
   SaveJournalAlertsError,
 } from "../../../services/saveJournalAlerts.js";
+import { refusalGuidance } from "../../../services/refusalGuidance.js";
+import { BaseErrorCode } from "../../../types-global/errors.js";
 import { lastServerReconciliation, serverJournalDirectory } from "../../../services/operations/publicationJournalTrial.js";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
@@ -90,7 +92,8 @@ export function registerSaveJournalAlertsTool(server: McpServer, replaceReconcil
         if (!(error instanceof SaveJournalAlertsError)) throw error;
         return {
           content: [{ type: "text", text: JSON.stringify({ journal: { available: false },
-            error: { code: error.code, message: error.message } }, null, 2) }],
+            error: { code: error.code, message: error.message, ...refusalGuidance({
+              code: BaseErrorCode.SERVICE_UNAVAILABLE, toolName: "obsidian_save_journal_alerts", reasonCode: error.code }) } }, null, 2) }],
           isError: true,
         };
       }

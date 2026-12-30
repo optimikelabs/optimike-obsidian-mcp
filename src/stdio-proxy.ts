@@ -520,6 +520,9 @@ function invalidExternalArguments(toolName: string): {
           {
             error: "path_invalid",
             message: `Invalid ${toolName} arguments.`,
+            nextAction: "fix_request",
+            retryable: false,
+            mutationMayHaveApplied: false,
           },
           null,
           2,
@@ -1479,7 +1482,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(() => disabledExternalMoveMutation())();
+        return externalRootsResult(request.params.name, {}, () => disabledExternalMoveMutation())();
       }
 
       if (!(await toolIsExposed(request.params.name))) {
@@ -1487,7 +1490,7 @@ async function start() {
       }
 
       if (request.params.name === "external_runtime_status") {
-        return externalRootsResult(async () => ({
+        return externalRootsResult(request.params.name, {}, async () => ({
           enabled: Boolean(externalRootsService),
           mode: "read-only",
           localHandoffAllowed: true,
@@ -1522,7 +1525,7 @@ async function start() {
       }
 
       if (request.params.name === "external_roots_list") {
-        return externalRootsResult(async () => ({
+        return externalRootsResult(request.params.name, {}, async () => ({
           roots: externalRootsService
             ? await externalRootsService.listRoots()
             : [],
@@ -1536,7 +1539,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(() =>
+        return externalRootsResult(request.params.name, {}, () =>
           externalRootsService
             ? externalRootsService.list(
                 parsed.data.rootId,
@@ -1555,7 +1558,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(() =>
+        return externalRootsResult(request.params.name, {}, () =>
           externalRootsService
             ? externalRootsService.getStat(
                 parsed.data.rootId,
@@ -1573,7 +1576,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(() =>
+        return externalRootsResult(request.params.name, {}, () =>
           externalRootsService
             ? externalRootsService.readText(
                 parsed.data.rootId,
@@ -1592,7 +1595,7 @@ async function start() {
           return invalidExternalArguments(request.params.name);
         }
 
-        return externalRootsResult(() =>
+        return externalRootsResult(request.params.name, {}, () =>
           externalRootsService
             ? externalRootsService.handoff(
                 parsed.data.rootId,
@@ -1610,7 +1613,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(() =>
+        return externalRootsResult(request.params.name, {}, () =>
           externalMoveCoordinator
             ? externalMoveCoordinator.scan(
                 parsed.data.rootId,
@@ -1627,7 +1630,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(() =>
+        return externalRootsResult(request.params.name, {}, () =>
           externalMoveCoordinator
             ? externalMoveCoordinator.plan(parsed.data)
             : unavailableExternalMove(),
@@ -1641,7 +1644,7 @@ async function start() {
         if (!parsed.success) {
           return invalidExternalArguments(request.params.name);
         }
-        return externalRootsResult(async () => {
+        return externalRootsResult(request.params.name, {}, async () => {
           if (
             config.externalMoveJournalPath === ":memory:" &&
             externalMoveCoordinator

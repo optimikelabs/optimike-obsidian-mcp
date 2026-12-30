@@ -125,6 +125,41 @@ action and is not a generic operation API.
 A profile always exposes the full `plan → apply → status → recover` family or
 none of it. The profile that created a plan is never recovery authority.
 
+## After a refusal
+
+Every refused tool call (`isError: true`) says what to do next, in
+`error.details` next to `reasonCode`:
+
+| Field                     | Meaning                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `nextAction`              | What to do now, from the closed list below.                                                                   |
+| `retryable`               | Whether sending the same request again can succeed.                                                           |
+| `mutationMayHaveApplied`  | `true` when this call, or the write it recovers, may have changed the vault, or when nothing proves it did not. |
+
+| `nextAction`   | Do this                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `retry`        | Send the same request again after a short wait.                                                                       |
+| `fix_request`  | Correct the request. The same one is refused again.                                                                   |
+| `reread_state` | Read the current state first (the operation status, then the target), then plan again. Do not resend the same write.  |
+| `ask_person`   | Stop and ask a person: a setting, an approval, Obsidian Desktop or a repair is needed.                                |
+| `stop`         | Neither a retry nor a correction makes this request succeed. Report the refusal.                                      |
+
+Follow `nextAction` when it differs from `retryable`. For example,
+`revision_conflict` can be `retryable: true` with `nextAction: reread_state`:
+the write can succeed, but only after a new read. When `mutationMayHaveApplied`
+is `true`, `nextAction` is always `reread_state` or `ask_person`.
+
+A refusal without a public `reasonCode` carries the three fields too. A few
+refusals have no `details` object and carry them next to the error code.
+
+Exceptions:
+
+- `OUTCOME_UNKNOWN`, from the stdio proxy after a lost connection, keeps its own
+  `nextAction`: the name of the status tool to call.
+- Receipts (`plan`, `apply`, `status`, `recover`) and closure results keep their
+  own `nextAction` values.
+- HTTP errors answered before a tool runs do not carry `nextAction`.
+
 ## Format validation
 
 Use `obsidian_validate_format` before risky writes or generated content:

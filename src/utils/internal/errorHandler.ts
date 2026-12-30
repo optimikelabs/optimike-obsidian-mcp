@@ -17,6 +17,7 @@ import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
 import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
+import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
   APPLY_CONFIRMATION_REFUSAL_CODES,
@@ -310,7 +311,8 @@ export function isPublicReasonCode(value: string): boolean {
   return SAFE_PUBLIC_REASON_CODES.has(value);
 }
 
-const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+/** Each one is classified in refusalGuidance.ts. */
+export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
   "global_search_timeout",
   "global_search_unreadable",
@@ -324,6 +326,13 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "link_snapshot_timeout",
   "link_snapshot_unavailable",
   "invalid_tool_arguments",
+  "write_mode_readonly",
+  "write_protected_frontmatter_key",
+  "write_requires_full_mode",
+  "write_requires_file_path",
+  "write_content_too_large",
+  "write_batch_too_large",
+  "mcp_operon_mutations_disabled",
   "path_normalization_collision",
   "headless_entry_changed",
   "headless_markdown_plan_changed",
@@ -1531,6 +1540,16 @@ export function publicMcpToolErrorPayload(
   const indexFreshness = code !== BaseErrorCode.SERVICE_UNAVAILABLE ? undefined
     : reasonCode === "link_index_building" ? { status: "building", relativeTo: "filesystem_cache" }
     : reasonCode === "link_index_refresh_failed" ? { status: "unavailable" } : undefined;
+  // Classified from the original reason: a masked one still guides, unnamed.
+  const originalDetails = safeMcpErrorDetails(error);
+  const guidance = refusalGuidance({
+    code,
+    toolName: options.toolName,
+    reasonCode: readOwnDataProperty(originalDetails, "reasonCode") ?? readOwnDataProperty(originalDetails, "reason"),
+    dryRun: readOwnDataProperty(options.params, "dryRun") === true,
+    retryable: publicDetails.retryable,
+    mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
+  });
   return {
     ok: false,
     requestId:
@@ -1540,7 +1559,7 @@ export function publicMcpToolErrorPayload(
     error: {
       code,
       message: publicErrorMessage(code, reasonCode, publicDetails.retryable),
-      details: indexFreshness ? { ...publicDetails, indexFreshness } : publicDetails,
+      details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };
 }

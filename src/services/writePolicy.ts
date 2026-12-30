@@ -91,7 +91,7 @@ function protectedKeyMatches(keys: string[] | undefined): string[] {
   return keys.filter((key) => protectedKeys.has(normalizeKey(key)));
 }
 
-function reject(check: GuardCheck, reason: string): never {
+function reject(check: GuardCheck, reasonCode: string, reason: string): never {
   throw new McpError(
     BaseErrorCode.FORBIDDEN,
     `${check.operation} blocked by MCP_WRITE_MODE=${config.mcpWriteMode}: ${reason}`,
@@ -101,6 +101,7 @@ function reject(check: GuardCheck, reason: string): never {
       operation: check.operation,
       action: check.action,
       target: check.target,
+      reasonCode,
     },
   );
 }
@@ -110,6 +111,7 @@ export function assertWriteAllowed(check: GuardCheck): void {
   if (blockedKeys.length > 0) {
     reject(
       check,
+      "write_protected_frontmatter_key",
       `protected frontmatter keys cannot be modified: ${blockedKeys.join(", ")}`,
     );
   }
@@ -119,7 +121,7 @@ export function assertWriteAllowed(check: GuardCheck): void {
 
   if (config.mcpWriteMode === "readonly") {
     if (check.allowInReadonly) return;
-    reject(check, "server is running in read-only mode");
+    reject(check, "write_mode_readonly", "server is running in read-only mode");
   }
 
   if (check.allowInGuarded) {
@@ -127,12 +129,13 @@ export function assertWriteAllowed(check: GuardCheck): void {
   }
 
   if (check.destructive) {
-    reject(check, "destructive operations require MCP_WRITE_MODE=full");
+    reject(check, "write_requires_full_mode", "destructive operations require MCP_WRITE_MODE=full");
   }
 
   if (check.targetType && check.targetType !== "filePath") {
     reject(
       check,
+      "write_requires_file_path",
       "guarded mode requires an explicit vault-relative filePath target",
     );
   }
@@ -143,6 +146,7 @@ export function assertWriteAllowed(check: GuardCheck): void {
   ) {
     reject(
       check,
+      "write_content_too_large",
       `write content is ${check.contentLength} characters, above MCP_GUARDED_MAX_WRITE_CHARS=${config.mcpGuardedMaxWriteChars}`,
     );
   }
@@ -153,12 +157,13 @@ export function assertWriteAllowed(check: GuardCheck): void {
   ) {
     reject(
       check,
+      "write_batch_too_large",
       `batch contains ${check.batchCount} operations, above MCP_GUARDED_MAX_BATCH_OPERATIONS=${config.mcpGuardedMaxBatchOperations}`,
     );
   }
 
   if (check.guardedReason) {
-    reject(check, check.guardedReason);
+    reject(check, "write_requires_full_mode", check.guardedReason);
   }
 }
 

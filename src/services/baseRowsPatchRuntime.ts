@@ -83,6 +83,15 @@ export class BaseRowsPatchRuntime {
     authorize("plan", target.path, operations.map(op => op.key));
     const selection = await this.selection.select(target);
     const source = await this.notes.readForProjection(target.path);
+    try { return await this.sealPlan(input, target, internalKey, operations, intentDigest, selection, source); }
+    catch (error) {
+      // The date manager already changed the note: a refusal cannot say that nothing was written.
+      if (source.datePreparation?.kind !== "date-manager-before-plan" || !(error instanceof McpError)) throw error;
+      throw new McpError(error.code, error.message, { ...error.details, mutationMayHaveApplied: true });
+    }
+  }
+  private async sealPlan(input: BaseRowsPatchInput, target: BaseRowTarget, internalKey: string, operations: FrontmatterPatchOperation[],
+    intentDigest: string, selection: z.infer<typeof BaseRowSelectionSchema>, source: Awaited<ReturnType<GovernedNoteReplaceRuntime["readForProjection"]>>) {
     const compiled = compileFrontmatterPatch(source.content, operations);
     const projection = Stored.parse({ contractVersion: 1, kind: BASE_ROWS_KIND,
       publicIdempotencyKey: input.idempotencyKey, intentDigest,
