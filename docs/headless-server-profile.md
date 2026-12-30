@@ -1451,6 +1451,14 @@ In both `live` and `headless-readonly`, this tool ranks the vectors stored by Sm
 
 ### Optional hybrid ranking
 
+`obsidian_runtime_status` describes two separate stores. `semanticCache` is the
+Smart Connections cache read by `smart_semantic_search`; without Obsidian it is
+usually not configured, and `sharedCache.dbSemanticVectorCount` is then `0`.
+`headlessSearch.semanticIndex.configured` tells only that the setting naming the
+separate index of hybrid ranking is present, not that the index exists or works.
+When hybrid ranking is enabled, `hybridSearch` reports that in each ranked search
+answer.
+
 Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
 opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
