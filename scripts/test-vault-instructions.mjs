@@ -7,6 +7,7 @@
 // tools are small fakes registered under their real names, so the test proves
 // the gate decides before any write tool runs. Vaults are temporary folders.
 
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";

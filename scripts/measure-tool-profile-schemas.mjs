@@ -48,6 +48,9 @@ function currentCommit() {
 export function isolatedEnv(baseEnvironment, privateRoot, logsRoot, profile) {
   return {
     ...baseEnvironment,
+    // The journals without a path of their own below.
+    LOCALAPPDATA: path.join(privateRoot, profile),
+    XDG_STATE_HOME: path.join(privateRoot, profile),
     MCP_TOOL_PROFILE: profile,
     MCP_WRITE_MODE: "readonly",
     MCP_TRANSPORT_TYPE: "stdio",
