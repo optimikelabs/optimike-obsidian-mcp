@@ -5,7 +5,7 @@ import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
 import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
-import { stagingNameOf } from "./headlessReplacePublication.js";
+import { stagingNameOf, VAULT_UNMARKED, VAULT_UNMARKED_MESSAGE } from "./headlessReplacePublication.js";
 import type { FilesystemWriteResult } from "./headlessWriteAuthority.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
@@ -151,7 +151,7 @@ const MESSAGES: Record<string, string> = {
   save_journal_prepare_refused: "The save journal could not keep both versions of the note (absent, full, misplaced, closed for maintenance or another generation), so the note was not changed.",
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
   headless_before_image_capacity: "The note exceeds the 2 MiB recovery limit, so it was not changed.",
-  headless_replace_vault_unmarked: "Note replacements are published only in a test vault whose root holds .optimike-headless-test-vault with that vault's own identity, so the note was not changed.",
+  [VAULT_UNMARKED]: VAULT_UNMARKED_MESSAGE,
   [DISPLACED_VERSION_KEPT]: "Another version of the note was saved while it was being replaced, so the operation is not committed. That version is kept, exactly, in the save journal and in keptFile next to the note. If the note no longer holds it, obsidian_save_journal_alerts lists it as a loss until a person closes that alert. Check the note and that file before any other change.",
   [DISPLACED_VERSION_ON_DISK]: "Another version of the note was saved while it was being replaced, so the operation is not committed. The save journal could not record that version: treat keptFile next to the note as its only copy. Check the note and that file before any other change, and do not remove it.",
   publication_unverified: "The replacement was interrupted and may have changed the note. Status only reads it. obsidian_note_replace_recover settles it with the same planRef and idempotencyKey, from the worker's journal and the save journal, without writing the note again; a server publishes that tool only while note replacements are enabled on it.",
