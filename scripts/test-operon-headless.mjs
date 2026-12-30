@@ -462,6 +462,12 @@ try {
         const pipelinePage = await read("query_tasks", { pipelines: ["CN"] });
         assert.equal(pipelinePage.tasks.some(task => task.operonId === "wrong01"), false);
         assert.match(pipelinePage.limitations.join("\n"), /belong to no pipeline here, so the total may be too low/u);
+        // A declared label finds a value stored in another Unicode form or case.
+        for (const stored of ["CN.Planifié".normalize("NFD"), "CN.PLANIFIÉ"]) {
+          await writeFile(invalidStatus, `- [ ] Form {{operonId:: wrong01}} {{status:: ${stored}}}`, "utf8");
+          const page = await read("query_tasks", { statuses: ["Planifié"], forceRefresh: true });
+          assert.deepEqual(page.tasks.map(task => task.operonId).sort(), ["child01", "wrong01"], JSON.stringify(stored));
+        }
         // A full value selects its own status only: not a longer stored value that
         // ends with it, nor a declared label with the same text.
         await writeFile(invalidStatus, [

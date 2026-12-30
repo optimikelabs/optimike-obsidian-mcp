@@ -1816,6 +1816,11 @@ export function filterOperonTasks(
     for (const pipeline of workflow?.pipelines ?? [])
       for (const status of pipeline.statuses) statusLabels.delete(normalizeWorkflowName(status.value));
     for (const task of tasks) statusLabels.delete(normalizeWorkflowName(task.status));
+    // A task stored in another case or Unicode form carries no label of its own:
+    // a declared label also selects the full value it is declared with.
+    for (const pipeline of workflow?.pipelines ?? [])
+      for (const status of pipeline.statuses)
+        if (statusLabels.has(normalizeWorkflowName(status.label))) statuses.add(normalizeWorkflowName(status.value));
   }
   const statusIds = new Set((query.statusIds ?? []).map(normalizeWorkflowName));
   const pipelines = new Set((query.pipelines ?? []).map(normalizeWorkflowName));

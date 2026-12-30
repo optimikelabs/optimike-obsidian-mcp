@@ -827,7 +827,10 @@ assert.equal("properties" in stripped.tasks[0], false);
     source: "operon-live", stale: false, snapshotAt: "2026-07-20T12:00:00.000Z", snapshotAgeMs: 0,
     operonVersion: "4.4.0", bridgeVersion: "0.9.7", contractVersion: OPERON_CONTRACT_VERSION,
     snapshotSchemaVersion: 2, settingsSignature: "fnv1a32:01234567", generation: 42, capabilities, limitations: [],
-    workflow: { pipelines: [{ name: "Prod", statuses: [{ label: "Later", value: "Prod.Later" }] }] },
+    workflow: { pipelines: [{ name: "Prod", statuses: [
+      { label: "Later", value: "Prod.Later" }, { label: "R\u00e9serv\u00e9", value: "Prod.R\u00e9serv\u00e9" },
+      { label: "Waiting", value: "Prod.Waiting" },
+    ] }] },
     tasks: [
       withStatus("proj001", "Project.Planned", "Planned"),
       withStatus("cont001", "Content.Planned", "Planned"),
@@ -835,6 +838,9 @@ assert.equal("properties" in stripped.tasks[0], false);
       withStatus("accent1", "Project.Planifie\u0301", "Planifie\u0301"),
       // This label is the full value of another status, declared without a task.
       withStatus("nested1", "Alt.Prod.Later", "Prod.Later"),
+      // Stored in another Unicode form or case than declared: no label on the task.
+      withStatus("decomp1", "Prod.Re\u0301serve\u0301", null),
+      withStatus("upper01", "Prod.WAITING", null),
       withStatus("nostat1", null, null),
     ],
   };
@@ -847,6 +853,9 @@ assert.equal("properties" in stripped.tasks[0], false);
     [["Prod.Later"], []],
     [["Alt.Prod.Later"], ["nested1"]],
     [["Planifi\u00e9"], ["accent1"]],
+    [["R\u00e9serv\u00e9"], ["decomp1"]],
+    [["Prod.R\u00e9serv\u00e9"], ["decomp1"]],
+    [["waiting"], ["upper01"]],
     [[""], ["nostat1"]],
   ]) {
     const result = queryOperonSnapshot(envelope, { statuses });
