@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { config } from "../../config/index.js";
 import { logger } from "../../utils/internal/logger.js";
+import { StartupFailure } from "../../utils/internal/startupFailure.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
@@ -422,8 +423,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
    * now, and a missing one refuses to start. A stale Sync receipt does not: each replacement checks it. The messages name
    * settings, never the identity nor the vault's path. */
   private async checkAuthorizedVault(journalRoot: string) {
-    const refuse = (reasonCode: string, message: string, cause?: string) => new McpError(BaseErrorCode.CONFIGURATION_ERROR, message,
-      { reasonCode, ...(cause ? { cause } : {}), mutationMayHaveApplied: false, retryable: false });
+    const refuse = (reasonCode: string, message: string) => new StartupFailure(`${reasonCode}: ${message}`);
     if (!this.testVaultMarked()) throw refuse("headless_replace_vault_identity_mismatch",
       "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY is not the identity of this server's vault: another vault, a copy, a moved vault, or a disk whose number changed. Compute it again only if this is the vault you mean to authorize.");
     if (!config.upstreamSyncHeartbeatFile || !path.isAbsolute(config.upstreamSyncHeartbeatFile) || config.upstreamSyncWriteMaxAgeSeconds === undefined) {
@@ -433,10 +433,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const cause = saveJournalRefusal({ planId: "startup-check", journalRoot, journalModule: config.headlessCreateSaveJournalModule },
       this.authority.root, new HeadlessOperationJournal(this.authority).refusedPreparations());
     if (cause) throw refuse("headless_replace_save_journal_unavailable",
-      `The save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR cannot keep both versions of a note now (${cause}): it must open, accept a write and not be saturated.`, cause);
+      `The save journal of OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR cannot keep both versions of a note now (${cause}): it must open, accept a write and not be saturated.`);
     const failure = await this.exchangeFailure();
     if (failure) throw refuse(ATOMIC_EXCHANGE_UNAVAILABLE,
-      `The allowed directories of this vault cannot atomically exchange two files (${failure}): Linux renameat2 and a filesystem that supports RENAME_EXCHANGE are required.`, failure);
+      `The allowed directories of this vault cannot atomically exchange two files (${failure}): Linux renameat2 and a filesystem that supports RENAME_EXCHANGE are required.`);
   }
 
   /** Whether the exchange really answers where notes would be replaced: only the vault's own filesystem can tell, so two

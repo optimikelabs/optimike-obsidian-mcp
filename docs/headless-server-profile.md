@@ -1129,8 +1129,10 @@ replacements of existing notes, on Linux only (`renameat2` exchange). It needs:
   (`headless_replace_save_journal_unset`). The save journal keeps both
   versions before the effect; recovery removes a staging file only after the
   save journal reads its exact bytes back, and keeps it otherwise.
-- A test vault: its root holds `.optimike-headless-test-vault`, containing the
-  identity the server computes for that vault (`vaultIdentity` in
+- An authorized vault: either the vault whose identity the server's
+  configuration names (see "Authorizing one vault by its identity" below), or a
+  test vault. A test vault's root holds `.optimike-headless-test-vault`,
+  containing the identity the server computes for that vault (`vaultIdentity` in
   `dist/services/operations/filesystemVaultIdentity.js`: path, device, inode,
   birth time). A copy in another vault does not match: the tools are not
   published, and the worker refuses (`headless_replace_vault_unmarked`).
@@ -1151,7 +1153,7 @@ plan, whether it succeeds or not) and at each `obsidian_note_replace_apply`
 (before the apply, never after it), never at `obsidian_note_replace_status`
 or `obsidian_note_replace_recover`. It writes the save journal only, never the
 vault, and never changes the answer of the call. Without published
-replacements (the default, plans only, or a vault without its marker), neither
+replacements (the default, plans only, or a vault that is not authorized), neither
 tool reconciles and the description of `obsidian_save_journal_alerts` is
 unchanged.
 
@@ -1195,6 +1197,62 @@ read: a staging file kept because it changed stays on disk but appears in no
 receipt; only the listing at startup (stderr) names it. If the note became a
 folder or its parent folder was renamed after an interrupted exchange, the plan
 stays `outcome_unknown` and no alert opens until the note's path is back.
+
+#### Authorizing one vault by its identity
+
+`OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY` names the one vault where this
+server may publish note replacements without the test vault marker. It is empty
+by default. When it is set, it decides alone: the marker is ignored. It lives in
+the server's configuration, so nothing that writes in the vault can grant it,
+and a copy of the vault does not carry it.
+
+Compute the identity with a command that only reads, as the server's account,
+in the server's environment (same container, same `OBSIDIAN_VAULT`), from the
+installation directory:
+
+```bash
+node --input-type=module -e 'const { realpathSync } = await import("node:fs"); const { vaultIdentity } = await import("./dist/services/operations/filesystemVaultIdentity.js"); console.log(vaultIdentity(realpathSync.native(process.env.OBSIDIAN_VAULT)))'
+```
+
+Copy its 64 characters into the setting. The server never prints the identity
+or the vault's path at startup.
+
+With the setting and `note-replace` published, the server refuses to start,
+and changes nothing in the vault's notes, unless all of these hold:
+
+| Checked at startup | Reason of the refusal |
+| --- | --- |
+| The setting is empty or a well-formed identity | `headless_replace_vault_identity_invalid` |
+| It is this vault's identity | `headless_replace_vault_identity_mismatch` |
+| The allowed directories are named | `headless_replace_directories_unset` |
+| The Sync receipt and its maximum age are configured | `headless_replace_sync_receipt_unset` |
+| The save journal is configured | `headless_replace_save_journal_unset` |
+| It opens, accepts a write and is not saturated | `headless_replace_save_journal_unavailable` |
+| Two files really exchange in each allowed directory | `headless_atomic_exchange_unavailable` |
+
+The last check creates two hidden files, `.optimike-exchange-check-<uuid>-a`
+and `-b`, exchanges them and removes them: only the vault's own filesystem can
+answer. A server killed at that moment can leave them; they hold only their own
+name. A stale Sync receipt does not prevent the start: it refuses each write.
+
+The identity covers the vault's path, device number, inode and birth time. A
+moved or restored vault, or a disk that comes back under another device number,
+has another identity, and the server refuses to start until a person computes it
+again. Restarting or recreating a container over the same mount keeps it. A
+restart of the machine or of the virtual machine can change the device number.
+Before relying on the setting, run the command above and
+`stat -c '%d %i %W' "$OBSIDIAN_VAULT"` before and after a full restart, and
+compare. The worker state is named after the same identity: if it changes,
+earlier interrupted operations are not found again.
+
+To stop publishing replacements, empty the setting and restart. The tools
+disappear. A replacement interrupted just before is neither written nor
+settled: each start reports it on stderr (`headless_replace_unsettled`) with the
+file kept next to the note, and the save journal still holds the version before
+and the replacement. Put the setting back and restart to settle it without
+writing the note again. Then empty the setting and remove `note-replace` from
+both family lists. If both lists are empty from the first restart, that report
+does not appear.
 
 #### Reverting a note to a save journal version
 
