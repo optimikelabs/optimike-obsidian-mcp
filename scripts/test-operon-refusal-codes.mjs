@@ -93,7 +93,7 @@ assert.ok(!PUBLIC_OPERON_BRIDGE_REFUSAL_CODES.has("operon_mutation_outcome_uncer
     retryable: "yes",
   });
   assert.equal(unknown.error.details.reasonCode, "OPERON_BRIDGE_CONFLICT", "generic status reason kept");
-  assert.equal(unknown.error.details.retryable, undefined, "a non-boolean retryable is dropped");
+  assert.equal(unknown.error.details.retryable, false, "a non-boolean retryable never reads as true");
   assert.doesNotMatch(JSON.stringify(unknown), /private_bridge_detail|secret/u);
 }
 

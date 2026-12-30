@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { refusalGuidance } from "../services/refusalGuidance.js";
+import { BaseErrorCode } from "../types-global/errors.js";
 import { visibleToolGuidance } from "./toolExposureGuidance.js";
 import { restrictedToolNames } from "./toolProfileRuntime.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
@@ -445,7 +447,7 @@ export function projectVaultInstructionsResult(
           ...error,
           message: projectVaultInstructionsText(error.message, exposed, report.mode === "enforce"),
           ...(!exposed.has(READ_TOOL) && error.details?.reasonCode === "vault_instructions_unread" && {
-            details: { ...error.details, retryable: false },
+            details: { ...error.details, retryable: false, nextAction: "ask_person" },
           }),
         },
       }),
@@ -591,13 +593,14 @@ function report(
 }
 
 function refusal(
+  toolName: string,
   code: RefusalCode,
   message: string,
   vaultInstructions: Record<string, unknown>,
   retryable = code !== "vault_instructions_target_unresolved",
 ) {
   const errorCode =
-    code === "vault_instructions_unavailable" ? "SERVICE_UNAVAILABLE" : "FORBIDDEN";
+    code === "vault_instructions_unavailable" ? BaseErrorCode.SERVICE_UNAVAILABLE : BaseErrorCode.FORBIDDEN;
   return {
     content: [
       {
@@ -610,7 +613,8 @@ function refusal(
             message,
             details: {
               reasonCode: code,
-              retryable,
+              // The gate answers before the tool runs, or after a plan that writes nothing.
+              ...refusalGuidance({ code: errorCode, toolName, reasonCode: code, retryable, mutationMayHaveApplied: false }),
             },
           },
           vaultInstructions,
@@ -855,6 +859,7 @@ async function gateWrite(
   const unavailable = async (reason: VaultInstructionsUnavailableReason) => {
     if (mode === "enforce") {
       return refusal(
+        name,
         "vault_instructions_unavailable",
         MESSAGES.unavailable(reason, limits),
         report(mode, reader, { unavailableReason: reason }),
@@ -880,6 +885,7 @@ async function gateWrite(
   if ("hint" in resolution) {
     if (mode === "enforce") {
       return refusal(
+        name,
         "vault_instructions_target_unresolved",
         MESSAGES.targetUnresolved(resolution.hint),
         report(mode, reader, { targetResolved: false }),
@@ -895,6 +901,7 @@ async function gateWrite(
   // Enforce: a plan that cannot be sealed could never be applied.
   if (role.kind === "plan" && mode === "enforce" && !sealJournal(runtime)) {
     return refusal(
+      name,
       "vault_instructions_unavailable",
       MESSAGES.sealJournalUnavailable(),
       report(mode, reader, { sealed: false, unavailableReason: "seal_journal" }),
@@ -934,6 +941,7 @@ async function gateWrite(
 
   if (mode === "enforce" && !evaluation.complete) {
     return refusal(
+      name,
       "vault_instructions_unread",
       MESSAGES.unread(name),
       report(mode, reader, evaluation.fields),
@@ -950,6 +958,7 @@ async function gateWrite(
     if (revealed === "indeterminate") {
       if (mode === "enforce") {
         return refusal(
+          name,
           "vault_instructions_target_unresolved",
           MESSAGES.planNeighborhoodUnknown(role.family),
           report(mode, reader, { ...evaluation.fields, targetResolved: false, sealed: false }),
@@ -978,6 +987,7 @@ async function gateWrite(
         });
         if (mode === "enforce") {
           return refusal(
+            name,
             "vault_instructions_unavailable",
             MESSAGES.unavailable(
               error.reason,
@@ -1000,6 +1010,7 @@ async function gateWrite(
       }
       if (mode === "enforce" && !evaluation.complete) {
         return refusal(
+          name,
           "vault_instructions_unread",
           MESSAGES.planNeighborhoodUnread(role.family),
           report(mode, reader, { ...evaluation.fields, sealed: false }),
@@ -1073,6 +1084,7 @@ async function gateApply(
   const journal = sealJournal(runtime);
   if (!journal && mode === "enforce") {
     return refusal(
+      name,
       "vault_instructions_unavailable",
       MESSAGES.sealJournalUnavailableApply(family),
       report(mode, reader, {
@@ -1092,6 +1104,7 @@ async function gateApply(
   if (!seal || seal.planTool !== `${family}_plan`) {
     if (mode === "enforce") {
       return refusal(
+        name,
         "vault_instructions_plan_unsealed",
         MESSAGES.planUnsealed(family),
         report(mode, reader, { sealed: false, nextActions: [{ tool: `${family}_status`, arguments: { planRef } }] }),
@@ -1108,6 +1121,7 @@ async function gateApply(
     if (!(error instanceof VaultInstructionsUnavailableError)) throw error;
     if (mode === "enforce") {
       return refusal(
+        name,
         "vault_instructions_unavailable",
         MESSAGES.unavailable(error.reason, limits, "Nothing was applied by this call."),
         report(mode, reader, { unavailableReason: error.reason }),
@@ -1125,6 +1139,7 @@ async function gateApply(
     const files = sealDiff(seal.files, rules.files);
     if (mode === "enforce") {
       return refusal(
+        name,
         "vault_instructions_changed_since_plan",
         MESSAGES.changedSincePlan(family),
         report(mode, reader, {
@@ -1154,6 +1169,7 @@ async function gateApply(
   const complete = files.every((entry) => entry.state === "read");
   if (mode === "enforce" && !complete) {
     return refusal(
+      name,
       "vault_instructions_unread",
       MESSAGES.applyUnread(name),
       report(mode, reader, { files: files as ReportFile[], rulesDigest, complete }),
