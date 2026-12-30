@@ -176,7 +176,7 @@ try {
   assert.equal(
     status.backend.writeEnabled,
     true,
-    "Enable Allow atomic Base CAS in the pilot vault.",
+    "Enable Allow Base edits in the pilot vault.",
   );
   assert.equal(
     status.migration.legacyConfigWritesEnabled,

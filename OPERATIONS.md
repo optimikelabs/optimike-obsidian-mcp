@@ -396,7 +396,7 @@ or body drift does not.
 P2 exposes `bases_formula_patch_plan → apply → status → recover` for named
 top-level formulas in one existing `.base`. It preserves every byte outside
 the authorized formula ranges and applies through Bases Bridge Atomic V1. In
-the Bridge settings, enable **Allow atomic Base CAS** for the pilot; keep
+the Bridge settings, enable **Allow Base edits** for the pilot; keep
 **Legacy config writes** disabled so `bases_upsert_config` cannot bypass the
 governed path.
 
@@ -426,7 +426,7 @@ restoration, and final SHA equality are proven.
 P3 exposes `obsidian_canvas_patch_plan → apply → status → recover` for bounded
 node and edge intentions in one existing `.canvas`. It preserves unknown JSON
 values, validates the before/after graph, and applies through the separate
-Atomic Write Bridge 0.4.0 Canvas CAS gate. Enable **Allow atomic Canvas writes**
+Atomic Write Bridge 0.4.0 Canvas CAS gate. Enable **Allow Canvas edits**
 only in the disposable pilot vault; the Markdown write gate is independent.
 
 Deterministic gates:
@@ -440,8 +440,8 @@ vault, retain its OS-temporary private backup after interruption, and delete it
 only after exact SHA-256 restoration. See
 [the P3 contract](docs/governed-canvas-p3.md).
 
-Run it from the exact candidate commit after enabling **Allow atomic Canvas
-writes** in that pilot vault. The script proves rejection of an invalid graph,
+Run it from the exact candidate commit after enabling **Allow Canvas
+edits** in that pilot vault. The script proves rejection of an invalid graph,
 recovery after a pre-dispatch interruption, reconciliation after a post-write
 response loss, stale-plan conflict, and exact restoration. It prints the OS
 temporary evidence JSON path; an interrupted run retains and prints its private

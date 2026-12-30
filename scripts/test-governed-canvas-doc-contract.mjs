@@ -60,7 +60,7 @@ assert.match(joined, /post-write\s+response loss/u);
 assert.match(joined, /perte de réponse post-écriture/u);
 assert.match(joined, /OS\s+temporary evidence JSON path/u);
 assert.match(joined, /dossier temporaire de l'OS/u);
-assert.match(joined, /separate \*\*Allow atomic Canvas writes\*\* gate/u);
+assert.match(joined, /separate \*\*Allow Canvas edits\*\* gate/u);
 assert.match(joined, /gate séparé \*\*Autoriser les écritures Canvas/u);
 assert.match(
   joined,

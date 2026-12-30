@@ -80,8 +80,8 @@ indexing is not certified.
 Atomic Write Bridge 0.9.0 adds two settings, both off by default and
 independent of note creation:
 
-- **Allow exclusive Base creation** (`allowBaseCreates`);
-- **Allow exclusive Canvas creation** (`allowCanvasCreates`).
+- **Allow Base creation** (`allowBaseCreates`);
+- **Allow Canvas creation** (`allowCanvasCreates`).
 
 The Bridge status reports them as `baseCreate` and `canvasCreate`. Each kind
 has its own binding fingerprint: a Base plan cannot be applied as a note or a

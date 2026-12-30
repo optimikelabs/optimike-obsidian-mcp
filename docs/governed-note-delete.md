@@ -42,7 +42,7 @@ Like the other governed applies it uses the effect fence: the journal records `{
 
 ## Enabling it and capability negotiation
 
-1. The Atomic Write Bridge setting **Autoriser les suppressions gouvernées de notes** (`allowNoteDeletes`) defaults to off and is independent of the other grants. Existing `data.json` files are not changed by an upgrade.
+1. The Atomic Write Bridge setting **Allow note deletion** (`allowNoteDeletes`) defaults to off and is independent of the other grants. Existing `data.json` files are not changed by an upgrade.
 2. The server needs `MCP_WRITE_MODE=full`.
 3. The Bridge status advertises `noteDelete` (`supported`, `enabled`, `trashPreference`, `permanentDeletion: false`). A Bridge without it, or one that reports permanent deletion, is refused closed (`governed-note-delete` capability `unavailable`, `bridge_contract_incompatible`). A usable Bridge with the grant off or with a permanent/unreadable trash preference is `blocked`.
 

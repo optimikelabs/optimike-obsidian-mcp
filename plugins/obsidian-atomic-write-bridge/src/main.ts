@@ -1,6 +1,7 @@
 import { inspectInstructionsRoot, instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
 import { describeRestRoutes } from "../../shared/restOpenApi";
+import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
 import {
   parseLinktext,
@@ -8,6 +9,7 @@ import {
   stringifyYaml,
   Plugin,
   PluginSettingTab,
+  getLanguage,
   resolveSubpath,
   Setting,
   TFile,
@@ -1063,47 +1065,66 @@ class AtomicWriteSettingsTab extends PluginSettingTab {
 
   display(): void {
     const { containerEl } = this;
+    const t = settingsText(getLanguage);
     containerEl.empty();
     containerEl.createEl("h3", { text: "Optimike Atomic Write Bridge" });
     new Setting(containerEl)
-      .setName("Autoriser la création exclusive de notes")
-      .setDesc("Désactivé par défaut. Crée une note Markdown explicitement nommée, sans écrasement ni suffixe. Indexation Obsidian éventuelle ; aucune reprise aveugle d’une écriture incertaine.")
+      .setName(t("Allow note creation", "Autoriser la création exclusive de notes"))
+      .setDesc(t(
+        "Off by default. Creates one Markdown note at the exact name requested, never overwriting a note or adding a suffix. Obsidian may index it a little later; an uncertain write is never blindly retried.",
+        "Désactivé par défaut. Crée une note Markdown explicitement nommée, sans écrasement ni suffixe. Indexation Obsidian éventuelle ; aucune reprise aveugle d’une écriture incertaine.",
+      ))
       .addToggle((toggle) => toggle.setValue(this.bridge.allowNoteCreates).onChange(async (value) => {
         this.bridge.allowNoteCreates = value;
         await this.bridge.saveSettings();
       }));
     new Setting(containerEl)
-      .setName("Autoriser la création exclusive de Bases")
-      .setDesc("Désactivé par défaut. Crée un fichier .base explicitement nommé et déjà validé, sans écrasement ni suffixe. Ne modifie jamais une Base existante.")
+      .setName(t("Allow Base creation", "Autoriser la création exclusive de Bases"))
+      .setDesc(t(
+        "Off by default. Creates one validated .base file at the exact name requested, never overwriting a file or adding a suffix. Never changes an existing Base.",
+        "Désactivé par défaut. Crée un fichier .base explicitement nommé et déjà validé, sans écrasement ni suffixe. Ne modifie jamais une Base existante.",
+      ))
       .addToggle((toggle) => toggle.setValue(this.bridge.allowBaseCreates).onChange(async (value) => {
         this.bridge.allowBaseCreates = value;
         await this.bridge.saveSettings();
       }));
     new Setting(containerEl)
-      .setName("Autoriser la création exclusive de Canvas")
-      .setDesc("Désactivé par défaut. Crée un fichier .canvas explicitement nommé, au graphe validé, sans écrasement ni suffixe. Ne modifie jamais un Canvas existant.")
+      .setName(t("Allow Canvas creation", "Autoriser la création exclusive de Canvas"))
+      .setDesc(t(
+        "Off by default. Creates one .canvas file with a validated graph at the exact name requested, never overwriting a file or adding a suffix. Never changes an existing Canvas.",
+        "Désactivé par défaut. Crée un fichier .canvas explicitement nommé, au graphe validé, sans écrasement ni suffixe. Ne modifie jamais un Canvas existant.",
+      ))
       .addToggle((toggle) => toggle.setValue(this.bridge.allowCanvasCreates).onChange(async (value) => {
         this.bridge.allowCanvasCreates = value;
         await this.bridge.saveSettings();
       }));
     new Setting(containerEl)
-      .setName("Autoriser les déplacements natifs gouvernés")
-      .setDesc("Désactivé par défaut. Une note Markdown à la fois ; le postflight vérifie le voisinage observé, pas tout le graphe. Le serveur exige aussi MCP_WRITE_MODE=full.")
+      .setName(t("Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"))
+      .setDesc(t(
+        "Off by default. One Markdown note at a time; the check after the move covers the links observed around the note, not the whole graph. The server also requires MCP_WRITE_MODE=full.",
+        "Désactivé par défaut. Une note Markdown à la fois ; le postflight vérifie le voisinage observé, pas tout le graphe. Le serveur exige aussi MCP_WRITE_MODE=full.",
+      ))
       .addToggle((toggle) => toggle.setValue(this.bridge.allowNativeMoves).onChange(async (value) => {
         this.bridge.allowNativeMoves = value;
         await this.bridge.saveSettings();
       }));
     new Setting(containerEl)
-      .setName("Autoriser les suppressions gouvernées de notes")
-      .setDesc("Désactivé par défaut. Une note Markdown à la fois, uniquement vers la corbeille d’Obsidian selon le réglage « Fichiers supprimés » ; la suppression définitive est refusée. Le serveur exige aussi MCP_WRITE_MODE=full.")
+      .setName(t("Allow note deletion", "Autoriser les suppressions gouvernées de notes"))
+      .setDesc(t(
+        "Off by default. One Markdown note at a time, only to the trash chosen in Obsidian's “Deleted files” setting; permanent deletion is refused. The server also requires MCP_WRITE_MODE=full.",
+        "Désactivé par défaut. Une note Markdown à la fois, uniquement vers la corbeille d’Obsidian selon le réglage « Fichiers supprimés » ; la suppression définitive est refusée. Le serveur exige aussi MCP_WRITE_MODE=full.",
+      ))
       .addToggle((toggle) => toggle.setValue(this.bridge.allowNoteDeletes).onChange(async (value) => {
         this.bridge.allowNoteDeletes = value;
         await this.bridge.saveSettings();
       }));
     new Setting(containerEl)
-      .setName("Autoriser les écritures atomiques")
+      .setName(t("Allow note edits", "Autoriser les écritures atomiques"))
       .setDesc(
-        "Désactivé par défaut. Autorise uniquement les remplacements de notes Markdown avec précondition SHA-256 exacte via Local REST API.",
+        t(
+          "Off by default. Lets the server change existing Markdown notes through Local REST API. Each change is refused if the note no longer matches the exact SHA-256 that was read.",
+          "Désactivé par défaut. Autorise uniquement les remplacements de notes Markdown avec précondition SHA-256 exacte via Local REST API.",
+        ),
       )
       .addToggle((toggle) =>
         toggle.setValue(this.bridge.allowWrites).onChange(async (value) => {
@@ -1112,9 +1133,12 @@ class AtomicWriteSettingsTab extends PluginSettingTab {
         }),
       );
     new Setting(containerEl)
-      .setName("Exiger un jeton de fence pour toute écriture")
+      .setName(t("Require a fence token for every write", "Exiger un jeton de fence pour toute écriture"))
       .setDesc(
-        "Désactivé par défaut. Refuse toute écriture qui ne porte pas de jeton de tentative (clients MCP antérieurs). Nécessaire, pendant au moins 10 minutes continues, pour clore les opérations historiques envoyées sans jeton.",
+        t(
+          "Off by default. Refuses any write without an attempt token (older MCP clients). Must stay on for at least 10 minutes in a row to close past operations that were sent without a token.",
+          "Désactivé par défaut. Refuse toute écriture qui ne porte pas de jeton de tentative (clients MCP antérieurs). Nécessaire, pendant au moins 10 minutes continues, pour clore les opérations historiques envoyées sans jeton.",
+        ),
       )
       .addToggle((toggle) =>
         toggle.setValue(this.bridge.requireEffectFence).onChange(async (value) => {
@@ -1124,9 +1148,12 @@ class AtomicWriteSettingsTab extends PluginSettingTab {
         }),
       );
     new Setting(containerEl)
-      .setName("Autoriser les écritures Canvas atomiques")
+      .setName(t("Allow Canvas edits", "Autoriser les écritures Canvas atomiques"))
       .setDesc(
-        "Désactivé par défaut. Autorise uniquement les mutations gouvernées de fichiers JSON Canvas avec précondition SHA-256 exacte et validation du graphe.",
+        t(
+          "Off by default. Lets the server change existing Canvas files. Each change is refused if the graph is not valid or the file no longer matches the exact SHA-256 that was read.",
+          "Désactivé par défaut. Autorise uniquement les mutations gouvernées de fichiers JSON Canvas avec précondition SHA-256 exacte et validation du graphe.",
+        ),
       )
       .addToggle((toggle) =>
         toggle

@@ -5,6 +5,6 @@
   "minAppVersion": "1.6.0",
   "author": "Optimike",
   "authorUrl": "https://github.com/mickahouan",
-  "description": "Expose les Bases (.base) d'Obsidian via un bridge REST/Local REST API et une vue headless pour les agents MCP.",
+  "description": "Exposes Obsidian Bases (.base) to MCP agents through Local REST API, with an optional headless view.",
   "isDesktopOnly": true
 }

@@ -1,5 +1,6 @@
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
 import { describeRestRoutes } from "../../shared/restOpenApi";
+import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
 import {
   Plugin,
@@ -7,6 +8,7 @@ import {
   Setting,
   TFile,
   apiVersion,
+  getLanguage,
   parseYaml,
   stringifyYaml,
 } from "obsidian";
@@ -2517,13 +2519,17 @@ class BridgeSettingsTab extends PluginSettingTab {
 
   display(): void {
     const { containerEl } = this;
+    const t = settingsText(getLanguage);
     containerEl.empty();
     containerEl.createEl("h3", { text: "Bases Bridge – Engine" });
 
     new Setting(containerEl)
-      .setName("Monter la vue « Bridge (Headless) »")
+      .setName(t("Mount the “Bridge (Headless)” view", "Monter la vue « Bridge (Headless) »"))
       .setDesc(
-        "Expérimental. Les requêtes avec evaluate calculent les formules avec le moteur d’Obsidian, que ce réglage soit actif ou non.",
+        t(
+          "Experimental. Queries with evaluate compute formulas with Obsidian's own engine whether this setting is on or off.",
+          "Expérimental. Les requêtes avec evaluate calculent les formules avec le moteur d’Obsidian, que ce réglage soit actif ou non.",
+        ),
       )
       .addToggle((toggle) =>
         toggle
@@ -2533,12 +2539,17 @@ class BridgeSettingsTab extends PluginSettingTab {
           }),
       );
 
-    containerEl.createEl("h3", { text: "Écritures gouvernées" });
+    containerEl.createEl("h3", {
+      text: t("Governed writes", "Écritures gouvernées"),
+    });
 
     new Setting(containerEl)
-      .setName("Autoriser le CAS atomique des Bases")
+      .setName(t("Allow Base edits", "Autoriser le CAS atomique des Bases"))
       .setDesc(
-        "Désactivé par défaut. Autorise uniquement les remplacements .base avec empreinte de coffre et précondition SHA-256 exactes.",
+        t(
+          "Off by default. Lets the server change existing .base files. Each change is refused if the vault or the exact SHA-256 that was read no longer matches.",
+          "Désactivé par défaut. Autorise uniquement les remplacements .base avec empreinte de coffre et précondition SHA-256 exactes.",
+        ),
       )
       .addToggle((toggle) =>
         toggle
@@ -2550,9 +2561,17 @@ class BridgeSettingsTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Compatibilité : écritures de configuration historiques")
+      .setName(
+        t(
+          "Legacy config writes",
+          "Compatibilité : écritures de configuration historiques",
+        ),
+      )
       .setDesc(
-        "Désactivé par défaut. Réactive temporairement le remplacement complet non gouverné via PUT /bases/:id/config et POST /bases.",
+        t(
+          "Off by default. Temporarily restores ungoverned whole-file replacement through PUT /bases/:id/config and POST /bases.",
+          "Désactivé par défaut. Réactive temporairement le remplacement complet non gouverné via PUT /bases/:id/config et POST /bases.",
+        ),
       )
       .addToggle((toggle) =>
         toggle

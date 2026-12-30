@@ -49,7 +49,7 @@ projection proof, and seals it in the machine-local SQLite journal before any
 effect. Apply sends only that sealed content to Atomic Write Bridge 0.4.0. The
 Bridge verifies the vault binding and exact SHA-256 inside `Vault.process`.
 
-Canvas writes have a separate **Allow atomic Canvas writes** gate, disabled by
+Canvas writes have a separate **Allow Canvas edits** gate, disabled by
 default. Note writes may stay disabled while governed Canvas is enabled, and
 vice versa. The journal defaults outside the vault and repository; operators
 may set `MCP_OBSIDIAN_CANVAS_JOURNAL_PATH` to an absolute machine-local path.
