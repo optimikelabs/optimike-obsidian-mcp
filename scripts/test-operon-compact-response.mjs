@@ -97,14 +97,18 @@ const updated = {
   dates: { ...task.dates, due: "2099-02-01", modified: "2099-01-02T09:00:00" },
   fields: { ...task.fields, dateDue: "2099-02-01" },
   // An effect nobody requested, on a user property that happens to be called revision.
-  properties: { ...task.properties, revision: "draft-2" },
+  // A property that held null is gone, and another one appears holding null.
+  properties: { revision: "draft-2", added: null },
   revision: "fnv1a32:00000002",
 };
+const PLAN_LIMITATION = "The preview covers this task only; its recurring copies were not checked.";
 const sealedPlan = {
   contractVersion: 1, kind: "developer-mutation-plan", planDigest: DIGEST, recoveryRef: RECOVERY_REF,
   capability: "tasks.update.apply", mutationKind: "task.update", riskLevel: "elevated", requiresConsent: true,
   createdAt: "2099-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:05:00.000Z",
   predictedEffects: [{ resourceKind: "task-source", resourceKey: task.path, action: "update", summary: "Update one task" }],
+  limitations: [FIXED_NOTICES[2], PLAN_LIMITATION],
+  truncations: [{ field: "predictedEffects", actualCount: 10, returnedCount: 2 }],
   intent: { target: task, changes: { dateDue: "2099-02-01" } },
 };
 const nativeProof = {
@@ -121,7 +125,7 @@ const nativeProof = {
   postflight: { status: "verified", observedAt: "2099-01-01T00:00:02.000Z" },
 };
 
-const state = { online: true, limitations: FIXED_NOTICES, updates: [] };
+const state = { online: true, limitations: FIXED_NOTICES, before: task, updates: [] };
 const settings = { settingsSignature: "fnv1a32:settings" };
 const failure = (body, status, error, extra) => ({
   ok: false, ...live, operationId: `operation-${body.idempotencyKey}`, idempotencyKey: body.idempotencyKey,
@@ -147,7 +151,7 @@ function updateReceipt(body) {
   const planned = body.dryRun !== false;
   return [200, {
     ok: true, ...live, operationId: `operation-${body.idempotencyKey}`, idempotencyKey: body.idempotencyKey,
-    status: planned ? "planned" : "applied", before: task, requested: body.patch, after: planned ? null : updated,
+    status: planned ? "planned" : "applied", before: state.before, requested: body.patch, after: planned ? null : updated,
     planDigest: DIGEST, recoveryRef: RECOVERY_REF, ...(planned ? { plan: sealedPlan } : { nativeProof }),
   }];
 }
@@ -223,6 +227,15 @@ async function both(label, name, args = {}) {
   assert.equal(full.text, JSON.stringify(full.value, null, 2), `${label}: the default text keeps its format`);
   assert.equal("responseMode" in full.value, false, `${label}: the default answer gains no field`);
   assert.equal(compact.isError, full.isError);
+  for (const part of [[], ["live"], ["snapshot"]]) {
+    const [source, short] = [full.value, compact.value].map((value) => part.reduce((item, key) => item?.[key], value));
+    if (!source?.capabilities) continue;
+    assert.deepEqual(
+      short.unavailableCapabilities,
+      Object.keys(source.capabilities).filter((name) => source.capabilities[name] !== true),
+      `${label}: ${part[0] ?? "answer"} names what is unavailable`,
+    );
+  }
   sizes.push({ case: label, default: full.text.length, compact: compact.text.length });
   return { full: full.value, compact: compact.value };
 }
@@ -267,6 +280,9 @@ try {
   assert.deepEqual(validation.compact.violations, validation.full.violations);
   assert.deepEqual(validation.compact.summary, validation.full.summary);
 
+  const withSnapshot = await both("operon_status, live and snapshot", "operon_status");
+  assert.ok(withSnapshot.compact.snapshot.unavailableCapabilities.includes("update"), "a stored copy never allows a write");
+
   // A limitation that is not a fixed notice is a warning: it always comes back.
   state.limitations = [...FIXED_NOTICES, UNSAFE_JOURNAL];
   const warned = await both("operon_get_task, unsafe journal", "operon_get_task", { operonId: task.operonId, forceRefresh: true });
@@ -283,9 +299,30 @@ try {
   assert.equal(dryRun.compact.plan.riskLevel, "elevated");
   assert.equal(dryRun.compact.plan.expiresAt, sealedPlan.expiresAt);
   assert.deepEqual(dryRun.compact.plan.predictedEffects, sealedPlan.predictedEffects);
+  assert.deepEqual(dryRun.compact.plan.limitations, [PLAN_LIMITATION], "only a fixed notice may leave the plan");
+  assert.deepEqual(dryRun.compact.plan.truncations, sealedPlan.truncations);
   assert.deepEqual(dryRun.compact.plan.omitted, ["intent"], "what was left out of the plan is named");
   assert.equal(dryRun.compact.planDigest, DIGEST);
   assert.equal(dryRun.compact.recoveryRef, RECOVERY_REF);
+
+  // A dry-run never reads a missing current value as an absent one; null stays null.
+  const absent = await call("operon_update_task", {
+    ...update("absent-key", { patch: { fields: { taskType: "article" } } }), responseMode: "compact",
+  });
+  assert.deepEqual(absent.value.changes, { fields: { taskType: { beforeUnknown: true, requested: "article" } } });
+  // `echeance` names dateDue, which has a value: the receipt only holds it under the canonical key.
+  const visibleName = await call("operon_update_task", {
+    ...update("visible-key", { patch: { fields: { echeance: "2099-02-01" } } }), responseMode: "compact",
+  });
+  assert.deepEqual(visibleName.value.changes, { fields: { echeance: { beforeUnknown: true, requested: "2099-02-01" } } });
+  const setAudience = { patch: { properties: { audience: "team" } }, responseMode: "compact" };
+  const wasNull = await call("operon_update_task", update("null-key", setAudience));
+  assert.deepEqual(wasNull.value.changes, { properties: { audience: { before: null, requested: "team" } } });
+  const { properties: _unread, ...unreadTask } = task;
+  state.before = unreadTask;
+  const unread = await call("operon_update_task", update("unread-key", setAudience));
+  assert.deepEqual(unread.value.changes, { properties: { audience: { beforeUnknown: true, requested: "team" } } });
+  state.before = task;
 
   // Apply. The compact call replays the receipt: one native mutation only.
   const applied = await both("operon_update_task, apply", "operon_update_task", update("apply-key", { dryRun: false }));
@@ -297,7 +334,11 @@ try {
       modified: { before: task.dates.modified, after: updated.dates.modified },
     },
     fields: { dateDue: { before: "2099-01-04", after: "2099-02-01" } },
-    properties: { revision: { before: "draft-1", after: "draft-2" } },
+    properties: {
+      audience: { before: null },
+      revision: { before: "draft-1", after: "draft-2" },
+      added: { after: null },
+    },
   });
   assert.equal(applied.compact.nativeProof.postflight.status, "verified");
   assert.equal(state.updates.filter((item) => item.idempotencyKey === "apply-key").length, 1);

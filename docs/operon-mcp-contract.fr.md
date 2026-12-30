@@ -98,12 +98,12 @@ n’écrasent jamais le dernier snapshot sain.
 
 Une réponse compacte est un JSON sans indentation qui commence par `responseMode: "compact"` :
 
-- `capabilities` est retiré, sauf dans `operon_status`, qui nomme seulement les capacités indisponibles dans `unavailableCapabilities` ;
+- partout où la réponse complète a `capabilities`, `unavailableCapabilities` nomme celles qui ne sont pas disponibles. Toute autre capacité est disponible ;
 - quatre avis fixes du Bridge sont retirés de `limitations`, sauf dans `operon_status`. Toute autre limite est un avertissement et revient toujours ;
 - dans `task`, les valeurs nulles et les listes vides sont omises. `fields` et `properties` ne sont jamais filtrés ;
 - dans `operon_get_configuration`, un indicateur de statut ou de clé absent vaut `false`, sauf `enabled` : absent, il vaut `true`. Un `visiblePropertyName` absent est égal à `canonicalKey`. Les valeurs nulles et les couleurs de priorité sont retirées ;
 - dans `operon_status`, `live.taxonomy` est retiré (lire `operon_get_configuration`) et les versions du snapshot n’apparaissent que si elles diffèrent du live ;
-- un reçu `operon_update_task` donne `task` (identité et révision courante) et `changes` : `before` / `requested` pour un essai à blanc, `before` / `after` pour une application, y compris les changements que personne n’a demandés. `plan` garde ses valeurs simples, comme `requiresConsent` et `riskLevel`, et ses effets prévus ; `plan.omitted` nomme le reste. Un `nativeProof` vérifié garde son statut et son postflight.
+- un reçu `operon_update_task` donne `task` (identité et révision courante) et `changes` : `before` / `requested` pour un essai à blanc, `before` / `after` pour une application, y compris les changements que personne n’a demandés. Dans une application, un `before` manquant signifie que la valeur n’existait pas, un `after` manquant qu’elle a été supprimée ; `null` est une vraie valeur nulle. Dans un essai à blanc, `beforeUnknown: true` remplace `before` quand le reçu ne contient aucune valeur actuelle sous le nom demandé : la valeur peut ne pas exister, ne pas avoir été lue ou être rangée sous sa clé canonique. Lire la tâche pour le savoir. `plan` garde ses valeurs simples, comme `requiresConsent` et `riskLevel`, ses effets prévus, ses troncatures et ses limites (sans les quatre avis fixes) ; `plan.omitted` nomme le reste. Un `nativeProof` vérifié garde son statut et son postflight.
 
 Les refus, les conflits et les résultats incertains gardent tous leurs champs. `source`, `stale` et l’âge du snapshot reviennent toujours. `responseMode` ne fait pas partie de la demande de mutation : répéter le même appel avec le même `idempotencyKey` et `responseMode: detailed` rend le reçu complet enregistré, sans seconde mutation.
 

@@ -8,7 +8,7 @@ export const OperonResponseModeField = {
     .enum(["compact", "detailed"])
     .optional()
     .describe(
-      "Default detailed. compact drops repeated task copies, capability lists and fixed notices; null and empty task values are omitted. Refusals, uncertain outcomes and warnings stay complete.",
+      "Default detailed. compact drops repeated task copies, available capabilities and fixed notices; null and empty task values are omitted. Refusals, uncertain outcomes and warnings stay complete.",
     ),
 };
 
@@ -51,17 +51,18 @@ function unavailable(value: Json): Json {
   };
 }
 
-function compactRead(value: Json): Json {
-  const result = without(value, "capabilities");
-  if (Array.isArray(value.limitations)) {
-    const kept = value.limitations.filter(
-      (item) => !FIXED_LIVE_NOTICES.has(item as string),
-    );
-    if (kept.length > 0) result.limitations = kept;
-    else delete result.limitations;
-  }
-  return result;
+/** Drops the fixed notices only; a list left empty goes too. */
+function withoutFixedNotices(value: Json): Json {
+  if (!Array.isArray(value.limitations)) return value;
+  const { limitations, ...rest } = value;
+  const kept = limitations.filter(
+    (item) => !FIXED_LIVE_NOTICES.has(item as string),
+  );
+  return kept.length > 0 ? { ...rest, limitations: kept } : rest;
 }
+
+const compactRead = (value: Json): Json =>
+  withoutFixedNotices(unavailable(value));
 
 function compactTask(task: Json): Json {
   const result = prune(
@@ -88,7 +89,7 @@ function compactStatus(value: Json): Json {
   };
   // A snapshot that differs from the live runtime still says so.
   result.snapshot = Object.fromEntries(
-    Object.entries(without(snapshot, "capabilities")).filter(
+    Object.entries(unavailable(snapshot)).filter(
       ([key, item]) => !(key in current) || current[key] !== item,
     ),
   );
@@ -131,8 +132,16 @@ function compactConfiguration(value: Json): Json {
   return result;
 }
 
-/** Requested values next to the current ones, for a dry-run. */
+/**
+ * Requested values next to the current ones, for a dry-run. The receipt cannot
+ * tell why it holds no current value under a requested name: the value may not
+ * exist, may not have been read, or may be kept under Operon's canonical key.
+ */
 function plannedChanges(before: Json, requested: Json): Json {
+  const planned = (current: unknown, item: unknown) =>
+    current === undefined
+      ? { beforeUnknown: true, requested: item }
+      : { before: current, requested: item };
   const changes: Json = {};
   for (const [group, value] of Object.entries(requested)) {
     if ((group === "fields" || group === "properties") && isRecord(value)) {
@@ -140,20 +149,20 @@ function plannedChanges(before: Json, requested: Json): Json {
       changes[group] = Object.fromEntries(
         Object.entries(value).map(([key, item]) => [
           key,
-          // Unread properties are unknown, not empty.
-          isRecord(current)
-            ? { before: current[key] ?? null, requested: item }
-            : { requested: item },
+          planned(isRecord(current) ? current[key] : undefined, item),
         ]),
       );
     } else {
-      changes[group] = { before: before[group] ?? null, requested: value };
+      changes[group] = planned(before[group], value);
     }
   }
   return changes;
 }
 
-/** Every value the mutation moved, including effects nobody requested. */
+/**
+ * Every value the mutation moved, including effects nobody requested. An added
+ * value has no `before` and a removed one no `after`; null stays null.
+ */
 function appliedChanges(before: Json, after: Json): Json {
   const changes: Json = {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -166,7 +175,7 @@ function appliedChanges(before: Json, after: Json): Json {
     ) {
       changes[key] = appliedChanges(previous, next);
     } else {
-      changes[key] = { before: previous ?? null, after: next ?? null };
+      changes[key] = { before: previous, after: next };
     }
   }
   return changes;
@@ -175,7 +184,7 @@ function appliedChanges(before: Json, after: Json): Json {
 function compactPlan(plan: Json, receipt: Json): Json {
   const result: Json = {};
   const omitted: string[] = [];
-  for (const [key, value] of Object.entries(plan)) {
+  for (const [key, value] of Object.entries(withoutFixedNotices(plan))) {
     if (
       (key === "planDigest" || key === "recoveryRef") &&
       value === receipt[key]
@@ -184,7 +193,7 @@ function compactPlan(plan: Json, receipt: Json): Json {
     if (
       value === null ||
       typeof value !== "object" ||
-      /effect|warning|conflict|block|error|risk|consent/iu.test(key)
+      /effect|warning|limit|truncat|conflict|block|error|risk|consent/iu.test(key)
     )
       result[key] = value;
     else omitted.push(key);
