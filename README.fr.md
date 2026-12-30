@@ -73,11 +73,11 @@ Le chemin `/mcp` sans qualificatif utilise désormais `standard` ; `/mcp/full` r
 
 ## Démarrage rapide
 
-Pré-requis :
+**Première installation ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude Desktop, Claude Code ou Codex, et une première note vérifiée.
 
-- Node.js `>=22.13.0` ;
-- Obsidian Desktop uniquement pour les fonctions live ;
-- plugins correspondant aux capacités activées.
+**ChatGPT, ou Claude sur le web et au téléphone ? Suivre [Utiliser son coffre depuis ChatGPT et Claude](docs/connect-from-anywhere.fr.md)** : le tunnel d’OpenAI, ou votre propre adresse HTTPS protégée.
+
+En bref, avec Node.js `>=22.13.0` :
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
@@ -94,7 +94,7 @@ optimike-obsidian-mcp
 optimike-obsidian-mcp-proxy
 ```
 
-Configuration Codex minimale :
+Configuration Codex (`OBSIDIAN_BASE_URL` demande le serveur HTTP de Local REST API, coupé par défaut) :
 
 ```toml
 [mcp_servers.optimike-obsidian-mcp-stdio]
@@ -112,7 +112,7 @@ OBSIDIAN_BASE_URL = "http://127.0.0.1:27123"
 OBSIDIAN_API_KEY = "<cle-local-rest-api>"
 ```
 
-Conserver chemins réels, clés API, journaux et configuration External Roots hors du dépôt et des contenus distribuables. Pour connecter un runtime local privé à ChatGPT sans endpoint public ni dépendance à Chat On Steroids, voir [ChatGPT via Secure MCP Tunnel](docs/chatgpt-secure-tunnel.fr.md).
+Conserver chemins réels, clés API, journaux et configuration External Roots hors du dépôt et des contenus distribuables. Référence du tunnel pour ChatGPT : [ChatGPT via Secure MCP Tunnel](docs/chatgpt-secure-tunnel.fr.md).
 
 ## Intégrations Obsidian optionnelles
 
@@ -120,9 +120,9 @@ N’activer que les surfaces utilisées :
 
 - [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) pour notes, métadonnées et tags en live ;
 - **Bases Bridge** inclus pour Bases live et le CAS de formules gouvernées ;
-- **Optimike Atomic Write Bridge** inclus pour les cycles remplacement de note, patch texte du corps, Frontmatter et Canvas `plan → apply → status → recover`, la suppression gouvernée de note et la création gouvernée de Bases et de Canvas. Le MCP 3.19.x livre Atomic Write Bridge 0.9.2 (la création de Bases et de Canvas exige 0.9.0 ou plus, dater une note avec Frontmatter Date Manager avant un plan exige 0.9.2 ; les autres familles gouvernées acceptent 0.8.4 ou plus) : les déployer et les restaurer ensemble ;
+- **Optimike Atomic Write Bridge** inclus pour les cycles remplacement de note, patch texte du corps, Frontmatter et Canvas `plan → apply → status → recover`, la suppression gouvernée de note et la création gouvernée de Bases et de Canvas. Installer les Bridges de la même release que le serveur ([versions minimales](docs/installation-options.fr.md)) ;
 - **Smart Connections** pour l’index sémantique local ;
-- **Operon Developer API V1** et **Optimike Operon Bridge 0.9.9** pour les tâches gouvernées. Optimike MCP `3.9.1` certifie Operon officiel `3.9.3` sur Developer API V1 avec Operon CLI `1.2.0` et Local REST API `5.1.0` ; l’admission suit la [qualification proportionnée](docs/bridge-packaging.fr.md#qualification-proportionnée-des-releases), avec gate Pilot 2 au SHA exact pour les parcours modifiés ou non qualifiés. Le contrat public Developer API et la frontière task-workflow additive n’ont pas dérivé depuis `3.6.2` ; Pilot 2 vérifie preview/apply natifs, replay idempotent, refus des révisions périmées, médias typés, restauration exacte et zéro recovery en attente. Les futures releases non refusées restent `compatible-provisional` jusqu’à preuve séparée. Les trois Bridges inclus [récupèrent leurs routes Local REST après un démarrage tardif ou un rechargement](docs/bridge-lifecycle.fr.md), sans redémarrer le MCP ni modifier les autorisations d’écriture. Leur [bundle de release unique et vérifié](docs/bridge-packaging.fr.md) préserve les réglages plugin et permet un rollback clôturé.
+- **Operon Developer API V1** et **Optimike Operon Bridge 0.9.10** pour les tâches gouvernées. Optimike MCP `3.9.1` certifie Operon officiel `3.9.3` sur Developer API V1 avec Operon CLI `1.2.0` et Local REST API `5.1.0` ; l’admission suit la [qualification proportionnée](docs/bridge-packaging.fr.md#qualification-proportionnée-des-releases), avec gate Pilot 2 au SHA exact pour les parcours modifiés ou non qualifiés. Le contrat public Developer API et la frontière task-workflow additive n’ont pas dérivé depuis `3.6.2` ; Pilot 2 vérifie preview/apply natifs, replay idempotent, refus des révisions périmées, médias typés, restauration exacte et zéro recovery en attente. Les futures releases non refusées restent `compatible-provisional` jusqu’à preuve séparée. Les trois Bridges inclus [récupèrent leurs routes Local REST après un démarrage tardif ou un rechargement](docs/bridge-lifecycle.fr.md), sans redémarrer le MCP ni modifier les autorisations d’écriture. Leur [bundle de release unique et vérifié](docs/bridge-packaging.fr.md) préserve les réglages plugin et permet un rollback clôturé.
 - **Obsidian Tasks** pour le parsing Markdown Tasks-compatible.
 
 Les mutations Operon exigent le réglage de mutation du Bridge plus :

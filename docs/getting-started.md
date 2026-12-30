@@ -1,0 +1,194 @@
+# Getting started
+
+French version: [getting-started.fr.md](getting-started.fr.md)
+
+From nothing to a first verified note, with Obsidian open on the same computer.
+Start with a new, small test vault. A copy of your own vault keeps its plugins,
+its API key and its port: if both are open, the server may reach the wrong one.
+
+You need [Node.js](https://nodejs.org) 22.13 or later, Git, and Obsidian Desktop.
+The commands below work in PowerShell, macOS and Linux terminals.
+
+## 1. Let the server talk to Obsidian
+
+1. In Obsidian, install and enable the community plugin
+   **[Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api)**
+   (listed as "Local REST API with MCP").
+2. In its settings, turn on **Enable non-encrypted (HTTP) server**. It is off by
+   default, and the configuration below uses its address,
+   `http://127.0.0.1:27123`. Keep that address: it only answers on your own
+   computer.
+3. Copy the **API key** shown in the same settings.
+
+## 2. Install the server
+
+Open the [latest release](https://github.com/optimikelabs/optimike-obsidian-mcp/releases/latest).
+Note its version and download `optimike-bridge-bundle-v<version>.zip` from the
+same page: step 3 needs it.
+
+Replace `v4.0.2` with that version:
+
+```bash
+git clone --branch v4.0.2 https://github.com/optimikelabs/optimike-obsidian-mcp.git
+cd optimike-obsidian-mcp
+npm install
+npm run build
+git rev-parse HEAD
+```
+
+The last command prints 40 characters: the commit of the release. Keep them for
+step 3.
+
+## 3. Install the Obsidian plugins of the same release
+
+Reading and searching notes works without this step. Bases, verified writes and
+Operon tasks need the plugins shipped with the release, called Bridges.
+
+1. Extract the zip outside your vault, and open a terminal in the folder that
+   contains `install-bridge-bundle.mjs`.
+2. Close Obsidian completely, then run this command with your vault path and the
+   40 characters of step 2:
+
+   ```bash
+   node install-bridge-bundle.mjs install --vault "/path/to/vault" --bundle . --expected-commit "REPLACE_WITH_40_CHARACTERS" --confirm-obsidian-closed
+   ```
+
+3. Open Obsidian. In **Settings → Community plugins**, enable the ones you need:
+   **Optimike Atomic Write Bridge** for verified writes, **Bases Bridge (REST)**
+   for Bases, the Operon Bridge only if you use Operon. The installer copies all
+   three; those you leave disabled do nothing.
+
+The installer checks every file and keeps a backup. Checksums, upgrades and
+rollback: [Bridge bundle](bridge-packaging.md).
+
+## 4. Choose what an agent may write
+
+Verified note writes stay off until you turn them on in the settings of
+**Optimike Atomic Write Bridge**:
+
+| Setting                      | What it allows                                                                                                                                            |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Allow note edits             | Change the text and properties of an existing note                                                                                                        |
+| Allow note creation          | Create a note, never over an existing one                                                                                                                 |
+| Allow note moves and renames | Move or rename a note through Obsidian. Turn on **Automatically update internal links** in Obsidian (Files and links); otherwise a linked note is refused |
+| Allow note deletion          | Send a note to the trash                                                                                                                                  |
+
+Turn on the first two to start.
+
+**To forbid every write**, set `MCP_WRITE_MODE` to `readonly` in the next step.
+That setting is the lock: the switches above only cover verified writes, and
+other [profiles](tool-surface-profiles.md) contain writing tools that do not use
+them.
+
+## 5. Connect your AI
+
+Replace the two paths and the key.
+
+**Claude Desktop**: Settings → Developer → Edit Config, then restart Claude.
+
+```json
+{
+  "mcpServers": {
+    "optimike-obsidian": {
+      "command": "node",
+      "args": ["/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js"],
+      "env": {
+        "OBSIDIAN_VAULT": "/path/to/vault",
+        "OBSIDIAN_RUNTIME_MODE": "live",
+        "OBSIDIAN_BASE_URL": "http://127.0.0.1:27123",
+        "OBSIDIAN_API_KEY": "<local-rest-api-key>",
+        "MCP_WRITE_MODE": "full"
+      }
+    }
+  }
+}
+```
+
+On Windows, write paths with forward slashes: `C:/path/to/vault`.
+
+**Claude Code**: put the same block in a `.mcp.json` file in the folder where you
+start Claude. Do not commit that file: it contains your key.
+
+**Codex**: add the block of the [README](../README.md#quick-start) to
+`~/.codex/config.toml`.
+
+**ChatGPT, and Claude on the web or on a phone**: they cannot start a program on
+your computer. Finish step 6 with a local client first if you can, then follow
+[Use your vault from ChatGPT and Claude](connect-from-anywhere.md).
+
+**To change this block later**, for example to go from `full` to `readonly`: the
+server keeps running with its old settings after you close your AI app. Save the
+block, stop the server, then restart the app.
+
+First see which program uses the port. Replace `3010` if you set another
+`MCP_HTTP_PORT` in the block. In PowerShell:
+
+```powershell
+$port = 3010
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = $((Get-NetTCPConnection -LocalPort $port -State Listen).OwningProcess)"
+$server | Format-List ProcessId, CommandLine
+```
+
+On macOS and Linux:
+
+```bash
+pid="$(lsof -ti tcp:3010 -sTCP:LISTEN)"
+ps -o pid=,args= -p "$pid"
+```
+
+The command must contain the full path of **your** `optimike-obsidian-mcp` folder,
+then `dist/index.js` (or `dist\index.js`). **Otherwise, or if you are not sure, do not
+stop it**: check the port number, or restart the computer instead. An error means that
+no server is running. Then, in the same window, stop the program you have just seen. In
+PowerShell:
+
+```powershell
+Stop-Process -Id $server.ProcessId
+```
+
+On macOS and Linux:
+
+```bash
+kill "$pid"
+```
+
+Restarting the computer does the same.
+
+The default `standard` profile shows 32 tools. For Bases and Canvas editing or
+Operon tasks, choose another [profile](tool-surface-profiles.md).
+
+## 6. Check that it works
+
+Keep Obsidian open on the vault and ask your AI, in this order:
+
+1. "Call `obsidian_runtime_status` and give me `writePolicy.mode`." The mode must be
+   the one you chose, `full` or `readonly`. `local-rest` and `vault-read` should be
+   `ready`. If you turned writes on, `governed-note-write` and
+   `governed-note-create` should be `ready` too. Parts you did not install or
+   turn on are reported as `unavailable` or `blocked`, which is expected.
+2. "List the notes at the root of my vault." You should recognise them. With
+   `readonly`, stop here: everything works.
+3. "Create the note `MCP test.md` that says hello, with
+   `obsidian_note_create_plan`, then `apply`. Then call `status`, not before the
+   time in `checkAfter` if there is one, and three times at most. Stop as soon as the
+   answer says `committed` and `verified`. If it reports a conflict or is still
+   uncertain, tell me and stop. Never create the note a second time." Both words
+   count: `committed` alone means the final check is not done yet. If the result
+   stays uncertain, look at the note in Obsidian.
+
+| If you see                                                    | Look at                                                                                                                                                                 |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The AI does not show the server, or says `node` was not found | Desktop apps do not always see your terminal's settings. Run `node -p "process.execPath"` and put the full path it prints in `command`, with forward slashes on Windows |
+| `local-rest` is not ready                                     | Obsidian is open on this vault, the HTTP server of step 1 is on, the address and the key are the current ones                                                           |
+| Your AI lists notes from another vault                        | Two vaults use the same port. Close the other one, or change its port in Local REST API                                                                                 |
+| Reading works but writes are refused                          | The Bridge is enabled (step 3), the setting is on (step 4), and `MCP_WRITE_MODE` is not `readonly`. Moves and deletions need `full`                                     |
+| The installer refuses the commit                              | The zip and the server come from the same release (steps 2 and 3)                                                                                                       |
+| Anything else                                                 | [Runtime capability doctor](capability-doctor.md)                                                                                                                       |
+
+## Next
+
+- [Use your vault from ChatGPT and Claude, away from this computer](connect-from-anywhere.md)
+- [What an agent can do, by profile](tool-surface-profiles.md)
+- [Give your vault's own rules to every agent](vault-instructions.md)
+- [Semantic search](../README_EMBEDDERS.md)
+- [Run and maintain the server](../OPERATIONS.md)
