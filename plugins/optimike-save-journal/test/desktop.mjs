@@ -2095,7 +2095,8 @@ await desktop(exe, async session => {
     assert.deepEqual(reader.restore(hash(resumed)), Buffer.from(resumed));
 
     mark("fallback after a different adapter write");
-    const fallback = await evaluate(async ({ id, note }) => {
+    const detour = "Saved through a different adapter write path\n";
+    const fallback = await evaluate(async ({ id, note, data }) => {
       const plugin = app.plugins.plugins[id];
       const nativeCapture = plugin.nativeCapture;
       const vault = app.vault;
@@ -2103,7 +2104,6 @@ await desktop(exe, async session => {
       const write = adapter.write;
       const modify = vault.modify;
       const ownModify = Object.getOwnPropertyDescriptor(vault, "modify");
-      const data = "Saved through a different adapter write path\n";
       let finish;
       let fail;
       const saved = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
@@ -2130,10 +2130,13 @@ await desktop(exe, async session => {
         adapter.write = write;
         nativeCapture.uninstall();
       }
-    }, { id, note });
+    }, { id, note, data: detour });
     assert.match(fallback.status, /: events only$/);
     assert.ok(fallback.notices.some(text => /after-the-fact events.*Fast overwrites can escape/.test(text)),
       "Desktop displays the fallback warning");
+    // Without the hooks, this save is read back from the disk. Wait for its receipt: overwritten during
+    // that read, it would be reported as a gap, and the next step would fail for this save, not for its own.
+    assert.equal((await receipt(evaluate, hash(detour))).entry.origin, "external");
 
     mark("event-only overwrite");
     const control = "Sync overwrite for event-only control\n";
