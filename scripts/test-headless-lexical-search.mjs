@@ -705,7 +705,7 @@ test("warm ranked and exact search observe edits, replacements and new names", (
   }, { preload });
 }));
 
-test("a change after reading aborts the result instead of returning stale text", () =>
+test("a change after reading is answered from a new scan instead of returning stale text", () =>
   withScope("DuringSearch", async directory => {
     const file = path.join(directory, "Changing.md");
     const preload = path.join(scratch, "change-during-search.mjs");
@@ -729,10 +729,141 @@ test("a change after reading aborts the result instead of returning stale text",
     ].join("\n"));
     await withClient(async client => {
       const args = { query: "earlier", searchInPath: "DuringSearch" };
-      await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
+      assert.equal((await good(client, args)).totalFilesFound, 0);
       assert.equal((await good(client, { ...args, query: "updated" })).totalFilesFound, 1);
     }, { preload, env: { SEARCH_CHANGE_FIXTURE: file } });
   }));
+
+test("a vault root date that moves during a search is retried once, within the same deadline and cancellation", async t => {
+  const root = path.join(scratch, "moving-root");
+  const file = path.join(root, "Note.md");
+  const plan = path.join(scratch, "moving-root-plan.json");
+  const log = path.join(scratch, "moving-root.log");
+  const clockFile = path.join(scratch, "moving-root-clock.txt");
+  await mkdir(root);
+  await writeFile(file, "rootneedle");
+  await writeFile(log, "");
+  // Obsidian Sync does this: the root folder's date moves and no note changes. In each of the first `moves` passes
+  // of a request, the date moves after the root was listed. Pass `hold` then waits until its request is stopped.
+  const preload = await preloadScript("moving-root", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { isMainThread, parentPort } from "node:worker_threads";
+    if (!isMainThread) {
+      ${stableClock}
+      const { MOVING_ROOT: root, MOVING_NOTE: note, MOVING_PLAN: plan, MOVING_LOG: log } = process.env;
+      let stop, moves, hold, pass, moved;
+      let date = Date.UTC(2020, 0, 1) / 1000;
+      parentPort.on("message", job => {
+        stop = job.stop;
+        ({ moves, hold } = JSON.parse(fs.readFileSync(plan, "utf8")));
+        pass = 0;
+      });
+      const readdir = fs.readdirSync;
+      fs.readdirSync = (directory, options) => {
+        if (directory === root) {
+          pass++;
+          moved = false;
+          fs.appendFileSync(log, "pass\\n");
+        }
+        return readdir(directory, options);
+      };
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (entry, options) => {
+        if (entry === note && !moved && pass <= moves) {
+          moved = true;
+          fs.utimesSync(root, ++date, date);
+          if (pass === hold) {
+            fs.appendFileSync(log, "held\\n");
+            // The supervisor sets this flag without a notification.
+            while (!Atomics.load(stop, 0)) Atomics.wait(stop, 0, 0, 5);
+          }
+        }
+        return lstat(entry, options);
+      };
+      syncBuiltinESMExports();
+    }
+  `);
+  const passes = async () => (await readFile(log, "utf8")).split("\n").filter(line => line === "pass").length;
+  const arrange = async (moves, hold) => {
+    await writeFile(plan, JSON.stringify({ moves, hold }));
+    await writeFile(log, "");
+  };
+  await withClient(async client => {
+    const call = workerControl(clockFile);
+    const args = { query: "rootneedle" };
+    const fresh = { ...args, freshRead: true };
+    // Starts a search and answers once its pass `hold` waits.
+    const held = async (hold, signal) => {
+      await arrange(hold, hold);
+      const watching = new AbortController();
+      const reached = new Promise((resolve, reject) => {
+        watch(log, { signal: watching.signal }, () => {
+          if (readFileSync(log, "utf8").includes("held")) resolve();
+        }).on("error", reject);
+      });
+      const pending = search(client, fresh, signal);
+      try {
+        await Promise.race([reached, pending.then(({ payload }) =>
+          assert.fail(`the search ended before pass ${hold}: ${JSON.stringify(payload.error)}`))]);
+      } finally {
+        watching.abort();
+      }
+      return { pending };
+    };
+
+    await t.test("one move: the retry answers", async () => {
+      await arrange(1);
+      const cold = await good(client, args);
+      assert.deepEqual(cold.results.map(hit => hit.path), ["Note.md"]);
+      assert.equal(cold.headlessRead.freshness, "local-disk");
+      assert.equal(await passes(), 2);
+    });
+
+    await t.test("a move in every pass: the same refusal, after one retry", async () => {
+      await arrange(99);
+      await refused(client, fresh, "CONFLICT", "headless_search_snapshot_changed");
+      assert.equal(await passes(), 2);
+    });
+
+    // A warm search first tries its cached text. When that fails, its first full scan still has its one retry.
+    await t.test("a warm search retries its full scan once", async () => {
+      await arrange(0);
+      await good(client, args);
+      await arrange(2);
+      assert.equal((await good(client, args)).totalFilesFound, 1);
+      assert.equal(await passes(), 3);
+      await arrange(99);
+      await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
+      assert.equal(await passes(), 3);
+    });
+
+    for (const [hold, name] of [[1, "cancelled in its first pass: no retry"], [2, "cancelled in its retry: it stops there"]]) {
+      await t.test(name, async () => {
+        const cancel = new AbortController();
+        const { pending } = await held(hold, cancel.signal);
+        cancel.abort();
+        await assert.rejects(pending);
+        await writeFile(plan, JSON.stringify({ moves: 0 }));
+        assert.equal((await good(client, fresh)).totalFilesFound, 1);
+        assert.equal(await passes(), hold + 1, "only the next search scanned again");
+      });
+    }
+
+    await t.test("the retry ends with the 30 seconds of its request", async () => {
+      await call("virtual", { names: "expireIdleSearchWorker,expireIdleSemanticWorker,expireSearchDeadline" });
+      const { pending } = await held(2);
+      const stops = workers => workers.filter(worker => !worker.exited).map(worker => worker.stop);
+      assert.deepEqual(stops((await call("advance", { ms: 29_999 })).workers), [0]);
+      assert.deepEqual(stops((await call("advance", { ms: 1 })).workers), [2]);
+      const { failed, payload } = await pending;
+      assert.equal(failed, true);
+      assert.equal(payload.error.details.reasonCode, "headless_search_scan_timeout");
+    });
+  }, { vaultPath: root, preload: [preload, workerClock], env: {
+    LEXICAL_CLOCK_FILE: clockFile, MOVING_ROOT: root, MOVING_NOTE: file, MOVING_PLAN: plan, MOVING_LOG: log,
+  } });
+});
 
 test("a warm detailed search renders cached text, then verifies it or falls back to a fresh scan", () =>
   withScope("DetailedWarm", async directory => {
@@ -821,9 +952,7 @@ test("a new note during a warm search invalidates the directory inventory", () =
     await withClient(async client => {
       const args = { query: "needle", searchInPath: "Growing", responseMode: "compact" };
       assert.equal((await good(client, args)).totalFilesFound, 1);
-      const during = await search(client, args);
-      if (during.failed) assert.equal(during.payload.error.details.reasonCode, "headless_search_snapshot_changed");
-      else assert.equal(during.payload.totalFilesFound, 2);
+      assert.equal((await good(client, args)).totalFilesFound, 2);
       assert.equal((await good(client, args)).totalFilesFound, 2);
     }, { preload, env: { SEARCH_CHANGE_FIXTURE: file, SEARCH_SECOND_FIXTURE: newcomer, SEARCH_SCOPE_FIXTURE: directory } });
   }));
@@ -855,10 +984,8 @@ test("retargeting the vault alias during a read invalidates the old scope", () =
       }
     `);
     await withClient(async client => {
-      const args = { query: "needle", responseMode: "detailed" };
-      await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
-      const next = await good(client, args);
-      assert.deepEqual(next.results.map(hit => hit.path), ["After.md"]);
+      const { results } = await good(client, { query: "needle", responseMode: "detailed" });
+      assert.deepEqual(results.map(hit => hit.path), ["After.md"]);
     }, { vaultPath: alias, preload, env: {
       SEARCH_ALIAS_FIXTURE: alias, SEARCH_NEW_ROOT: replacement, SEARCH_CHANGE_FIXTURE: file,
     } });
