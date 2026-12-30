@@ -681,7 +681,7 @@ test("another process closes the alert while the server keeps its journal open; 
   const s = fixture(t);
   const server = s.open();
   const alertId = s.id("Notes/Modified.md");
-  const env = { ...process.env, OBSIDIAN_VAULT_PATH: s.vault };
+  const env = { ...process.env, OBSIDIAN_VAULT: s.vault };
   const command = input => childResolve(argsFor(s, "ignore", alertId, "phone tidy-up"), input);
   const cancelled = command("not the id\n");
   assert.equal(cancelled.status, EXIT.cancelled, cancelled.stderr);
@@ -1081,15 +1081,19 @@ test("ignore closes the alerts a full journal could only count, and no more than
   assert.equal(capacity(s).causes.unrecordedAlerts, 0);
 });
 
+// A store without recordDisplacement keeps the version only: the tests below then fail on the missing alert.
+const displace = (j, displacement) => j.recordDisplacement
+  ? j.recordDisplacement(displacement) : j.reconcile(displacement.path, displacement.bytes);
+
 test("ignore closes the loss of a version an agent's replacement displaced; only a person closes it, and it never reopens", async t => {
   const external = Buffer.from("A person saved this.\r\nExactly \u00e9.");
   const displacement = { planId: "plan-1", path: "Notes/Displaced.md", bytes: external, published: Buffer.from("Published.\n") };
   const s = fixture(t, ({ j, put }) => {
     put("Notes/Displaced.md", "Before.\n", { event: "create" });
-    j.recordDisplacement(displacement);
+    displace(j, displacement);
     // The note's history goes on, and the server's recovery may record the same displacement again.
     j.reconcile("Notes/Displaced.md", Buffer.from("Published.\nThen edited.\n"));
-    j.recordDisplacement(displacement);
+    displace(j, displacement);
   });
   assert.equal(s.all.length, 1);
   const [alert] = s.all;
@@ -1106,18 +1110,25 @@ test("ignore closes the loss of a version an agent's replacement displaced; only
   assert.equal(closed.code, 0, closed.err);
   assert.equal(statusOf(s.folder, alert), "ignored");
   const j = s.open();
-  j.recordDisplacement(displacement);
+  displace(j, displacement);
   assert.deepEqual(j.openDisappearances(), []);
   s.close();
 });
 
-test("a displaced version the journal has no room for keeps an alert that names its note", t => {
-  const external = Buffer.from("A person saved this.\n" + "x".repeat(4 * 1024 * 1024));
+test("a displaced version the journal has no room for keeps an alert that names its note, then its own loss once there is room", t => {
+  const displacement = { planId: "plan-1", path: "Notes/Displaced.md", published: Buffer.from("Published.\n"),
+    bytes: Buffer.from("A person saved this.\n" + "x".repeat(4 * 1024 * 1024)) };
   const s = fixture(t, ({ j, put }) => {
     put("Notes/Displaced.md", "Before.\n", { event: "create" });
-    assert.throws(() => j.recordDisplacement({ planId: "plan-1", path: "Notes/Displaced.md", bytes: external,
-      published: Buffer.from("Published.\n") }), { code: "JOURNAL_CAPACITY" });
+    assert.throws(() => displace(j, displacement), { code: "JOURNAL_CAPACITY" });
   }, 2 * 1024 * 1024);
-  const { open } = lists(s.folder);
-  assert.deepEqual(open.map(alert => [alert.path, alert.reasonCode]), [["Notes/Displaced.md", "journal-capacity"]]);
+  const open = () => lists(s.folder).open.map(alert => [alert.path, alert.reasonCode, alert.displacedByPlanId]);
+  const refused = ["Notes/Displaced.md", "journal-capacity", undefined];
+  assert.deepEqual(open(), [refused]);
+  s.limit(64 * 1024 * 1024);
+  const j = s.open();
+  displace(j, displacement);
+  displace(j, displacement);
+  s.close();
+  assert.deepEqual(open().filter(alert => alert[1] !== "journal-capacity"), [["Notes/Displaced.md", "displaced-by-agent-write", "plan-1"]]);
 });
