@@ -1576,7 +1576,8 @@ validée jusqu’à 60 secondes d’inactivité hybride, ou
 s’exécute en parallèle du balayage lexical. Si l’index charge encore à la fin
 du balayage, la recherche renvoie les résultats lexicaux avec `slow` ou le dernier
 motif d’échec connu. La vérification
-de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms. Le chargement accepte au
+de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms par requête, même
+quand la recherche relit les notes après un changement du coffre. Le chargement accepte au
 plus 160 Mio de vecteurs, 48 Mio de métadonnées, 4 096 dimensions et 60 000
 lignes de vecteurs, et le worker de recherche hybride tourne avec une limite de
 tas (ancienne génération) de 256 Mio. `SMART_ENV_GENERATION_MAX_ROWS` (entier

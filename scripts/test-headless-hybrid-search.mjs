@@ -166,6 +166,31 @@ test("a responsive encoder can complete within the semantic grace period", async
   }
 });
 
+test("a request that scans again waits for the encoder once in total", async t => {
+  const { beginHybridSearch } = await import("../dist/services/headlessHybridSearch.js");
+  const { port1, port2 } = new workerThreads.MessageChannel();
+  const read = beginHybridSearch(port1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    port2.postMessage("encoding");
+    await once(port1, "message");
+    const first = read.finish();
+    t.mock.timers.tick(150);
+    assert.equal((await first).semanticStatus, "slow");
+    // The clock no longer moves: a second grace would never expire.
+    const second = await Promise.race([read.finish(), nextTurn(null)]);
+    assert.equal(second?.semanticStatus, "slow");
+    // An answer that arrives meanwhile still serves the last scan.
+    const result = { mode: "lexical", semanticStatus: "unavailable", reason: "Encoder failed." };
+    port2.postMessage(result);
+    await once(port1, "message");
+    assert.deepEqual(await read.finish(), result);
+  } finally {
+    read.close();
+    port2.close();
+  }
+});
+
 test("a semantic observation cannot load a rewritten manifest", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-manifest-")));
   try {

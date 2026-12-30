@@ -1444,7 +1444,8 @@ generation for up to 60 seconds of hybrid inactivity, or
 `OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS`. Index loading runs
 alongside the lexical scan. If the index is still loading when the scan
 finishes, search returns lexical results with `slow` or the last known failure.
-The readiness check and query encoder have up to 150 ms of additional grace.
+The readiness check and query encoder have up to 150 ms of additional grace per
+request, even when the search scans again after a vault change.
 The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
 4,096 dimensions and 60,000 vector rows, and the hybrid search worker runs with
 a 256 MiB old-generation heap limit. `SMART_ENV_GENERATION_MAX_ROWS` (an integer
