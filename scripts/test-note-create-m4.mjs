@@ -9,10 +9,13 @@ process.env.OBSIDIAN_API_KEY = "hermetic-fixture-key";
 process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
 const { NoteCreateOperationAdapter } = await import("../dist/services/operations/noteCreateOperationAdapter.js");
 const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
-const { createPolicyDigest, noteCreateHash } = await import("../dist/services/noteCreateContract.js");
+const { UnsettledOperationObserver } = await import("../dist/services/operations/unsettledOperationObserver.js");
+const { NOTE_CREATE_PREFIX, createPolicyDigest, noteCreateHash } = await import("../dist/services/noteCreateContract.js");
 const root = mkdtempSync(path.join(os.tmpdir(), "durable-note-create-"));
 const input = { path: "Notes/Exact.md", content: "---\ntitle: Test\n---\n# Exact\nPrivate prose.\n", idempotencyKey: "create-once" };
 let cases = 0;
+const createFamily = (adapter, binding = () => "a".repeat(64)) => new Map([["obsidian.note.create", {
+  binding, reconcile: async id => (await adapter.observe(NOTE_CREATE_PREFIX + id)).conclusive }]]);
 function fixture(name, dateFields = []) {
   let now = Date.parse("2026-09-20T10:00:00Z"), allowed = true, binding = "a".repeat(64), calls = 0, stalled = false;
   let policy = { version: 1, utcOffsetMinutes: 0, fields: dateFields };
@@ -298,6 +301,97 @@ try {
       assert.equal(settled.effectProof.details.match, "date-settled"); assert.equal(f.calls(), 1);
     } finally { f.journal.close(); }
     cases++;
+  }
+  for (const scenario of ["restart", "same-owner", "restart-drifted", "restart-absent"]) {
+    // The agent never calls status after a deferred apply. The create returned, so a restart interrupts nothing.
+    const f = fixture("unattended-" + scenario, updated), p = await f.adapter.plan(input);
+    withPluginDate(f);
+    assert.equal((await f.adapter.apply(p.planRef, input.idempotencyKey)).phase, "applying");
+    let journal = f.journal, adapter = f.adapter;
+    if (scenario !== "same-owner") {
+      f.journal.close();
+      journal = new ObsidianNoteReplaceJournal(f.db, { now: f.clock });
+      adapter = new NoteCreateOperationAdapter(f.backend, journal, f.clock, f.authorize);
+    }
+    const drifted = dated + "written by the user\n";
+    if (scenario === "restart-drifted") f.files.set(input.path, drifted);
+    if (scenario === "restart-absent") f.files.delete(input.path);
+    let reachable = false;
+    const observer = new UnsettledOperationObserver(journal, async () => { if (!reachable) throw new Error("Obsidian closed"); },
+      createFamily(adapter));
+    try {
+      assert.equal(journal.get(p.operationId).status, "applying", "a returned creation is not an interrupted one");
+      f.tick(2250);
+      await assert.rejects(observer.pass(), /Obsidian closed/);
+      assert.equal(journal.get(p.operationId).status, "applying", "an unreachable Bridge decides nothing");
+      reachable = true;
+      assert.equal(await observer.pass(), 1);
+      const row = journal.get(p.operationId);
+      if (scenario === "restart-drifted" || scenario === "restart-absent") {
+        assert.equal(row.status, "outcome_unknown");
+        assert.equal(row.failure, scenario === "restart-absent" ? "create_postflight_note_absent" : "create_postflight_unverified");
+        assert.equal(row.effectProof, undefined);
+        assert.equal(await observer.pass(), 1, "the row changed: one more look");
+        assert.equal(await observer.pass(), 0, "then never again while it stays the same");
+        assert.equal(journal.get(p.operationId).status, "outcome_unknown");
+      } else {
+        assert.equal(row.status, "committed"); assert.equal(row.effectProof.details.match, "date-settled");
+        assert.equal(await observer.pass(), 0);
+      }
+      assert.equal(f.calls(), 1, "observing never creates again");
+      assert.equal(f.files.get(input.path), scenario === "restart-absent" ? undefined : scenario === "restart-drifted" ? drifted : dated);
+    } finally { journal.close(); }
+    cases++;
+  }
+  for (const state of ["outcome_unknown", "applying"]) {
+    for (const switched of ["before the pass", "between the probe and the read"]) {
+      // Another vault answers and has a note at the same path: the row stays as it is.
+      const f = fixture(`observer-other-vault-${state}-${switched.length}`, updated), create = f.backend.create;
+      if (state === "outcome_unknown") f.backend.create = async request => { await create(request); throw new Error("reply lost"); };
+      const p = await f.adapter.plan(input);
+      await f.adapter.apply(p.planRef, input.idempotencyKey);
+      const before = f.journal.get(p.operationId);
+      assert.equal(before.status, state); assert.ok(before.nextContent);
+      f.tick(400_000); f.files.set(input.path, "someone else's note"); f.rebind();
+      const observer = new UnsettledOperationObserver(f.journal, async () => {},
+        createFamily(f.adapter, () => (switched === "before the pass" ? "b" : "a").repeat(64)));
+      for (let pass = 0; pass < 2; pass++) { await observer.pass(); assert.deepEqual(f.journal.get(p.operationId), before); }
+      f.journal.close(); cases++;
+    }
+  }
+  {
+    // A lost reply: an early pass and a failed read both leave the row to a later one, which settles it.
+    const f = fixture("observer-lost-reply", updated), inspect = f.backend.inspect;
+    withPluginDate(f); const create = f.backend.create;
+    f.backend.create = async request => { await create(request); throw new Error("reply lost"); };
+    const p = await f.adapter.plan(input);
+    await f.adapter.apply(p.planRef, input.idempotencyKey);
+    const observer = new UnsettledOperationObserver(f.journal, async () => {}, createFamily(f.adapter));
+    f.files.delete(input.path); assert.equal(await observer.pass(), 1, "not there yet"); f.files.set(input.path, dated);
+    f.backend.inspect = async () => { throw new Error("offline"); }; assert.equal(await observer.pass(), 1);
+    f.backend.inspect = inspect; assert.equal(await observer.pass(), 1, "opens the observation window");
+    f.tick(1000); assert.equal(await observer.pass(), 1, "too early");
+    assert.equal(f.journal.get(p.operationId).status, "outcome_unknown");
+    f.tick(1250); assert.equal(await observer.pass(), 1);
+    assert.equal(f.journal.get(p.operationId).status, "committed"); assert.equal(f.calls(), 1);
+    f.journal.close(); cases++;
+  }
+  {
+    // A row that cannot settle takes its turn, and a row whose executor has not returned is never touched.
+    const f = fixture("observer-turns", updated), seen = [], ids = [];
+    for (const name of ["a", "b", "c"]) {
+      const own = { ...input, path: `Notes/${name}.md`, idempotencyKey: name }, p = await f.adapter.plan(own);
+      await f.adapter.apply(p.planRef, name); ids.push(p.operationId);
+    }
+    const live = await f.adapter.plan({ ...input, path: "Notes/live.md", idempotencyKey: "live" });
+    f.journal.transition(live.operationId, ["planned"], "applying");
+    const observer = new UnsettledOperationObserver(f.journal, async () => {},
+      new Map([["obsidian.note.create", { binding: () => "a".repeat(64), reconcile: async id => { seen.push(id); throw new Error("unreadable"); } }]]), { batchSize: 2 });
+    for (let pass = 0; pass < 4; pass++) await observer.pass();
+    assert.deepEqual([...new Set(seen)].sort(), [...ids].sort(), "every returned creation, never the live one");
+    assert.ok(seen.length > ids.length, "then the first ones again");
+    observer.stop(); assert.equal(await observer.pass(), 0);
+    f.journal.close(); cases++;
   }
   {
     const f = fixture("verified-settles", updated), p = await f.adapter.plan(input);
