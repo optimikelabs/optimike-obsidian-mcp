@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-12-30
+
+Update the MCP server, then reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.0.2.md) and [French](docs/releases/4.0.2.fr.md) release notes.
+
+### Changed
+
+- The settings of the three Bridges are in English, and in French when Obsidian runs in French. They were only in French. Saved settings and defaults are unchanged: every write stays off until you turn it on.
+- The Operon Bridge is now named "Optimike Operon Bridge" in Obsidian. Its plugin id is unchanged.
+
+### Fixed
+
+- When Obsidian cannot be reached, refuses the API key or lacks the required Bridge, a refused call now says what to check. `error.details.reasonCode` is `local_rest_unreachable`, `local_rest_unauthorized` or `bridge_unavailable`. Error codes are unchanged, and a call that may have written still says so.
+- A refused API key or a missing Bridge now answers `nextAction: ask_person`. Some calls used to answer `retry`, `reread_state` or `stop`.
+- The descriptions of the Bases tools and of their parameters are all in English.
+
 ## [4.0.1] - 2026-12-30
 
 Update the MCP server, then reinstall the Bridge bundle. This release includes Atomic Write Bridge 0.11.1. Bases Bridge 1.3.3 and Operon Bridge 0.9.9 are unchanged. See the [English](docs/releases/4.0.1.md) and [French](docs/releases/4.0.1.fr.md) release notes.
