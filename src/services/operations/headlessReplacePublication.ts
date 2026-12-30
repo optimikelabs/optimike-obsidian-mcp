@@ -9,8 +9,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 
-/** Where the worker finds this repository's save journal, and the plan it prepares there. */
-export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string };
+/** Where the worker finds this repository's save journal, and the plan it prepares there. `vaultIdentity`: the vault the
+ * server's configuration authorizes for replacements, when it names one. */
+export type ReplacePublication = { planId: string; journalRoot: string; journalModule: string; vaultIdentity?: string };
 type Journal = {
   reconcile(name: string, bytes: Buffer | null): void;
   preparedPlanIds(name: string): string[];
@@ -44,7 +45,12 @@ export type RefusedPreparations = {
  * copy in another vault does not match: replacements are published only where it matches. */
 export const TEST_VAULT_MARKER = ".optimike-headless-test-vault";
 export const VAULT_UNMARKED = "headless_replace_vault_unmarked";
-export function markedTestVault(root: string, binding: string) {
+export const VAULT_UNMARKED_MESSAGE = `Note replacements are published only in a test vault whose root holds ${TEST_VAULT_MARKER} with its own identity, or in the vault whose identity is set in OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY, so the note was not changed.`;
+/** The only answer to "may a note be replaced in this vault?", for the server (tools, startup) and for its worker under the
+ * vault lock. An identity set in the server's configuration decides alone; without one, the marker decides. `binding` is
+ * this vault's own identity: the worker checks it against the disk before and after this answer (assertVaultBinding). */
+export function replacementAuthorized(root: string, binding: string, vaultIdentity: string | undefined) {
+  if (vaultIdentity) return vaultIdentity === binding;
   try { return readFileSync(path.join(root, TEST_VAULT_MARKER), "utf8").trim() === binding; } catch { return false; }
 }
 declare const keptBrand: unique symbol;
@@ -133,6 +139,13 @@ function keepRefused(kept: RefusedPreparations | undefined, journal: Journal, pl
   const refusal = error as { code?: unknown; shortOf?: unknown; receiptKept?: unknown } | undefined;
   if (!kept || refusal?.code !== "JOURNAL_CAPACITY" || refusal.receiptKept || !("shortOf" in refusal) || refusal.shortOf !== null) return;
   try { kept.keep(planId, sha(bytes), bytes, journalIdentity(journal)); } catch { /* the cause stays active; a person decides on it */ }
+}
+
+/** Startup check of an authorized vault: the save journal opens, and every opening commits a write to it. Returns why not.
+ * Saturation is not a reason: only a running server can lift some of its causes (the recovery that keeps a displaced
+ * version, the alerts tool), and each replacement is refused while it lasts. Never touches the vault. */
+export function saveJournalFailure(publication: ReplacePublication, vault: string): string | undefined {
+  try { open(publication, vault).journal.close(); return undefined; } catch (error) { return causeOf(error); }
 }
 
 function open(publication: ReplacePublication, vault: string) {

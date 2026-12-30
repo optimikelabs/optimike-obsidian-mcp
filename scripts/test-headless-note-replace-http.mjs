@@ -103,7 +103,7 @@ async function server(families) {
     await client.connect(new StreamableHTTPClientTransport(new URL(base + route), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
     return client;
   };
-  return { connect, stop, diagnostics: () => diagnostics };
+  return { base, connect, stop, diagnostics: () => diagnostics };
 }
 
 async function tools(instance, route) {
@@ -233,6 +233,25 @@ try {
   });
 
   if (publication) await publication.stop();
+
+  await check("H4 without the marker, the vault's identity in the server's configuration publishes the lifecycle, and no public route shows it", true, async () => {
+    const marker = path.join(vault, ".optimike-headless-test-vault"), identity = vaultIdentity(vault);
+    await rm(marker);
+    try {
+      for (const [setting, published] of [["", false], [identity, true]]) {
+        const instance = await server({ ...publishing, OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY: setting });
+        try {
+          const names = new Set((await tools(instance, "/mcp")).map(tool => tool.name));
+          for (const name of ["obsidian_note_replace_apply", "obsidian_note_replace_recover"]) assert.equal(names.has(name), published, `${name} with ${published ? "the" : "no"} identity`);
+          const client = await instance.connect("/mcp/full");
+          try {
+            const answers = [JSON.stringify((await call(client, "obsidian_runtime_status", {})).body), await (await fetch(instance.base + "/healthz")).text(), instance.diagnostics()];
+            for (const answer of answers) assert.ok(!answer.includes(identity), "the identity is shown");
+          } finally { await client.close().catch(() => {}); }
+        } finally { await instance.stop(); }
+      }
+    } finally { await writeFile(marker, identity + "\n"); }
+  });
 } finally {
   await rm(scratch, { recursive: true, force: true });
   await rmdir(path.join(repository, ".tmp")).catch(() => {}); // only when no other test still logs there

@@ -72,6 +72,7 @@ import {
   type ClosureItemResult,
   type ClosureKindProfile,
 } from "../../../services/operations/administrativeClosure.js";
+import { UnsettledOperationObserver } from "../../../services/operations/unsettledOperationObserver.js";
 import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
 import { NATIVE_MOVE_PREFIX } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
@@ -823,6 +824,7 @@ export class GovernedNoteReplaceRuntime {
   readonly noteDelete: NoteDeleteOperationAdapter | undefined;
   private closed = false;
   private readonly closure: AdministrativeClosureService;
+  private readonly unsettledObserver: UnsettledOperationObserver;
   private readonly leaseHeartbeat: NodeJS.Timeout;
   private leaseRenewalFailureReported = false;
 
@@ -846,7 +848,10 @@ export class GovernedNoteReplaceRuntime {
     this.canvasCreate = fileCreate("canvas");
     this.noteDelete = noteDeleteBackend ? new NoteDeleteOperationAdapter(noteDeleteBackend, journal) : undefined;
     this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal) : undefined;
-    this.closure = new AdministrativeClosureService(journal, backend, this.closureProfiles(noteCreateBackend, fileCreateBackends),
+    const profiles = this.closureProfiles(noteCreateBackend, fileCreateBackends);
+    this.unsettledObserver = new UnsettledOperationObserver(journal, () => backend.status(),
+      new Map(profiles.map((profile) => [profile.operationKind, profile])));
+    this.closure = new AdministrativeClosureService(journal, backend, profiles,
       ["obsidian-canvas-patch:v1:", "obsidian-base-formula-patch:v1:", "obsidian-base-config-patch:v1:", "oasset:"]);
     if (
       !backend.headlessPlanner && config.assetImportEnabled &&
@@ -909,6 +914,12 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     this.leaseHeartbeat.unref();
   }
 
+  /** Read-only `status` calls for the operations no agent came back for. Not used without Obsidian: headless
+   * publication settles under the vault lock and keeps its own reconciliation. */
+  startUnsettledObserver(): void {
+    if (!this.planningOnly) this.unsettledObserver.start();
+  }
+
   /** Administrative closure: Bridge fence first, then one compare-and-set; never a note write. */
   closeOperation(planRef: string, options: { dryRun: boolean; reasonCode: AdministrativeClosureReasonCode }): Promise<ClosureItemResult> {
     return this.closure.closeOperation(planRef, options);
@@ -939,7 +950,13 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     };
     const replaceFamily = (operationKind: string, planRefPrefix: string): ClosureKindProfile => ({
       operationKind, planRefPrefix, binding: atomicBinding, observe: observeNote,
-      reconcile: (operationId) => this.status(PLAN_REF_PREFIX + operationId),
+      reconcile: async (operationId) => {
+        const reference = PLAN_REF_PREFIX + operationId;
+        let conclusive = false;
+        await this.refreshCacheAfterCommit(this.required(reference), this.adapter.observeUnattended(reference)
+          .then((observed) => { conclusive = observed.conclusive; return observed.receipt; }));
+        return conclusive;
+      },
     });
     return [
       replaceFamily("obsidian.note.replace", PLAN_REF_PREFIX),
@@ -949,7 +966,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       {
         operationKind: "obsidian.note.create", planRefPrefix: NOTE_CREATE_PREFIX,
         binding: (status) => statusField(status, "noteCreate"),
-        reconcile: async (operationId) => this.noteCreate?.status(NOTE_CREATE_PREFIX + operationId),
+        reconcile: async (operationId) => (await this.noteCreate?.observe(NOTE_CREATE_PREFIX + operationId))?.conclusive,
         observe: async (row) => {
           const observed = await noteCreateBackend?.inspect(row.path) as { exists?: unknown; sha256?: unknown } | undefined;
           if (observed?.exists === false) return { kind: "note-absent" as const };
@@ -964,7 +981,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         return {
           operationKind: profile.operationKind, planRefPrefix: profile.planRefPrefix,
           binding: (status) => statusField(status, profile.statusField),
-          reconcile: async (operationId) => runtime()?.status(profile.planRefPrefix + operationId),
+          reconcile: async (operationId) => (await runtime()?.observe(profile.planRefPrefix + operationId))?.conclusive,
           observe: async (row) => {
             const observed = await fileBackend.inspect(row.path) as { exists?: unknown; sha256?: unknown } | undefined;
             if (observed?.exists === false) return { kind: "note-absent" as const };
@@ -977,13 +994,13 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       {
         operationKind: "obsidian.note.move", planRefPrefix: NATIVE_MOVE_PREFIX,
         binding: (status) => statusField(status, "nativeMove"),
-        reconcile: async (operationId) => this.nativeMove?.status(NATIVE_MOVE_PREFIX + operationId),
+        reconcile: async (operationId) => (await this.nativeMove?.observe(NATIVE_MOVE_PREFIX + operationId))?.conclusive,
         observe: async () => ({ kind: "unavailable" as const }),
       },
       {
         operationKind: "obsidian.note.delete", planRefPrefix: NOTE_DELETE_PREFIX,
         binding: (status) => statusField(status, "noteDelete"),
-        reconcile: async (operationId) => this.noteDelete?.status(NOTE_DELETE_PREFIX + operationId),
+        reconcile: async (operationId) => (await this.noteDelete?.observe(NOTE_DELETE_PREFIX + operationId))?.conclusive,
         observe: async () => ({ kind: "unavailable" as const }),
       },
     ];
@@ -1237,6 +1254,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.leaseHeartbeat);
+    this.unsettledObserver.stop();
     this.journal.close();
   }
 
