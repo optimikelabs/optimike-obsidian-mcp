@@ -741,6 +741,9 @@ test("the two-tool pilot exposes only compatible Skills and guidance", async () 
       ...env,
       OBSIDIAN_ENABLE_CACHE: "false",
       OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+      // The runtime status then describes the search index too.
+      OBSIDIAN_HEADLESS_SEARCH: "true",
+      OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true",
       MCP_TOOL_ALLOWLIST: backendRestricted ? allowedNames.join(",") : "",
     });
     try {
