@@ -141,16 +141,11 @@ function keepRefused(kept: RefusedPreparations | undefined, journal: Journal, pl
   try { kept.keep(planId, sha(bytes), bytes, journalIdentity(journal)); } catch { /* the cause stays active; a person decides on it */ }
 }
 
-/** Startup check of an authorized vault: the save journal opens (every opening commits a write to it), and it would admit a
- * preparation now, after the same controlled recovery as before one. Returns why not. Never touches the vault. */
-export function saveJournalRefusal(publication: ReplacePublication, vault: string, kept: RefusedPreparations): string | undefined {
-  try {
-    const { journal } = open(publication, vault);
-    try {
-      recoverOwnPreparations(journal, kept);
-      return journal.capacityStatus().saturated ? "JOURNAL_SATURATED" : undefined;
-    } finally { journal.close(); }
-  } catch (error) { return causeOf(error); }
+/** Startup check of an authorized vault: the save journal opens, and every opening commits a write to it. Returns why not.
+ * Saturation is not a reason: only a running server can lift some of its causes (the recovery that keeps a displaced
+ * version, the alerts tool), and each replacement is refused while it lasts. Never touches the vault. */
+export function saveJournalFailure(publication: ReplacePublication, vault: string): string | undefined {
+  try { open(publication, vault).journal.close(); return undefined; } catch (error) { return causeOf(error); }
 }
 
 function open(publication: ReplacePublication, vault: string) {

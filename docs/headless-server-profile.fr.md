@@ -1361,17 +1361,24 @@ rien changer aux notes du coffre, sauf si tout ceci est vrai :
 | Les dossiers autorisés sont nommés | `headless_replace_directories_unset` |
 | Le reçu Sync et son âge maximal sont configurés | `headless_replace_sync_receipt_unset` |
 | Le journal de sauvegarde est configuré | `headless_replace_save_journal_unset` |
-| Il s'ouvre, accepte une écriture et n'est pas saturé | `headless_replace_save_journal_unavailable` |
-| Deux fichiers s'échangent vraiment dans chaque dossier autorisé | `headless_atomic_exchange_unavailable` |
+| Il s'ouvre et accepte une écriture | `headless_replace_save_journal_unavailable` |
+| Deux fichiers s'échangent vraiment là où des notes seraient remplacées | `headless_atomic_exchange_unavailable` |
 
 Le dernier contrôle crée deux fichiers cachés,
 `.optimike-exchange-check-<uuid>-a` et `-b`, les échange et les supprime : seul
-le système de fichiers du coffre peut répondre. Un serveur tué à cet instant
-peut les laisser ; ils ne contiennent que leur propre nom. Un reçu Sync périmé
-n'empêche pas le démarrage : il refuse chaque écriture.
+le système de fichiers du coffre peut répondre. Il a lieu dans chaque dossier
+autorisé ou, tant qu'un dossier n'existe pas, dans son plus proche parent
+existant. Un dossier atteint par un lien n'est pas contrôlé : tout remplacement
+y est refusé. Un serveur tué à cet instant
+peut les laisser ; ils ne contiennent que leur propre nom.
+
+Deux états n'empêchent pas le démarrage, mais refusent chaque écriture tant
+qu'ils durent : un reçu Sync périmé et un journal de sauvegarde saturé. Le
+serveur démarre alors, règle un remplacement interrompu, et
+`obsidian_save_journal_alerts` montre ce qu'une personne doit fermer.
 
 L'identité couvre le chemin du coffre, son numéro de périphérique, son inode et
-sa date de naissance. Un coffre déplacé ou restauré, ou un disque qui revient
+sa date de naissance. Un coffre déplacé, ou restauré dans un nouveau dossier, ou un disque qui revient
 sous un autre numéro, a une autre identité, et le serveur refuse de démarrer
 tant qu'une personne ne l'a pas recalculée. Redémarrer ou recréer un conteneur
 sur le même montage la conserve. Un redémarrage de la machine ou de la machine
@@ -1381,14 +1388,16 @@ réglage, lancer la commande ci-dessus et
 puis comparer. L'état du worker porte le nom de cette même identité : si elle
 change, les opérations interrompues avant ne sont plus retrouvées.
 
-Pour ne plus publier de remplacements, vider le réglage et redémarrer. Les
-outils disparaissent. Un remplacement interrompu juste avant n'est ni écrit ni
-réglé : chaque démarrage le signale sur stderr (`headless_replace_unsettled`)
-avec le fichier gardé à côté de la note, et le journal de sauvegarde contient
-toujours la version d'avant et le remplacement. Remettre le réglage et
-redémarrer le règle sans réécrire la note. Ensuite, vider le réglage et retirer
-`note-replace` des deux listes de familles. Si les deux listes sont vides dès le
-premier redémarrage, ce signalement n'apparaît pas.
+Pour ne plus publier de remplacements, vider ce seul réglage et redémarrer. Les
+outils disparaissent. Garder `note-replace` et les deux listes de dossiers
+jusqu'à un démarrage sans `headless_replace_unsettled`. Cette ligne signifie
+qu'un remplacement a été interrompu juste avant : il n'est ni écrit ni réglé,
+la ligne nomme le fichier gardé à côté de la note, et le journal de sauvegarde
+contient toujours la version d'avant et le remplacement. Remettre le réglage et
+redémarrer le règle sans réécrire la note ; vider ensuite le réglage de nouveau.
+Après un démarrage sans cette ligne, retirer `note-replace` des deux listes de
+familles. Quand il ne reste aucune famille dans les deux listes, aucun démarrage
+ne peut l'afficher.
 
 #### Revenir à une version du journal de sauvegarde
 
