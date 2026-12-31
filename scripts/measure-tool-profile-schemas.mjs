@@ -224,8 +224,8 @@ export async function measureCanonicalLiveProfileSchemas() {
     try {
       if (statusServer) await statusServer.close();
     } finally {
-      rmSync(privateRoot, { recursive: true, force: true });
-      rmSync(logsRoot, { recursive: true, force: true });
+      rmSync(privateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      rmSync(logsRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       try {
         rmdirSync(logsParent);
       } catch (error) {
@@ -293,8 +293,8 @@ async function main() {
       )}\n`,
     );
   } finally {
-    if (logsRoot) rmSync(logsRoot, { recursive: true, force: true });
-    if (privateRoot) rmSync(privateRoot, { recursive: true, force: true });
+    if (logsRoot) rmSync(logsRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (privateRoot) rmSync(privateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     try {
       rmdirSync(logsParent);
     } catch (error) {
