@@ -1,5 +1,5 @@
 // Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
-// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before, cut-server-after, cut-obsidian, order, refused, dates. Each starts its own server.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates. Each starts its own server.
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import { EffectFence } from "../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
 import assert from "node:assert/strict";
@@ -145,44 +145,41 @@ sections.stopped = async () => {
 };
 
 // --- 14. A cut around every step: the same call finishes, and no note moves twice -----------------------------------------
-const cutServer = async (when) => {
-  const t = await setup(`cut-${when}`);
-  for (const [index] of FOUR.entries()) {
-    t.reset(linked());
-    const label = `server killed ${when} step ${index}`, before = t.vault.bytes(), plan = await t.planned(moves(FOUR));
-    let seen = 0;
-    const reached = new Promise((resolve) => {
-      t.vault[when] = async (route) => {
-        if (route !== "/native-note-move/apply" || seen++ !== index) return undefined;
-        await t.server.kill();
-        resolve();
-        return "drop";
-      };
-    });
-    t.apply(plan).catch(() => {});
-    await reached;
-    await t.start();
-    // The dead server holds the run until its lease ends: nobody else executes it meanwhile, nor takes it back.
-    assert.equal((await t.apply(plan)).state, "in_progress", label);
-    assert.equal((await t.undoPlan(plan.planRef)).error.details.reasonCode, "undo_origin_uncertain", label);
-    const file = new DatabaseSync(t.server.undoFile);
-    file.exec("UPDATE runs SET lease_until = 0"); file.close();
-    // So does the move it had started, under the lease of its own family.
-    const journal = new DatabaseSync(t.server.journal);
-    journal.exec("UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2020-01-01T00:00:00.000Z' WHERE heartbeat_at = (SELECT min(heartbeat_at) FROM obsidian_note_replace_runtime_leases)");
-    journal.close();
-    const known = await t.status(plan);
-    assert.deepEqual(states(known).slice(0, index), repeat("done", index), label);
-    assert.deepEqual(states(known).slice(index + 1), repeat("pending", 3 - index), label);
-    await t.finish(plan, label);
-    t.tidy(before, moves(FOUR), label);
-    assert.deepEqual(t.moved(), FOUR.map(from), `${label}: each note moved once`);
-    if (index === 2) { await t.undo(plan.planRef); assert.deepEqual(t.vault.bytes(), before, `${label}: back to the byte`); }
-  }
+for (const when of ["before", "after"]) for (const [index] of FOUR.entries()) sections[`cut-server-${when}-${index + 1}`] = async () => {
+  const t = await setup(`cut-${when}-${index}`);
+  t.reset(linked());
+  const label = `server killed ${when} step ${index}`, before = t.vault.bytes(), plan = await t.planned(moves(FOUR));
+  let seen = 0;
+  const reached = new Promise((resolve) => {
+    t.vault[when] = async (route) => {
+      if (route !== "/native-note-move/apply" || seen++ !== index) return undefined;
+      await t.server.kill();
+      resolve();
+      return "drop";
+    };
+  });
+  t.apply(plan).catch(() => {});
+  await reached;
+  await t.start();
+  // The dead server holds the run until its lease ends: nobody else executes it meanwhile, nor takes it back.
+  const file = new DatabaseSync(t.server.undoFile);
+  file.prepare("UPDATE runs SET lease_until = ? WHERE lease_until > 0").run(Date.now() + 3_600_000);
+  assert.equal((await t.apply(plan)).state, "in_progress", label);
+  assert.equal((await t.undoPlan(plan.planRef)).error.details.reasonCode, "undo_origin_uncertain", label);
+  file.exec("UPDATE runs SET lease_until = 0"); file.close();
+  // So does the move it had started, under the lease of its own family.
+  const journal = new DatabaseSync(t.server.journal);
+  journal.exec("UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2020-01-01T00:00:00.000Z' WHERE heartbeat_at = (SELECT min(heartbeat_at) FROM obsidian_note_replace_runtime_leases)");
+  journal.close();
+  const known = await t.status(plan);
+  assert.deepEqual(states(known).slice(0, index), repeat("done", index), label);
+  assert.deepEqual(states(known).slice(index + 1), repeat("pending", 3 - index), label);
+  await t.finish(plan, label);
+  t.tidy(before, moves(FOUR), label);
+  assert.deepEqual(t.moved(), FOUR.map(from), `${label}: each note moved once`);
+  if (index === 2) { await t.undo(plan.planRef); assert.deepEqual(t.vault.bytes(), before, `${label}: back to the byte`); }
   await t.end();
 };
-sections["cut-server-before"] = () => cutServer("before");
-sections["cut-server-after"] = () => cutServer("after");
 sections["cut-obsidian"] = async () => {
   const t = await setup("cut-obsidian");
   for (const when of ["before", "after"]) for (const [index] of FOUR.entries()) {
