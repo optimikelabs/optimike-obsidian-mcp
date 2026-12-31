@@ -5,19 +5,24 @@ export type SourceComment = { start: number; end: number; text: string };
 /** `name` is the key as Obsidian reads it: `007` and `7` give the same one. */
 export type SourceProperty = { key: string; name: string; start: number; keyEnd: number; end: number; blockCollection: boolean };
 
-export function yamlComments(yaml: string): SourceComment[] {
-  const comments: SourceComment[] = [];
+/** The parts of a YAML text that start with one character, never those inside a value. */
+function yamlTokens(yaml: string, first: "#" | "!"): SourceComment[] {
+  const found: SourceComment[] = [];
   let offset = 0;
   let previous = "";
   for (const token of new Lexer().lex(yaml)) {
     // Control tokens announce a structure and take no room in the source.
     if (token === "\x02" || token === "\x18" || token === "\x1f") { previous = token; continue; }
-    if (token.startsWith("#") && previous !== "\x1f") comments.push({ start: offset, end: offset + token.length, text: token });
+    if (token.startsWith(first) && previous !== "\x1f") found.push({ start: offset, end: offset + token.length, text: token });
     offset += token.length;
     previous = token;
   }
-  return comments;
+  return found;
 }
+
+export const yamlComments = (yaml: string) => yamlTokens(yaml, "#");
+/** Explicit tags such as `!!str`. `Urgent !vite` holds none: it is plain text. */
+export const yamlTags = (yaml: string) => yamlTokens(yaml, "!");
 
 function valueEnd(pair: Pair): number {
   let node: unknown = pair.value ?? pair.key;

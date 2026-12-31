@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
 import { parse } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
-import { yamlComments, yamlProperties, type SourceComment } from "./frontmatterSource.js";
+import { yamlComments, yamlTags, yamlProperties, type SourceComment } from "./frontmatterSource.js";
 
 export type FrontmatterJsonValue =
   | null
@@ -249,12 +249,6 @@ function rejectUnsupportedYamlFeatures(lines: SourceLine[]): void {
         line: index + 2,
       });
     }
-    if (/(^|[\s[{:,-])![^\s,[\]{}]+/u.test(code)) {
-      fail("Explicit YAML tags are outside the P1 source-preserving subset.", {
-        reason: "yaml_tag_unsupported",
-        line: index + 2,
-      });
-    }
     if (code.trim() === "...") {
       fail("Multi-document YAML is outside the P1 source-preserving subset.", {
         reason: "yaml_multi_document_unsupported",
@@ -303,6 +297,13 @@ function parseFrontmatterSource(content: string): FrontmatterSource {
   const eol = source.includes("\n") && !source.includes("\r\n") ? "\n" : openingEol;
   const lines = splitLines(content, contentStart, closingStart);
   rejectUnsupportedYamlFeatures(lines);
+  const [tag] = yamlTags(source);
+  if (tag) {
+    fail("Explicit YAML tags are outside the P1 source-preserving subset.", {
+      reason: "yaml_tag_unsupported",
+      line: source.slice(0, tag.start).split("\n").length + 1,
+    });
+  }
 
   let parsed: unknown;
   try {

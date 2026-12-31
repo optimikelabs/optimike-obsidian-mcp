@@ -207,6 +207,8 @@ try {
   await targeted("tags: [a,\n  b] # mes tags\n", [set("tags", ["c"])], "tags: # mes tags\n  - c\n");
   await targeted("résumé: |\n  # pas un commentaire\n\n  suite\n\n", [set("résumé", "court")], "résumé: court\n\n");
   await targeted("résumé: \"un\n  deux\"\n", [{ op: "delete", key: "résumé" }], "");
+  // An exclamation mark inside a text is no YAML tag.
+  await targeted("titre: Urgent !vite\nliste: [a !b, 'c']\nstatut: ouvert\n", [set("statut", "clos")], "titre: Urgent !vite\nliste: [a !b, 'c']\nstatut: clos\n");
   await targeted("# avant\nstatut: ouvert\n# après\n", [{ op: "delete", key: "statut" }], "# avant\n# après\n");
   // An anchor used elsewhere, an explicit tag, a one-line mapping: the header is written in Obsidian's format, and the plan says so.
   for (const [lines, expected, removed] of [
