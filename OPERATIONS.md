@@ -327,10 +327,21 @@ The full commands, failure states and release gate are in
 [Bridge Bundle, Upgrade and Rollback](docs/bridge-packaging.md).
 
 Upgrade the MCP and the Bridge bundle of the same release together. The
-current bundle ships Atomic Write Bridge 0.11.2, Operon Bridge 0.9.10 and Bases
+current bundle ships Atomic Write Bridge 0.12.0, Operon Bridge 0.9.10 and Bases
 Bridge 1.3.4. The server still accepts Atomic Write Bridge 0.10.1 and Bases
-Bridge 1.3.2, with two differences:
+Bridge 1.3.2, with these differences:
 
+- Before Atomic Write Bridge 0.12.0:
+  - a deleted note cannot be given back: the preview refuses with
+    `undo_bridge_update_required`. Edits, creations and moves can be undone;
+    after a move, some citing notes may keep the links as Obsidian repaired
+    them, and are listed in `linksRepairedOnly`;
+  - a move does not create missing folders (`move_destination_not_free`), and a
+    note placed in a Canvas is refused (`move_citing_file_unsupported`). Both
+    answers say that the Bridge may be too old;
+  - with Frontmatter Date Manager, editing a note without a creation date that
+    Obsidian Sync brought less than a minute ago still fails after 55 seconds,
+    instead of a refusal within seconds (`date_preparation_sync_arriving`).
 - Atomic Write Bridge 0.10.1 cannot prove the vault root. With
   `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`, the server logs
   `Vault instructions local binding failed (proof_rejected).` and reads the

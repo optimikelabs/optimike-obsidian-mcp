@@ -116,7 +116,7 @@ for (const name of requiredDocs) {
   assert.ok(pkg.files.includes(name), `npm package must include ${name}`);
 }
 const qualifiedBridgeVersions = {
-  "obsidian-atomic-write-bridge": "0.11.2",
+  "obsidian-atomic-write-bridge": "0.12.0",
   "obsidian-bases-bridge": "1.3.4",
   "obsidian-operon-bridge": "0.9.10",
 };
