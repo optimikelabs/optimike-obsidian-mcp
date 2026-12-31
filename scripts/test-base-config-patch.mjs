@@ -103,6 +103,10 @@ views:
   assert.equal(renamed, hand.replace("name: Active", "name: Reading"));
   const swapped = compileBaseConfigPatch(hand, [{ op: "delete_view", view: "Active" }, { op: "add_view", view: { type: "list", name: "All" } }]).nextYaml;
   assert.ok(swapped.endsWith(`${hand.slice(hand.indexOf("-   type: cards"))}\n- type: list\n  name: All`), "the view that stays is untouched");
+  // A list written again never leaves the comment of its old last line on another value.
+  const listed = "views:\n  - type: table\n    name: A\n    order:\n      - note.a # about a\n      - note.b # about b\n    limit: 5 # few\n";
+  assert.equal(compileBaseConfigPatch(listed, [{ op: "set_view_key", view: "A", key: "order", value: ["note.b", "note.a"] }]).nextYaml,
+    "views:\n  - type: table\n    name: A\n    order:\n      - note.b\n      - note.a\n    limit: 5 # few\n");
   // Moving a view is not local: the file is written again, and the proof says so.
   assert.equal(compileBaseConfigPatch(hand, [{ op: "move_view", view: "Covers", position: 0 }]).proof.formattingPreserved, false);
   groups++;

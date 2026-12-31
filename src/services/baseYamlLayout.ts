@@ -55,7 +55,8 @@ function mapEdits(before: string, after: string, left: YAMLMap, right: YAMLMap, 
       removeLines(before, start, endOf(before, pair.value), edits);
     } else if (!same(pair.value, target.value)) {
       if (isBlock(pair.value) && isBlock(target.value) && nodeEdits(before, after, pair.value, target.value, edits)) continue;
-      const end = endOf(before, pair.value), value = after.slice(startOf(target.value), endOf(after, target.value));
+      // A list or a group written again: the comment of its old last line would now describe another value.
+      const last = endOf(before, pair.value), end = isBlock(pair.value) ? lineEnd(before, last) : last, value = after.slice(startOf(target.value), endOf(after, target.value));
       edits.push(isScalar(pair.value) && isScalar(target.value) && !value.includes("\n")
         ? { start: startOf(pair.value), end, text: value }
         : { start, end, text: moved(after, startOf(target.key), endOf(after, target.value), column) });
