@@ -71,14 +71,14 @@ async function main() {
   let lastSuccessfulPull = null;
   // Root identity at the last successful pass, carried by every later receipt.
   let lastRoot = null;
-  // A merge failed, and ob would now send this copy's version over the other one. Every later receipt says so, until a
-  // pass from a fresh copy succeeds.
-  let mergeFailed = false;
+  // ob met a conflict it settles by sending this copy's version over the other one, which it now holds as received.
+  // Every later receipt says so, until a pass from a fresh copy succeeds.
+  let conflictStopped = false;
   try {
     const previous = JSON.parse(await readFile(filename, "utf8"));
     if (previous.version === 3 && previous.vaultBinding === vaultBinding) {
       if (typeof previous.vaultRoot === "string") lastRoot = previous.vaultRoot;
-      mergeFailed = previous.mergeFailed === true;
+      conflictStopped = previous.conflictStopped === true;
       if (previous.clientBinding === clientBinding) lastSuccessfulPull = previous.lastSuccessfulPull ?? null;
     }
   } catch {
@@ -87,7 +87,7 @@ async function main() {
   async function publish(state, heartbeatAt, refusal) {
     const pending = path.join(directory, ".sync-heartbeat-" + randomUUID());
     try {
-      await writeSynced(pending, jsonLine({ version: 3, vaultBinding, clientBinding, vaultRoot: lastRoot, heartbeatAt, state, lastSuccessfulPull, ...mergeFailed && { mergeFailed }, ...refusal && { refusal } }));
+      await writeSynced(pending, jsonLine({ version: 3, vaultBinding, clientBinding, vaultRoot: lastRoot, heartbeatAt, state, lastSuccessfulPull, ...conflictStopped && { conflictStopped }, ...refusal && { refusal } }));
       await rename(pending, filename);
     } finally {
       await rm(pending, { force: true });
@@ -103,8 +103,8 @@ async function main() {
   const serverCopy = values["server-copy"] && client.syncMode === "bidirectional";
   let refusal, detail;
   const fresh = values["fresh-copy"];
-  if (values["server-copy"] && mergeFailed && !fresh) {
-    refusal = "server_copy_merge_failed";
+  if (values["server-copy"] && conflictStopped && !fresh) {
+    refusal = "server_copy_conflict_stopped";
   } else if (fresh && !serverCopy) {
     [refusal, detail] = ["server_copy_not_fresh", "the sync mode is not bidirectional"];
   } else if (serverCopy) {
@@ -136,29 +136,26 @@ async function main() {
         stdio: ["ignore", ...Array(2).fill(values["server-copy"] ? "pipe" : "ignore")], windowsHide: true, signal, killSignal: "SIGKILL",
       });
       let failed = false;
-      // ob names each remote deletion just before it sends it, and a server copy expects none.
-      let line = "";
-      child.stdout?.setEncoding("latin1").on("data", chunk => {
-        line += chunk;
-        if (/^Deleting remote (?:file|folder)/mu.test(line)) {
-          stopped ??= "server_copy_deletion_stopped";
-          child.kill("SIGKILL");
-        }
-        if (/^Fully synced\n/mu.test(line)) complete ??= true;
-        if (/^Received signal to shut down/mu.test(line)) complete = false;
-        line = line.slice(line.lastIndexOf("\n") + 1);
-      });
-      // When ob cannot read one of two versions, it says so here, then sends this copy's version over the other one.
-      let errorLine = "";
-      child.stderr?.setEncoding("latin1").on("data", chunk => {
-        errorLine += chunk;
-        if (/^Merge failed/mu.test(errorLine)) {
-          mergeFailed = true;
-          stopped = "server_copy_merge_failed";
-          child.kill("SIGKILL");
-        }
-        errorLine = errorLine.slice(errorLine.lastIndexOf("\n") + 1);
-      });
+      for (const output of [child.stdout, child.stderr]) {
+        let line = "";
+        output?.setEncoding("latin1").on("data", chunk => {
+          line += chunk;
+          // ob names each remote deletion just before it sends it, and a server copy expects none.
+          if (/^Deleting remote (?:file|folder)/mu.test(line)) {
+            stopped ??= "server_copy_deletion_stopped";
+            child.kill("SIGKILL");
+          }
+          // It could not read one of two versions, or keeps this one without a conflict copy: it sends it next.
+          if (/^(?:Merge failed|Rejected server change)/mu.test(line)) {
+            conflictStopped = true;
+            stopped = "server_copy_conflict_stopped";
+            child.kill("SIGKILL");
+          }
+          if (/^Fully synced\n/mu.test(line)) complete ??= true;
+          if (/^Received signal to shut down/mu.test(line)) complete = false;
+          line = line.slice(line.lastIndexOf("\n") + 1);
+        });
+      }
       child.on("error", () => { failed = true; });
       child.once("close", code => resolve(failed || stopped || !complete || signal.aborted ? null : code));
     });
@@ -171,7 +168,7 @@ async function main() {
   if (exitCode === 0) {
     lastSuccessfulPull = { startedAt, completedAt };
     lastRoot = vaultRoot;
-    if (fresh) mergeFailed = false;
+    if (fresh) conflictStopped = false;
   }
   await publish(exitCode === 0 ? "ok" : "error", completedAt, stopped);
   if (stopped) throw Error("Sync pass stopped: " + stopped);

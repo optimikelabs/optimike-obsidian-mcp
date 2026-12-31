@@ -25,20 +25,25 @@ const many = (count, prefix, extension) => Array.from({ length: count }, (_, ind
 
 const cli = path.join(scratch, "fake-ob.mjs");
 await writeFile(cli, [
-  'import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";',
+  'import { createHash } from "node:crypto";',
+  'import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";',
   'import path from "node:path";',
   'const [command, , vault] = process.argv.slice(2);',
   'const { OB_CALLS, OB_CONFIG, OB_OUTPUT, OB_STATE } = process.env;',
-  // A pass on a server that holds these records: without a state everything is announced, then each file is written
-  // and recorded. "cut" stops in the middle of the last one. A recorded file that is not on disk is deleted there.
-  'async function pass({ records, cut }) {',
   // Loaded only here: Node 22 warns about it on the error output, in the middle of what a case writes there.
+  'async function openState() {',
   '  const { DatabaseSync } = await import("node:sqlite");',
   '  const db = new DatabaseSync(OB_STATE);',
   '  db.exec(`PRAGMA journal_mode = WAL;',
   '    CREATE TABLE IF NOT EXISTS local_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);',
   '    CREATE TABLE IF NOT EXISTS server_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);',
   '    CREATE TABLE IF NOT EXISTS pending_files (uid INTEGER PRIMARY KEY, path TEXT, data TEXT NOT NULL)`);',
+  '  return db;',
+  '}',
+  // A pass on a server that holds these records: without a state everything is announced, then each file is written
+  // and recorded. "cut" stops in the middle of the last one. A recorded file that is not on disk is deleted there.
+  'async function pass({ records, cut }) {',
+  '  const db = await openState();',
   '  const known = db.prepare("SELECT path FROM server_files").all().map(row => row.path);',
   '  for (const file of known) if (!existsSync(path.join(vault, file))) console.log("Deleting remote file", file);',
   '  if (!known.length) for (const { content, ...record } of records)',
@@ -53,6 +58,30 @@ await writeFile(cli, [
   '  }',
   '  db.close();',
   '}',
+  // The rules of ob for what the server announces during the pass, in its order. Each record is received in the end.
+  'async function receive(records) {',
+  '  const db = await openState();',
+  '  const row = (table, file) => JSON.parse(db.prepare(`SELECT data FROM ${table} WHERE path = ?`).get(file)?.data ?? "null");',
+  '  for (const { content, ...record } of records) {',
+  '    const file = record.path, target = path.join(vault, file), before = row("server_files", file);',
+  '    const here = existsSync(target) && { folder: statSync(target).isDirectory() };',
+  '    if (here && !here.folder) here.hash = createHash("sha256").update(readFileSync(target)).digest("hex");',
+  '    const apply = () => { if (record.deleted) rmSync(target, { recursive: true, force: true });',
+  '      else if (record.folder) mkdirSync(target); else writeFileSync(target, content); };',
+  '    let said = "Accepted";',
+  '    if (!here) apply();',
+  '    else if (here.folder ? record.folder : !record.folder && here.hash === record.hash) ;',
+  '    else if (before && (here.folder ? before.folder : here.hash === before.hash)) apply();',
+  '    else if (!here.folder && !record.folder && !record.deleted && file.endsWith(".md") && record.hash !== row("local_files", file)?.synchash) {',
+  '      writeFileSync(target.replace(/[.]md$/u, " (Conflicted copy).md"), readFileSync(target));',
+  '      apply();',
+  '      said = "Conflicted copy stored";',
+  '    } else said = "Rejected server change";',
+  '    db.prepare("INSERT OR REPLACE INTO server_files VALUES (?, ?)").run(file, JSON.stringify(record));',
+  '    console.log(said, file);',
+  '  }',
+  '  db.close();',
+  '}',
   'if (command === "sync-status") console.log(JSON.stringify({ vaultPath: vault, ...JSON.parse(OB_CONFIG) }));',
   'else {',
   '  appendFileSync(OB_CALLS, "sync\\n");',
@@ -60,6 +89,7 @@ await writeFile(cli, [
   '  const chunks = JSON.parse(OB_OUTPUT);',
   '  for (const chunk of chunks) if (chunk === "hang") setInterval(() => {}, 1000);',
   '    else if (chunk.records) await pass(chunk);',
+  '    else if (chunk.announced) await receive(chunk.announced);',
   '    else if (chunk.error) await new Promise(resolve => process.stderr.write(chunk.error, resolve));',
   '    else await new Promise(resolve => process.stdout.write(chunk, resolve));',
   '}',
@@ -328,13 +358,13 @@ const cases = {
     await f.allowed("a title that quotes the message");
     await f.write(note, here);
     f.say([{ error: "Merge fai" }, { error: "led. Error: Disconnected " + note + "\n" }, "hang"]);
-    await f.refused("server_copy_merge_failed", "ob is killed", [], {}, 1);
+    await f.refused("server_copy_conflict_stopped", "ob is killed", [], {}, 1);
     // ob now holds the version of the server as received: only this copy looks changed.
     f.put("server_files", [f.remote(note, there)]);
     f.say(["Fully synced\n"]);
-    const holds = async label => { for (const time of ["", ", again"]) await f.refused("server_copy_merge_failed", label + time); };
+    const holds = async label => { for (const time of ["", ", again"]) await f.refused("server_copy_conflict_stopped", label + time); };
     await holds("next passes");
-    await f.refused("server_copy_merge_failed", "no option accepts it", ["--accept-changes", "1", "--accept-vault-root"]);
+    await f.refused("server_copy_conflict_stopped", "no option accepts it", ["--accept-changes", "1", "--accept-vault-root"]);
 
     const { vaultId: id } = f.config;
     f.config.vaultId = "unreadable";
@@ -347,7 +377,7 @@ const cases = {
     await f.allowed("a pass without the option", []);
     await holds("after a pass without the option");
     f.config.syncMode = "pull-only";
-    await f.refused("server_copy_merge_failed", "pull-only would write over the version of this copy");
+    await f.refused("server_copy_conflict_stopped", "pull-only would write over the version of this copy");
     f.config.syncMode = "bidirectional";
 
     const records = [{ ...f.remote(note, there), content: there }];
@@ -371,6 +401,50 @@ const cases = {
     await f.allowed("the next pass is an ordinary one");
     assert.equal(await readFile(f.at(note), "utf8"), there);
     assert.equal(await readFile(path.join(f.base, "copy-1", note), "utf8"), here, "both versions are kept");
+  },
+
+  async "a change from elsewhere that ob rejects stops the pass"() {
+    const there = "écrit ailleurs", here = "écrit ici";
+    const announce = (f, file, fields) => ({ ...f.remote(file, there, fields), content: there });
+    const deleted = { deleted: true, hash: "" };
+    for (const [index, [label, file, fields]] of [["folder here, note announced", title("lieu")],
+      ["canvas changed on both sides", title("tableau", ".canvas")], ["note deleted elsewhere, changed here", title("note"), deleted],
+      ["note put back elsewhere to the last synced version", title("retour"), { hash: sha("# " + title("retour") + "\n") }]].entries()) {
+      const f = await fixture("rejected-" + index);
+      if (index) {
+        await f.synced([file]);
+        const { mtimeMs, size } = await stat(f.at(file)), hash = sha("# " + file + "\n");
+        f.put("local_files", [{ path: file, folder: false, mtime: Math.round(mtimeMs), size, hash, synchash: hash }]);
+        await f.write(file, here);
+      } else await mkdir(f.at(file));
+      f.say([{ announced: [announce(f, file, fields)] }, "hang"]);
+      await f.refused("server_copy_conflict_stopped", label, [], {}, 1);
+      f.say(["Fully synced\n"]);
+      for (const extra of [[], ["--max-changes", "1000"]]) await f.refused("server_copy_conflict_stopped", label + ", next pass", extra);
+      if (index !== 1) continue;
+      await move(f.vault, path.join(f.base, "copy"), content);
+      await move(f.state, path.join(f.base, "state"), database);
+      f.say([{ announced: [announce(f, file)] }, "Fully synced\n"]);
+      await f.allowed("way out: the repair", ["--server-copy", "--fresh-copy"]);
+      assert.equal(await readFile(f.at(file), "utf8"), there);
+      assert.equal(await readFile(path.join(f.base, "copy", file), "utf8"), here, "both versions are kept");
+      await f.allowed("the next pass is an ordinary one");
+    }
+
+    const f = await fixture("rejected-none");
+    const [changed, gone, same, both] = ["changée", "supprimée", "pareille", "deux côtés"].map(name => title(name));
+    const usual = [announce(f, title("neuve")), announce(f, title("neuf", ".canvas")), f.folder("Dossier " + MARK)];
+    f.say([{ announced: usual }, "Fully synced\n"]);
+    await f.allowed("a fresh copy", ["--server-copy", "--fresh-copy"]);
+    await f.synced([changed, gone, same, both]);
+    await f.write(same, there);
+    await f.write(both, here);
+    f.say([{ announced: [announce(f, changed), announce(f, gone, deleted), announce(f, same), announce(f, both), ...usual,
+      announce(f, title("autre", ".canvas"))] }, "Rejected by nobody\n", "Uploading file Rejected server change\n", "Fully synced\n"]);
+    await f.allowed("an ordinary pass, with a note conflict that keeps both versions");
+    assert.equal(await readFile(f.at(changed), "utf8"), there);
+    assert.ok(!existsSync(f.at(gone)));
+    assert.equal(await readFile(f.at(both.replace(".md", " (Conflicted copy).md")), "utf8"), here);
   },
 
   async "only conflict keeps both versions"() {
