@@ -82,12 +82,16 @@ Object.assign(process.env, {
   OBSIDIAN_API_KEY: "fixture-only-rest-key",
   OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
   OBSIDIAN_ENABLE_CACHE: "false",
+  OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
+  OBSIDIAN_CACHE_SOURCE: "rest",
   NO_PROXY: "*",
 });
 const { inspectInstructionsRoot, instructionsRootProof } = await import("../dist/services/vaultInstructionsRoot.js");
 const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
 const { processObsidianGlobalSearch, ObsidianGlobalSearchInputSchemaShape } =
   await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/logic.js");
+const { VaultCacheService } = await import("../dist/services/obsidianRestAPI/vaultCache/service.js");
+const { searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
 const { z } = await import("zod/v3");
 const schema = z.object(ObsidianGlobalSearchInputSchemaShape);
 const api = new ObsidianRestApiService();
@@ -153,6 +157,36 @@ test("reading the open vault folder gives exactly what a search through Obsidian
     assert.deepEqual(direct.result, throughObsidian.result, JSON.stringify(params));
     assert.equal(direct.usedObsidian, false, JSON.stringify(params));
     assert.equal(throughObsidian.usedObsidian, true, JSON.stringify(params));
+  }
+});
+
+test("a regex gives the same matches from the folder, through Obsidian, from the cache and without Obsidian", async (t) => {
+  await write("CRLF.md", "---\r\ntitle: Un\r\n---\r\n\r\n# Titre\r\nmot fin\r\nmot");
+  await write("LF.md", "---\ntitle: Deux\n---\n\n# Titre\nmot fin\n\nmot\n");
+  await write("Une ligne.md", "mot");
+  await write("Vide.md", "");
+  await write("Accents.md", "été\nl’été fini\u2028mot\n\n\n");
+  const cache = new VaultCacheService(api);
+  t.after(() => cache.close());
+  await cache.buildVaultCache();
+  const context = { requestId: "open-vault", timestamp: "" };
+  const dates = { sinceDate: null, untilDate: null };
+  const expected = { "^mot$": 4, "^---$": 4, "^title: .+$": 2, "fin$": 2 };
+  for (const query of ["^mot$", "^", "$", "^$", "^---$", "^title: .+$", "fin$", "\\bmot\\b", "\\bété\\b", "^# Titre\\r?\\nmot",
+    "fin\\r\\n", "\\n\\n", "^---\\r?\\n[\\s\\S]*?^---$", "(?<![\\s\\S])mot", "mot(?![\\s\\S])", "^MOT"]) {
+    const params = schema.parse({ query, useRegex: true, responseMode: "detailed", maxMatchesPerFile: 20, contextLength: 5 });
+    const matches = ({ results, totalMatchesFound }) => ({ totalMatchesFound,
+      notes: results.map((note) => [note.path, note.matchCount, note.modifiedTime, note.matches]).sort(([a], [b]) => a < b ? -1 : 1) });
+    bridge = true;
+    const direct = await search(params);
+    bridge = false;
+    const throughObsidian = await search(params);
+    assert.deepEqual([direct.usedObsidian, throughObsidian.usedObsidian], [false, true]);
+    const cached = await processObsidianGlobalSearch(params, context, undefined, cache);
+    assert.equal(cached.source, "shared-cache");
+    const answers = { throughObsidian: throughObsidian.result, cached, headless: await searchHeadless(params, dates) };
+    for (const [mode, answer] of Object.entries(answers)) assert.deepEqual(matches(answer), matches(direct.result), `${query} ${mode}`);
+    if (query in expected) assert.equal(direct.result.totalMatchesFound, expected[query], query);
   }
 });
 

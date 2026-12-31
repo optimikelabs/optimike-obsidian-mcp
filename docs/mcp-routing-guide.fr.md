@@ -55,11 +55,9 @@ Une recherche complète sans correspondance reste un succès. Si
 `coverage.partial` vaut `true`, une page vide ne permet pas de conclure
 que le coffre ne contient aucune correspondance.
 
-Dans une recherche regex en live, `^` et `$` désignent le début et la fin de la
-note entière. Avec le cache partagé et en mode headless, ils s’appliquent à
-chaque ligne. Quand une recherche live avec ces ancres ne trouve rien, `message`
-le dit et donne la forme qui s’applique aux lignes : `(?:^|\n)` au lieu de `^`,
-`(?=\r?\n|$)` au lieu de `$`.
+Dans une regex, `^` et `$` désignent le début et la fin de chaque ligne, en
+live, avec le cache partagé comme en mode headless. Pour viser seulement le
+début ou la fin de la note, écrire `(?<![\s\S])` ou `(?![\s\S])`.
 
 En live, la recherche est la plus rapide quand le serveur tourne sur la même
 machine qu’Obsidian, que `OBSIDIAN_VAULT` désigne le coffre ouvert et que le

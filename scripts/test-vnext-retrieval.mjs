@@ -177,29 +177,6 @@ for (const mode of ["live", "cache"]) {
   });
 }
 
-test("live: an empty regex search explains that ^ and $ match the whole note, and how to match lines", async () => {
-  const search = (query, { useRegex = true, api = live } = {}) =>
-    processObsidianGlobalSearch(schema.parse({ query, useRegex }), context, api, cache);
-  const hint = /not of each line/;
-  for (const query of ["^Literal", "vnext vnext$", "(absent|^Literal)"]) {
-    const result = await search(query);
-    assert.equal(result.totalMatchesFound, 0, query);
-    assert.deepEqual(result.results, [], query);
-    assert.match(result.message, hint, query);
-  }
-  const [, start, end] = (await search("^Literal")).message.match(/write (\S+) instead of \^ and (\S+) instead of \$/);
-  assert.equal((await search(`${start}Literal`)).totalMatchesFound, 1);
-  assert.equal((await search(`vnext vnext${end}`)).totalMatchesFound, 1);
-
-  for (const query of ["^VNext", "[^a-z]absent", "absent\\$", "absent", `${start}absent${end}`]) {
-    assert.doesNotMatch((await search(query)).message, hint, query);
-  }
-  assert.doesNotMatch((await search("^Literal", { useRegex: false })).message, hint);
-  // The cache matches the anchors at each line.
-  assert.equal((await search("^Literal", { api: null })).totalMatchesFound, 1);
-  assert.doesNotMatch((await search("^absent", { api: null })).message, hint);
-});
-
 for (const options of [
   { useRegex: true, query: "V[N]ext" },
   { caseSensitive: true, query: "VNext" },

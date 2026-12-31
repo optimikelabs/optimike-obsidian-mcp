@@ -52,10 +52,9 @@ returns `TIMEOUT`. If every candidate is unreadable, it returns
 A completed search with no matches still succeeds. If `coverage.partial`
 is true, an empty page cannot establish that the vault contains no matches.
 
-In a live regex search, `^` and `$` mark the start and end of the whole note.
-Shared-cache and headless searches match them at each line. When a live search
-with these anchors finds nothing, `message` says so and gives the form that
-matches lines: `(?:^|\n)` instead of `^`, `(?=\r?\n|$)` instead of `$`.
+In a regex, `^` and `$` match at the start and end of each line, in live,
+shared-cache and headless searches alike. To match only the start or the end
+of the note, write `(?<![\s\S])` or `(?![\s\S])`.
 
 Live search is fastest when the server runs on the same machine as Obsidian,
 `OBSIDIAN_VAULT` points to the open vault, and the Atomic Write Bridge is

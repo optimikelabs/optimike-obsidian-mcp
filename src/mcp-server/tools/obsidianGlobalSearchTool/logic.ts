@@ -188,22 +188,12 @@ export interface ObsidianGlobalSearchResponse extends Partial<HeadlessSearchMeta
 // ====================================================================================
 function searchPattern(
   { query, useRegex, caseSensitive }: Pick<ObsidianGlobalSearchInput, "query" | "useRegex" | "caseSensitive">,
-  multiline = false,
 ) {
   return {
     pattern: useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-    flags: `g${useRegex && multiline ? "m" : ""}${caseSensitive ? "" : "i"}`,
+    // As in headless search, ^ and $ match at each line.
+    flags: `g${useRegex ? "m" : ""}${caseSensitive ? "" : "i"}`,
   };
-}
-
-const NOTE_ANCHORS_HINT = " No match, but ^ and $ mark the start and end of the whole note in this search, not of each line. " +
-  "To match lines, write (?:^|\\n) instead of ^ and (?=\\r?\\n|$) instead of $.";
-
-/** True if the regex has an anchor that its author may expect to match at each line. */
-function anchorsToNote(query: string): boolean {
-  if (/\(\?[a-z]*m/.test(query)) return false;
-  // Leaves out the line forms the hint gives, then escaped characters and character classes.
-  return /[\^$]/.test(query.replace(/\^\|\\n|\\n\|\$|\\.|\[(?:\\.|[^\]\\])*\]/gs, ""));
 }
 
 // Removed lineNumber calculation and return
@@ -214,14 +204,14 @@ function findMatchesInContent(
   caseSensitive: boolean,
   contextLength: number,
   context: RequestContext,
-  { multiline = false, checkBudget }: { multiline?: boolean; checkBudget?: () => void } = {},
+  checkBudget?: () => void,
 ): MatchContext[] {
   const matches: MatchContext[] = [];
   let regex: RegExp;
   const operation = "findMatchesInContent";
   const opContext = { ...context, operation };
   try {
-    const { pattern, flags } = searchPattern({ query, useRegex, caseSensitive }, multiline);
+    const { pattern, flags } = searchPattern({ query, useRegex, caseSensitive });
     regex = new RegExp(pattern, flags);
   } catch (e) {
     const errorMsg = `[${operation}] Invalid regex pattern.`;
@@ -390,10 +380,6 @@ export const processObsidianGlobalSearch = async (
     });
     const coverage = reason && { ...progress, reason, partial: true as const };
     const response = projectSearchResponse(params, allFilteredResults, totalMatchesCount, strategyMessage, undefined, coverage || undefined);
-    // Only live search reads the anchors this way: the cache matches them at each line.
-    if (progress.source === "live" && params.useRegex && !totalMatchesCount && anchorsToNote(params.query)) {
-      response.message += NOTE_ANCHORS_HINT;
-    }
     logger.info(`Global search processing completed. ${response.message}`, opContext);
     return { ...response, source: progress.source };
   }
@@ -652,7 +638,7 @@ export const processObsidianGlobalSearch = async (
                 cached.ctime === entry.ctime && cached.size === entry.size))) {
             // Cache keys have a leading slash. Public search paths are vault-relative.
             const filePath = entry.path.replace(/^\//u, "");
-            collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, true);
+            collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext);
             examinedNote = true;
           } else {
             skippedCandidate = true;
@@ -683,10 +669,9 @@ export const processObsidianGlobalSearch = async (
     mtime: number,
     ctime: number,
     matchContext: RequestContext,
-    multiline = false,
   ): void {
     const matches = findMatchesInContent(content, params.query, params.useRegex,
-      params.caseSensitive, params.contextLength, matchContext, { multiline, checkBudget });
+      params.caseSensitive, params.contextLength, matchContext, checkBudget);
     checkBudget();
     addResult(filePath, matches.slice(0, params.maxMatchesPerFile), matches.length, mtime, ctime, matchContext);
   }
