@@ -9,6 +9,8 @@ export const FDM_ORIGINAL_SHA256 = 'ab07d62224b415cba7d978e2e8a87a27dac568842dc7
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
+const OPTIONAL = ' This add-on is optional: without it, every edit is checked the same way, only later (about 40 seconds with the default settings of FDM).';
+const UNKNOWN = 'Unknown FDM build; no patch is permitted.' + OPTIONAL;
 function regular(file) { assert.ok(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink(), 'Expected a regular managed file'); }
 function directory(dir) { assert.equal(realpathSync(dir).toLowerCase(), path.resolve(dir).toLowerCase(), 'Linked directories are refused'); }
 function assets(vault) {
@@ -17,7 +19,7 @@ function assets(vault) {
   for (const part of ['.obsidian', 'plugins', 'frontmatter-date-manager']) { dir = path.join(dir, part); directory(dir); }
   const main = path.join(dir, 'main.js'), manifest = path.join(dir, 'manifest.json'), data = path.join(dir, 'data.json');
   regular(main); regular(manifest); if (existsSync(data)) regular(data);
-  assert.equal(json(manifest).version, '1.6.0', 'Only the audited FDM 1.6.0 build is supported');
+  assert.equal(json(manifest).version, '1.6.0', 'Only the audited FDM 1.6.0 build is supported.' + OPTIONAL);
   return { vault, main, manifest, data, metadata: { manifest: hash(readFileSync(manifest)), data: existsSync(data) ? hash(readFileSync(data)) : null } };
 }
 const eol = '\r\n';
@@ -32,7 +34,7 @@ function edit(source, from, to) {
   return source;
 }
 export function buildFdmCompletionPatch(before, { originalSha256 = FDM_ORIGINAL_SHA256, signal = signalSource() } = {}) {
-  assert.equal(hash(before), originalSha256, 'Unknown FDM build; no patch is permitted');
+  assert.equal(hash(before), originalSha256, UNKNOWN);
   return Buffer.from(edit(before.toString('utf8'), 0, 1) + '\n' + signal, 'utf8');
 }
 /** The audited original inside an installed main.js, and the version of the add-on found there. The original is rebuilt by
@@ -40,9 +42,9 @@ export function buildFdmCompletionPatch(before, { originalSha256 = FDM_ORIGINAL_
 function original(found, originalSha256) {
   if (hash(found) === originalSha256) return { bytes: found, addOnVersion: null };
   const source = found.toString('utf8'), start = source.lastIndexOf('\n// Local, version-fenced extension for the audited FDM 1.6.0 build.');
-  assert.ok(start > 0 && edits.every(([, installed]) => source.slice(0, start).split(installed).length === 2), 'Unknown FDM build; no patch is permitted');
+  assert.ok(start > 0 && edits.every(([, installed]) => source.slice(0, start).split(installed).length === 2), UNKNOWN);
   const bytes = Buffer.from(edit(source.slice(0, start), 1, 0), 'utf8');
-  assert.equal(hash(bytes), originalSha256, 'Unknown FDM build; no patch is permitted');
+  assert.equal(hash(bytes), originalSha256, UNKNOWN);
   return { bytes, addOnVersion: signalVersion(source.slice(start)) };
 }
 function atomic(file, bytes) {

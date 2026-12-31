@@ -12,6 +12,9 @@ FDM signifie **Frontmatter Date Manager** : il automatise les dates des notes,
 notamment `création` et `modification`. Notre add-on ajoute un signal de fin de
 traitement entre ce plugin et Atomic Write Bridge. Le MCP peut alors vérifier
 les octets finaux et certifier plus tôt, sans modifier lui-même les dates.
+Vous n'en avez pas besoin : sans lui, les modifications sont vérifiées de la même façon,
+environ 40 secondes plus tard avec les réglages par défaut de FDM. Il n'est pas disponible
+pour FDM 1.7.0.
 L'installation reste facultative, limitée au build FDM 1.6.0 audité, avec
 sauvegarde et rollback décrits dans [la procédure](fdm-completion.md#optional-installation-and-rollback).
 Si un reçu indique `completionAddOn: outdated`, [remplacez l’add-on](fdm-completion.md#replace-an-earlier-add-on).

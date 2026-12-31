@@ -5,6 +5,24 @@ SHA-256 is ab07d62224b415cba7d978e2e8a87a27dac568842dc7f137a381925fc9f315fb.
 It preserves the existing metadata-freshness guard and all settings. It is not an
 upstream FDM release or a portable/mobile qualification.
 
+## Do you need it?
+
+No. It only makes the confirmation of an edit come sooner; what is written and what is
+checked stay the same. It fits one local build of FDM 1.6.0, not the files published on
+GitHub or in the Obsidian catalog, and not FDM 1.7.0. An FDM update removes it, and the
+installer refuses every other file.
+
+Without it, an edit waits for the time FDM may still need: 7.25 seconds plus its
+"Minimum seconds between updates" setting, 37.25 seconds by default. `apply` returns at once with
+`postflight.checkAfter`; the matching status tool, called from that time on, gives the
+final state. The published code of FDM 1.6.0 and 1.7.0 was run against this wait, with Obsidian
+and the clock simulated: same delays, same dates, same final state. If something else
+changes the note during the wait, the result is `outcome_unknown` with either version.
+
+FDM 1.7.0 has no public event or API that says a note is finished. A date name inside a
+group (`meta > updated`) is refused before any change, like every setting this server
+cannot verify.
+
 The FDM-owned `optimikeSettlement` API (contractVersion 1, implementation
 elysia-fdm-1.6.0-v2, version 3) observes the existing modify pipeline. Only
 the initial modify debounce of a live admitted checkpoint is 100 ms instead of

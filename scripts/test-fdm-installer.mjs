@@ -17,12 +17,15 @@ test('installer refuses unsupported FDM assets without modifying files or creati
     mkdirSync(dir, { recursive: true });
     const main = path.join(dir, 'main.js'), manifest = path.join(dir, 'manifest.json'), data = path.join(dir, 'data.json');
     writeFileSync(main, 'unsupported fixture'); writeFileSync(data, '{"enabled":true}');
-    writeFileSync(manifest, '{"version":"1.2.1"}');
-    assert.throws(() => runFdmInstaller(['plan', '--vault', vault]), /Only the audited FDM/);
+    // Every other version, and the public 1.6.0 file, is refused with the reason why nothing has to be installed.
+    for (const version of ['1.2.1', '1.7.0']) {
+      writeFileSync(manifest, JSON.stringify({ version }));
+      assert.throws(() => runFdmInstaller(['plan', '--vault', vault]), /^AssertionError.*: Only the audited FDM 1\.6\.0 build.*optional.*checked the same way, only later/);
+    }
     writeFileSync(manifest, '{"version":"1.6.0"}');
     const before = [main, manifest, data].map(file => readFileSync(file));
     for (const command of ['plan', 'install']) {
-      assert.throws(() => runFdmInstaller([command, '--vault', vault, '--backup-root', path.join(temp, 'backups'), '--apply', '--confirm-obsidian-closed']), /Unknown FDM build/);
+      assert.throws(() => runFdmInstaller([command, '--vault', vault, '--backup-root', path.join(temp, 'backups'), '--apply', '--confirm-obsidian-closed']), /Unknown FDM build.*optional.*checked the same way, only later/);
     }
     assert.deepEqual([main, manifest, data].map(file => readFileSync(file)), before);
     assert.deepEqual(readdirSync(temp), ['vault']);
