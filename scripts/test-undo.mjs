@@ -738,6 +738,23 @@ sections.denied = async () => {
   for (const suffix of ["", "-wal"]) { let raw = Buffer.alloc(0); try { raw = readFileSync(file + suffix); } catch { /* No journal left. */ } assert.equal(raw.includes(Buffer.from("Privé/")), false, `bytes of ${suffix || "the file"}`); }
 };
 
+// --- Found in review: a person who writes, a Bridge that is away, a lease that is lost, texts that must leave ---------------
+sections.review = async () => {
+  const t = await setup("review"), route = t.vault.route.bind(t.vault), prefix = "/extensions/obsidian-atomic-write-bridge";
+  let hook;
+  t.vault.route = async (method, url, body) => { await hook?.(url.pathname); return route(method, url, body); };
+  const created = async () => { hook = undefined; t.reset({}); return t.plan((await t.server.write("obsidian_note_create", { path: "Neuve.md", content: "neuve\n" })).planRef); };
+
+  // Someone writes between the check of the undo and the seal of the deletion.
+  let plan = await created();
+  hook = (path) => { if (path === `${prefix}/note-delete/preflight`) { hook = undefined; t.vault.set("Neuve.md", "neuve\nà la main\n"); } };
+  let view = await t.apply(plan);
+  assert.deepEqual([view.state, view.steps[0].reasonCode, t.vault.notes.get("Neuve.md"), t.vault.trash.length], ["stopped", "undo_note_changed", "neuve\nà la main\n", 0]);
+
+  // (fin de relecture)
+  await t.end();
+};
+
 for (const name of wanted.length ? wanted : Object.keys(sections)) {
   const started = Date.now();
   await sections[name]();

@@ -23,7 +23,8 @@ export interface UndoEngine {
   read(path: string): Promise<NoteText | undefined>;
   restoreText(input: { path: string; text: string; expectedSha256: string }): UndoOperation;
   move(from: string, to: string): UndoOperation;
-  trash(path: string): UndoOperation;
+  /** Refuses when the deletion would seal another text than `text`, the one just checked. */
+  trash(path: string, text: string): UndoOperation;
   recreate(path: string, text: string, dateKeys: readonly string[]): UndoOperation;
   /** Status of any operation of the four families, reconciled with Obsidian. */
   operationStatus(planRef: string): Promise<UndoReceipt>;

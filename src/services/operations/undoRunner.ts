@@ -174,7 +174,7 @@ export class UndoRunner implements StepRunner {
       const end = await this.launch(runId, index, record, prepared.operation, save);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
-      if (record.step.type !== "restore_text" || end.reasonCode !== "undo_note_changed" || retry >= CONFLICT_RETRIES) return end;
+      if (!["restore_text", "trash"].includes(record.step.type) || end.reasonCode !== "undo_note_changed" || retry >= CONFLICT_RETRIES) return end;
       record.attempt += 1;
       delete record.planRef;
       await this.sleep(150 * (retry + 1));
@@ -280,7 +280,7 @@ export class UndoRunner implements StepRunner {
       const now = await this.engine.read(step.path);
       if (!now) return { state: "refused", reasonCode: "undo_note_missing" };
       if (!unchangedSince(now.content, change)) return { state: "refused", reasonCode: "undo_note_changed" };
-      return { operation: this.engine.trash(step.path) };
+      return { operation: this.engine.trash(step.path, now.content) };
     }
     const kept = this.store().imageText(step.operationId, step.path);
     if (kept === undefined) return { state: "refused", reasonCode: "undo_text_expired" };

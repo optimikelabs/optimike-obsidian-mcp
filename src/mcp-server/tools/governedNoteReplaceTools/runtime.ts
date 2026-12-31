@@ -80,7 +80,7 @@ import { NATIVE_MOVE_PREFIX, verifyNativeMovePreflight } from "../../../services
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
 import { UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
-import { textSha256 } from "../../../services/operations/undoStore.js";
+import { sealsText, textSha256 } from "../../../services/operations/undoStore.js";
 import { resolveLinksThroughBridge, type UndoEngine, type UndoReceipt } from "../../../services/operations/undoEngine.js";
 import { UndoService } from "../../../services/operations/undoService.js";
 import { nativeMoveBridgeRefusal } from "../../../services/nativeNoteMoveRefusals.js";
@@ -1297,8 +1297,14 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         plan: (idempotencyKey) => move.plan({ sourcePath: from, destinationPath: to, idempotencyKey }),
         apply: (planRef, key) => move.apply(planRef, key),
       }),
-      trash: (path) => ({
-        plan: (idempotencyKey) => trash.plan({ path, acknowledgeBacklinks: true, idempotencyKey }),
+      trash: (path, text) => ({
+        plan: async (idempotencyKey) => {
+          const receipt = await trash.plan({ path, acknowledgeBacklinks: true, idempotencyKey });
+          // Someone wrote between the check and this seal: their text must not go to the trash.
+          if (!sealsText(receipt.beforeProof.sha256, text))
+            throw new McpError(BaseErrorCode.CONFLICT, "The note changed before its deletion was sealed.", { reasonCode: "undo_note_changed" });
+          return receipt;
+        },
         apply: (planRef, key) => trash.apply(planRef, key),
       }),
       recreate: (path, content, dateKeys) => ({
