@@ -1,0 +1,60 @@
+# Interdire des dossiers à l’IA
+
+English version: [denied-folders.md](denied-folders.md)
+
+Certains dossiers d’un coffre ne regardent pas une IA : journal intime, santé, dossiers clients. Il suffit de les nommer sur une ligne : le serveur ne les lit pas, ne les liste pas et n’y écrit pas.
+
+```text
+OBSIDIAN_DENIED_FOLDERS=Journal intime, Clients/Santé
+```
+
+- Écrire chaque dossier depuis la racine du coffre, séparé par des virgules. Pas de guillemets autour des noms, pas de caractère générique. Un dossier ferme tout ce qu’il contient. Un dossier dont le nom contient une virgule ne peut pas être listé : nommer son dossier parent, ou le renommer.
+- `OBSIDIAN_VAULT` doit aussi donner le dossier du coffre, même quand Obsidian est ouvert : le serveur y vérifie les noms.
+- Redémarrer le serveur après un changement. Donner la même valeur à chaque processus qui sert ce coffre : le serveur HTTP partagé, et le proxy stdio quand il a `MCP_EXTERNAL_ROOTS_FILE`.
+
+Sans ce réglage, rien ne change. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` garde son sens : il écarte le bruit des parcours, et ne ferme pas une note à une lecture ou à une écriture directe.
+
+## Ce que l’IA obtient
+
+- **Rien sur les notes fermées** : ni texte, ni titre, ni chemin, ni étiquette, ni propriété, ni nombre, dans la recherche, les listes, les liens, les Bases, les tâches et l’état du serveur.
+- **Un refus clair** quand elle demande le dossier lui-même : `reasonCode: "denied_folder"`. La réponse est la même pour une note qui existe et pour une note qui n’existe pas. Elle confirme en revanche qu’un dossier est fermé.
+- **Aucune écriture dedans**, et aucun déplacement vers ce dossier ou depuis ce dossier. Un plan préparé avant la fermeture ne peut plus être lu, appliqué ni repris.
+
+La casse, les formes Unicode, `..`, les barres inversées, les points en fin de nom, les liens symboliques et les jonctions n’ouvrent pas le dossier. Sous Linux, des dossiers dont les noms ne diffèrent que par la casse sont fermés ensemble.
+
+### Une note qui cite une note fermée
+
+Une note ouverte qui contient `[[Mon journal de mai]]` contient ce titre dans son propre texte. Le serveur rend le texte de la note tel quel et n’ajoute rien : le lien se présente comme un lien vers une note qui n’existe pas. Si un titre est sensible, ne pas l’écrire dans une note ouverte.
+
+## Quand le réglage est faux
+
+Le serveur ne démarre pas et dit pourquoi sur sa sortie d’erreur (`denied_folders_invalid`) : dossier inexistant, caractère générique, guillemet, `..`, chemin de disque, valeur sans aucun nom, ou `OBSIDIAN_VAULT` absent. Il refuse aussi de démarrer quand `MCP_ASSET_FOLDER` se trouve dans un dossier fermé.
+
+**Dossier renommé, déplacé ou supprimé pendant que le serveur tourne** : le serveur ne peut plus savoir quelles notes étaient fermées. Chaque outil qui lit ou écrit le coffre répond `denied_folder_missing` jusqu’à ce que le dossier soit rétabli, ou le réglage corrigé et le serveur redémarré. Une note que vous sortez vous-même du dossier devient une note ordinaire.
+
+## Ce qui s’arrête tant qu’un dossier est fermé
+
+Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et ne peuvent pas être séparées. Elles sont refusées, plutôt que rendues avec une fuite :
+
+- `bases_check`, `obsidian_save_journal_alerts` ;
+- `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling` ;
+- la requête d’une Base sur une vue qui a une `limit`, ou d’une Base dont les formules ou les filtres lisent d’autres notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`). Les colonnes d’une Base se limitent à celles écrites dans la Base ;
+- viser la note active ou une note périodique d’Obsidian : nommer la note par son chemin ;
+- déplacer ou supprimer une note ouverte liée à une note fermée, car Obsidian réécrirait ou casserait la note fermée, et modifier une tâche Operon en relation avec une tâche fermée. Ces refus révèlent qu’un tel lien existe, pas de quelle note il s’agit ;
+- créer une tâche Operon sans destination quand le dossier configuré dans Operon est fermé : donner `targetPath` ;
+- sans Obsidian, toute lecture de tâches Operon, comme avec n’importe quelle autre exclusion ajoutée.
+
+## Ce que le réglage ne protège pas
+
+- **Une IA qui a un autre accès au disque.** Un agent de code qui peut lire des fichiers ou lancer un terminal, ou un autre serveur MCP, lit toujours le dossier. Ce réglage ne ferme que ce serveur.
+- Les fichiers que ce serveur a déjà écrits sur l’ordinateur : son cache, ses journaux d’anciens plans et ses logs peuvent garder des traces plus anciennes. Le serveur ne les sert plus. Supprimer le cache s’il doit oublier.
+- La page `/statusz` du serveur HTTP, réservée à l’exploitant : ses chiffres peuvent compter des notes fermées. Les outils ne donnent pas ces chiffres tant qu’un dossier est fermé.
+- Un index Smart Connections, une sauvegarde ou une copie synchronisée faite par un autre programme.
+- Les liens physiques : un second nom du même fichier, placé dans un dossier ouvert, est un fichier ouvert.
+- Ce qu’une IA a déjà lu dans d’anciennes conversations.
+
+## Vérifier
+
+Demander à l’IA de lire une note du dossier fermé, puis de chercher un mot qui n’existe que là. La première demande doit être refusée, la seconde ne doit rien trouver.
+
+Pour contribuer : `src/services/deniedFolders.ts` prend la seule décision. Un nouvel outil doit déclarer sa règle dans `src/mcp-server/deniedFoldersGate.ts` et ses appels dans `scripts/fixtures/denied-folders.mjs` ; sinon `npm run test:denied-folders` échoue. La suite relève aussi chaque fichier que le serveur ouvre dans le coffre, et échoue quand du code en ouvre un qui est fermé.

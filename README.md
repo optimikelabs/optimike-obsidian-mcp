@@ -207,7 +207,7 @@ Runtime suites use disposable vaults and run in Linux/Windows CI.
 - [External Roots Setup](docs/external-roots-setup.md)
 - [Headless Server Profile](docs/headless-server-profile.md)
 - [Gateway Compatibility](docs/gateway-compatibility.md)
-- [Vault agent instructions (AGENTS.md)](docs/vault-instructions.md)
+- [Vault agent instructions (AGENTS.md)](docs/vault-instructions.md) and [closing folders to AI access](docs/denied-folders.md)
 - [ADR Index](docs/adr/README.md)
 
 ## Credits

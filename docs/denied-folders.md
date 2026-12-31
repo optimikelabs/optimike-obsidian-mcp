@@ -1,0 +1,60 @@
+# Closing folders to AI access
+
+French version: [denied-folders.fr.md](denied-folders.fr.md)
+
+Some folders of a vault are not for an AI: a diary, health notes, client files. Name them in one line and the server neither reads them, nor lists them, nor writes in them.
+
+```text
+OBSIDIAN_DENIED_FOLDERS=Diary, Clients/Health
+```
+
+- Write each folder from the root of the vault, separated by commas. No quotes around the names, no wildcards. A folder closes everything inside it. A folder whose name contains a comma cannot be listed: name its parent, or rename it.
+- `OBSIDIAN_VAULT` must also give the vault folder, even when Obsidian is open: the server checks the names against it.
+- Restart the server after a change. Set the same value on every process that serves this vault: the shared HTTP server, and the stdio proxy when it has `MCP_EXTERNAL_ROOTS_FILE`.
+
+Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps its meaning: it keeps noise out of the scans, and it does not close a note to a direct read or write.
+
+## What an AI gets
+
+- **Nothing about the closed notes**: no text, title, path, tag, property or count, in search, lists, links, Bases, tasks and the state of the server.
+- **A clear refusal** when it asks for the folder itself: `reasonCode: "denied_folder"`. The answer is the same for a note that exists and for one that does not. It does confirm that some folder is closed.
+- **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered.
+
+Letter case, Unicode forms, `..`, backslashes, trailing dots, symbolic links and junctions do not open the folder. On Linux, folders whose names differ only by case are closed together.
+
+### A note that cites a closed note
+
+An open note that contains `[[My diary of May]]` contains that title in its own text. The server returns the text of the note as it is, and adds nothing: the link looks like a link to a note that does not exist. If a title is sensitive, do not write it in an open note.
+
+## When the setting is wrong
+
+The server does not start, and says why on its error output (`denied_folders_invalid`): a folder that does not exist, a wildcard, a quote, `..`, a disk path, a value without any name, or no `OBSIDIAN_VAULT`. It also refuses to start when `MCP_ASSET_FOLDER` is inside a closed folder.
+
+**Folder renamed, moved or deleted while the server runs**: the server can no longer tell which notes were closed. Every tool that reads or writes the vault answers `denied_folder_missing` until you restore the folder, or correct the setting and restart. A note that you move out of the folder yourself becomes an ordinary note.
+
+## What stops working while a folder is closed
+
+Some answers are computed by Obsidian or Operon over the whole vault and cannot be separated. They are refused rather than answered with a leak:
+
+- `bases_check`, `obsidian_save_journal_alerts`;
+- `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling`;
+- a Base query on a view with a `limit`, or on a Base whose formulas or filters read other notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`). The columns of a Base are only those written in the Base;
+- targeting the active note or a periodic note of Obsidian: name the note by its path;
+- moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
+- creating an Operon task without a destination when the folder configured in Operon is closed: give `targetPath`;
+- without Obsidian, every Operon task read, as with any other added exclusion.
+
+## What the setting does not protect
+
+- **An AI that has another way to the disk.** A coding agent with file or terminal access, or another MCP server, still reads the folder. This setting closes this server only.
+- The files that this server already wrote on the computer: its cache, its journals of earlier plans and its logs may still hold older traces. The server no longer serves them. Delete the cache if you need it to forget.
+- The operator page `/statusz` of the HTTP server: its figures may count closed notes. The tools do not give these figures while a folder is closed.
+- A Smart Connections index, a backup or a synchronized copy made by another program.
+- Hard links: a second name of the same file, placed in an open folder, is an open file.
+- What an AI has already read in earlier conversations.
+
+## Checking it
+
+Ask your AI to read a note of the closed folder, then to search for a word that appears only there. The first request must be refused, the second must find nothing.
+
+For contributors: `src/services/deniedFolders.ts` takes the only decision. A new tool must state its rule in `src/mcp-server/deniedFoldersGate.ts` and its calls in `scripts/fixtures/denied-folders.mjs`; `npm run test:denied-folders` fails otherwise. The suite also records every file that the server opens in the vault, and fails when code opens a closed one.

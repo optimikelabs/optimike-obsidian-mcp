@@ -207,7 +207,7 @@ Les suites runtime utilisent des coffres jetables et s’exécutent en CI Linux/
 - [Configuration External Roots](docs/external-roots-setup.fr.md)
 - [Profil serveur headless](docs/headless-server-profile.fr.md)
 - [Compatibilité gateways](docs/gateway-compatibility.fr.md)
-- [Instructions d’agent du coffre (AGENTS.md)](docs/vault-instructions.fr.md)
+- [Instructions d’agent du coffre (AGENTS.md)](docs/vault-instructions.fr.md) et [interdire des dossiers à l’IA](docs/denied-folders.fr.md)
 - [Index des ADR](docs/adr/README.md)
 
 ## Crédits

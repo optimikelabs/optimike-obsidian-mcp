@@ -1,3 +1,4 @@
+import { deniedFolders } from "./deniedFolders.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import {
@@ -17,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod/v3";
+import type { ExternalMovePlan } from "./externalReferences/externalMoveJournal.js";
 import { readCompleteSkillDirectory, type SkillSourceSnapshot } from "./skills/skillSourceSnapshot.js";
 
 export const ExternalRootCapabilitySchema = z.enum([
@@ -135,6 +137,13 @@ export class ExternalRootError extends Error {
   ) {
     super(message);
     this.name = "ExternalRootError";
+  }
+}
+
+/** A root may contain the vault, or be a denied folder itself. Same answer whether the file exists or not. */
+function assertOpenLocation(absolutePath: string): void {
+  if (deniedFolders().deniesAbsolute(absolutePath, true)) {
+    throw new ExternalRootError("path_not_allowed", "The vault owner closed this location to AI access.");
   }
 }
 
@@ -398,6 +407,7 @@ export class ExternalRootsService {
         if (matchesAny(childRelative, runtime.config.exclude)) continue;
 
         const childAbsolute = path.join(current.absolutePath, child.name);
+        if (deniedFolders().deniesAbsolute(childAbsolute)) continue;
         const childStat = await lstat(childAbsolute);
         const isLink = childStat.isSymbolicLink();
         const isDirectory = childStat.isDirectory();
@@ -948,6 +958,20 @@ export class ExternalRootsService {
     }
   }
 
+  /** A receipt written before the folder was closed still carries its paths. */
+  assertOpenPlan({ snapshot, repairs, manualReview }: Pick<ExternalMovePlan, "snapshot" | "repairs" | "manualReview">): void {
+    const folders = deniedFolders();
+    if (!folders.active) return;
+    const root = this.roots.get(snapshot?.rootId)?.config.path;
+    if (!root || !Array.isArray(repairs) || !Array.isArray(manualReview)) {
+      throw new ExternalRootError("path_not_allowed", "This plan cannot be located while folders are closed to AI access.");
+    }
+    for (const relative of [snapshot.sourceRelativePath, snapshot.targetRelativePath]) assertOpenLocation(path.join(root, String(relative)));
+    for (const { filePath } of [...repairs, ...manualReview]) {
+      if (folders.denies(String(filePath), true)) throw new ExternalRootError("path_not_allowed", "The vault owner closed this location to AI access.");
+    }
+  }
+
   private getRoot(rootId: string): RootRuntime {
     const runtime = this.roots.get(rootId);
     if (!runtime) {
@@ -1014,6 +1038,7 @@ export class ExternalRootsService {
     }
     this.assertAllowed(runtime, relativePath);
     const rootPath = await this.canonicalRoot(runtime);
+    assertOpenLocation(path.join(rootPath, relativePath));
     const segments = relativePath.split("/");
     const filename = segments.pop()!;
     let parentPath = rootPath;
@@ -1125,6 +1150,7 @@ export class ExternalRootsService {
     relativePath: string,
   ): Promise<string> {
     const rootPath = await this.canonicalRoot(runtime);
+    assertOpenLocation(path.join(rootPath, relativePath));
     const segments = relativePath ? relativePath.split("/") : [];
     let lexicalPath = rootPath;
     try {

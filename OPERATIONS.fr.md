@@ -77,6 +77,7 @@ Variables de réglage utiles :
 - `OBSIDIAN_CACHE_SOURCE=auto|filesystem|rest`
 - `OBSIDIAN_CACHE_CONCURRENCY`
 - `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`
+- `OBSIDIAN_DENIED_FOLDERS` ([interdire des dossiers à l’IA](docs/denied-folders.fr.md))
 - `MCP_WRITE_MODE=readonly|guarded|full`
 - `MCP_GUARDED_MAX_WRITE_CHARS`
 - `MCP_GUARDED_MAX_BATCH_OPERATIONS`
@@ -102,7 +103,7 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,Efforts/Archives/**"
 npm run check:vault-exclusions -- --vault=/chemin/vers/vault
 ```
 
-Cette politique protège le cache Optimike, la recherche, Tasks et le fallback local Bases. Elle n’empêche pas Obsidian Headless/Sync de télécharger les fichiers. Pour un serveur durable, commencer par un vault copié en pull-only, puis nettoyer le contenu côté Sync ou utiliser un profil/vault serveur spécifique avant toute validation d’écriture guarded.
+Cette politique protège le cache Optimike, la recherche, Tasks et le fallback local Bases. Ce n’est pas un réglage de confidentialité : avec Obsidian ouvert, une note exclue est toujours trouvée, lue et modifiée. Pour fermer un dossier, utiliser [`OBSIDIAN_DENIED_FOLDERS`](docs/denied-folders.fr.md). Elle n’empêche pas Obsidian Headless/Sync de télécharger les fichiers. Pour un serveur durable, commencer par un vault copié en pull-only, puis nettoyer le contenu côté Sync ou utiliser un profil/vault serveur spécifique avant toute validation d’écriture guarded.
 
 ## Modes runtime
 

@@ -113,6 +113,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "asset_destination_exists", "asset_file_reference_changed", "asset_source_changed", "asset_source_policy_changed",
   ],
   ask_person: [
+    "denied_folder_missing",
     // Obsidian Desktop, or a setting of this server.
     "tool_requires_obsidian", "listing_requires_obsidian", "frontmatter_requires_obsidian",
     "base_query_requires_obsidian", "base_schema_requires_obsidian", "base_row_selection_requires_desktop",
@@ -159,7 +160,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
   ],
   stop: [
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
-    "hidden_path_write_refused", "headless_note_too_large", "headless_base_file_too_large",
+    "hidden_path_write_refused", "denied_folder", "headless_note_too_large", "headless_base_file_too_large",
     "headless_note_unsupported_encoding", "markdown_bom_base_projection_unsupported",
     "delete_physical_path_unsupported", "move_physical_path_unsupported",
     "incomplete_or_unsupported_selection", "asset_file_url_forbidden", "asset_conversion_unverified",

@@ -77,6 +77,7 @@ Useful tuning:
 - `OBSIDIAN_CACHE_SOURCE=auto|filesystem|rest`
 - `OBSIDIAN_CACHE_CONCURRENCY`
 - `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`
+- `OBSIDIAN_DENIED_FOLDERS` ([closing folders to AI access](docs/denied-folders.md))
 - `MCP_WRITE_MODE=readonly|guarded|full`
 - `MCP_GUARDED_MAX_WRITE_CHARS`
 - `MCP_GUARDED_MAX_BATCH_OPERATIONS`
@@ -102,7 +103,7 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,Efforts/Archives/**"
 npm run check:vault-exclusions -- --vault=/path/to/vault
 ```
 
-This policy protects Optimike cache, search, Tasks, and local Bases fallback behavior. It does not stop Obsidian Headless/Sync from downloading files. For a durable server, use a pull-only copied vault first, then clean Sync-side content or use a server-specific vault/profile before any guarded write validation.
+This policy protects Optimike cache, search, Tasks, and local Bases fallback behavior. It is not a privacy setting: with Obsidian open, an excluded note is still found, read and written. To close a folder, use [`OBSIDIAN_DENIED_FOLDERS`](docs/denied-folders.md). It does not stop Obsidian Headless/Sync from downloading files. For a durable server, use a pull-only copied vault first, then clean Sync-side content or use a server-specific vault/profile before any guarded write validation.
 
 ## Runtime Modes
 

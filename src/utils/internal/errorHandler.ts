@@ -348,6 +348,8 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
   "hidden_path_write_refused",
+  "denied_folder",
+  "denied_folder_missing",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -907,6 +909,10 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "hidden_path_write_refused")
     return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
+  if (reasonCode === "denied_folder")
+    return "The vault owner closed one or more folders to AI access. This request targets such a folder, or cannot be answered without it. Do not look for another route.";
+  if (reasonCode === "denied_folder_missing")
+    return "A folder listed in OBSIDIAN_DENIED_FOLDERS was renamed, moved or deleted. Vault access stays closed until the owner corrects the setting and restarts the server, or restores the folder.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")

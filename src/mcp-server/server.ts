@@ -37,6 +37,7 @@ import path from "node:path";
 import { z } from "zod/v3";
 // Import validated configuration and environment details.
 import { config, environment } from "../config/index.js";
+import { installDeniedFoldersGate } from "./deniedFoldersGate.js";
 // Import core utilities: ErrorHandler, logger, requestContextService.
 import {
   ErrorHandler,
@@ -1901,6 +1902,7 @@ async function createMcpServerInstance(
     advertiseOnCatalogue: config.mcpTransportType === "http",
     ...(publicationSession && { publicationSession: true }),
   });
+  installDeniedFoldersGate(server);
   installVaultInstructionsGate(server, vaultInstructions);
 
   try {

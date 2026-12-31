@@ -8,6 +8,7 @@ import { fileURLToPath } from "url";
 import { z } from "zod/v3";
 import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
+import { configureDeniedFolders, DeniedFoldersSettingError } from "../services/deniedFolders.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
@@ -215,6 +216,7 @@ const EnvSchema = z
       .default("auto"),
     OBSIDIAN_CACHE_CONCURRENCY: z.coerce.number().int().positive().default(8),
     OBSIDIAN_VAULT_EXCLUDE_PATTERNS: z.string().optional(),
+    OBSIDIAN_DENIED_FOLDERS: z.string().optional(),
     OBSIDIAN_HEADLESS_LINK_INDEX: z.string().optional(),
     OBSIDIAN_HEADLESS_BASES_TARGET: z.string().optional(),
     OBSIDIAN_HEADLESS_BASES_SELECTION: z.string().optional(),
@@ -666,6 +668,20 @@ if (!parsedEnv.success) {
 
 const env = parsedEnv.data;
 
+/** A folder the owner meant to close must never stay open because of a typo. */
+function readDeniedFolders() {
+  try {
+    const denied = configureDeniedFolders(env.OBSIDIAN_DENIED_FOLDERS, env.OBSIDIAN_VAULT);
+    if (env.MCP_ASSET_IMPORT_ENABLED && denied.denies(env.MCP_ASSET_FOLDER ?? "", true))
+      throw new DeniedFoldersSettingError("OBSIDIAN_DENIED_FOLDERS: MCP_ASSET_FOLDER is inside a denied folder. Choose another folder for imported files.");
+    return denied;
+  } catch (error) {
+    console.error("denied_folders_invalid: " + (error instanceof DeniedFoldersSettingError ? error.guidance : "OBSIDIAN_DENIED_FOLDERS could not be checked against the vault."));
+    throw new Error("Invalid environment configuration.");
+  }
+}
+const deniedFolders = readDeniedFolders();
+
 const noteReplaceProfileId =
   env.MCP_OBSIDIAN_NOTE_REPLACE_PROFILE_ID ||
   createHash("sha256")
@@ -820,9 +836,10 @@ export const config = {
   obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
     env.OBSIDIAN_HEADLESS_READ_PROVENANCE === "true",
   obsidianCacheConcurrency: env.OBSIDIAN_CACHE_CONCURRENCY,
-  obsidianVaultExcludePatterns: parseVaultExcludePatterns(
-    env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
-  ),
+  obsidianVaultExcludePatterns: [
+    ...parseVaultExcludePatterns(env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS),
+    ...deniedFolders.excludePatterns,
+  ],
   obsidianSharedCacheDbPath:
     env.OBSIDIAN_SHARED_CACHE_DB_PATH ||
     path.join(

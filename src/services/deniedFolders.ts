@@ -1,0 +1,241 @@
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
+
+/**
+ * OBSIDIAN_DENIED_FOLDERS: vault folders closed to the AI.
+ *
+ * This module owns the only decision ("is this path inside a denied folder?").
+ * The MCP gate, the Obsidian HTTP guard, the caches, the journals and the
+ * direct filesystem tools all ask `deniedFolders()`; none of them compares
+ * folder names itself.
+ */
+const SETTING = "OBSIDIAN_DENIED_FOLDERS";
+export const DENIED_FOLDER = "denied_folder";
+export const DENIED_FOLDER_MISSING = "denied_folder_missing";
+/** How long one directory's links, or the presence of a denied folder, stay known. */
+const OBSERVATION_TTL_MS = 1_000;
+
+/** One wording for every refusal: it never says whether a given note exists. */
+export function deniedFolderRefusal(): McpError {
+  return new McpError(
+    BaseErrorCode.FORBIDDEN,
+    "The vault owner closed one or more folders to AI access. This request targets such a folder, or cannot be answered without it.",
+    { reasonCode: DENIED_FOLDER },
+  );
+}
+
+function missingFolderRefusal(): McpError {
+  return new McpError(
+    BaseErrorCode.FORBIDDEN,
+    `A folder listed in ${SETTING} was renamed, moved or deleted. Vault access stays closed until the owner corrects the setting or restores the folder.`,
+    { reasonCode: DENIED_FOLDER_MISSING },
+  );
+}
+
+export function isDeniedFolderRefusal(error: unknown): error is McpError {
+  return error instanceof McpError &&
+    (error.details?.reasonCode === DENIED_FOLDER || error.details?.reasonCode === DENIED_FOLDER_MISSING);
+}
+
+/**
+ * The spelling two names share when any supported filesystem could treat them
+ * as one: Unicode form, letter case, no-break spaces, invisible characters,
+ * the trailing dots and spaces Windows drops, and NTFS stream suffixes. It
+ * closes too much rather than too little on a case-sensitive disk.
+ */
+function foldSegment(segment: string): string {
+  return normalizeVaultPathIdentity(segment.replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/gu, ""))
+    .replace(/:.*$/u, "")
+    .replace(/[. ]+$/u, "")
+    .toUpperCase().toLowerCase().normalize("NFC");
+}
+
+function foldPath(value: string): string[] {
+  const folded: string[] = [];
+  for (const segment of value.replace(/\\/gu, "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") folded.pop();
+    else folded.push(foldSegment(segment));
+  }
+  return folded;
+}
+
+const startsWith = (value: readonly string[], prefix: readonly string[]) =>
+  value.length >= prefix.length && prefix.every((segment, index) => value[index] === segment);
+
+/** `guidance` is written here for the owner: unlike a filesystem error, it can be printed at startup. */
+export class DeniedFoldersSettingError extends Error {
+  constructor(readonly guidance: string) {
+    super(guidance);
+    this.name = "DeniedFoldersSettingError";
+  }
+}
+
+function invalid(message: string): never {
+  throw new DeniedFoldersSettingError(`${SETTING}: ${message}`);
+}
+
+/** Reads the setting. Every doubtful entry is an error: a typo must not leave a folder open. */
+function parseFolders(value: string | undefined): string[] {
+  if (value === undefined || value.trim() === "") return [];
+  const folders = value.split(/[,\n]/u)
+    .map(item => item.trim().replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""))
+    .filter(Boolean);
+  if (folders.length === 0) invalid('names no folder. Example: "Journal intime, Clients/Santé".');
+  for (const folder of folders) {
+    if (/[*?"<>|\x00-\x1f]/u.test(folder)) invalid(`"${folder}" must be a plain folder name, without wildcards or quotes.`);
+    if (folder.includes(":")) invalid(`"${folder}" must be a folder of the vault, written from the vault root.`);
+    if (folder.split("/").some(part => part.trim() === "" || part === "." || part === ".."))
+      invalid(`"${folder}" must not contain ".", ".." or an empty part.`);
+  }
+  return folders;
+}
+
+type DirectoryObservation = { at: number; real: string | undefined; links: ReadonlySet<string> };
+
+export class DeniedFolders {
+  /** False without the setting: every method then answers "allowed" at once. */
+  readonly active: boolean;
+  private readonly denied: ReadonlyArray<{ folder: string; key: string[] }>;
+  private readonly directories = new Map<string, DirectoryObservation>();
+  private roots: { at: number; spellings: string[]; real: string[][]; missing: boolean } | undefined;
+  private readonly vaultKey: string[];
+
+  constructor(private readonly vault: string, folders: readonly string[]) {
+    this.active = folders.length > 0;
+    this.denied = folders.map(folder => ({ folder, key: foldPath(folder) }));
+    this.vaultKey = this.active ? foldPath(realpathSync.native(vault)) : [];
+  }
+
+  /** gitignore patterns for the scanners that run in worker threads. */
+  get excludePatterns(): string[] {
+    return this.denied.map(({ folder }) => `/${folder.replace(/[\\[\]!# ]/gu, "\\$&")}`);
+  }
+
+  /** Every on-disk spelling of the denied folders, vault-relative. */
+  get spellings(): string[] {
+    return this.observeRoots().spellings;
+  }
+
+  /** Case, Unicode or both can give several folders the same key on Linux. */
+  private onDisk(key: readonly string[]): string[] {
+    let found = [""];
+    for (const segment of key) {
+      found = found.flatMap(parent => {
+        try {
+          return readdirSync(path.join(this.vault, parent))
+            .filter(name => foldSegment(name) === segment)
+            .map(name => parent ? `${parent}/${name}` : name);
+        } catch { return []; }
+      });
+    }
+    return found.filter(relative => {
+      try { return statSync(path.join(this.vault, relative)).isDirectory(); } catch { return false; }
+    });
+  }
+
+  private observeRoots(fresh = false) {
+    if (!fresh && this.roots && Date.now() - this.roots.at < OBSERVATION_TTL_MS) return this.roots;
+    const found = this.denied.map(({ key }) => this.onDisk(key));
+    const spellings = found.flat();
+    return this.roots = {
+      at: Date.now(), spellings, missing: found.some(names => names.length === 0),
+      real: spellings.flatMap(relative => {
+        try { return [foldPath(realpathSync.native(path.join(this.vault, relative)))]; } catch { return []; }
+      }),
+    };
+  }
+
+  /** Vault access is refused as a whole while a denied folder cannot be located. */
+  assertLocated(): void {
+    if (this.active && this.observeRoots(true).missing) throw missingFolderRefusal();
+  }
+
+  assertConfigured(): void {
+    for (const { folder, key } of this.denied) {
+      if (this.onDisk(key).length === 0) invalid(`"${folder}" is not a folder of this vault. Check its spelling from the vault root.`);
+    }
+  }
+
+  private observeDirectory(directory: string, fresh: boolean): DirectoryObservation {
+    const known = this.directories.get(directory);
+    if (!fresh && known && Date.now() - known.at < OBSERVATION_TTL_MS) return known;
+    let observation: DirectoryObservation;
+    try {
+      observation = {
+        at: Date.now(), real: realpathSync.native(directory),
+        links: new Set(readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isSymbolicLink()).map(entry => foldSegment(entry.name))),
+      };
+    } catch { observation = { at: Date.now(), real: undefined, links: new Set() }; }
+    if (this.directories.size > 20_000) this.directories.clear();
+    this.directories.set(directory, observation);
+    return observation;
+  }
+
+  /** Where the disk really leads: symbolic links, junctions, short 8.3 names, other spellings of the vault. */
+  private realPath(absolute: string, fresh: boolean): string | undefined {
+    for (let directory = path.dirname(absolute), rest = [path.basename(absolute)]; ;) {
+      const { real, links } = this.observeDirectory(directory, fresh);
+      if (real !== undefined) {
+        if (links.has(foldSegment(rest[0]!)) || (rest.length === 1 && rest[0]!.includes("~"))) {
+          try { return path.join(realpathSync.native(path.join(directory, rest[0]!)), ...rest.slice(1)); } catch { /* a dangling link leads nowhere */ }
+        }
+        return path.join(real, ...rest);
+      }
+      const parent = path.dirname(directory);
+      if (parent === directory) return undefined;
+      rest = [path.basename(directory), ...rest];
+      directory = parent;
+    }
+  }
+
+  /** `fresh` ignores the short-lived observations: use it for one requested path, not for a scan. */
+  deniesAbsolute(absolute: string, fresh = false): boolean {
+    if (!this.active) return false;
+    const { real, missing } = this.observeRoots(fresh);
+    if (missing) return true;
+    const target = this.realPath(path.resolve(absolute), fresh);
+    if (target === undefined) return false;
+    const key = foldPath(target);
+    return real.some(root => startsWith(key, root)) ||
+      (startsWith(key, this.vaultKey) && this.deniesKey(key.slice(this.vaultKey.length)));
+  }
+
+  private deniesKey(key: readonly string[]): boolean {
+    return this.denied.some(folder => startsWith(key, folder.key));
+  }
+
+  /** Names only, no disk access: for text that may merely look like a path. */
+  namesDenied(value: string): boolean {
+    return this.active && this.deniesKey(foldPath(value));
+  }
+
+  /** THE decision, for a vault-relative (or absolute) path that may not exist. */
+  denies(value: string, fresh = false): boolean {
+    if (!this.active) return false;
+    return this.namesDenied(value) ||
+      this.deniesAbsolute(path.resolve(this.vault, value.replace(/\\/gu, "/").replace(/^\/+(?![A-Za-z]:)/u, "")), fresh) ||
+      (path.isAbsolute(value) && this.deniesAbsolute(value, fresh));
+  }
+
+  assertAllowed(value: string): void {
+    this.assertLocated();
+    if (this.denies(value, true)) throw deniedFolderRefusal();
+  }
+}
+
+let current = new DeniedFolders("", []);
+
+/** Called once by the configuration module, before anything can read the vault. */
+export function configureDeniedFolders(value: string | undefined, vault: string | undefined): DeniedFolders {
+  const folders = parseFolders(value);
+  if (folders.length > 0 && (!vault || !existsSync(vault)))
+    invalid("OBSIDIAN_VAULT must also give the vault folder, so that the names can be checked.");
+  const next = new DeniedFolders(vault ?? "", folders);
+  next.assertConfigured();
+  return current = next;
+}
+
+export const deniedFolders = (): DeniedFolders => current;

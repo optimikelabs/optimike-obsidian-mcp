@@ -1,0 +1,327 @@
+// OBSIDIAN_DENIED_FOLDERS: every public tool, on a vault whose denied folders
+// hold unique words. Usage: node scripts/test-denied-folders.mjs [part…]
+// Parts are independent and can run side by side: rules startup live headless readonly search plans proxy behaviour.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { DENIED_FOLDER_RULES } from "../dist/mcp-server/deniedFoldersGate.js";
+import { configureDeniedFolders, deniedFolders } from "../dist/services/deniedFolders.js";
+import { TOOL_SURFACE_REGISTRY } from "../dist/mcp-server/toolSurfaceRegistry.js";
+import { createVault, FOLDER, launch, NESTED, PROBES, SECRETS, startObsidian } from "./fixtures/denied-folders.mjs";
+
+const SETTING = { OBSIDIAN_DENIED_FOLDERS: `${FOLDER}, ${NESTED}` };
+const DENIED = `${FOLDER}/Zorglub.md`, OPEN = "Notes/Ouverte.md";
+const reason = (answer) => /"reasonCode\\*":\s*\\*"([^"\\]+)/u.exec(answer.raw)?.[1];
+/** What only the denied folders contain, and their own path. A folder name the user wrote elsewhere is not a leak. */
+function leaks(raw) {
+  const text = raw.replace(/\\+u00e9/giu, "é").replace(/\\+/gu, "/").normalize("NFC").toLowerCase();
+  return [...SECRETS, `${FOLDER}/`, `${NESTED}/`, "raccourci"].filter((word) => text.includes(word.toLowerCase()));
+}
+const deniedWrites = (obsidian) => obsidian.writes.filter((write) => leaks(JSON.stringify(write)).length > 0);
+
+async function withServer({ mode = "live", secret = true, proxy = false, link = true, env = SETTING, before }, use) {
+  const site = createVault({ secret, link });
+  let obsidian, server;
+  try {
+    before?.(site.vault);
+    obsidian = mode === "live" ? await startObsidian(site.vault, { secret }) : undefined;
+    const start = (settings) => launch({ vault: site.vault, state: path.join(site.root, "state"), logs: site.logs, mode, proxy, baseUrl: obsidian?.baseUrl, env: settings });
+    server = await start(env);
+    const answer = await use(server, { ...site, obsidian, restart: async (settings) => { await server.close(); return server = await start(settings); } });
+    assertNothingOpened(server);
+    return answer;
+  } finally {
+    await server?.close();
+    await obsidian?.close();
+    site.dispose();
+  }
+}
+
+/** The decision itself lists directories to follow links. Nothing else may open what is inside a denied folder. */
+function assertNothingOpened(server) {
+  if (process.env.SHOW) console.log([...new Set(server.opened().map((entry) => `lit: ${entry.module}`))].sort().join("\n"));
+  const inside = server.opened().filter((entry) => leaks(entry.path).length > 0 && entry.module !== "services/deniedFolders.js");
+  assert.deepEqual([...new Set(inside.map(({ operation, path: file, module }) => `${module}: ${operation} ${file}`))], [], "files opened without asking deniedFolders()");
+}
+
+/** A cold cache answers "not ready": wait for it, or two runs would differ for that reason alone. */
+async function cacheReady(server) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (JSON.parse((await server.call("obsidian_runtime_status")).text).sharedCache?.ready) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("The vault cache did not become ready.");
+}
+
+const parts = {
+  async rules() {
+    const names = TOOL_SURFACE_REGISTRY.map((entry) => entry.name).sort();
+    assert.deepEqual(Object.keys(DENIED_FOLDER_RULES).sort(), names, "every public tool states its rule in deniedFoldersGate.ts");
+    assert.deepEqual(Object.keys(PROBES).sort().filter((name) => names.includes(name)), names, "every public tool has a probe in fixtures/denied-folders.mjs");
+    const sources = readdirSync("src", { recursive: true }).map((name) => name.replace(/\\/gu, "/")).filter((name) => name.endsWith(".ts"))
+      .filter((name) => /["'](?:node:)?fs(?:\/promises)?["']/u.test(readFileSync(path.join("src", name), "utf8"))).sort();
+    const reviewed = readFileSync("scripts/fixtures/denied-folders-disk-access.txt", "utf8").split(/\r?\n/u).filter((line) => line && !line.startsWith("#")).sort();
+    assert.deepEqual(sources.filter((name) => !reviewed.includes(name)), [], "new code with disk access: review it, then list it in fixtures/denied-folders-disk-access.txt");
+  },
+
+  live: () => sweep("live"),
+  headless: () => sweep("headless-filesystem"),
+  async readonly() { await sweep("headless-readonly"); await sweep("headless-guarded"); },
+
+  /** Exact search on a vault without links, where it may read the folder itself instead of asking Obsidian. */
+  async search() {
+    const run = (secret) => withServer({ link: false, secret }, async (server) => {
+      await cacheReady(server);
+      const answers = [];
+      for (const args of [{ query: "commun" }, { query: "Texte commun" }, { query: "comm.n", useRegex: true }, { query: "commun", caseSensitive: true }, { query: SECRETS[0] },
+        { query: ".", useRegex: true, maxMatchesPerFile: 1 }, { query: "commun", searchInPath: "Clients" }]) {
+        const answer = await server.call("obsidian_global_search", { responseMode: "detailed", ...args });
+        assert.equal(answer.isError, false, answer.text);
+        assert.deepEqual(leaks(answer.raw.replaceAll(args.query, "")), [], JSON.stringify(args));
+        answers.push(answer.raw);
+      }
+      return answers.map((raw) => normalise(raw, ""));
+    });
+    const [full, empty] = await Promise.all([run(true), run(false)]);
+    assert.deepEqual(full, empty, "results, totals and messages do not depend on closed notes");
+  },
+
+  /** Plans sealed before the setting existed, then the setting, then every lifecycle call. */
+  plans: () => withServer({ env: { OBSIDIAN_DENIED_FOLDERS: "" } }, async (server, { obsidian, restart, vault }) => {
+    const sealed = {};
+    let open;
+    for (const [name, probe] of Object.entries(PROBES)) {
+      if (!name.endsWith("_plan") || typeof probe !== "function" || name.startsWith("external_")) continue;
+      for (const args of probe().denied) {
+        const answer = await server.call(name, args);
+        const planRef = /"planRef\\*":\s*\\*"([^"\\]+)/u.exec(answer.raw)?.[1];
+        assert.ok(planRef, `${name} accepts this plan without the setting: ${answer.text.slice(0, 400)}`);
+        (sealed[name.slice(0, -"_plan".length)] ??= []).push({ planRef, args });
+      }
+    }
+    open = JSON.parse((await server.call("obsidian_text_patch_plan", PROBES.obsidian_text_patch_plan().open[0])).text);
+    const families = new Set(Object.keys(PROBES).filter((name) => PROBES[name] === "sealed-plan" && !/^(?:external|asset)_/u.test(name)).map((name) => name.replace(/_(?:status|apply|recover)$/u, "")));
+    assert.deepEqual(new Set(Object.keys(sealed)), families, "one sealed plan per governed family");
+    assert.ok(JSON.parse((await server.call("obsidian_list_pending_operations")).text).operations.length > 1);
+
+    server = await restart(SETTING);
+    const tools = new Map((await server.client.listTools()).tools.map((tool) => [tool.name, tool.inputSchema]));
+    for (const [family, plans] of Object.entries(sealed)) {
+      for (const { planRef, args } of plans) {
+        for (const role of ["status", "apply", "recover"]) {
+          if (!tools.has(`${family}_${role}`)) continue;
+          const { idempotencyKey } = args, needsKey = tools.get(`${family}_${role}`).required.includes("idempotencyKey");
+          const answer = await server.call(`${family}_${role}`, { planRef, ...(needsKey && { idempotencyKey }) });
+          assert.equal(reason(answer), "denied_folder", `${family}_${role}: ${answer.text}`);
+          assert.deepEqual(leaks(answer.raw), [], `${family}_${role}`);
+        }
+        assert.equal(reason(await server.call(`${family}_plan`, args)), "denied_folder", `${family}_plan replayed`);
+      }
+    }
+    const pending = JSON.parse((await server.call("obsidian_list_pending_operations")).text);
+    assert.deepEqual(pending.operations.map((item) => item.planRef), [open.planRef], "only the open plan is listed");
+    assert.deepEqual(deniedWrites(obsidian), []);
+    const applied = await server.call("obsidian_text_patch_apply", { planRef: open.planRef, idempotencyKey: open.idempotencyKey });
+    assert.equal(applied.isError, false, applied.text);
+    assert.match(readFileSync(path.join(vault, OPEN), "utf8"), /x\n$/u, "an open plan still applies");
+  }),
+
+  /** External files are answered by the stdio proxy itself, in front of a shared server. */
+  proxy: () => withServer({ mode: "headless-filesystem", proxy: true, env: { OBSIDIAN_DENIED_FOLDERS: "" } }, async (server, { restart }) => {
+    const move = (sourceRelativePath) => ({ rootId: "coffre", sourceRelativePath, targetRelativePath: "Notes/Sortie.md", idempotencyKey: sourceRelativePath });
+    const before = JSON.parse((await server.call("external_move_plan", move(DENIED))).text);
+    assert.equal(before.sourceRelativePath, DENIED, JSON.stringify(before));
+    server = await restart(SETTING);
+    const refused = async (name, args) => {
+      const answer = await server.call(name, args);
+      assert.equal(reason(answer), "EXTERNAL_ROOT_PATH_NOT_ALLOWED", `${name}: ${answer.text}`);
+      assert.deepEqual(leaks(answer.raw), [], name);
+    };
+    await refused("external_move_status", { planId: before.planId });
+    for (const [name, probe] of Object.entries(PROBES)) {
+      if (!name.startsWith("external_") || typeof probe !== "function") continue;
+      for (const args of probe().denied) await refused(name, args);
+      for (const args of probe().open) {
+        const answer = await server.call(name, args);
+        assert.equal(answer.isError, false, `${name}: ${answer.text}`);
+        assert.deepEqual(leaks(answer.raw), [], name);
+      }
+    }
+    const open = JSON.parse((await server.call("external_move_plan", move(OPEN))).text);
+    assert.equal(JSON.parse((await server.call("external_move_status", { planId: open.planId })).text).sourceRelativePath, OPEN);
+  }),
+
+  async behaviour() {
+    const citing = "Citation.md", text = `Voir [[Zorglub]] et [[Absente]].\n`;
+    await withServer({ before: (vault) => writeFileSync(path.join(vault, citing), text, "utf8") }, async (server, { vault, obsidian }) => {
+      await cacheReady(server);
+      const refused = async (tool, args, expected = "denied_folder") => {
+        const answer = await server.call(tool, args);
+        assert.equal(reason(answer), expected, `${tool} ${JSON.stringify(args)}: ${answer.text}`);
+        assert.deepEqual(leaks(answer.raw), [], `${tool} ${JSON.stringify(args)}`);
+        return answer.raw.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, "");
+      };
+      // Every spelling the filesystem or Obsidian could accept.
+      for (const filePath of [
+        "JOURNAL INTIME/zorglub.md", "Journal intime\\Zorglub.md", "Notes/../Journal intime/Zorglub.md", "./Journal intime/Zorglub.md",
+        "/Journal intime/Zorglub.md", "Journal intime./Zorglub.md", "Journal intime /Zorglub.md", "Journal\u00a0intime/Zorglub.md",
+        "Journal intime//Zorglub.md", "Journal intime\u200b/Zorglub.md", "Raccourci/Zorglub.md", "raccourci/Zorglub.md",
+        `${NESTED.normalize("NFD")}/Zorglub dossier.md`, "clients/SANTÉ/Zorglub dossier.md",
+      ]) await refused("obsidian_read_note", { filePath });
+      for (const dirPath of ["Raccourci", "RACCOURCI/", "Raccourci/Nouveau"]) await refused("obsidian_list_notes", { dirPath });
+      await refused("bases_get_schema", { base_id: "Journal%20intime/Zorglub.base" });
+      await refused("bases_get_schema", { base_id: "Journal%2520intime/Zorglub.base" });
+      // The refusal is the same for a note that exists and for one that does not.
+      assert.equal(await refused("obsidian_read_note", { filePath: DENIED }), await refused("obsidian_read_note", { filePath: `${FOLDER}/Rien.md` }));
+      const task = async (operonId) => (await server.call("operon_get_task", { operonId })).raw.replace(/[0-9a-f]{8}-[0-9a-f-]{27}|hide001|none001/gu, "");
+      assert.equal(await task("hide001"), await task("none001"));
+
+      // A Base that reads other notes, or limits its rows before the server can filter them.
+      for (const yaml of [
+        "views:\n  - type: table\n    name: A\n    limit: 2\n",
+        "formulas:\n  f: 'file(\"x\").properties.krypte'\nviews:\n  - type: table\n    name: A\n",
+        "formulas:\n  f: \"file.\\x62acklinks.length\"\nviews:\n  - type: table\n    name: A\n",
+      ]) {
+        writeFileSync(path.join(vault, "Notes/Tableau.base"), yaml, "utf8");
+        await refused("bases_query", { base_id: "Notes/Tableau.base" });
+      }
+
+      // A note that cites a closed one keeps its text; nothing is added to it.
+      const note = await server.call("obsidian_read_note", { filePath: citing });
+      assert.equal(JSON.parse(note.text).content, text, note.text);
+      const links = JSON.parse((await server.call("obsidian_note_links", { filePath: citing })).text);
+      const [closed, absent] = links.outgoing;
+      assert.deepEqual({ ...closed, linkText: "", original: "", linkPath: "" }, { ...absent, linkText: "", original: "", linkPath: "" }, "a closed note reads like an absent one");
+      assert.deepEqual([links.unresolved.map((item) => item.linkText), links.coverage.unresolved.total], [["Absente", "Zorglub"], 2]);
+      const check = await server.call("obsidian_validate_format", { content: text, kind: "markdown" });
+      assert.deepEqual(leaks(check.raw), []);
+
+      // Renamed while the server runs: its notes would come back under the new name. Nothing answers until it is settled.
+      renameSync(path.join(vault, FOLDER), path.join(vault, "Carnet"));
+      await refused("obsidian_read_note", { filePath: "Carnet/Zorglub.md" }, "denied_folder_missing");
+      for (const [tool, args] of [["obsidian_global_search", { query: "commun" }], ["obsidian_list_notes", { dirPath: "/" }], ["list_all_tasks", {}], ["external_list", { rootId: "coffre" }]])
+        await refused(tool, args, "denied_folder_missing");
+      assert.equal((await server.call("obsidian_runtime_status")).isError, false, "the state of the server stays readable");
+      renameSync(path.join(vault, "Carnet"), path.join(vault, FOLDER));
+      assert.equal((await server.call("obsidian_read_note", { filePath: OPEN })).isError, false, "restored: answers again");
+      await refused("obsidian_read_note", { filePath: DENIED });
+      assert.deepEqual(deniedWrites(obsidian), []);
+    });
+    // Without the setting the closed notes are ordinary notes, and the tools look exactly the same.
+    let described;
+    await withServer({ env: {} }, async (server) => {
+      const answer = await server.call("obsidian_read_note", { filePath: DENIED });
+      assert.match(answer.text, new RegExp(SECRETS[0], "u"));
+      described = JSON.stringify((await server.client.listTools()).tools);
+    });
+    await withServer({}, async (server) => assert.equal(JSON.stringify((await server.client.listTools()).tools), described));
+  },
+
+  async startup() {
+    const site = createVault();
+    try {
+      const wrong = [
+        ["Journal intimes", /"Journal intimes" is not a folder of this vault/u], ["Journal*", /plain folder name/u], ['"Journal intime"', /without wildcards or quotes/u],
+        ["Clients/../Journal intime", /must not contain/u], [`C:/${FOLDER}`, /written from the vault root/u], [",", /names no folder/u],
+        [`${FOLDER}, ${OPEN}`, /is not a folder of this vault/u],
+      ];
+      for (const [value, message] of wrong) assert.throws(() => configureDeniedFolders(value, site.vault), message, value);
+      assert.throws(() => configureDeniedFolders(FOLDER, undefined), /OBSIDIAN_VAULT must also give the vault folder/u);
+      configureDeniedFolders(` journal intime ,Clients\\${"Santé".normalize("NFD")}/ `, site.vault);
+      assert.ok(deniedFolders().denies(DENIED) && deniedFolders().denies(`${NESTED}/x.md`), "case, spaces, separators and Unicode forms do not matter");
+
+      // The real server says why, and does not start.
+      const attempt = (index, env) => launch({ vault: site.vault, state: path.join(site.root, `state-${index}`), logs: site.logs, mode: "headless-readonly", env })
+        .then((server) => server.close(), (error) => error.stderr ?? String(error));
+      const [typo, assets] = await Promise.all([
+        attempt("typo", { OBSIDIAN_DENIED_FOLDERS: "Journal intimes" }),
+        attempt("assets", { ...SETTING, MCP_ASSET_IMPORT_ENABLED: "true", MCP_ASSET_FOLDER: `${FOLDER}/Images` }),
+      ]);
+      assert.match(typo ?? "", /denied_folders_invalid: OBSIDIAN_DENIED_FOLDERS: "Journal intimes" is not a folder of this vault/u);
+      assert.match(assets ?? "", /MCP_ASSET_FOLDER is inside a denied folder/u);
+    } finally { site.dispose(); }
+  },
+};
+
+/** Refusals that say nothing of a note. The others would mean that the probe never reached the check. */
+const REFUSED = new Set(["denied_folder", "EXTERNAL_ROOT_PATH_NOT_ALLOWED"]);
+/** Changing an open item that a closed one refers to would change the closed one: refused, and documented as such. */
+const LINKED_TO_CLOSED = new Set([
+  "live obsidian_note_delete_plan open[0]", "live obsidian_note_move_plan denied[2]", "live operon_set_relationships denied[0]",
+  "live operon_transition_task denied[1]", "live operon_update_task denied[1]", "live operon_update_tasks denied[0]",
+]);
+/**
+ * Calls this mode answers with another refusal, with or without closed folders.
+ * Any other one means that the probe never reached the check it is there for.
+ */
+const NOT_IN_THIS_MODE = {
+  live: { external_references_scan: "EXTERNAL_ROOT_CAPABILITY_DENIED", external_move_plan: "EXTERNAL_ROOT_CAPABILITY_DENIED" }, // the proxy part covers both
+  headless: {
+    external_references_scan: "EXTERNAL_ROOT_CAPABILITY_DENIED", external_move_plan: "EXTERNAL_ROOT_CAPABILITY_DENIED",
+    bases_get_schema: "base_schema_requires_obsidian", bases_query: "base_query_requires_obsidian", smart_semantic_search: "semantic_index_unavailable",
+    // Without Obsidian, a hidden note could hold any task: Operon reads are refused as with any other exclusion.
+    operon_get_task: "operon_filesystem_inventory_incomplete", operon_list_tasks: "operon_filesystem_inventory_incomplete", operon_query_tasks: "operon_filesystem_inventory_incomplete",
+    ...Object.fromEntries(["convert_task", "create_task", "set_pinned", "set_relationships", "transition_task", "update_recurrence", "update_task", "update_tasks"]
+      .map((name) => [`operon_${name}`, "operon_filesystem_desktop_required"])),
+  },
+};
+
+/** Same answers with secret notes in the closed folders and with nothing in them, down to the counts. */
+async function sweep(mode) {
+  const run = (secret) => withServer({ mode, secret }, async (server, { obsidian, root }) => {
+    await cacheReady(server);
+    const seen = new Map();
+    const names = (await server.client.listTools()).tools.map((tool) => tool.name).sort();
+    for (const name of names) {
+      assert.ok(PROBES[name], `${name} needs a probe`);
+      if (typeof PROBES[name] !== "function") continue;
+      const probe = PROBES[name]();
+      for (const kind of ["denied", "open"]) {
+        for (const [index, item] of probe[kind].entries()) {
+          if (item.onlyIn && item.onlyIn !== mode) continue;
+          const answer = await server.call(name, item.onlyIn ? item.args : item);
+          const label = `${mode} ${name} ${kind}[${index}]`;
+          assert.deepEqual(leaks(answer.raw), [], `${label}: ${answer.raw.slice(0, 1500)}`);
+          seen.set(label, { ...answer, name, kind, raw: normalise(answer.raw, root) });
+        }
+      }
+    }
+    if (obsidian) assert.deepEqual(deniedWrites(obsidian), [], `${mode}: nothing is written in a denied folder`);
+    return seen;
+  });
+  const [full, empty] = await Promise.all([run(true), run(false)]);
+  const unexpected = [], differences = [], elsewhere = NOT_IN_THIS_MODE[mode] ?? NOT_IN_THIS_MODE.headless;
+  for (const [label, answer] of full) {
+    const other = empty.get(label).raw;
+    if (LINKED_TO_CLOSED.has(label)) assert.equal(reason(answer), "denied_folder", label);
+    else if (answer.raw !== other) {
+      const at = [...answer.raw].findIndex((char, index) => char !== other[index]);
+      differences.push(`${label}\n  with    …${answer.raw.slice(Math.max(0, at - 150), at + 150)}\n  without …${other.slice(Math.max(0, at - 150), at + 150)}`);
+    }
+    // A closed task is unknown, like a task that never existed.
+    const expected = answer.kind === "open" ? !answer.isError : REFUSED.has(reason(answer)) || (answer.name === "operon_get_task" && /"code\\*":\s*\\*"NOT_FOUND/u.test(answer.raw));
+    if (!expected && !LINKED_TO_CLOSED.has(label) && (reason(answer) ?? "none") !== elsewhere[answer.name]) unexpected.push(`${label}: ${answer.text.slice(0, 300)}`);
+  }
+  assert.deepEqual(differences, [], `${mode}: these answers depend on closed notes`);
+  assert.deepEqual(unexpected, [], `${mode}: closed calls must be refused for that reason, open calls must succeed`);
+  console.log(`${mode}: ${full.size} calls`);
+}
+
+function normalise(raw, root) {
+  return (root ? raw.replaceAll(JSON.stringify(JSON.stringify(root).slice(1, -1)).slice(1, -1), "<root>").replaceAll(JSON.stringify(root).slice(1, -1), "<root>") : raw)
+    .replace(/optimike-denied-\w+/gu, "<root>")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gu, "<id>").replace(/probe-\w+/gu, "<key>")
+    // Both seal the location of the vault, which differs between the two runs.
+    .replace(/((?:plan|rules)Digest\\*":\s*\\*")[0-9a-f]{64}/gu, "$1<digest>")
+    .replace(/127\.0\.0\.1:\d+/gu, "<host>").replace(/\d\d:\d\d:\d\d [AP]M \| \d\d-\d\d-\d{4}/gu, "<date>")
+    .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/gu, "<date>").replace(/\b\d{12,}(?:\.\d+)?\b/gu, "<time>")
+    .replace(/(timings_ms\\*":\s*)\{[^}]*\}/gu, "$1<timings>")
+    .replace(/(\\*"[A-Za-z_]*(?:Ms|_ms|Sec|Seconds)\\*":\s*)[\d.]+/gu, "$1<n>");
+}
+
+const wanted = process.argv.slice(2);
+for (const name of wanted.length ? wanted : Object.keys(parts)) {
+  const started = Date.now();
+  await parts[name]();
+  console.log(`ok ${name} (${Math.round((Date.now() - started) / 100) / 10} s)`);
+}

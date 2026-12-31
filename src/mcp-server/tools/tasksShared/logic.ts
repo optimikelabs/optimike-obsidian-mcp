@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
+import { deniedFolders } from "../../../services/deniedFolders.js";
 import { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { logger, RequestContext, requestContextService } from "../../../utils/index.js";
@@ -280,6 +281,10 @@ function buildSharedPathFilter(
   };
 }
 
+/** The shared database may still hold notes cached before their folder was denied. */
+const openRows = <T extends { path: string }>(rows: T[]): T[] =>
+  deniedFolders().active ? rows.filter(row => !deniedFolders().denies(row.path)) : rows;
+
 function loadSharedCacheIndexRows(
   db: DatabaseSync,
   directoryPath: string,
@@ -297,7 +302,7 @@ function loadSharedCacheIndexRows(
      ${clause}
      ORDER BY path ASC`,
   );
-  return stmt.all(...params) as unknown as SharedCacheIndexRow[];
+  return openRows(stmt.all(...params) as unknown as SharedCacheIndexRow[]);
 }
 
 function loadSharedCacheContentRows(
@@ -313,7 +318,7 @@ function loadSharedCacheContentRows(
      FROM file_cache
      WHERE path IN (${placeholders})`,
   );
-  return stmt.all(...paths) as unknown as SharedCacheRow[];
+  return openRows(stmt.all(...paths) as unknown as SharedCacheRow[]);
 }
 
 function loadTaskCacheRows(
@@ -342,7 +347,7 @@ function loadTaskCacheRows(
      ${clause}
      ORDER BY path ASC`,
   );
-  return stmt.all(...params) as unknown as SharedTaskFileRow[];
+  return openRows(stmt.all(...params) as unknown as SharedTaskFileRow[]);
 }
 
 function syncTaskFileCache(

@@ -1,0 +1,118 @@
+import path from "node:path";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { deniedFolderRefusal, deniedFolders } from "../services/deniedFolders.js";
+
+/**
+ * OBSIDIAN_DENIED_FOLDERS at the edge of the tools: the first refusal, and the
+ * last look at the answer. The services below apply the same decision to what
+ * they read and write; this gate makes sure no tool is published without a
+ * stated rule, and answers a request aimed at a folder without touching it.
+ */
+export type DeniedFolderRule =
+  /** Path arguments are checked, then the paths of the answer. */
+  | "checked"
+  /** Paths belong to an external root: its service checks the real location. */
+  | "external-root"
+  /** Says nothing about notes: still answers while a denied folder cannot be found. */
+  | "neutral"
+  /** Its answer is computed by Obsidian or Operon over the whole vault and cannot be separated. */
+  | "disabled";
+
+const each = <Rule extends DeniedFolderRule>(rule: Rule, names: string) =>
+  Object.fromEntries(names.trim().split(/\s+/u).map(name => [name, rule]));
+const lifecycle = (families: string, roles: string) =>
+  families.trim().split(/\s+/u).flatMap(family => roles.split(" ").map(role => `${family}_${role}`)).join(" ");
+
+/** Every published tool. One that is missing here is refused while folders are denied, and fails the suite. */
+export const DENIED_FOLDER_RULES: Readonly<Record<string, DeniedFolderRule>> = {
+  ...each("checked", `
+    obsidian_get_frontmatter obsidian_read_note obsidian_note_links obsidian_list_notes obsidian_global_search
+    obsidian_update_note obsidian_search_replace obsidian_delete_note obsidian_move_note
+    obsidian_manage_frontmatter obsidian_manage_tags obsidian_batch_frontmatter obsidian_manage_canvas
+    obsidian_validate_format obsidian_admin_filesystem obsidian_list_pending_operations obsidian_operation_close
+    obsidian_runtime_maintenance smart_semantic_search list_all_tasks query_tasks
+    bases_list bases_get_schema bases_query bases_create bases_upsert_config bases_upsert_rows
+    operon_status operon_get_configuration operon_list_tasks operon_query_tasks operon_get_task operon_adopt_task
+    operon_create_task operon_update_task operon_set_pinned operon_update_tasks operon_transition_task
+    operon_relocate_task operon_set_relationships operon_update_recurrence operon_convert_task`),
+  ...each("checked", lifecycle(`
+    obsidian_text_patch obsidian_frontmatter_patch obsidian_note_replace obsidian_note_create obsidian_note_delete
+    obsidian_note_move bases_rows_patch bases_formula_patch bases_config_patch bases_create obsidian_canvas_patch
+    obsidian_canvas_create asset_import`, "plan apply status")),
+  ...each("checked", lifecycle(`
+    obsidian_text_patch obsidian_frontmatter_patch obsidian_note_replace bases_formula_patch bases_config_patch
+    obsidian_canvas_patch`, "recover")),
+  ...each("external-root", `
+    external_list external_stat external_read external_handoff external_references_scan
+    external_move_plan external_move_status external_move_apply external_move_rollback`),
+  ...each("neutral", "obsidian_runtime_status external_runtime_status external_roots_list bases_functions"),
+  ...each("disabled", `
+    bases_check obsidian_save_journal_alerts
+    operon_query_saved_filter operon_find_tasks operon_resolve_task operon_get_relationships operon_build_context
+    operon_get_timer_state operon_get_diagnostics operon_validate operon_list_pending_recoveries
+    operon_recover_mutation operon_create_periodic_task operon_update_periodic_scheduling`),
+};
+
+/** Arguments that name a place in the vault. What only excludes a place needs no check. */
+const PATH_ARGUMENTS = new Set([
+  "path", "filePath", "dirPath", "searchInPath", "sourcePath", "destinationPath", "targetPath", "targetFolder",
+  "queryFilePath", "file", "base_id", "baseId", "targetIdentifier", "scopePath", "archiveDir",
+  "includePaths", "folders", "pathIncludes", "datePreparationPaths",
+]);
+/** Values the caller writes into a note: any text is allowed there. */
+const WRITTEN_VALUES = new Set(["set", "value", "properties", "fields", "spec", "patch", "json", "content", "yaml"]);
+/** The text and properties of an allowed note, or a definition the user wrote: returned as they are. */
+const OWN_TEXT = new Set([
+  "content", "frontmatter", "props", "computed", "properties", "fields", "metadata", "formulas", "views", "filters",
+  "linkText", "linkPath", "original", "displayText", "description", "snippet", "matches",
+]);
+const ANSWERED_PATHS = /^(?:id|file|filename|path|.*(?:Path|Paths|Folder|_path|_id))$/u;
+
+function assertArguments(value: unknown, key = ""): void {
+  if (typeof value === "string") {
+    if (PATH_ARGUMENTS.has(key)) deniedFolders().assertAllowed(value);
+  } else if (Array.isArray(value)) value.forEach(item => assertArguments(item, key));
+  else if (value && typeof value === "object") {
+    for (const [name, item] of Object.entries(value)) if (!WRITTEN_VALUES.has(name)) assertArguments(item, name);
+  }
+}
+
+function answersDenied(value: unknown, key = ""): boolean {
+  if (typeof value === "string") {
+    if (!ANSWERED_PATHS.test(key) || !/[\\/]/u.test(value)) return false;
+    return path.isAbsolute(value) ? deniedFolders().deniesAbsolute(value.replace(/:\d+$/u, "")) : deniedFolders().namesDenied(value);
+  }
+  if (Array.isArray(value)) return value.some(item => answersDenied(item, key));
+  return !!value && typeof value === "object" &&
+    Object.entries(value).some(([name, item]) => !OWN_TEXT.has(name) && answersDenied(item, name));
+}
+
+function assertAnswer(result: any): void {
+  for (const item of Array.isArray(result?.content) ? result.content : []) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(item?.text); } catch { continue; }
+    if (answersDenied(parsed)) throw deniedFolderRefusal();
+  }
+  if (answersDenied(result?.structuredContent)) throw deniedFolderRefusal();
+}
+
+/** Install after the public error boundary and before the vault instructions gate, which reads vault files. */
+export function installDeniedFoldersGate(server: McpServer): void {
+  if (!deniedFolders().active) return;
+  const register = server.registerTool.bind(server) as (...args: any[]) => any;
+  server.registerTool = ((name: string, configuration: any, callback: (...args: any[]) => any) =>
+    register(name, configuration, async (...args: any[]) => {
+      const rule = DENIED_FOLDER_RULES[name];
+      if (!rule || rule === "disabled") throw deniedFolderRefusal();
+      if (rule === "neutral") return callback(...args);
+      deniedFolders().assertLocated();
+      if (rule === "external-root") return callback(...args);
+      const input = args.length > 1 ? args[0] : undefined;
+      // The active note is whichever one the user has open: it may be a closed one.
+      if (input && "targetType" in input && input.targetType !== "filePath") throw deniedFolderRefusal();
+      assertArguments(input);
+      const result = await callback(...args);
+      assertAnswer(result);
+      return result;
+    })) as typeof server.registerTool;
+}

@@ -1653,6 +1653,7 @@ async function start() {
           }
           const stored = getStoredExternalMovePlan(parsed.data.planId);
           if (!stored) return unknownExternalMovePlan();
+          externalRootsService?.assertOpenPlan(stored);
           const storedBinding = stored.bindingIdentity?.bindingFingerprint;
           if (
             externalMoveCoordinator &&
