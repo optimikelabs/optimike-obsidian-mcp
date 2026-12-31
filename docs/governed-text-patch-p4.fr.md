@@ -26,8 +26,9 @@ hash avant écriture et le contenu privé, puis ne retourne qu’un reçu opaque
 
 Les opérations sont ordonnées et bornées. Regex, cible active, création de
 fichier, ressource non Markdown, frontmatter mal fermé et correspondance
-ambiguë sont refusés avant la création du plan enfant. Un frontmatter existant
-non canonique est normalisé et annoncé, même sans `frontmatterOperations`.
+ambiguë sont refusés avant la création du plan enfant. Un patch du corps
+ne change pas un octet du frontmatter ; ce qu’un plugin de dates actif réécrira est nommé
+dans [`frontmatterChanges`](governed-frontmatter-p1.fr.md#quand-autre-chose-doit-changer).
 Les vraies lignes de tâches Markdown sont
 protégées ; les exemples placés dans un bloc de code fenced restent du texte.
 
@@ -203,11 +204,9 @@ deux politiques d'écriture et la protection des dates s'appliquent. Un échec
 YAML ou un conflit refuse l'ensemble ; aucune moitié du patch n'est appliquée.
 
 La preuve distingue les plages du corps (coordonnées de chaque opération) et
-celles du frontmatter (entrée = sortie du compilateur corps après normalisation
-native annoncée). `composition` lie les hash intermédiaire et final. Hors de
-ces plages et de la normalisation annoncée, les octets sont préservés. Même
-sans cette option, un ancien frontmatter non canonique est normalisé et annoncé
-dans `frontmatterFormat.normalization` ; les écarts de type sont des avertissements.
+celles du frontmatter (entrée = sortie du compilateur corps). `composition` lie les
+hash intermédiaire et final. Hors de ces plages, les octets sont préservés. Les écarts
+de type sont des avertissements.
 
 ## Taille des reçus et diagnostic
 
@@ -249,7 +248,7 @@ Si le Bridge annonce `datePreparation.fileStatProvenance` mais que la preuve man
 
 Un Bridge qui n'annonce pas `fileStatProvenance` (0.9.1 ou antérieur) ne peut pas prouver une création ajoutée. Une note qui a besoin d'une préparation est alors refusée avant tout verrou ou envoi, avec `date_preparation_bridge_upgrade_required` et `mutationMayHaveApplied: false` : rien n'a été modifié et la note n'est pas verrouillée. L'agent appelant demande au propriétaire du coffre de mettre à jour l'Atomic Write Bridge en 0.9.2 ou plus, puis relance le plan ; il ne réessaie pas avant. Les notes qui ont déjà leur date de création et les notes hors gestion des dates restent utilisables avec un Bridge plus ancien.
 
-Quand le Bridge annonce qu’aucun plugin de dates n’est actif, aucune date n’est exigée, préparée ni promise : la note est modifiée telle quelle. Un plugin de dates actif qui ne peut pas dater la note, ou une commande absente, donne un refus `atomic_write_creation_property_missing`. Des réglages impossibles à vérifier après une écriture sont refusés avec `unsupported_date_property_configuration` avant que la note change, et `obsidian_runtime_status` annonce l’écriture de notes `blocked`. Un Bridge qui n’annonce pas les plugins de dates ne permet pas d’exclure une date ajoutée après l’écriture : une note sans date de création protégée est refusée avec `date_preparation_bridge_upgrade_required`. Après l’envoi à FDM, un échec ou une preuve insuffisante renvoie `date_preparation_unverified` et `mutationMayHaveApplied: true`. Quand le Bridge a répondu et qu'une vérification a échoué, l'erreur publique porte aussi `preparationCheck`, une sous-cause fermée sans chemin ni valeur : `fresh_read_mismatch`, `non_date_drift`, `created_drift`, `created_missing_or_duplicate`, `created_provenance_mismatch`, `modified_provenance_mismatch`, `provenance_missing_or_invalid`, `format_unqualified` ou `unclassified`. L'agent la signale à l'utilisateur et suit la [procédure pour les notes verrouillées par une préparation des dates](administrative-closure.fr.md#notes-verrouillées-par-une-préparation-des-dates) ; il ne relance jamais le plan en boucle. Le serveur journalise la même sous-cause en avertissement, sans chemin ni valeur. Un verrou durable empêche un rejeu automatique et les nouveaux plans sur cette cible, même après redémarrage ; après revue, `obsidian_operation_close` avec `datePreparationPaths` peut lever ce verrou si le Bridge prouve qu'aucun effet ne peut encore arriver. Si la préparation a normalisé le frontmatter, le reçu l’annonce dans `datePreparation.frontmatterNormalization` avec les empreintes source et préparée. Aucun patch n’est scellé sur un état incertain.
+Quand le Bridge annonce qu’aucun plugin de dates n’est actif, aucune date n’est exigée, préparée ni promise : la note est modifiée telle quelle. Un plugin de dates actif qui ne peut pas dater la note, ou une commande absente, donne un refus `atomic_write_creation_property_missing`. Des réglages impossibles à vérifier après une écriture sont refusés avec `unsupported_date_property_configuration` avant que la note change, et `obsidian_runtime_status` annonce l’écriture de notes `blocked`. Un Bridge qui n’annonce pas les plugins de dates ne permet pas d’exclure une date ajoutée après l’écriture : une note sans date de création protégée est refusée avec `date_preparation_bridge_upgrade_required`. Après l’envoi à FDM, un échec ou une preuve insuffisante renvoie `date_preparation_unverified` et `mutationMayHaveApplied: true`. Quand le Bridge a répondu et qu'une vérification a échoué, l'erreur publique porte aussi `preparationCheck`, une sous-cause fermée sans chemin ni valeur : `fresh_read_mismatch`, `non_date_drift`, `created_drift`, `created_missing_or_duplicate`, `created_provenance_mismatch`, `modified_provenance_mismatch`, `provenance_missing_or_invalid`, `format_unqualified` ou `unclassified`. L'agent la signale à l'utilisateur et suit la [procédure pour les notes verrouillées par une préparation des dates](administrative-closure.fr.md#notes-verrouillées-par-une-préparation-des-dates) ; il ne relance jamais le plan en boucle. Le serveur journalise la même sous-cause en avertissement, sans chemin ni valeur. Un verrou durable empêche une autre préparation ou un autre plan sur cette cible, même après redémarrage, tant que cette préparation peut encore agir. Le premier plan envoyé une fois que le Bridge prouve qu'aucun effet ne peut encore arriver (une minute après la fin de l'effet, ou Obsidian relancé) lève ce verrou ; `obsidian_operation_close` avec `datePreparationPaths` fait de même dans les profils `operational` et `full`. Si la préparation a normalisé le frontmatter, le reçu nomme ce qui a changé dans `datePreparation.frontmatterNormalization` (`reformattedProperties`, `movedProperties`, `removedBlankLines`, `lineEndings`), avec les empreintes source et préparée. Si la datation devait supprimer des commentaires ou changer le texte d’une valeur, le plan est d’abord refusé avec `date_preparation_would_remove_comments` ou `date_preparation_would_change_values`, et la note reste intacte. Aucun patch n’est scellé sur un état incertain.
 
 Le verrou reste tenu jusqu’au scellement du plan demandé. Si la préparation
 vérifiée a réussi mais que la compilation ou l’admission échoue ensuite, la

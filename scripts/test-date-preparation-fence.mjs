@@ -30,8 +30,15 @@ let now = Date.parse("2026-10-27T10:00:00Z");
 let fenceSupported = true;
 let resolveAvailable = true;
 let scenario = "success";
-const fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } });
+let fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } });
 const sent = [];
+const RETRY_AT = "2026-10-27T10:00:42.000Z";
+const AFTER_EFFECT = {
+  unchanged_after_effect: "date_preparation_unchanged",
+  arriving_after_effect: "date_preparation_sync_arriving",
+  unchanged_but_edited: "date_preparation_unchanged",
+  silent_after_effect: "atomic_write_creation_property_missing",
+};
 
 const fake = {
   ...nativeFormatFixture(binding),
@@ -61,12 +68,19 @@ const fake = {
     const refuse = (code, reasonCode) => { throw new McpError(code, "bridge refusal", { reasonCode }); };
     if (scenario === "changed_before_effect") refuse(BaseErrorCode.CONFLICT, "resource_changed");
     if (scenario === "fdm_pending") refuse(BaseErrorCode.CONFLICT, "date_preparation_fdm_pending");
+    if (scenario === "sync_arriving") throw new McpError(BaseErrorCode.CONFLICT, "bridge refusal", { reasonCode: "date_preparation_sync_arriving", retryAt: RETRY_AT });
     if (scenario === "command_missing") refuse(BaseErrorCode.VALIDATION_ERROR, "atomic_write_creation_property_missing");
     if (scenario === "lost_before_arrival") throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "no response");
     if (scenario === "replayed_after_effect") {
       // An earlier delivery of the same token passed the effect point; this one is refused.
       fence.enter(payload.fence)();
       refuse(BaseErrorCode.FORBIDDEN, "effect_fence_refused");
+    }
+    if (AFTER_EFFECT[scenario]) {
+      // The date manager ignored the command: the attempt settled without a change.
+      fence.enter(payload.fence)();
+      if (scenario === "unchanged_but_edited") content = content.replace("corps", "corps retouché");
+      throw new McpError(BaseErrorCode.CONFLICT, "bridge refusal", { reasonCode: AFTER_EFFECT[scenario], retryAt: RETRY_AT });
     }
     const settle = fence.enter(payload.fence);
     const statMs = Date.now();
@@ -85,6 +99,13 @@ const runtime = createGovernedNoteReplaceRuntime(fake);
 const locks = () => {
   const db = new DatabaseSync(journalPath, { readOnly: true });
   try { return db.prepare("SELECT count(*) AS n FROM obsidian_date_preparation_fences").get().n; } finally { db.close(); }
+};
+const review = () => {
+  const db = new DatabaseSync(journalPath, { readOnly: true });
+  try {
+    const { reasonCode, guarantee } = JSON.parse(db.prepare("SELECT evidence_json AS e FROM obsidian_date_preparation_fence_reviews ORDER BY rowid DESC LIMIT 1").get().e);
+    return { reasonCode, guarantee };
+  } finally { db.close(); }
 };
 async function plan() {
   try { return { source: await runtime.readForProjection(NOTE, true) }; }
@@ -111,13 +132,45 @@ try {
     assert.throws(() => fence.enter(sent.at(-1).fence), undefined, name);
   }
 
+  // 1b. A note Obsidian Sync just brought: retryable, dated refusal, no lock.
+  // 1c. The date manager ignored the command and the Bridge proved that nothing
+  // changed: no lock either, so the next plan runs without an owner review.
+  for (const [name, expected] of [
+    ["sync_arriving", "date_preparation_sync_arriving"],
+    ["arriving_after_effect", "date_preparation_sync_arriving"],
+    ["unchanged_after_effect", "atomic_write_creation_property_missing"],
+  ]) {
+    scenario = name;
+    const result = await plan();
+    assert.equal(reasonOf(result), expected, name);
+    assert.equal(locks(), 0, `${name} must not leave a lock`);
+    assert.equal(content, undated, name);
+    assert.throws(() => fence.enter(sent.at(-1).fence), undefined, name);
+    if (expected !== "date_preparation_sync_arriving") continue;
+    const { error: wire } = publicMcpToolErrorPayload(result.error, { operation: "obsidian_text_patch_plan", toolName: "obsidian_text_patch_plan", params: { path: NOTE } });
+    assert.equal(wire.details.retryAt, RETRY_AT);
+    assert.equal(wire.details.retryable, true);
+    assert.equal(wire.details.nextAction, "retry");
+    assert.equal(wire.details.mutationMayHaveApplied, false);
+    assert.match(wire.message, /Obsidian Sync.*Rien n'a été modifié.*pas verrouillée.*retryAt.*trois fois.*arrêtez.*personne/u);
+  }
+  // Without that proof, or when the note no longer has the same bytes, it stays.
+  for (const name of ["silent_after_effect", "unchanged_but_edited"]) {
+    scenario = name;
+    assert.equal(reasonOf(await plan()), "date_preparation_unverified", name);
+    assert.equal(locks(), 1, name);
+    now += 60_000;
+    assert.equal((await runtime.releaseDatePreparationLock(NOTE, { dryRun: false, reasonCode: "operator_review" })).result, "closed");
+    content = undated;
+  }
+
   // 2. The effect started and the response was lost: the lock stays.
   scenario = "lost_after_effect";
   assert.equal(reasonOf(await plan()), "date_preparation_unverified");
   assert.equal(locks(), 1);
   scenario = "success";
   const blocked = await plan();
-  assert.equal(reasonOf(blocked), "date_preparation_unverified", "a lock whose effect may have run is never auto-released");
+  assert.equal(reasonOf(blocked), "date_preparation_unverified", "a lock whose effect may have run is not released while that effect settles");
   assert.equal(locks(), 1);
   // Only the fenced administrative review releases it, after the quiet period.
   const settling = await runtime.releaseDatePreparationLock(NOTE, { dryRun: false, reasonCode: "operator_review" });
@@ -127,6 +180,32 @@ try {
   assert.equal(released.result, "closed");
   assert.equal(released.evidence.priorEffect, "may_have_occurred");
   assert.equal(locks(), 0);
+
+  // 2b. The standard profile has no obsidian_operation_close: under the same
+  // proof as that review, the next plan releases the lock itself.
+  for (const [name, wait] of [
+    ["silent_after_effect", () => { now += 60_000; }],
+    ["lost_after_effect", () => { now += 60_000; }],
+    ["lost_after_effect", () => { fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } }); }], // Obsidian restarted
+  ]) {
+    content = undated;
+    scenario = name;
+    assert.equal(reasonOf(await plan()), "date_preparation_unverified", name);
+    scenario = "success";
+    now += name === "silent_after_effect" ? 59_000 : 0;
+    assert.equal(reasonOf(await plan()), "date_preparation_unverified", `${name}: still settling`);
+    assert.equal(locks(), 1);
+    wait();
+    const next = await plan();
+    assert.equal(next.error, undefined, String(next.error));
+    assert.match(content, /création: /u);
+    // The plan that releases the lock says so: another conversation may have met the refusal.
+    assert.equal(next.source.datePreparation?.kind, name === "lost_after_effect" ? "earlier-preparation-released" : "date-manager-before-plan", name);
+    assert.match(next.source.datePreparation.message, /verrou vient d'être levé.*Dites-le à la personne/u);
+    assert.deepEqual(review(), { reasonCode: "automatic_settled", guarantee: "no_further_effect" });
+    runtime.releasePreparation(next.source);
+    assert.equal(locks(), 0);
+  }
 
   // 3. A lock left because the Bridge could not answer is released at the next
   // plan once the Bridge proves the attempt never started.
@@ -163,6 +242,7 @@ try {
   const resumed = await plan();
   assert.equal(resumed.error, undefined, String(resumed.error));
   assert.equal(resumed.source.datePreparation.kind, "date-manager-before-plan");
+  assert.doesNotMatch(resumed.source.datePreparation.message, /verrou/u, "an attempt that never started left nothing to report");
   assert.equal(locks(), 1, "a verified preparation stays bound to its plan until released");
   runtime.releasePreparation(resumed.source);
   assert.equal(locks(), 0);

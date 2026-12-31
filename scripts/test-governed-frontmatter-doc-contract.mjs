@@ -61,8 +61,10 @@ for (const tool of tools) {
   }
 }
 
-assert.match(contract, /actualDiff\(normalizedBefore, after\)/);
-assert.match(contractFr, /actualDiff\(normalizedBefore, after\)/);
+assert.match(contract, /actualDiff\(before, after\)/);
+assert.match(contractFr, /actualDiff\(before, after\)/);
+for (const name of ["frontmatterChanges", "requested_property", "date_plugin_rewrite", "server_rewrite", "date_preparation_would_remove_comments", "date_preparation_would_change_values"])
+  for (const content of [contract, contractFr]) assert.ok(content.includes(`\`${name}\``), name);
 assert.match(contract, /frontmatterFormat\.normalization/);
 assert.match(contract, /no longer accepts an alternate representation/i);
 assert.match(contractFr, /ne tolère plus une autre représentation/i);
@@ -114,14 +116,6 @@ assert.match(
 assert.match(contract, /fixed bounded marker/i);
 assert.match(contractFr, /marqueur fixe et borné/i);
 assert.match(
-  contract,
-  /targeted entries containing direct or[\s\S]*nested block scalars or multiline quoted scalars/i,
-);
-assert.match(
-  contractFr,
-  /entrées ciblées contenant des[\s\S]*scalaires de bloc directs ou imbriqués ou des scalaires quotés multilignes/i,
-);
-assert.match(
   adr,
   /targeted entries containing direct or nested YAML block scalars or multiline[\s\S]*quoted scalars/i,
 );
@@ -166,7 +160,7 @@ for (const file of [
 }
 assert.equal(
   pkg.scripts["test:governed-frontmatter"],
-  "npm run build && node scripts/test-governed-frontmatter-model.mjs && node scripts/test-frontmatter-p1-compiler.mjs && node scripts/test-frontmatter-p1-idempotency.mjs && node scripts/test-governed-frontmatter-mcp.mjs && node scripts/test-governed-frontmatter-http.mjs",
+  "npm run build && node scripts/test-governed-frontmatter-model.mjs && node scripts/test-frontmatter-p1-compiler.mjs && node --experimental-strip-types scripts/test-frontmatter-bytes-kept.mjs && node scripts/test-frontmatter-p1-idempotency.mjs && node scripts/test-governed-frontmatter-mcp.mjs && node scripts/test-governed-frontmatter-http.mjs",
 );
 assert.equal(
   pkg.scripts["smoke:governed-frontmatter-live"],

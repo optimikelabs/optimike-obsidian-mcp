@@ -3,7 +3,11 @@
 // for a live governed checkpoint. Native retry/new-file delays and dates stay owned by FDM.
 export function installFdmSettlementSignal(plugin) {
   const entries = new Map();
-  const epoch = globalThis.crypto.randomUUID();
+  // The add-on's own version. It travels in the epoch, a version 8 UUID whose next three digits hold it, so any Bridge
+  // carries it to the MCP server. Earlier add-ons used a random UUID, version 4.
+  const version = 3;
+  const random = globalThis.crypto.randomUUID();
+  const epoch = random.slice(0, 14) + '8' + version.toString(16).padStart(3, '0') + random.slice(18);
   let alive = true;
   const methods = [];
   const ttl = 300000;
@@ -15,6 +19,10 @@ export function installFdmSettlementSignal(plugin) {
     for (const [key, row] of entries) if (Date.now() - row.started > ttl) entries.delete(key);
     while (entries.size > 512) entries.delete(entries.keys().next().value);
   }
+  // "unchanged": FDM compared the note with its record and has nothing to date. With its default setting, which follows
+  // the body only, every property edit ends this way. No retry follows, so waiting for another pass would never end.
+  const settled = result => result?.status === 'ok' ? result.deferred !== true && !result.blocked
+    : result?.status === 'ignored' && result.reason === 'unchanged';
   const rows = path => [...entries.values()].filter(row => row.path === path);
   function changed(file) {
     for (const row of rows(file.path)) { row.generation++; row.completed = -1; }
@@ -39,7 +47,7 @@ export function installFdmSettlementSignal(plugin) {
         let observedHash;
         if (name === 'processFileWithLock' && selected.some((row, index) => row.active
           && row.barrier === barriers[index] && row.generation === generations[index])
-          && result?.status === 'ok' && result.deferred !== true && !result.blocked) {
+          && settled(result)) {
           try { observedHash = await digest(await plugin.app.vault.read(file)); } catch { /* no acknowledgement */ }
         }
         selected.forEach((row, index) => {
@@ -56,7 +64,8 @@ export function installFdmSettlementSignal(plugin) {
     methods.push([name, original, wrapped]);
   }
   const api = {
-    contractVersion: 1, implementation: 'elysia-fdm-1.6.0-v2', epoch,
+    // The implementation names what the Bridge may rely on, unchanged since the second version: Bridges admit only known names.
+    contractVersion: 1, implementation: 'elysia-fdm-1.6.0-v2', version, epoch,
     modifyDebounceMs(file) {
       prune();
       // The checkpoint is admitted by the Bridge before CAS. Only the original

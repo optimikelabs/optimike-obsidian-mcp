@@ -259,6 +259,8 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   // Asset host refusal: the hostname the caller itself supplied, nothing more.
   "refusedHost",
   "retryable",
+  // UTC instant from which a retryable refusal can be sent again.
+  "retryAt",
   "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
@@ -608,7 +610,10 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "date_preparation_unverified",
   "date_preparation_bridge_upgrade_required",
   "date_preparation_fdm_pending",
+  "date_preparation_sync_arriving",
   "date_preparation_not_started",
+  "date_preparation_would_remove_comments",
+  "date_preparation_would_change_values",
   "note_replace_base_changed",
   "note_write_bridge_upgrade_required",
   "markdown_bom_base_projection_unsupported",
@@ -618,6 +623,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "frontmatter_format_capability_missing",
   "frontmatter_format_changed",
   "frontmatter_empty_mapping_date_management",
+  "create_dates_require_frontmatter",
   "REVISION_CONFLICT",
   "OPERON_BRIDGE_REQUEST_INVALID",
   "OPERON_BRIDGE_UNAUTHORIZED",
@@ -755,7 +761,7 @@ const TARGET_BASE_FEATURES = new Set([
 
 function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "requestId") return UUID.test(value);
-  if (field === "timestamp") {
+  if (field === "timestamp" || field === "retryAt") {
     return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(value);
   }
   if (field === "transport") {
@@ -956,11 +962,19 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "invalid_frontmatter")
     return "Le frontmatter doit être une table YAML valide sans clés dupliquées.";
   if (reasonCode === "date_preparation_unverified")
-    return "La préparation des dates a pu modifier ou normaliser la note. Utilisez obsidian_operation_close avec datePreparationPaths pour une revue administrative avant reprise.";
+    return "La préparation des dates a pu ajouter des dates à la note ou en normaliser l'en-tête, sans vérification possible : les plans sur cette note sont bloqués par un verrou. Relisez la note et dites à la personne ce qui a changé, ou que vous ne pouvez pas le savoir si vous ne l'aviez pas lue avant. Attendez une minute, puis relancez le plan : le verrou se lève dès que cette préparation ne peut plus agir. Avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi.";
   if (reasonCode === "date_preparation_bridge_upgrade_required")
     return "La note n'a pas encore de date de création et le Bridge installé ne peut pas prouver celle que le gestionnaire de dates écrirait. Rien n'a été modifié et la note n'est pas verrouillée. Demandez au propriétaire du coffre de mettre à jour l'Atomic Write Bridge (0.9.2 ou plus), puis relancez le plan. Ne réessayez pas avant.";
+  if (reasonCode === "date_preparation_would_remove_comments")
+    return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter cette date dans Obsidian ou de déplacer ces commentaires dans le corps de la note, puis relancez le plan. Ne réessayez pas avant.";
+  if (reasonCode === "date_preparation_would_change_values")
+    return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates changerait le texte d'une valeur de ses propriétés, comme 1.50 qui devient 1.5 ou 007 qui devient 7. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter lui-même la date de création dans Obsidian, en mode source, puis relancez le plan : il nommera avant l'accord ce que le plugin de dates réécrira. Les guillemets transforment un nombre en texte : ne les conseillez que pour un code ou un numéro de téléphone, comme 007 ou 0612345678. Ne réessayez pas avant.";
+  if (reasonCode === "create_dates_require_frontmatter")
+    return "La note n'a pas été créée. Un plugin de dates est actif dans ce coffre et le contenu n'a aucune propriété : ajoutez au moins une propriété en tête de la note, puis relancez le plan.";
   if (reasonCode === "date_preparation_fdm_pending")
     return "Le gestionnaire de dates ou une autre préparation occupe encore la file ; rien n'a été modifié par cette préparation. Relancez le plan dans une trentaine de secondes.";
+  if (reasonCode === "date_preparation_sync_arriving")
+    return "Obsidian Sync vient d'apporter cette note, et le gestionnaire de dates n'y écrit rien pendant environ une minute. Rien n'a été modifié et la note n'est pas verrouillée. Relancez le plan à partir de l'heure indiquée dans retryAt (UTC). Si ce refus revient trois fois, arrêtez et dites à la personne qu'Obsidian Sync n'a pas fini d'apporter cette note.";
   if (reasonCode === "date_preparation_not_started")
     return "La préparation des dates n'a pas démarré ; rien n'a été modifié par cette préparation. Relisez la note puis relancez le plan.";
   if (reasonCode === "note_write_bridge_upgrade_required")
@@ -972,7 +986,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "note_replace_date_preparation_required")
     return "La note doit recevoir une date de création. Ouvrez-la et enregistrez-la dans Obsidian, attendez que le gestionnaire de dates ait terminé, puis relisez-la avec obsidian_read_note et reconstruisez le remplacement à partir du contenu et de l’empreinte renvoyés.";
   if (reasonCode === "note_replace_date_preparation_locked")
-    return "Une préparation de date précédente reste verrouillée. Demandez au propriétaire du coffre de la vérifier avec obsidian_operation_close et datePreparationPaths. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
+    return "Une préparation de date précédente reste verrouillée. Après une minute de calme, un plan obsidian_text_patch ou obsidian_frontmatter_patch sur cette note lève le verrou ; avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
   if (reasonCode === "effect_attempt_limit_reached")
     return "La limite de tentatives de cette opération est atteinte. Consultez son statut avant toute nouvelle action ; ne rejouez pas un effet incertain.";
   if (reasonCode === "atomic_bridge_version_unsupported")

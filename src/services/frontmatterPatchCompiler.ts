@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
+import { parse } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { yamlComments, yamlTags, yamlProperties, type SourceComment } from "./frontmatterSource.js";
 
 export type FrontmatterJsonValue =
   | null
@@ -40,6 +43,8 @@ export type FrontmatterPatchProof = {
 export type CompiledFrontmatterPatch = {
   operations: FrontmatterPatchOperation[];
   nextContent: string;
+  /** Comments inside the lines of a changed property that its new lines cannot carry. */
+  removedComments: string[];
   proof: FrontmatterPatchProof;
 };
 
@@ -52,13 +57,14 @@ type SourceLine = {
 
 type SourceEntry = {
   key: string;
-  normalizedKey: string;
+  /** The key as written, quotes included. */
+  rawKey: string;
   start: number;
   end: number;
-  blockScalarIsUnsupported: boolean;
-  multilineQuotedScalarIsUnsupported: boolean;
-  leadingCommentIsAmbiguous: boolean;
-  trailingCommentIsAmbiguous: boolean;
+  /** The end-of-line comment of the property, with the spaces before it. */
+  lineComment?: string;
+  /** Every other comment inside the property's lines. */
+  innerComments: string[];
 };
 
 type FrontmatterSource = {
@@ -67,10 +73,9 @@ type FrontmatterSource = {
   contentEnd: number;
   closingEnd: number;
   body: string;
-  lines: SourceLine[];
+  values: Record<string, unknown>;
   entries: Map<string, SourceEntry>;
   appendOffset: number;
-  trailingCommentIsAmbiguous: boolean;
 };
 
 type Edit = {
@@ -82,7 +87,6 @@ type Edit = {
 };
 
 const BARE_KEY = /^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u;
-const TOP_LEVEL_ENTRY = /^([\p{L}\p{N}_][\p{L}\p{N}_.-]*):(.*)$/u;
 const MAX_OPERATIONS = 64;
 const MAX_VALUE_DEPTH = 24;
 const MAX_RENDERED_VALUE_BYTES = 256 * 1024;
@@ -140,14 +144,6 @@ function splitLines(content: string, start: number, end: number): SourceLine[] {
     cursor = hasEol ? newline + 1 : end;
   }
   return lines;
-}
-
-function isCommentLine(line: SourceLine): boolean {
-  return line.text.trimStart().startsWith("#");
-}
-
-function isTopLevelSeparator(line: SourceLine): boolean {
-  return line.text.trim() === "" || isCommentLine(line);
 }
 
 function quotedScalarMayStart(
@@ -231,12 +227,7 @@ function blockScalarHeaderIndent(code: string): number | undefined {
   return code.match(/^[ \t]*/u)?.[0].length ?? 0;
 }
 
-function scanYamlFeatures(lines: SourceLine[]): {
-  blockScalarHeaderLines: Set<number>;
-  multilineQuotedScalarLines: Set<number>;
-} {
-  const blockScalarHeaderLines = new Set<number>();
-  const multilineQuotedScalarLines = new Set<number>();
+function rejectUnsupportedYamlFeatures(lines: SourceLine[]): void {
   let blockScalarIndent: number | undefined;
   let quote: "'" | '"' | undefined;
   let flowDepth = 0;
@@ -248,35 +239,13 @@ function scanYamlFeatures(lines: SourceLine[]): {
       }
       blockScalarIndent = undefined;
     }
-    const initialQuote = quote;
-    const scanned = stripQuotedAndComment(line.text, initialQuote, flowDepth);
+    const scanned = stripQuotedAndComment(line.text, quote, flowDepth);
     const code = scanned.code;
     quote = scanned.quote;
     flowDepth = scanned.flowDepth;
-    if (initialQuote !== undefined || quote !== undefined) {
-      multilineQuotedScalarLines.add(index);
-    }
     if (/^\s*<<\s*:/u.test(code)) {
       fail("YAML merge keys are outside the P1 source-preserving subset.", {
         reason: "yaml_merge_key_unsupported",
-        line: index + 2,
-      });
-    }
-    if (/(^|[\s[{:,-])&[\p{L}\p{N}_-]+/u.test(code)) {
-      fail("YAML anchors are outside the P1 source-preserving subset.", {
-        reason: "yaml_anchor_unsupported",
-        line: index + 2,
-      });
-    }
-    if (/(^|[\s[{:,-])\*[\p{L}\p{N}_-]+/u.test(code)) {
-      fail("YAML aliases are outside the P1 source-preserving subset.", {
-        reason: "yaml_alias_unsupported",
-        line: index + 2,
-      });
-    }
-    if (/(^|[\s[{:,-])![^\s,[\]{}]+/u.test(code)) {
-      fail("Explicit YAML tags are outside the P1 source-preserving subset.", {
-        reason: "yaml_tag_unsupported",
         line: index + 2,
       });
     }
@@ -287,11 +256,7 @@ function scanYamlFeatures(lines: SourceLine[]): {
       });
     }
     blockScalarIndent = blockScalarHeaderIndent(code);
-    if (blockScalarIndent !== undefined) {
-      blockScalarHeaderLines.add(index);
-    }
   }
-  return { blockScalarHeaderLines, multilineQuotedScalarLines };
 }
 
 function parseFrontmatterSource(content: string): FrontmatterSource {
@@ -331,8 +296,14 @@ function parseFrontmatterSource(content: string): FrontmatterSource {
   // Obsidian may serialize the YAML as LF while preserving a CRLF delimiter.
   const eol = source.includes("\n") && !source.includes("\r\n") ? "\n" : openingEol;
   const lines = splitLines(content, contentStart, closingStart);
-  const { blockScalarHeaderLines, multilineQuotedScalarLines } =
-    scanYamlFeatures(lines);
+  rejectUnsupportedYamlFeatures(lines);
+  const [tag] = yamlTags(source);
+  if (tag) {
+    fail("Explicit YAML tags are outside the P1 source-preserving subset.", {
+      reason: "yaml_tag_unsupported",
+      line: source.slice(0, tag.start).split("\n").length + 1,
+    });
+  }
 
   let parsed: unknown;
   try {
@@ -352,109 +323,38 @@ function parseFrontmatterSource(content: string): FrontmatterSource {
     });
   }
 
-  const starts: Array<{
-    key: string;
-    normalizedKey: string;
-    lineIndex: number;
-  }> = [];
-  const seen = new Set<string>();
-  let activeEntry = false;
-
-  for (const [lineIndex, line] of lines.entries()) {
-    if (isTopLevelSeparator(line)) continue;
-    if (/^[ \t]/u.test(line.text)) {
-      if (!activeEntry) {
-        fail("Indented YAML appeared before any supported top-level key.", {
-          reason: "unsupported_yaml_layout",
-          line: lineIndex + 2,
-        });
-      }
-      continue;
-    }
-    const match = line.text.match(TOP_LEVEL_ENTRY);
-    if (!match) {
-      fail(
-        "P1 only patches conservative top-level bare-key YAML. Unsupported top-level syntax was found.",
-        { reason: "unsupported_top_level_yaml", line: lineIndex + 2 },
-      );
-    }
-    const key = match[1];
-    const normalizedKey = normalizeKey(key);
-    if (seen.has(normalizedKey)) {
+  const properties = yamlProperties(source);
+  if (!properties) {
+    fail(
+      "Only a frontmatter written as one property per line can be patched.",
+      { reason: "unsupported_top_level_yaml" },
+    );
+  }
+  const comments = yamlComments(source);
+  const entries = new Map<string, SourceEntry>();
+  for (const property of properties) {
+    const normalizedKey = normalizeKey(property.key);
+    if (entries.has(normalizedKey)) {
       fail("Duplicate or case-colliding frontmatter keys are not patchable.", {
         reason: "duplicate_frontmatter_key",
-        key,
+        key: property.key,
       });
     }
-    seen.add(normalizedKey);
-    starts.push({
-      key,
-      normalizedKey,
-      lineIndex,
+    const inside = comments.filter(comment => comment.start >= property.start && comment.start < property.end);
+    const onLineAt = (offset: number) => (comment: SourceComment) =>
+      !source.slice(Math.min(offset, comment.start), Math.max(offset, comment.start)).includes("\n");
+    // The property's own comment ends its first line or, for a value that is not a block list or mapping, its last.
+    const own = inside.find(onLineAt(property.start)) ??
+      (property.blockCollection ? undefined : inside.find(comment => comment.end >= source.slice(0, property.end).trimEnd().length));
+    const gap = own && /[ \t]*$/u.exec(source.slice(property.start, own.start))![0];
+    entries.set(normalizedKey, {
+      key: property.key,
+      rawKey: source.slice(property.start, property.keyEnd),
+      start: contentStart + property.start,
+      end: contentStart + property.end,
+      ...(own ? { lineComment: gap + own.text } : {}),
+      innerComments: inside.filter(comment => comment !== own).map(comment => comment.text),
     });
-    activeEntry = true;
-  }
-
-  const entries = new Map<string, SourceEntry>();
-  for (const [index, start] of starts.entries()) {
-    const startLine = lines[start.lineIndex];
-    let firstPrecedingSeparatorLineIndex = start.lineIndex - 1;
-    while (
-      firstPrecedingSeparatorLineIndex >= 0 &&
-      isTopLevelSeparator(lines[firstPrecedingSeparatorLineIndex])
-    ) {
-      firstPrecedingSeparatorLineIndex -= 1;
-    }
-    const leadingCommentIsAmbiguous = lines
-      .slice(firstPrecedingSeparatorLineIndex + 1, start.lineIndex)
-      .some(isCommentLine);
-    const nextStartLineIndex = starts[index + 1]?.lineIndex ?? lines.length;
-    let blockScalarIsUnsupported = false;
-    let multilineQuotedScalarIsUnsupported = false;
-    for (
-      let lineIndex = start.lineIndex;
-      lineIndex < nextStartLineIndex;
-      lineIndex += 1
-    ) {
-      if (blockScalarHeaderLines.has(lineIndex)) {
-        blockScalarIsUnsupported = true;
-      }
-      if (multilineQuotedScalarLines.has(lineIndex)) {
-        multilineQuotedScalarIsUnsupported = true;
-      }
-    }
-    let lastOwnedLineIndex = nextStartLineIndex - 1;
-    while (
-      lastOwnedLineIndex > start.lineIndex &&
-      isTopLevelSeparator(lines[lastOwnedLineIndex])
-    ) {
-      lastOwnedLineIndex -= 1;
-    }
-    const end = lines[lastOwnedLineIndex]?.endWithEol ?? startLine.endWithEol;
-    const trailingCommentIsAmbiguous = lines
-      .slice(lastOwnedLineIndex + 1, nextStartLineIndex)
-      .some(isCommentLine);
-    entries.set(start.normalizedKey, {
-      key: start.key,
-      normalizedKey: start.normalizedKey,
-      start: startLine.start,
-      end,
-      blockScalarIsUnsupported,
-      multilineQuotedScalarIsUnsupported,
-      leadingCommentIsAmbiguous,
-      trailingCommentIsAmbiguous,
-    });
-  }
-
-  let appendOffset = closingStart;
-  let trailing = lines.length - 1;
-  let trailingCommentIsAmbiguous = false;
-  while (trailing >= 0 && isTopLevelSeparator(lines[trailing])) {
-    if (isCommentLine(lines[trailing])) {
-      trailingCommentIsAmbiguous = true;
-    }
-    appendOffset = lines[trailing].start;
-    trailing -= 1;
   }
 
   return {
@@ -463,10 +363,10 @@ function parseFrontmatterSource(content: string): FrontmatterSource {
     contentEnd: closingStart,
     closingEnd,
     body: content.slice(closingEnd),
-    lines,
+    values: (parsed ?? {}) as Record<string, unknown>,
     entries,
-    appendOffset,
-    trailingCommentIsAmbiguous,
+    // New properties follow the last one; comments and blank lines after it stay last.
+    appendOffset: properties.length ? contentStart + properties.at(-1)!.end : closingStart,
   };
 }
 
@@ -594,6 +494,32 @@ function applyEdits(
   return { nextContent, untouchedSource };
 }
 
+/** Reads the result again: the requested keys hold the requested values, every other key keeps its own. */
+function assertOnlyRequestedValuesChanged(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  yaml: string,
+  operations: FrontmatterPatchOperation[],
+): void {
+  const targets = new Set(operations.map(operation => normalizeKey(operation.key)));
+  const others = (values: Record<string, unknown>) => Object.entries(values).filter(([key]) => !targets.has(normalizeKey(key)));
+  let written: Map<string, unknown>;
+  try {
+    written = new Map(Object.entries((parse(yaml, { logLevel: "silent" }) ?? {}) as Record<string, unknown>)
+      .map(([key, value]) => [normalizeKey(key), value]));
+  } catch {
+    written = new Map();
+  }
+  const holds = operations.every(operation => {
+    const key = normalizeKey(operation.key);
+    return operation.op === "delete" ? !written.has(key)
+      : written.has(key) && frontmatterCanonicalDigest(written.get(key)) === frontmatterCanonicalDigest(operation.value);
+  });
+  if (!holds || !isDeepStrictEqual(others(before), others(after))) {
+    fail("The patched frontmatter does not read back as requested.", { reason: "frontmatter_native_render_invalid" });
+  }
+}
+
 export function compileFrontmatterPatch(
   content: string,
   operations: FrontmatterPatchOperation[],
@@ -604,24 +530,17 @@ export function compileFrontmatterPatch(
   const source = parseFrontmatterSource(content);
   const edits: Edit[] = [];
   const additions: string[] = [];
+  const removedComments: string[] = [];
 
   for (const operation of canonicalOperations) {
     const normalized = normalizeKey(operation.key);
     const entry = source.entries.get(normalized);
-    if (entry?.blockScalarIsUnsupported) {
-      fail(
-        "P1 cannot prove a complete source range for a targeted YAML block scalar.",
-        { reason: "target_block_scalar_unsupported", key: operation.key },
-      );
-    }
-    if (entry?.multilineQuotedScalarIsUnsupported) {
-      fail(
-        "P1 cannot prove a complete source range for a targeted multiline quoted YAML scalar.",
-        {
-          reason: "target_multiline_quoted_scalar_unsupported",
-          key: operation.key,
-        },
-      );
+    // "é" may be stored as one character or two: both look the same, Obsidian reads two properties.
+    if (!entry && [...source.entries.keys()].some(key => key.normalize("NFC") === normalized.normalize("NFC"))) {
+      fail("This property exists under another Unicode form of the same name.", {
+        reason: "duplicate_frontmatter_key",
+        key: operation.key,
+      });
     }
     if (operation.op === "delete") {
       if (!entry) {
@@ -630,12 +549,8 @@ export function compileFrontmatterPatch(
           key: operation.key,
         });
       }
-      if (entry.leadingCommentIsAmbiguous || entry.trailingCommentIsAmbiguous) {
-        fail(
-          "Cannot delete a key adjacent to comments with ambiguous ownership.",
-          { reason: "ambiguous_delete_comment", key: operation.key },
-        );
-      }
+      // Comments on their own lines around the property stay where they are.
+      removedComments.push(...(entry.lineComment ? [entry.lineComment.trim()] : []), ...entry.innerComments);
       edits.push({
         key: entry.key,
         operation: "delete",
@@ -657,12 +572,14 @@ export function compileFrontmatterPatch(
     }
     const replacement = rendered ?? `${entry?.key ?? operation.key}: ${jsonValue}${source.eol}`;
     if (entry) {
+      const line = entry.rawKey + replacement.slice(entry.key.length);
+      removedComments.push(...entry.innerComments);
       edits.push({
         key: entry.key,
         operation: "set",
         start: entry.start,
         end: entry.end,
-        replacement,
+        replacement: entry.lineComment ? line.replace(/\r?\n/u, eol => entry.lineComment + eol) : line,
       });
     } else {
       additions.push(replacement);
@@ -670,12 +587,6 @@ export function compileFrontmatterPatch(
   }
 
   if (additions.length > 0) {
-    if (source.trailingCommentIsAmbiguous) {
-      fail(
-        "Cannot insert a new key while trailing frontmatter comments have ambiguous ownership.",
-        { reason: "ambiguous_trailing_comment" },
-      );
-    }
     edits.push({
       key: ADDITIONS_RANGE_MARKER,
       operation: "set",
@@ -693,6 +604,9 @@ export function compileFrontmatterPatch(
     });
   }
 
+  assertOnlyRequestedValuesChanged(source.values, after.values,
+    nextContent.slice(after.contentStart, after.contentEnd), canonicalOperations);
+
   const authorizedRanges = edits
     .sort((left, right) => left.start - right.start || left.end - right.end)
     .map((edit) => ({
@@ -707,6 +621,7 @@ export function compileFrontmatterPatch(
   return {
     operations: canonicalOperations,
     nextContent,
+    removedComments,
     proof: {
       contractVersion: 1,
       compilerVersion: 1,

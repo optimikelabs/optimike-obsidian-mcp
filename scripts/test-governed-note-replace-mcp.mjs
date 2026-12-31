@@ -625,9 +625,9 @@ try {
       path: FIXTURE_PATH,
       nextContent: `---\n${PROTECTED_LINE}\nstatut: 'actif'\n---\nPRIVATE-FORMAT-BODY\n`,
       idempotencyKey: "noncanonical-replacement",
-    }, true);
-    assert.equal(response.payload.reason, "frontmatter_not_obsidian_canonical");
-    assert.equal(response.payload.expectedFrontmatter, `---\n${PROTECTED_LINE}\nstatut: actif\n---`);
+    });
+    assert.equal(response.payload.phase, "planned");
+    assert.equal(response.payload.frontmatterFormat.normalization.applied, false);
     assert.doesNotMatch(JSON.stringify(response.result), /PRIVATE-FORMAT-BODY/);
   }
   const listed = await session.client.listTools();

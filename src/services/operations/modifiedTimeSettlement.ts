@@ -25,6 +25,8 @@ export type ModifiedTimeSettlementEvidence = {
   observedSha256: string;
   observedAt: string;
   authorizedFrontmatterFormatKeys?: string[];
+  /** The plugin wrote the header again, exactly in the form sealed with the plan. */
+  frontmatterRewritten?: true;
 };
 
 const STRICT_LOCAL_DATETIME =
@@ -75,8 +77,9 @@ function propertyValue(line: string, propertyName: string): string | undefined {
   const normalized = lineWithoutCarriageReturn(line);
   const prefix = `${propertyName}:`;
   if (!normalized.startsWith(prefix)) return undefined;
-  const value = normalized.slice(prefix.length).trim();
-  return value || undefined;
+  const raw = normalized.slice(prefix.length);
+  if (!/^[ \t]/u.test(raw) || raw.includes("\r")) return undefined;
+  return raw.trim() || undefined;
 }
 
 function propertyOccurrences(

@@ -5,7 +5,10 @@
 When automatic dates are active, an empty YAML mapping (`{}`) is refused before
 creation with `frontmatter_empty_mapping_date_management`: the date manager
 would remove the mapping marker, which cannot be justified by date-line-only
-settlement. Supply a nonempty canonical mapping or omit the frontmatter.
+settlement. Content without any frontmatter is refused with
+`create_dates_require_frontmatter`: the dates the plugin would add could not be told
+from another change. Both refusals come from the plan: the note is not created. Supply
+at least one property, in Obsidian's canonical form.
 
 `obsidian_note_create_plan`, `obsidian_note_create_apply`, `obsidian_note_create_status` form a three-tool family for live Bridge creation (and optional governed headless publication when explicitly configured; see [Headless server profile](headless-server-profile.md#creating-new-notes-without-obsidian-laboratory)). The existing process-owned SQLite journal is reused; there is no second durable runtime and no synthetic recover endpoint. Planning stores an exact private content snapshot and an observed-absence proof. Apply on the live Bridge requires the sealed target/backend/date-policy identity and independent `allowNoteCreates` Bridge grant (false by default); headless publication uses its own explicit server configuration. Guarded/full MCP write policy permits explicit bounded content; readonly rejects new plans/effects.
 

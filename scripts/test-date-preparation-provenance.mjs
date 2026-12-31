@@ -299,7 +299,7 @@ try {
       assert.equal(locked.error.details.reasonCode, "date_preparation_unverified");
       assert.equal(locked.error.details.preparationCheck, "created_provenance_mismatch");
       assert.equal(locked.error.details.mutationMayHaveApplied, true);
-      assert.match(locked.error.message, /obsidian_operation_close avec datePreparationPaths/u);
+      assert.match(locked.error.message, /relancez le plan : le verrou se lève.*obsidian_operation_close et datePreparationPaths/u);
       capability = false;
       scenario = {};
       const old = await call("wire_old_bridge", "wire-old-bridge");

@@ -11,7 +11,10 @@ Local REST API `5.4.0` was exercised on the read and governed-write paths descri
 FDM means **Frontmatter Date Manager**, the plugin that owns automatic note date
 updates. The optional add-on signals completed processing to Atomic Write Bridge,
 so the MCP can verify final bytes sooner without owning timestamp writes.
+You do not need it: without it, edits are checked the same way, about 40 seconds later
+with FDM's default settings. It is not available for FDM 1.7.0.
 Installation is restricted to the audited FDM 1.6.0 build, with explicit backup
 and rollback in [the procedure](fdm-completion.md#optional-installation-and-rollback).
+If a receipt says `completionAddOn: outdated`, [replace the add-on](fdm-completion.md#replace-an-earlier-add-on).
 
 Semantic search with the Smart Connections built-in model (default BGE Micro) needs the optional `@huggingface/transformers` package next to the MCP: `npm install @huggingface/transformers`. It is not installed by default because it adds about 470 MB; Ollama and OpenAI-compatible setups do not need it. See [embedders](../README_EMBEDDERS.md).

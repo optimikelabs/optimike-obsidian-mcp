@@ -7,6 +7,8 @@ on:
       - ".github/workflows/p1-governed-frontmatter.yml"
       - "src/services/frontmatterPatchCompiler.ts"
       - "src/services/frontmatterProjectionRuntime.ts"
+      - "src/services/frontmatterSource.ts"
+      - "src/services/obsidianFrontmatterFormat.ts"
       - "src/mcp-server/tools/governedFrontmatterTools/**"
       - "src/mcp-server/tools/governedNoteReplaceTools/**"
       - "src/services/operations/obsidianNoteReplace*.ts"
@@ -15,7 +17,7 @@ on:
       - "scripts/fixtures/obsidian-note-replace-create-worker.mjs"
       - "scripts/models/governed-single-resource-model.mjs"
       - "scripts/test-governed-frontmatter-*.mjs"
-      - "scripts/test-frontmatter-p1-*.mjs"
+      - "scripts/test-frontmatter-*.mjs"
       - "scripts/smoke-governed-frontmatter-live.mjs"
       - "docs/adr/ADR-Governed-Frontmatter-P1.md"
   workflow_dispatch:
@@ -47,6 +49,7 @@ jobs:
       - run: node scripts/test-governed-frontmatter-model.mjs
       - run: npm run build
       - run: node scripts/test-frontmatter-p1-compiler.mjs
+      - run: node --experimental-strip-types scripts/test-frontmatter-bytes-kept.mjs
       - run: node scripts/test-frontmatter-p1-idempotency.mjs
       - run: node scripts/test-governed-frontmatter-mcp.mjs
       - run: node scripts/test-governed-frontmatter-http.mjs

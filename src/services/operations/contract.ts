@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FrontmatterAssessment } from "../obsidianFrontmatterFormat.js";
+import type { FrontmatterAssessment, FrontmatterChange } from "../obsidianFrontmatterFormat.js";
 
 export const OPERATION_RUNTIME_CONTRACT_VERSION = 1 as const;
 
@@ -50,6 +50,8 @@ export type OperationReceipt = {
       | "verified"
       | "compensated"
       | "unverified";
+    /** The optional completion add-on installed in Frontmatter Date Manager is older than this server expects. */
+    completionAddOn?: { state: "outdated"; message: string };
   };
   refusal?: {
     observedVaultPath?: string;
@@ -57,9 +59,12 @@ export type OperationReceipt = {
     message: string;
     mutationMayHaveApplied: boolean;
   };
-  datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
-    frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string } };
+  datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management" | "earlier-preparation-released"; message: string; lineEndingsNormalized?: true;
+    frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string }
+      & Partial<Omit<FrontmatterChange, "cause" | "plugins" | "removedComments">> };
   frontmatterFormat?: FrontmatterAssessment;
+  /** What the header loses or may lose beyond the requested values, with its text. Absent when nothing is lost. */
+  frontmatterChanges?: FrontmatterChange[];
   /** Headless sealed writes only: what the date policy changed between the
    * submitted content and the content it describes. With `datesSetAt: "apply"`,
    * the date values are set by the application: before it, the sealed preview;
