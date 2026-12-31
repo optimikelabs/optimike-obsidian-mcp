@@ -7,6 +7,12 @@ import { getWritePolicyStatus } from "../writePolicy.js";
 
 export const HEADLESS_MARKDOWN_FAMILIES = ["note-replace", "text-patch", "frontmatter-patch", "note-create"] as const;
 export type HeadlessMarkdownFamily = typeof HEADLESS_MARKDOWN_FAMILIES[number];
+/** The families that change an existing note. A targeted patch is sealed as the complete next note, so all three are
+ * published by one path: the same worker, exchange, save journal, Sync check, vault authorization and recovery. */
+export type HeadlessReplacementFamily = Exclude<HeadlessMarkdownFamily, "note-create">;
+export function isHeadlessReplacement(family: HeadlessMarkdownFamily | undefined): family is HeadlessReplacementFamily {
+  return family !== undefined && family !== "note-create";
+}
 
 /** Requesting a publication session closes the other write routes even when
  * a missing plan opt-in or an empty directory grant prevents creation. */
@@ -20,19 +26,24 @@ export function configuredHeadlessMarkdownPlans() {
   return HEADLESS_MARKDOWN_FAMILIES.filter(family => config.headlessMarkdownPlanFamilies.includes(family));
 }
 
-/** The filesystem may publish new notes in agent directories. A complete replacement of an existing note
- * (note-replace) is published only when it is named in OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES (off by
- * default); its worker then refuses before any effect without the Linux exchange or the save journal.
- * Patches (text-patch, frontmatter-patch) can still be planned, but publication needs the Desktop backend. */
+/** The filesystem may publish new notes in agent directories. A change of an existing note (note-replace, text-patch,
+ * frontmatter-patch) is published only when its own family is named in OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES (off
+ * by default); its worker then refuses before any effect without the Linux exchange or the save journal. */
 export function configuredHeadlessMarkdownPublications(): HeadlessMarkdownFamily[] {
-  return configuredHeadlessMarkdownPlans().filter(family => (family === "note-create" || family === "note-replace")
-    && config.headlessMarkdownApplyFamilies.includes(family));
+  return configuredHeadlessMarkdownPlans().filter(family => config.headlessMarkdownApplyFamilies.includes(family));
 }
 
-/** Only a sealed creation or complete replacement, without composed frontmatter edits, can be published. */
+/** The published families that change an existing note. */
+export function publishedHeadlessReplacements(): HeadlessReplacementFamily[] {
+  return configuredHeadlessMarkdownPublications().filter(isHeadlessReplacement);
+}
+
+/** A sealed plan can be published when its family is. A body patch composed with frontmatter edits needs both patch
+ * families; no other family composes frontmatter edits. */
 export function headlessMarkdownPublishable(seal: { family: HeadlessMarkdownFamily; composedFrontmatter: boolean } | undefined) {
-  return Boolean(seal && (seal.family === "note-create" || seal.family === "note-replace") && !seal.composedFrontmatter
-    && configuredHeadlessMarkdownPublications().includes(seal.family));
+  const published = configuredHeadlessMarkdownPublications();
+  return Boolean(seal && published.includes(seal.family)
+    && (!seal.composedFrontmatter || (seal.family === "text-patch" && published.includes("frontmatter-patch"))));
 }
 
 export async function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, target: string) {

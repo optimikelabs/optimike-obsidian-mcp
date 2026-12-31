@@ -1,4 +1,4 @@
-// Concurrent applies of one sealed plan (note-replace or note-create), against the built server (dist), in one
+// Concurrent applies of one sealed plan (note-replace, note-create, text-patch or frontmatter-patch), against the built server (dist), in one
 // process: one runtime (a resend while the first apply is in flight) or two runtimes on the same state (two server
 // instances). Breakpoints hold the real planner at chosen steps. Run by scripts/test-headless-dates-at-apply.mjs
 // (Linux: the atomic exchange); prints one line `RESULT <json>` that the test asserts.
@@ -17,8 +17,8 @@ const receipt = path.join(scratch, "receipt.json"), staging = path.join(scratch,
 Object.assign(process.env, {
   OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_VAULT: vault, OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_API_KEY: "",
   OBSIDIAN_BASE_URL: "http://127.0.0.1:9", OBSIDIAN_SYNC_HEARTBEAT_FILE: receipt, OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "180",
-  OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-replace,note-create", OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Allowed",
-  OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed", OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "note-replace,note-create",
+  OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-replace,note-create,text-patch,frontmatter-patch", OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Allowed",
+  OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed", OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "note-replace,note-create,text-patch,frontmatter-patch",
   OBSIDIAN_HEADLESS_CREATE_PROTECTION: "unprotected-lab", OBSIDIAN_HEADLESS_CREATE_STAGING_DIRECTORY: staging,
   OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR: saveJournal, OPTIMIKE_VAULT_TIMEZONE: "UTC", TZ: "UTC", NODE_ENV: "test",
   MCP_WRITE_MODE: "guarded", MCP_VAULT_INSTRUCTIONS: "off", MCP_TOOL_PROFILE: "full", MCP_LOG_LEVEL: "error",
@@ -46,10 +46,13 @@ const freshReceipt = async () => {
 };
 await freshReceipt();
 const { createGovernedNoteReplaceRuntime } = await dist("mcp-server/tools/governedNoteReplaceTools/runtime.js");
+const { GovernedTextPatchRuntime } = await dist("services/textPatchProjectionRuntime.js");
+const { GovernedFrontmatterRuntime } = await dist("services/frontmatterProjectionRuntime.js");
 const open = async () => {
   const runtime = createGovernedNoteReplaceRuntime(undefined);
   await runtime.checkStartup();
-  return { runtime, journal: runtime.journal, planner: runtime.adapter.options.headlessPlanner, replace: runtime.adapter, create: runtime.noteCreate };
+  return { runtime, journal: runtime.journal, planner: runtime.adapter.options.headlessPlanner, replace: runtime.adapter, create: runtime.noteCreate,
+    text: new GovernedTextPatchRuntime(runtime), frontmatter: new GovernedFrontmatterRuntime(runtime) };
 };
 const { openJournal } = createRequire(import.meta.url)(path.join(repo, "plugins", "optimike-save-journal", "store.cjs"));
 const saved = fn => { const j = openJournal({ root: saveJournal, vault, syncRoots: [] }); try { return fn(j); } finally { j.close(); } };
@@ -74,25 +77,31 @@ const created = "---\ntitle: New\n---\nCreated.\n";
 
 async function planOf(a, family, relative) {
   const key = relative;
+  if (family !== "create") await writeFile(path.join(vault, relative), before);
+  if (family === "text") {
+    return (await a.text.plan({ path: relative, idempotencyKey: key, operations: [{ op: "replace_literal", search: "Before.", replacement: "After." }] })).planRef;
+  }
+  if (family === "frontmatter") {
+    return (await a.frontmatter.plan({ path: relative, idempotencyKey: key, operations: [{ op: "set", key: "title", value: "After" }] })).planRef;
+  }
   if (family === "replace") {
-    await writeFile(path.join(vault, relative), before);
     return (await a.replace.plan({ path: relative, idempotencyKey: key, nextContent: next, expectedBeforeSha256: sha(before) })).planRef;
   }
   return (await a.create.plan({ path: relative, idempotencyKey: key, content: created })).planRef;
 }
 
-/** The end state once the plan is settled by status (and recover for a replacement), with every answer seen. */
+/** The end state once the plan is settled by status (and recover for a note that existed), with every answer seen. */
 async function outcome(a, family, relative, ref, answers) {
   const id = ref.split(":").at(-1);
   await freshReceipt();
   answers.status = await settle(a[family].status(ref));
-  if (family === "replace" && a.journal.get(id).status === "outcome_unknown") answers.recover = await settle(a.replace.recover(ref, relative));
+  if (family !== "create" && a.journal.get(id).status === "outcome_unknown") answers.recover = await settle(a[family].recover(ref, relative));
   const plan = a.journal.get(id);
   let disk = null;
   try { disk = await readFile(path.join(vault, relative), "utf8"); } catch { /* absent */ }
   const toVerify = saved(j => j.publicationsToVerify().filter(item => item.planId.split("~")[0] === id).map(item => item.planId));
   return { status: plan.status, failure: plan.failure ?? null,
-    diskSha256: disk === null ? null : sha(disk), planSha256: plan.afterSha256, untouched: family === "replace" ? disk === before : disk === null,
+    diskSha256: disk === null ? null : sha(disk), planSha256: plan.afterSha256, untouched: family === "create" ? disk === null : disk === before,
     toVerify, answers };
 }
 
@@ -103,7 +112,7 @@ async function resend(family, runtimes, { lapsed = false } = {}) {
   const a = await open(), b = runtimes === 2 ? await open() : a;
   const relative = `Allowed/Race-${family}-${runtimes}-${lapsed ? "lapsed" : "live"}.md`;
   const ref = await planOf(a, family, relative), id = ref.split(":").at(-1);
-  const check = family === "replace" ? "replacementCommand" : "creationCommand";
+  const check = family === "create" ? "creationCommand" : "replacementCommand";
   const first = hold(a.planner, check, nth(1));
   const second = hold(b.planner, check, nth(runtimes === 2 ? 1 : 2));
   const A = settle(a[family].apply(ref, relative));
@@ -128,10 +137,10 @@ async function stale(family) {
   const a = await open();
   const relative = `Allowed/Stale-${family}.md`;
   const ref = await planOf(a, family, relative), id = ref.split(":").at(-1);
-  const check = family === "replace" ? "replacementCommand" : "creationCommand";
+  const check = family === "create" ? "creationCommand" : "replacementCommand";
   const first = hold(a.planner, check, nth(1));
   const second = hold(a.planner, check, nth(2));
-  const worker = hold(a.planner, family === "replace" ? "replaceNote" : "createNote", () => true);
+  const worker = hold(a.planner, family === "create" ? "createNote" : "replaceNote", () => true);
   const A = settle(a[family].apply(ref, relative));
   await ahead(first.reached, A, "the first apply reaches its admission check");
   const B = settle(late(() => a[family].apply(ref, relative)));
@@ -176,6 +185,9 @@ const scenarios = {
   "create-live": () => resend("create", 2),
   "create-lapsed": () => resend("create", 2, { lapsed: true }),
   "create-stale": () => stale("create"),
+  ...Object.fromEntries(["text", "frontmatter"].flatMap(family => [
+    [family + "-same", () => resend(family, 1)], [family + "-live", () => resend(family, 2)],
+    [family + "-lapsed", () => resend(family, 2, { lapsed: true })], [family + "-stale", () => stale(family)]])),
   "natural-same": () => natural(1),
   "natural-live": () => natural(2),
 };

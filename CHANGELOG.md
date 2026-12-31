@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Without Obsidian (laboratory, Linux, off by default), `text-patch` and `frontmatter-patch` can be named in `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES`: an agent can then apply a targeted change of a note's body or properties instead of sending the whole note back. Each family is named on its own and publishes its own apply and recover tools; a change of both the body and the properties needs both. A patch is published as a complete replacement is, by the same code, with the same settings, checks, save journal and recovery. See [Changing part of a note without Obsidian](docs/headless-server-profile.md#changing-part-of-a-note-without-obsidian-laboratory-linux).
+
+### Changed
+
+- A configuration that already named `text-patch` or `frontmatter-patch` in `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` published nothing for them. It now publishes them, and the server refuses to start without `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`. Remove the names to keep patches at the plan.
+- Without Obsidian, the dates in a text or frontmatter patch plan are now a preview, as in a replacement plan (`dateRewrite.datesSetAt: "apply"`): the application sets them. A patch plan sealed by 4.1.0 or earlier is refused without any effect: plan it again.
+
 ## [4.1.0] - 2026-12-31
 
 Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.1.0.md) and [French](docs/releases/4.1.0.fr.md) release notes.

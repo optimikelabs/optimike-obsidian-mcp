@@ -422,7 +422,7 @@ const EnvSchema = z
   .superRefine((env, ctx) => {
     // Without a directory the replacement tools would silently be absent: an authorized vault must name them.
     if (env.OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY && env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem"
-      && env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(family => family.trim() === "note-replace")
+      && env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(family => ["note-replace", "text-patch", "frontmatter-patch"].includes(family.trim()))
       && (!env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.some(Boolean)
         || !env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS?.split(",").some(entry => entry.trim()))) {
       ctx.addIssue({

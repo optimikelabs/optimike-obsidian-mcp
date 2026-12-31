@@ -492,6 +492,11 @@ jobs:
       - name: Test the headless note replacement suites
         if: runner.os == 'Linux'
         run: npm run test:headless-note-replace
+      # Targeted changes (text-patch, frontmatter-patch, off by default) through the same publication:
+      # Linux only for the same reason, and on the same build.
+      - name: Test the headless targeted patches
+        if: runner.os == 'Linux'
+        run: npm run test:headless-targeted-patch
 
   packaging:
     needs: changes

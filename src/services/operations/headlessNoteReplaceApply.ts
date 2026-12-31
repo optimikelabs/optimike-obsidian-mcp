@@ -2,7 +2,8 @@ import path from "node:path";
 import { McpError } from "../../types-global/errors.js";
 import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
+import { isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
+import { abandonTrialPublication, confirmTrialPublication, REPLACEMENT_TOOLS } from "./publicationJournalTrial.js";
 import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_FILE_MISSING, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, PREVIOUS_UNSETTLED, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
 import { stagingNameOf, VAULT_UNMARKED, VAULT_UNMARKED_MESSAGE } from "./headlessReplacePublication.js";
@@ -11,7 +12,8 @@ import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 
-/* Published replacement of an existing note without Obsidian (note-replace, off by default). The worker
+/* Published change of an existing note without Obsidian (note-replace, text-patch and frontmatter-patch, each off by
+ * default): a patch is sealed as the complete next note, so it is published as a replacement of it. The worker
  * refuses before any effect unless the Linux exchange, a fresh Sync receipt and the save journal are there;
  * the save journal keeps both versions first. Only a verified effect confirmed by the save journal commits. */
 
@@ -172,27 +174,30 @@ const MESSAGES: Record<string, string> = {
   save_journal_publication_pending: "The save journal could not confirm this replacement: another version may have replaced the note before confirmation. Nothing was written again. The exact bytes stay in the save journal, which lists the plan as a publication to verify.",
 };
 
-/** Public refusal of a headless replacement receipt, if any. */
 const KEPT = new Set([DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, STAGE_UNIDENTIFIED_KEPT]);
 /** The only conflicts decided with a proof that this plan never changed the note: a seal refused before the worker's
  * row left `planned`, or a change found before the exchange (no durable staged mark). Every other conflict keeps the
  * mutation uncertain. A rejection is only ever recorded with such a proof. */
 const NO_EFFECT_CONFLICTS = new Set([...SEAL_CONFLICTS, DATED_ATTEMPT_STOPPED, "aborted_external_change", STAGE_UNIDENTIFIED_KEPT]);
 
+/** Public refusal of a headless replacement or patch receipt, if any. */
 export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
-  if (plan.headlessMarkdown?.family !== "note-replace" || !plan.failure) return undefined;
+  const family = plan.headlessMarkdown?.family;
+  if (!isHeadlessReplacement(family) || !plan.failure) return undefined;
+  // The messages name the recover tool of the plan's own family: another family's tool does not know its planRef.
+  const messageOf = (reason: string) => MESSAGES[reason]?.replaceAll("obsidian_note_replace_recover", REPLACEMENT_TOOLS[family] + "_recover");
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
-    return failure === SYNC_RUNNING_RETRY || failure === NOT_STARTED_RETRY ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true } : undefined;
+    return failure === SYNC_RUNNING_RETRY || failure === NOT_STARTED_RETRY ? { reasonCode: failure, message: messageOf(failure)!, mutationMayHaveApplied: false, retryable: true } : undefined;
   }
   const keptFile = KEPT.has(failure) ? keptFileOf(plan) : undefined;
   if (plan.status === "outcome_unknown") {
-    return { reasonCode: failure, message: MESSAGES[failure] ?? MESSAGES.publication_unverified!, mutationMayHaveApplied: true, retryable: true, ...(keptFile ? { keptFile } : {}) };
+    return { reasonCode: failure, message: messageOf(failure) ?? messageOf("publication_unverified")!, mutationMayHaveApplied: true, retryable: true, ...(keptFile ? { keptFile } : {}) };
   }
   if (plan.status !== "conflict" && plan.status !== "rejected") return undefined;
   const mutationMayHaveApplied = plan.status === "conflict" && !NO_EFFECT_CONFLICTS.has(failure);
   return { reasonCode: failure, mutationMayHaveApplied,
-    message: MESSAGES[failure] ?? (mutationMayHaveApplied
+    message: messageOf(failure) ?? (mutationMayHaveApplied
       ? "The replacement is not committed and may have changed the note. Nothing was written again. Compare the note with the versions the save journal keeps."
       : "The sealed replacement was not published. This plan did not change the note."), ...(keptFile ? { keptFile } : {}) };
 }

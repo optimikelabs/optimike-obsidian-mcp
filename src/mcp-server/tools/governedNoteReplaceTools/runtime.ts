@@ -2,9 +2,9 @@ import { lstatSync } from "node:fs";
 import path from "node:path";
 import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, isHeadlessReplacement, publishedHeadlessReplacements, type HeadlessMarkdownFamily, type HeadlessReplacementFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
-import { reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
+import { REPLACEMENT_TOOLS, reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
 import type { AssetInspection } from "../../../services/assets/assetImportContract.js";
@@ -800,10 +800,23 @@ export type GovernedNoteReplacePlanView = {
 
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
-  /** Without Obsidian, a complete replacement is published only with the note-replace option (off by default), in a
-   * test vault whose root marker holds its own identity. */
-  get replacePublishable() {
-    return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-replace") && this.backend.headlessPlanner!.testVaultMarked();
+  /** Without Obsidian, a family that changes existing notes (complete replacement or patch) is published only when it is
+   * named (off by default), in a vault authorized for replacements: test marker or configured identity. */
+  get publishedReplacements(): HeadlessReplacementFamily[] {
+    const families = this.planningOnly ? publishedHeadlessReplacements() : [];
+    return families.length && this.backend.headlessPlanner!.testVaultMarked() ? families : [];
+  }
+
+  /** Whether this runtime applies and recovers the family: always with Obsidian, only when published without it. */
+  applies(family: HeadlessReplacementFamily) {
+    return !this.planningOnly || this.publishedReplacements.includes(family);
+  }
+
+  /** While a family is published without Obsidian, a loss of an earlier publication (for example replaced by Sync after
+   * committed) opens its alert at its next plan or apply, which already write (save journal setting only; journal only,
+   * never the vault; never throws). */
+  async reconcilePublications(family: HeadlessReplacementFamily, role: "plan" | "apply") {
+    if (this.publishedReplacements.includes(family)) await reconcileServerCreations(`${REPLACEMENT_TOOLS[family]}_${role}`);
   }
 
   /** Startup refusal of a creation configuration that cannot work. */
@@ -1114,11 +1127,8 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async planPublicDirect(
     input: ObsidianNoteReplacePlanInput,
   ): Promise<OperationReceipt> {
-    // While replacements are published without Obsidian, a loss of an earlier publication (for example replaced by
-    // Sync after committed) opens its alert at the next plan or apply, which already write (save journal setting only;
-    // journal only, never the vault; never throws).
     try { return await this.planReplacement(input); }
-    finally { if (this.replacePublishable) await reconcileServerCreations("obsidian_note_replace_plan"); }
+    finally { await this.reconcilePublications("note-replace", "plan"); }
   }
 
   private async planReplacement(
@@ -1197,7 +1207,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     completionMode: SettlementCompletionMode = "deferred",
   ): Promise<OperationReceipt> {
     // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
-    if (this.replacePublishable) await reconcileServerCreations("obsidian_note_replace_apply");
+    await this.reconcilePublications("note-replace", "apply");
     this.requiredPublicDirectPlan(reference);
     return this.apply(reference, idempotencyKey, completionMode);
   }
@@ -1218,7 +1228,8 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference);
-    if ((this.planningOnly || plan.headlessMarkdown) && !(this.replacePublishable && plan.headlessMarkdown?.family === "note-replace")) {
+    const family = plan.headlessMarkdown?.family;
+    if ((this.planningOnly || plan.headlessMarkdown) && !(this.planningOnly && isHeadlessReplacement(family) && this.applies(family))) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     }
     if (plan.status === "outcome_unknown") {

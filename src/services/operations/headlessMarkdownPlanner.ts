@@ -25,7 +25,7 @@ import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { PUBLISHED_REPLACEMENT } from "./filesystemWriteEffect.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { replacementAuthorized, saveJournalFailure } from "./headlessReplacePublication.js";
-import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import { headlessMarkdownPolicy, headlessMarkdownPublishable, isHeadlessReplacement, publishedHeadlessReplacements, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
 import { reconcileServerCreations, saveJournalOf } from "./publicationJournalTrial.js";
@@ -53,10 +53,10 @@ export type HeadlessMarkdownSeal = {
   /** What the date policy changed between the submitted and the sealed
    * content (see `describeDateRewrite`). Absent in seals made before this field existed. */
   dateRewrite?: DateRewrite;
-  /** SHA-256 of the sealed content without the lines of the managed date fields. Present (creations and
-   * replacements sealed since this field exists): the seal binds every byte but the date values, which the
-   * worker of the application sets under the vault lock (`stampSealedDates`). Absent: the sealed bytes are
-   * published as they are, dates included. */
+  /** SHA-256 of the sealed content without the lines of the managed date fields. Present: the seal binds every
+   * byte but the date values, which the worker of the application sets under the vault lock (`stampSealedDates`).
+   * Absent (creations and replacements sealed before this field existed): the sealed bytes are published as they
+   * are, dates included. A patch sealed without it dates from a version that never published patches: refused. */
   undatedSha256?: string;
   digest: string;
 };
@@ -64,9 +64,6 @@ export type HeadlessMarkdownSeal = {
 /** The dates of the bytes a committed plan published, copied from its worker's journal at commit: set at `stampedAt`
  * under the vault lock; `sealedSha256` is the sealed content they were derived from (the plan's digest keeps it). */
 export type HeadlessAppliedDates = { sealedSha256: string; stampedAt: string; dateRewrite: DateRewrite };
-
-/** Families whose seal leaves the date values to the application. */
-const DATES_AT_APPLICATION = new Set<HeadlessMarkdownFamily>(["note-create", "note-replace"]);
 
 function sealedSyncReceipt(seal: Omit<HeadlessMarkdownSeal, "digest">): SealedSyncReceipt {
   return { fingerprint: seal.syncReceiptFingerprint, ...(seal.syncReceipt ?? {}) };
@@ -261,16 +258,16 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
     const { receipt } = await this.requireFreshSync();
-    const undated = DATES_AT_APPLICATION.has(family) && !composedFrontmatter ? undatedSha256(datePolicy, content) : undefined;
+    const undated = undatedSha256(datePolicy, content);
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
       syncReceiptFingerprint: receipt!.fingerprint,
       syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
       projectedSha256: hash(proposed),
       dateRewrite: describeDateRewrite(datePolicy, proposed, content),
-      ...(undated ? { undatedSha256: undated } : {}),
+      undatedSha256: undated,
     };
-    return { content, proof: { ...seal, digest: this.sealDigest(seal, undated ?? hash(content)) } };
+    return { content, proof: { ...seal, digest: this.sealDigest(seal, undated) } };
   }
 
   private async observeBasis(basis: PlanBasis): Promise<PlanBasis> {
@@ -335,12 +332,14 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       ...this.sealedDates(plan, checked.datePolicy), ...(saveJournal ? { saveJournal } : {}) } };
   }
 
-  /** Pre-lock admission of a sealed replacement (note-replace option). The worker checks again, under the
-   * vault lock and before any effect: the base, the exchange, Sync, and the save journal. */
+  /** Pre-lock admission of a sealed change of an existing note: a complete replacement, or a patch, whose sealed
+   * bytes are the complete next note. The worker checks again, under the vault lock and before any effect: the
+   * base, the exchange, Sync, and the save journal. */
   async replacementCommand(plan: ObsidianNoteReplacePlan):
     Promise<{ refusal: string } | { command: Extract<FilesystemWriteCommand, { kind: "replace" }> }> {
     const seal = plan.headlessMarkdown;
-    if (!seal || seal.family !== "note-replace" || seal.composedFrontmatter || seal.basis.sha256 === null) return { refusal: "seal" };
+    if (!seal || !isHeadlessReplacement(seal.family) || !headlessMarkdownPublishable(seal) || seal.basis.sha256 === null
+      || (seal.family !== "note-replace" && seal.undatedSha256 === undefined)) return { refusal: "seal" };
     const checked = await this.checkSeal(plan, false);
     if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
@@ -456,7 +455,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           kept = existsSync(path.join(this.authority.root, file)) ? `The file kept next to the note is ${file}` : `No file is kept next to the note ${image.relativePath}`;
         }
       } catch { /* reported without its name */ }
-      process.stderr.write(`headless_replace_unsettled: a note replacement was interrupted (operation ${pending.slice(0, 12)}) and note replacements are no longer enabled for this vault, so nothing was written and nothing was settled. The note holds its earlier version, the replacement, or a later change. The save journal keeps the first two. ${kept}: such a file may be the only copy of another version, so never remove it. To settle the replacement without writing the note again, restore the authorization and the note-replace family, then restart.\n`);
+      process.stderr.write(`headless_replace_unsettled: a note replacement was interrupted (operation ${pending.slice(0, 12)}) and note replacements are no longer enabled for this vault, so nothing was written and nothing was settled. The note holds its earlier version, the replacement, or a later change. The save journal keeps the first two. ${kept}: such a file may be the only copy of another version, so never remove it. To settle the replacement without writing the note again, restore the authorization and the family that published it (note-replace, text-patch or frontmatter-patch), then restart.\n`);
       return true;
     } catch (error) {
       logger.warning(`The state of interrupted headless replacements could not be read (${error instanceof McpError ? error.details?.reasonCode ?? error.code : "error"}).`);
@@ -471,7 +470,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   async checkCreation() {
     // Activation: a replacement whose worker stopped after its effect is settled now, without writing again.
-    if (configuredHeadlessMarkdownPublications().includes("note-replace")) {
+    const replacements = publishedHeadlessReplacements().length > 0;
+    if (replacements) {
       const root = config.headlessCreateSaveJournalDirectory;
       // Fail closed: without the save journal, recovery can prove nothing about a staging file, so it keeps them all.
       if (!root) throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Set OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR before publishing note replacements without Obsidian: it keeps both versions first and proves them at recovery.", { reasonCode: "headless_replace_save_journal_unset", mutationMayHaveApplied: false, retryable: false });
@@ -490,7 +490,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (this.authority.creation) await checkNoteCreationConfiguration(this.authority, this.authority.creation);
     // A loss while the server was stopped opens its alert now, for creations and replacements alike: what each
     // prepared path holds is recorded before any status confirms it (save journal setting only; never throws).
-    if (this.authority.creation || configuredHeadlessMarkdownPublications().includes("note-replace")) await reconcileServerCreations("startup");
+    if (this.authority.creation || replacements) await reconcileServerCreations("startup");
   }
 
   creationId(plan: ObsidianNoteReplacePlan) {
