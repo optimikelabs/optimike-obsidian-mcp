@@ -51,7 +51,7 @@ function syncs(file, folder, { excluded, fileTypes, configs, configDir }) {
 
 // Its listing of the vault: names composed (NFC) with ordinary spaces, nothing under a dot name except the
 // settings it can sync, which stop three levels down. "folders" tells, for each name, whether it is a folder.
-async function listCopy(vault, { excluded, configs, configDir }) {
+async function listCopy(vault, { configs, configDir }) {
   const files = [];
   const folders = new Map();
   const gone = error => { if (error.code !== "ENOENT") throw error; };
@@ -63,7 +63,8 @@ async function listCopy(vault, { excluded, configs, configDir }) {
       const target = path.join(directory, name);
       const entry = await lstat(target).catch(gone);
       if (!entry) return;
-      // ob does not list every link, but it writes what it downloads through all of them, even out of the vault.
+      // ob does not list every link, but it writes what it downloads through all of them, even out of the vault. Excluded
+      // folders count too: on a disk that ignores case, a note announced as "private/a" goes through "Private".
       if (entry.isSymbolicLink()) refuse("server_copy_link");
       if (!entry.isFile() && !entry.isDirectory()) return;
       const file = (parent + name).replace(/[\u00A0\u202F]/gu, " ").normalize("NFC");
@@ -71,8 +72,7 @@ async function listCopy(vault, { excluded, configs, configDir }) {
       if (folders.has(file)) refuse("server_copy_name_collision");
       folders.set(file, entry.isDirectory());
       if (entry.isFile()) files.push({ file, target, mtime: Math.round(entry.mtimeMs), size: entry.size });
-      // ob writes nothing below an excluded folder, and deletes nothing there: its links and names do not matter.
-      if (entry.isDirectory() && levels !== 1 && !excluded.includes(file)) await visit(target, parent + name + "/", levels && levels - 1);
+      if (entry.isDirectory() && levels !== 1) await visit(target, parent + name + "/", levels && levels - 1);
     }));
   };
   await visit(vault, "", 0);
