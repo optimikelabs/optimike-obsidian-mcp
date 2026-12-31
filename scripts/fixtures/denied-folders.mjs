@@ -195,11 +195,17 @@ export async function startObsidian(vault, { secret = true } = {}) {
   const snapshotNote = (file) => ({ path: file, sha256: sha(read(file)), backlinks: backlinks(file), unresolved: [],
     references: [...read(file).matchAll(/\[\[([^\]]+)\]\]/gu)].map(([, name]) => ({
       kind: "link", targetPath: resolve(name) ?? null, unresolvedPath: resolve(name) ? null : name, subpath: "", anchor: "not_requested" })) });
+  /** Local REST 5.3 requires these three lists in every JSON note; they name notes of the whole vault. */
+  const linkLists = (file) => {
+    const { references, backlinks: incoming } = snapshotNote(file);
+    return { links: references.map((item) => item.targetPath).filter(Boolean), backlinks: incoming.map((item) => item.sourcePath),
+      unresolvedLinks: references.map((item) => item.unresolvedPath).filter(Boolean) };
+  };
   const noteJson = (file) => {
     const content = read(file), stat = statSync(path.join(vault, file));
     const frontmatter = Object.fromEntries([...(/^---\n([\s\S]*?)\n---/u.exec(content)?.[1] ?? "").matchAll(/^(\w+): (.*)$/gmu)].map(([, k, v]) => [k, v]));
     return { content, frontmatter, path: file, tags: [...content.matchAll(/vermillonesque|public/gu)].map(([tag]) => tag),
-      stat: { ctime: Math.trunc(stat.birthtimeMs), mtime: Math.trunc(stat.mtimeMs), size: stat.size } };
+      stat: { ctime: Math.trunc(stat.birthtimeMs), mtime: Math.trunc(stat.mtimeMs), size: stat.size }, ...linkLists(file) };
   };
   const bases = () => walk(vault).filter((file) => file.endsWith(".base")).map((file) => ({ id: file, name: path.posix.basename(file, ".base"), path: file }));
 
@@ -436,7 +442,7 @@ const headless = (args) => ({ onlyIn: "headless-filesystem", args });
  * fails the suite, see scripts/test-denied-folders.mjs.
  */
 export const PROBES = {
-  obsidian_read_note: () => both([{ filePath: DENIED }, { filePath: "Raccourci/Zorglub.md" }, { filePath: "journal intime\\zorglub.md" }], [{ filePath: OPEN }]),
+  obsidian_read_note: () => both([{ filePath: DENIED }, { filePath: "Raccourci/Zorglub.md" }, { filePath: "journal intime\\zorglub.md" }], [{ filePath: OPEN }, { filePath: OPEN, format: "json" }]),
   obsidian_get_frontmatter: () => both([{ filePath: DENIED, key: "humeur" }], [{ filePath: OPEN, key: "humeur" }]),
   obsidian_note_links: () => both([{ filePath: DENIED }], [{ filePath: OPEN }]),
   obsidian_list_notes: () => both([{ dirPath: FOLDER }], [{ dirPath: "/", recursionDepth: -1 }, { dirPath: "Clients", responseMode: "compact" }]),

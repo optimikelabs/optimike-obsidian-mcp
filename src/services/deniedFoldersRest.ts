@@ -60,6 +60,9 @@ function namesDeniedPath(value: unknown, keys: ReadonlySet<string>): boolean {
   return Object.entries(value).some(([key, item]) =>
     typeof item === "string" ? keys.has(key) && !visible(item) : namesDeniedPath(item, keys));
 }
+/** Local REST adds the paths this note links to and those that link to it: `obsidian_note_links` gives them without the closed ones. */
+const NOTE_JSON_FIELDS = new Set(["content", "frontmatter", "path", "stat", "tags"]);
+
 const NEIGHBOUR_KEYS = new Set(["path", "sourcePath", "targetPath", "destinationPath"]);
 
 let aliases: { at: number; paths: string[] } | undefined;
@@ -204,7 +207,11 @@ export async function guardObsidianRequest<T>(request: AxiosRequestConfig, send:
     const target = pathname.slice("/vault/".length);
     if (target) assertAllowed(target.replace(/\/$/u, ""));
     const answer = await send<T>(request);
-    if (method !== "GET" || (target && !target.endsWith("/"))) return answer;
+    if (method !== "GET") return answer;
+    if (target && !target.endsWith("/")) {
+      if (!/note\+json/u.test(String(request.headers?.Accept)) || !answer || typeof answer !== "object") return answer;
+      return Object.fromEntries(Object.entries(answer).filter(([key]) => NOTE_JSON_FIELDS.has(key))) as T;
+    }
     const listing = answer as unknown as FileListResponse;
     const parent = decodeURIComponent(target);
     return { ...listing, files: listing.files.filter(name => visible(parent + name.replace(/\/$/u, ""))) } as T;

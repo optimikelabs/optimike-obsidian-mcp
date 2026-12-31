@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DENIED_FOLDER_RULES } from "../dist/mcp-server/deniedFoldersGate.js";
 import { configureDeniedFolders, deniedFolders } from "../dist/services/deniedFolders.js";
+import { createVaultExclusionMatcher } from "../dist/services/vaultExclusions.js";
 import { TOOL_SURFACE_REGISTRY } from "../dist/mcp-server/toolSurfaceRegistry.js";
 import { createVault, FOLDER, launch, NESTED, PROBES, SECRETS, startObsidian } from "./fixtures/denied-folders.mjs";
 
@@ -37,10 +38,12 @@ async function withServer({ mode = "live", secret = true, proxy = false, link = 
   }
 }
 
-/** The decision itself lists directories to follow links. Nothing else may open what is inside a denied folder. */
+/** The folder itself counts: listing it gives every title. */
+const isClosed = (file) => [FOLDER, NESTED, "Raccourci"].some((folder) => `${file.normalize("NFC")}/`.toLowerCase().startsWith(`${folder}/`.toLowerCase()));
+/** The decision itself lists directories to follow links. Nothing else may open, list or change what is inside a denied folder. */
 function assertNothingOpened(server) {
   if (process.env.SHOW) console.log([...new Set(server.opened().map((entry) => `lit: ${entry.module}`))].sort().join("\n"));
-  const inside = server.opened().filter((entry) => leaks(entry.path).length > 0 && entry.module !== "services/deniedFolders.js");
+  const inside = server.opened().filter((entry) => isClosed(entry.path) && entry.module !== "services/deniedFolders.js");
   assert.deepEqual([...new Set(inside.map(({ operation, path: file, module }) => `${module}: ${operation} ${file}`))], [], "files opened without asking deniedFolders()");
 }
 
@@ -207,6 +210,12 @@ const parts = {
       await refused("obsidian_read_note", { filePath: DENIED });
       assert.deepEqual(deniedWrites(obsidian), []);
     });
+    // Without Obsidian, a Base must answer the same whether its filter matches a closed note or nothing: a refusal would spell out titles.
+    await withServer({ mode: "headless-filesystem", link: false, env: { ...SETTING, OBSIDIAN_HEADLESS_BASES_SELECTION: "true" },
+      before: (vault) => writeFileSync(path.join(vault, "Notes/Simple.base"), "views:\n  - type: table\n    name: Table\n", "utf8") }, async (server) => {
+      const rows = async (contains) => normalise((await server.call("bases_query", { base_id: "Notes/Simple.base", filter: { "file.name": { contains } } })).raw, "");
+      assert.equal(await rows("Zorglub"), await rows("Absente"));
+    });
     // Without the setting the closed notes are ordinary notes, and the tools look exactly the same.
     let described;
     await withServer({ env: {} }, async (server) => {
@@ -229,6 +238,9 @@ const parts = {
       assert.throws(() => configureDeniedFolders(FOLDER, undefined), /OBSIDIAN_VAULT must also give the vault folder/u);
       configureDeniedFolders(` journal intime ,Clients\\${"Santé".normalize("NFD")}/ `, site.vault);
       assert.ok(deniedFolders().denies(DENIED) && deniedFolders().denies(`${NESTED}/x.md`), "case, spaces, separators and Unicode forms do not matter");
+      // The search workers only know the patterns: they must hold the name on disk, however the owner wrote it.
+      const patterns = configureDeniedFolders(`${FOLDER}.`, site.vault).excludePatterns;
+      assert.ok(createVaultExclusionMatcher(patterns).ignores(DENIED), patterns.join(" "));
 
       // The real server says why, and does not start.
       const attempt = (index, env) => launch({ vault: site.vault, state: path.join(site.root, `state-${index}`), logs: site.logs, mode: "headless-readonly", env })

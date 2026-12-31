@@ -1,5 +1,5 @@
 // Preloaded in the server under test (and in its workers): notes every file or
-// directory it opens inside DENIED_WITNESS_VAULT, with the module that asked.
+// directory it opens, writes, moves or removes inside DENIED_WITNESS_VAULT, with the module that asked.
 // Code that forgets the decision point is then seen even if its answer says nothing.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -24,7 +24,15 @@ if (vault && log) {
       owner[name] = Object.assign(function (target, ...rest) { note(prefix + name, target); return original.call(this, target, ...rest); }, original);
     }
   };
-  watch(fs, ["open", "openSync", "readFile", "readFileSync", "readdir", "readdirSync", "opendir", "opendirSync", "createReadStream", "copyFile", "copyFileSync", "cp", "cpSync"]);
-  watch(fs.promises, ["open", "readFile", "readdir", "opendir", "copyFile", "cp"], "promises.");
+  // The second path of a move or a copy counts as much as the first one.
+  for (const [owner, suffix, prefix] of [[fs, "", ""], [fs, "Sync", ""], [fs.promises, "", "promises."]]) {
+    watch(owner, ["writeFile", "appendFile", "unlink", "rm", "rmdir", "mkdir", "truncate"].map((name) => name + suffix), prefix);
+    for (const name of ["rename", "copyFile", "cp", "link", "symlink"].map((item) => item + suffix)) {
+      const original = owner[name];
+      owner[name] = Object.assign(function (from, to, ...rest) { note(prefix + name, from); note(prefix + name, to); return original.call(this, from, to, ...rest); }, original);
+    }
+  }
+  watch(fs, ["createWriteStream", "open", "openSync", "readFile", "readFileSync", "readdir", "readdirSync", "opendir", "opendirSync", "createReadStream"]);
+  watch(fs.promises, ["open", "readFile", "readdir", "opendir"], "promises.");
   syncBuiltinESMExports();
 }

@@ -111,7 +111,9 @@ export class DeniedFolders {
 
   /** gitignore patterns for the scanners that run in worker threads. */
   get excludePatterns(): string[] {
-    return this.denied.map(({ folder }) => `/${folder.replace(/[\\[\]!# ]/gu, "\\$&")}`);
+    if (!this.active) return [];
+    // The names on disk too: the owner may have written another spelling of them.
+    return [...new Set([...this.denied.map(({ folder }) => folder), ...this.spellings])].map(folder => `/${folder.replace(/[\\[\]!# ]/gu, "\\$&")}`);
   }
 
   /** Every on-disk spelling of the denied folders, vault-relative. */

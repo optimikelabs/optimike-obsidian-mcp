@@ -13,6 +13,7 @@ import { HeadlessVaultReader } from "./headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
 import { readMarkdownFrontmatter, proveBaseNoteProperties, resolveBaseNoteProperty } from "./readMarkdownFrontmatter.js";
+import { deniedFolders } from "./deniedFolders.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
 import {
   findSiblingPathCollisions,
@@ -100,6 +101,8 @@ export class HeadlessBaseSelectionService {
       for (const entry of entries) {
         if (entry.name.startsWith(".")) continue;
         const diskPath = prefix + entry.name;
+        // Unlike an excluded note, a closed one is not even a reason to refuse: that would tell its name.
+        if (deniedFolders().denies(diskPath)) continue;
         const identity = normalizeVaultPathIdentity(diskPath);
         const policySuffix = entry.isDirectory() ? "/" : "";
         const excluded = ancestorExcluded || isVaultPathExcluded(diskPath + policySuffix, this.exclusions) ||
