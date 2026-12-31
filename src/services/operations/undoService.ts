@@ -127,7 +127,7 @@ export class UndoService {
     let steps: Step[];
     try {
       const applied: StoredChange[] = [];
-      for (const change of changes) if (await this.wasApplied(change)) applied.push(change);
+      for (const change of changes) if (await this.wasApplied(change).catch((error) => this.uncertainStep(error, changeRef, change))) applied.push(change);
       if (applied.length === 0) refuse("undo_not_applied");
       steps = await this.steps(applied, status, warnings);
     } catch (error) {
@@ -184,6 +184,13 @@ export class UndoService {
       if (now && (kept === undefined || undated(now.content) !== undated(kept))) refuse("undo_note_changed", this.laterChanges([change.path!], change.seq));
     }
     return refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef! });
+  }
+
+  /** Asking for the state of this step again would answer the same: a batch says which note it is, and that the others are free. */
+  private uncertainStep(error: unknown, changeRef: string, change: StoredChange): never {
+    if (!changeRef.startsWith(MOVE_BATCH_PREFIX) || reasonOf(error) !== "undo_origin_uncertain") throw error;
+    return refuse("undo_origin_uncertain", { statusTool: "obsidian_note_move_status", planRef: changeRef, path: change.path!, newPath: change.newPath! },
+      "It is not known whether one note of this batch was moved, so the batch cannot be undone as a whole. Nothing was written. Undo the other notes one by one, last one first, with the planRef of each done step (obsidian_note_move_status of the batch gives them). For the note in path and newPath, look where it is and ask the person.");
   }
 
   /** Our changes made after `seq` on the same note, newest first: what to undo before. */

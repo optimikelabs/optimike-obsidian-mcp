@@ -26,7 +26,7 @@ Three failures halfway have their own answer, always step by step:
 
 - **Full disk** (`disk_full` on the first step not done): the notes already moved stay `done`. Free some space, then make the same call.
 - **The file that holds the batch is damaged and replaced**: the call that meets the damage still tells the state of each step, with `nextAction: plan`. After that the batch is unknown (`undo_plan_unavailable`). Plan the same moves again with a new key: `items` names the lines whose source is gone. Look at their destination, and leave out those already moved.
-- **Obsidian closed before answering, and the note is then edited or renamed**: nothing can prove what happened to it. The step stays `uncertain` with `move_note_missing` and `nextAction: plan`. Look at both paths, then plan the lines left.
+- **Obsidian closed before answering, and the note is then edited or renamed**: nothing can prove what happened to it. The step stays `uncertain` with `move_note_missing` and `nextAction: plan`. Look at both paths, then plan the lines left. Undoing the whole batch is then refused (`undo_origin_uncertain`, with that note in `path` and `newPath`), but each `done` step can still be undone with its own `planRef`, last one first.
 
 The plan seals the complete list of files the batch will touch: the notes, the files that cite them, the Canvases (`affectedPaths`). If a move would rewrite a file that is not on it, such as a note written since that cites one of the batch, the batch stops before that move with `move_unannounced_file`, the file in `blockingPath` and `nextAction: plan`. A list that shortens stops nothing.
 

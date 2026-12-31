@@ -536,6 +536,15 @@ sections["edited-after-cut"] = async () => {
     assert.deepEqual((await t.plan(moves([2, 3, 4]))).error?.details?.items?.map((item) => item.index), [0], `${label}: the new plan names the line to leave out`);
     assert.equal((await t.apply(await t.planned(moves([3, 4])))).state, "done", label);
     assert.deepEqual(t.moved(), FOUR.map(from), `${label}: each note moved once`);
+
+    // The batch cannot be taken back as a whole: the refusal names the note at fault and the way out for the others.
+    const { error } = await t.undoPlan(plan.planRef);
+    assert.deepEqual([error?.details?.reasonCode, error?.details?.path, error?.details?.planRef], ["undo_origin_uncertain", from(2), plan.planRef], `${label}: ${JSON.stringify(error)}`);
+    assert.match(error.message, /one by one/u);
+    const touched = [...t.vault.notes].filter(([note]) => [to(2), "Ailleurs.md"].includes(note)).map(([note, text]) => [note, withoutLinks(text)]);
+    await t.undo((await t.status(plan)).steps[0].planRef);
+    assert.ok(t.vault.notes.has(from(1)) && !t.vault.notes.has(to(1)), label);
+    assert.deepEqual([...t.vault.notes].filter(([note]) => [to(2), "Ailleurs.md"].includes(note)).map(([note, text]) => [note, withoutLinks(text)]), touched, `${label}: the uncertain note is left alone`);
   }
   await t.end();
 };
