@@ -473,6 +473,11 @@ export class GovernedTextPatchRuntime {
       }
     }
     try {
+    // Dating the note added lines: `line` counts those of the note the caller read, and could now name a twin.
+    if (source.datePreparation?.kind === "date-manager-before-plan" &&
+        input.operations.some((operation) => operation.op === "complete_task" && operation.line !== undefined)) {
+      throw new DatePreparationPlanFailure(source.datePreparation);
+    }
     let compiled;
     let frontmatter;
     let normalized;

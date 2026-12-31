@@ -67,6 +67,7 @@ const fake = {
       contractVersion: 1,
       datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: 1 } },
       frontmatterFormat: { contractVersion: 1, supported: formatAvailable },
+      taskToggle: { contractVersion: 1, supported: true },
       plugin: { id: "atomic", version: "0.10.1" },
       backend: {
         kind: "obsidian-vault-process",
@@ -108,6 +109,9 @@ const fake = {
   },
   async readAtomicWriteNote() {
     return read();
+  },
+  async previewAtomicTaskToggle({ line }) {
+    return { contractVersion: 1, bindingFingerprint: binding, lines: [line.replace("[ ]", "[x]")] };
   },
   async inspectAtomicFrontmatterFormat({ yaml }) { return nativeFormatFixture(binding).inspectFrontmatterFormat(yaml); },
   async prepareAtomicWriteDate(request) {
@@ -463,6 +467,15 @@ try {
   await assert.rejects(text.plan({ path: targetPath, operations: [{ op: "append_body", text: "blocked" }], idempotencyKey: "date-outside-window" }), /a pu modifier ou normaliser/);
   assert.match(content, /2099-01-01T10:00/);
   overridePreparedDate = undefined;
+  // Dating moves the lines the caller read: a `line` that chose between twins must be read again, never ticked elsewhere.
+  targetPath = "Twins.md";
+  content = "---\nstatut: actif\n---\n- [ ] Same\n- [ ] Same\n- [ ] Same\n";
+  const tick = (line, idempotencyKey) => text.plan({ path: targetPath, operations: [{ op: "complete_task", text: "Same", line }], idempotencyKey });
+  await assert.rejects(tick(6, "twin-undated"), (error) =>
+    preparationPlanRejection(error)?.error.reasonCode === "date_preparation_completed_plan_unverified");
+  const third = await tick(content.split("\n").lastIndexOf("- [ ] Same") + 1, "twin-reread");
+  await text.apply(third.planRef, "twin-reread", "verified");
+  assert.match(content, /---\n- \[ \] Same\n- \[ \] Same\n- \[x\] Same\n$/u);
   content = initial;
   targetPath = "Test2.md";
   injectPreparationDrift = true;
