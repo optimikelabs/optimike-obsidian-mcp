@@ -20,7 +20,7 @@ Sans ce réglage, rien ne change. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` garde son se
 
 - **Des réponses sans les notes fermées** : la recherche, les listes, les liens, les tâches et l’état du serveur n’en donnent ni le texte, ni les titres, ni les chemins, ni les étiquettes, ni les propriétés, et ne les comptent pas. Les exceptions sont dans [Ce que le réglage ne protège pas](#ce-que-le-réglage-ne-protège-pas). Les Bases ne s’interrogent pas tant qu’un dossier est fermé : voir [Ce qui s’arrête](#ce-qui-sarrête-tant-quun-dossier-est-fermé).
 - **Un refus clair** quand elle demande le dossier lui-même : `reasonCode: "denied_folder"`. La réponse est la même pour une note qui existe et pour une note qui n’existe pas. Elle confirme en revanche qu’un dossier est fermé.
-- **Aucune écriture dedans**, et aucun déplacement vers ce dossier ou depuis ce dossier. Un plan préparé avant la fermeture ne peut plus être lu, appliqué ni repris, et les changements faits dans le dossier ne sont plus [annulables](undo.fr.md#avec-un-dossier-interdit-à-lia).
+- **Aucune écriture dedans**, et aucun déplacement vers ce dossier ou depuis ce dossier. Un plan préparé avant la fermeture ne peut plus être lu, appliqué ni repris, et les changements faits dans le dossier ne sont plus [annulables](undo.fr.md#avec-un-dossier-interdit-à-lia). L’annulation répond alors seulement que ce changement ne peut pas être annulé ici (`undo_not_recorded`) : donner la vraie raison révélerait qu’il touchait un dossier fermé.
 
 La casse, les formes Unicode, `..`, les barres inversées, les points en fin de nom, les liens symboliques et les jonctions n’ouvrent pas le dossier. Sous Linux, des dossiers dont les noms ne diffèrent que par la casse sont fermés ensemble.
 
