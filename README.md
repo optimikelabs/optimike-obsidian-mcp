@@ -75,19 +75,11 @@ Unqualified `/mcp` now uses `standard`; `/mcp/full` remains the explicit complet
 
 ## Quick start
 
-**Paste this into Claude Code or Codex** (Claude Desktop alone cannot run it, but gets connected too). It needs [Node.js](https://nodejs.org) 22.13 or later, whose installer asks for your administrator password, and Obsidian Desktop.
-
-```text
-Install Optimike Obsidian MCP for me: run "npx -y optimike-obsidian-mcp@latest guide" and follow the instructions it prints.
-```
-
-Your AI shows you what will change, asks which vault to connect and whether it may write, installs the server and the plugins, connects Claude Code, Codex and Claude Desktop, then checks that everything answers. Writing stays off until you click **Allow** in Obsidian. The page it reads is [llms-install.md](llms-install.md). Later, paste `Update Optimike Obsidian MCP: run "npx -y optimike-obsidian-mcp@latest update" and follow what it prints.` The server and the plugins change together, and the previous version comes back on its own if the check fails.
-
-**Prefer to do it by hand, or from source? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude Desktop, Claude Code or Codex, and a first verified note.
+**First installation? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude Desktop, Claude Code or Codex, and a first verified note.
 
 **ChatGPT, or Claude on the web and on your phone? Follow [Use your vault from ChatGPT and Claude](docs/connect-from-anywhere.md)**: OpenAI's tunnel, or your own protected HTTPS address.
 
-From source, in short, with Node.js `>=22.13.0`:
+In short, with Node.js `>=22.13.0`:
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
@@ -97,14 +89,23 @@ npm run build
 node dist/stdio-proxy.js --tool-profile standard
 ```
 
-Package binaries: `optimike-obsidian-mcp` (the server; with `guide`, `setup`, `update`, `rollback` or `uninstall`, the installer) and `optimike-obsidian-mcp-proxy`.
+Package binaries:
+
+```text
+optimike-obsidian-mcp
+optimike-obsidian-mcp-proxy
+```
 
 Codex configuration (`OBSIDIAN_BASE_URL` needs the HTTP server of Local REST API, off by default):
 
 ```toml
 [mcp_servers.optimike-obsidian-mcp-stdio]
 command = "node"
-args = ["/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js", "--tool-profile", "standard"]
+args = [
+  "/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js",
+  "--tool-profile",
+  "standard"
+]
 
 [mcp_servers.optimike-obsidian-mcp-stdio.env]
 OBSIDIAN_VAULT = "/path/to/vault"

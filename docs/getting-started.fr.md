@@ -11,61 +11,6 @@ Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent, Git et Obsidian
 Desktop. Les commandes ci-dessous marchent dans PowerShell et dans un terminal
 macOS ou Linux.
 
-## Le plus court : une phrase pour votre IA
-
-Dans Claude Code ou Codex, collez :
-
-```text
-Installe-moi Optimike Obsidian MCP : lance « npx -y optimike-obsidian-mcp@latest guide » et suis les instructions affichées.
-```
-
-Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent et Obsidian Desktop.
-L’installateur de Node.js demande votre mot de passe administrateur sur Mac, et l’accord
-d’un administrateur sous Windows ; la suite n’en demande pas. Claude Desktop seul ne peut
-pas exécuter la phrase : collez-la dans Claude Code ou Codex, et Claude Desktop sera
-relié aussi.
-
-Votre IA demande quel coffre relier (ou crée un coffre d’essai) et si vous voulez qu’elle
-y écrive. Il vous reste au plus trois gestes :
-
-1. Dans Obsidian, choisir **Faire confiance à l’auteur et activer les modules** s’il le
-   demande. Cela démarre tous les modules communautaires déjà listés dans ce coffre, pas
-   seulement ceux qui viennent d’être installés.
-2. Si vous voulez l’écriture, choisir **Autoriser** dans la fenêtre « Laisser votre IA
-   écrire dans ce coffre ? ». La fermer, ou choisir **Garder la lecture seule**, laisse le
-   coffre en lecture seule.
-3. Redémarrer votre application d’IA à la fin.
-
-| Vous voulez                        | Commande                                                   |
-| ---------------------------------- | ---------------------------------------------------------- |
-| Voir chaque changement avant       | `npx -y optimike-obsidian-mcp@latest setup --dry-run`      |
-| Mettre à jour serveur et extensions | `npx -y optimike-obsidian-mcp@latest update`              |
-| Revenir à la version précédente    | `npx -y optimike-obsidian-mcp@latest rollback`             |
-| Demander, ou interdire, l’écriture | `npx -y optimike-obsidian-mcp@latest setup --writes on` (ou `off`) |
-| Retirer ce qui a été installé      | `npx -y optimike-obsidian-mcp@latest uninstall`            |
-
-Bon à savoir :
-
-- Les fichiers de réglages de Claude et de Codex sont sauvegardés, et seule
-  l’entrée de ce serveur change. La clé API reste dans les réglages d’Obsidian :
-  elle n’est jamais affichée ni copiée.
-- Un seul coffre est relié à la fois. Relancer `setup` ne casse jamais une
-  installation : la commande la poursuit ou la répare.
-- Une mise à jour recharge une fois la fenêtre d’Obsidian. Une session d’IA déjà
-  ouverte marque une courte pause, puis continue avec le nouveau serveur ;
-  redémarrez-la pour voir les nouveaux outils.
-- Écrire veut dire créer et modifier des notes. Déplacer et supprimer restent coupés.
-  Seul votre clic dans Obsidian l’autorise ;
-  [ce que cela protège, et ce que cela ne protège pas](../SECURITY.fr.md#installateur-et-autorisation-décrire).
-- Avec plusieurs coffres, donnez le chemin complet du coffre plutôt que son numéro.
-- Avec nvm ou un autre gestionnaire de versions de Node.js, relancez `setup` avant de
-  supprimer la version utilisée aujourd’hui : les applications d’IA démarrent le serveur
-  avec elle.
-- Une installation faite à la main, comme ci-dessous, n’est pas remplacée en
-  silence : la commande s’arrête et demande.
-
-La suite de cette page décrit la même installation à la main, depuis les sources.
-
 ## 1. Laisser le serveur parler à Obsidian
 
 1. Dans Obsidian, installez et activez l’extension communautaire

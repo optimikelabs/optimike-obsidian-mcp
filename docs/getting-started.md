@@ -9,55 +9,6 @@ its API key and its port: if both are open, the server may reach the wrong one.
 You need [Node.js](https://nodejs.org) 22.13 or later, Git, and Obsidian Desktop.
 The commands below work in PowerShell, macOS and Linux terminals.
 
-## The short way: one sentence for your AI
-
-In Claude Code or Codex, paste:
-
-```text
-Install Optimike Obsidian MCP for me: run "npx -y optimike-obsidian-mcp@latest guide" and follow the instructions it prints.
-```
-
-You need [Node.js](https://nodejs.org) 22.13 or later and Obsidian Desktop. The Node.js
-installer asks for your administrator password on macOS, and for an administrator's
-agreement on Windows; nothing after it does. Claude Desktop alone cannot run the
-sentence: paste it into Claude Code or Codex, and Claude Desktop is connected too.
-
-Your AI asks which vault to connect (or creates a practice vault) and whether you want it
-to write there. You have up to three things to do yourself:
-
-1. In Obsidian, choose **Trust author and enable plugins** if it asks. This starts every
-   community plugin already listed in that vault, not only the ones just installed.
-2. If you want writing, choose **Allow** in the window "Let your AI write in this vault?".
-   Closing it, or **Keep read-only**, leaves the vault read-only.
-3. Restart your AI application at the end.
-
-| You want to                     | Command                                                    |
-| ------------------------------- | ---------------------------------------------------------- |
-| See every change before it      | `npx -y optimike-obsidian-mcp@latest setup --dry-run`      |
-| Update the server and plugins   | `npx -y optimike-obsidian-mcp@latest update`               |
-| Go back to the previous version | `npx -y optimike-obsidian-mcp@latest rollback`             |
-| Ask to write, or forbid it      | `npx -y optimike-obsidian-mcp@latest setup --writes on` (or `off`) |
-| Remove what was installed       | `npx -y optimike-obsidian-mcp@latest uninstall`            |
-
-Good to know:
-
-- Settings files of Claude and Codex are backed up, and only the entry of this
-  server changes. The API key stays in Obsidian's own settings: it is never shown
-  or copied.
-- One vault is connected at a time. Running `setup` again never breaks an
-  installation: it continues or repairs it.
-- An update reloads the Obsidian window once. An AI session already open pauses
-  for a moment, then works with the new server; restart it to see new tools.
-- Writing means creating and editing notes. Moving and deleting stay off. Only your click
-  in Obsidian allows it; [what this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
-- With several vaults, give the full path of the vault rather than its number.
-- With nvm or another Node.js version manager, run `setup` again before you delete the
-  Node.js version used today: the AI applications start the server with it.
-- An installation made by hand, as below, is not taken over silently: the command
-  stops and asks.
-
-The rest of this page is the same installation by hand, from source.
-
 ## 1. Let the server talk to Obsidian
 
 1. In Obsidian, install and enable the community plugin
