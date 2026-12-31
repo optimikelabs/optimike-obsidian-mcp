@@ -1532,6 +1532,8 @@ export function publicMcpToolErrorPayload(
     retryable: publicDetails.retryable,
     mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
   });
+  const text = publicErrorMessage(code, reasonCode, publicDetails.retryable);
+  const message = guidance.nextAction === "retry" ? text : text.replace(/\bRetry later\./u, "Follow nextAction.");
   return {
     ok: false,
     requestId:
@@ -1540,9 +1542,9 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: guidance.nextAction === "retry"
-        ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
-        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction."),
+      // The fixed texts speak of a refusal before any write: this one came after a possible change.
+      message: guidance.mutationMayHaveApplied
+        ? message.replaceAll("Nothing was changed.", "The file may already have changed: read it again first.") : message,
       details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };
