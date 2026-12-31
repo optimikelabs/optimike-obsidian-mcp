@@ -135,6 +135,9 @@ export async function registerRuntimeTools(
         },
       });
       const exposed = restrictedToolNames(server);
+      // The file list the cache already holds, never a walk of the vault.
+      const readOnlyFiles = readOnlyFilesStatus(config.readOnlyFiles.length && vaultCacheService?.isReady()
+        ? vaultCacheService.getEntriesByPrefix("").map(entry => entry.path) : undefined);
       return {
         content: [
           {
@@ -166,7 +169,7 @@ export async function registerRuntimeTools(
                       // How created notes are kept in their directories (see the headless profile guide).
                       createProtection: config.headlessCreateProtection ?? null } : {}) },
                 }),
-                ...(readOnlyFilesStatus() && { readOnlyFiles: readOnlyFilesStatus() }),
+                ...(readOnlyFiles && { readOnlyFiles }),
                 capabilityManifest: exposed
                   ? restrictCapabilityManifest(capabilityManifest, exposed)
                   : capabilityManifest,

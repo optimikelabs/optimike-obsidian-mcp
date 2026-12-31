@@ -602,17 +602,29 @@ OBSIDIAN_READ_ONLY_FILES=AGENTS.md, CLAUDE.md, _INSTRUCTIONS.md, README.md
 - Refusés au plan ou à l'essai à blanc, puis de nouveau à l'application :
   modifier ou remplacer la note, changer une propriété ou une étiquette, une
   modification composée, une ligne de Base, créer un tel fichier, déplacer ou
-  renommer depuis ou vers un tel nom, et le supprimer. Un renommage d'étiquette
-  dans tout le coffre qui atteint un tel fichier ne change rien.
+  renommer depuis ou vers un tel nom, et le supprimer.
 - Un plan scellé avant l'activation du réglage répond `applyAllowed: false`, et
   son application est refusée sans aucun effet.
 - Le refus est `read_only_file`, avec `nextAction: "stop"` : le propriétaire a
   protégé le fichier, et réessayer ne sert à rien. La lecture reste permise.
 - `obsidian_runtime_status` contient alors `readOnlyFiles` : les noms, et
   `active: true`. Quand Obsidian est ouvert (`live`, `hybrid`), le réglage n'est
-  pas appliqué et le statut dit `active: false`.
+  pas appliqué : le statut dit `active: false`, et le serveur écrit
+  `read_only_files_not_applied` sur sa sortie d'erreur au démarrage.
+- Quand le serveur connaît déjà la liste des fichiers du coffre (cache activé et
+  prêt), `namesWithoutFile` donne les noms protégés qu'aucune note connue ne
+  porte. C'est une information, pas une alerte : un nom peut être mal écrit, ou
+  protégé avant que son fichier existe.
 - Une valeur que le serveur ne peut pas lire l'arrête au démarrage
   (`read_only_files_invalid`), au lieu de ne rien protéger.
+
+Protégez aussi les variantes que vos agents lisent, comme `AGENTS.override.md`
+et `CLAUDE.local.md` : un agent qui ne peut pas modifier `AGENTS.md` pourrait
+sinon en créer une, et les agents suivants l'appliqueraient.
+
+C'est le nom qui est protégé, pas le contenu auquel il mène. Quand un nom protégé
+est un lien symbolique, sa cible peut toujours être écrite sous son propre nom :
+ajoutez aussi ce nom à la liste.
 
 Le réglage couvre les outils de ce serveur. Il n'empêche pas une personne,
 Obsidian, Sync ou un autre programme de modifier ces fichiers.
@@ -2020,6 +2032,9 @@ Seulement après le palier `headless-guarded`, passer une copie ou un vault déd
 
 1. Pour move/delete, exiger `expectedHash` ou `expectedMtime`.
 2. Pour tags, limiter le contrat au texte Markdown : `tags` dans le frontmatter YAML, `#tags` inline et index local depuis le cache.
+   Renommer une étiquette dans tout le coffre (`operation: "rename"`) ne marche pas sans Obsidian : l’essai à blanc
+   liste les notes, mais l’application est refusée et n’en change aucune. Ajouter ou retirer l’étiquette note par note,
+   ou la renommer dans Obsidian.
 3. Pour batch frontmatter, garder le dry-run par défaut et n’autoriser que `set`.
 4. Pour Bases, limiter le contrat aux fichiers `.base` YAML et aux propriétés frontmatter des notes.
    `bases_query.filter` accepte les tables de propriétés comme `{"status":"open"}`

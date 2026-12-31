@@ -548,16 +548,29 @@ OBSIDIAN_READ_ONLY_FILES=AGENTS.md, CLAUDE.md, _INSTRUCTIONS.md, README.md
 - Refused at the plan or the dry run, and again at the application: changing or
   replacing the note, setting a property or a tag, a composed change, a Base
   row, creating such a file, moving or renaming from or to such a name, and
-  deleting it. A vault-wide tag rename that reaches such a file changes nothing.
+  deleting it.
 - A plan sealed before the setting was turned on answers `applyAllowed: false`,
   and its application is refused without any effect.
 - The refusal is `read_only_file`, with `nextAction: "stop"`: the owner
   protected the file, and retrying does not help. Reading stays allowed.
 - `obsidian_runtime_status` then holds `readOnlyFiles`: the names, and
   `active: true`. While Obsidian is open (`live`, `hybrid`), the setting is not
-  applied and the status says `active: false`.
+  applied: the status says `active: false`, and the server writes
+  `read_only_files_not_applied` on its error output at startup.
+- When the server already holds the vault's file list (its cache is on and
+  ready), `namesWithoutFile` gives the protected names that no note it knows has.
+  It is information, not an alert: a name may be misspelled, or protected before
+  its file exists.
 - A value the server cannot read stops it at startup
   (`read_only_files_invalid`), rather than protect nothing.
+
+Protect the variants your agents read too, such as `AGENTS.override.md` and
+`CLAUDE.local.md`: an agent that cannot change `AGENTS.md` could otherwise
+create one of them, and the next agents would follow it.
+
+The name is protected, not the content it leads to. When a protected name is a
+symbolic link, its target can still be written under its own name: add that name
+to the list as well.
 
 The setting covers this server's tools. It does not stop a person, Obsidian,
 Sync or another program from changing these files.
@@ -1858,6 +1871,8 @@ Only after the `headless-guarded` step, switch a copied or dedicated vault to `O
 
 1. For move/delete, require `expectedHash` or `expectedMtime`.
 2. For tags, limit the contract to Markdown text: YAML frontmatter `tags`, inline `#tags`, and cache-backed local index.
+   Renaming a tag in the whole vault (`operation: "rename"`) does not work without Obsidian: the dry run lists the
+   notes, but the application is refused and changes none. Add or remove the tag note by note, or rename it in Obsidian.
 3. For batch frontmatter, keep dry-run as the default and allow only `set`.
 4. For Bases, limit the contract to `.base` YAML files and Markdown frontmatter properties.
    `bases_query.filter` accepts property tables such as `{"status":"open"}`,

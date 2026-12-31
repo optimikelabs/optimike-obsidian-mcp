@@ -498,6 +498,28 @@ try {
     } finally { await instance.close(); }
   });
 
+  await check("L2e the status of such a plan says that it cannot be applied, before any apply; an ordinary plan stays applicable", async () => {
+    const instance = await server(allFamilies);
+    try {
+      const relative = "Allowed/L2e.md", current = "---\nupdated_at: 2026-01-02T00:00:00\n---\nBefore.\n";
+      const { planned, act } = await changePlan(instance, "replace", relative, current);
+      const seen = async () => { const { answer } = await act("status"); return [answer.phase, answer.applyAllowed, answer.refusal?.reasonCode, answer.refusal?.mutationMayHaveApplied]; };
+      assert.deepEqual(await seen(), ["planned", true, undefined, undefined]);
+      await planRow(idOf(planned), plan => {
+        const nextContent = plan.nextContent.replace(/^(updated_at: (.*)\n)/mu, "$1created_at: $2\n"), afterSha256 = sha(nextContent);
+        const { digest, ...rest } = plan.headlessMarkdown;
+        assert.ok(digest && rest.undatedSha256);
+        const seal = { ...rest, dateRewrite: { ...rest.dateRewrite, resultSha256: afterSha256, rewrittenFields: ["updated_at", "created_at"] } };
+        return { ...plan, nextContent, afterSha256, headlessMarkdown: { ...seal,
+          digest: operationDigest({ version: 1, ...seal, binding: plan.bindingFingerprint, result: rest.undatedSha256 }) } };
+      });
+      assert.deepEqual(await seen(), ["planned", false, "headless_markdown_seal_dates", false]);
+      const { answer } = await act("apply");
+      assert.deepEqual([answer.outcome, answer.refusal?.reasonCode], ["conflict", "headless_markdown_seal_dates"], JSON.stringify(answer));
+      assert.equal(await note(relative), current, "the note is unchanged");
+    } finally { await instance.close(); }
+  });
+
   await check("L3 creation: plan, clock +60 s, apply: creation and modification are the application time", async () => {
     if (linuxOnly()) return "skipped";
     const instance = await server();

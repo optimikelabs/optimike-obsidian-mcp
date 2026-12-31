@@ -24,11 +24,22 @@ export function assertNotReadOnlyFile(filePath: string): void {
   }
 }
 
+const NOT_APPLIED = "OBSIDIAN_READ_ONLY_FILES covers writes without Obsidian only. In this runtime mode it protects no file.";
+
 /** What the runtime status says of the protection: nothing when no name is protected. With Obsidian open it is not
- * applied, and the status says so rather than let the owner believe it is. */
-export function readOnlyFilesStatus() {
+ * applied, and the status says so rather than let the owner believe it is. `knownFiles`: the vault's files when the
+ * server already holds their list; a protected name none of them has may be misspelled, or protected in advance. */
+export function readOnlyFilesStatus(knownFiles?: Iterable<string>) {
   if (!config.readOnlyFiles.length) return undefined;
   const active = config.obsidianRuntimeMode.startsWith("headless-");
+  const present = knownFiles && new Set(Array.from(knownFiles, file => foldVaultPathSegment(file.split("/").at(-1)!)));
+  const namesWithoutFile = present ? config.readOnlyFiles.filter(name => !present.has(foldVaultPathSegment(name))) : [];
   return { active, names: config.readOnlyFiles,
-    ...(active ? {} : { note: "Not applied in this runtime mode: OBSIDIAN_READ_ONLY_FILES covers writes without Obsidian only." }) };
+    ...(namesWithoutFile.length ? { namesWithoutFile } : {}),
+    ...(active ? {} : { note: NOT_APPLIED }) };
+}
+
+/** The startup warning of a protection that this runtime mode does not apply, if any. */
+export function readOnlyFilesWarning(): string | undefined {
+  return readOnlyFilesStatus()?.active === false ? "read_only_files_not_applied: " + NOT_APPLIED : undefined;
 }

@@ -5,6 +5,7 @@ import { ServerType } from "@hono/node-server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { config, environment } from "./config/index.js"; // This loads .env via dotenv.config()
+import { readOnlyFilesWarning } from "./services/readOnlyFiles.js";
 import { disableOnnxRuntimeTelemetry } from "./services/semanticEncoderProfile.js";
 
 disableOnnxRuntimeTelemetry();
@@ -227,6 +228,13 @@ const start = async () => {
     `Starting ${config.mcpServerName} v${config.mcpServerVersion} (Transport: ${transportType})...`,
     startupContext,
   );
+
+  const readOnlyWarning = readOnlyFilesWarning();
+  if (readOnlyWarning) {
+    // On stderr too: the log level can hide a warning, and the owner would believe the files protected.
+    process.stderr.write(readOnlyWarning + "\n");
+    logger.warning(readOnlyWarning, startupContext);
+  }
 
   let step = "Starting the Obsidian connection";
   try {

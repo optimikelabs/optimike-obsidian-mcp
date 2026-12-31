@@ -164,6 +164,11 @@ try {
       const status = await call(client, "obsidian_runtime_status", {});
       assert.deepEqual(status.readOnlyFiles, { active: true, names: ["CLAUDE.md", "_INSTRUCTIONS.md", "R\u00e8gles.md", "AGENTS.md"] },
         "the names already treated as rules (MCP_VAULT_INSTRUCTIONS_FILES) are protected with the listed ones");
+      // Information only, from the file list the server already holds: a name can be protected before its file exists.
+      await rm(path.join(vault, "Allowed/CLAUDE.md"));
+      await call(client, "obsidian_runtime_maintenance", { action: "refresh_vault_cache" });
+      const missing = (await call(client, "obsidian_runtime_status", {})).readOnlyFiles;
+      assert.deepEqual([missing.active, missing.names.length, missing.namesWithoutFile], [true, 4, ["CLAUDE.md"]], JSON.stringify(missing));
       const visible = await call(client, "obsidian_update_note", { targetType: "filePath", targetIdentifier: "Allowed/My AGENTS.md", modificationType: "wholeFile", wholeFileMode: "append", content: "ok" });
       assert.equal(visible.error, undefined, "a name that only contains a protected one is an ordinary note: " + JSON.stringify(visible));
       assert.equal(await readFile(path.join(vault, "Allowed/My AGENTS.md"), "utf8"), "ok");
@@ -183,7 +188,8 @@ try {
       }
       const ordinary = await call(client, "obsidian_text_patch_plan", { path: "Allowed/Visible.md", idempotencyKey: `plan-${++sequence}`, ...patchOf });
       assert.equal(ordinary.phase, "planned", JSON.stringify(ordinary));
-      assert.equal((await call(client, "obsidian_runtime_status", {})).readOnlyFiles?.active, true);
+      assert.deepEqual((await call(client, "obsidian_runtime_status", {})).readOnlyFiles, { active: true, names: ["CLAUDE.md", "_INSTRUCTIONS.md", "R\u00e8gles.md", "AGENTS.md"] },
+        "without a file list, the status says nothing of the names' files");
     });
     assert.deepEqual(await content(), before);
   });
@@ -215,7 +221,7 @@ try {
   });
 
   await check("dates", "a direct tool that changes one property or tag keeps every date of the note as it is written", async () => {
-    const dates = "created_at: 2024-01-05T10:00:00\nupdated_at: 2024-02-05T10:00\nday: 2024-03-01\n", dated = `---\n${dates}tags:\n  - a\n---\nBody.\n`;
+    const dates = "created_at: 2024-01-05T10:00:00\nupdated_at: 2024-02-05T10:00\nday: 2024-03-01\nspaced: 2024-03-01 09:05:00 +02:00\nquoted: '2024-04-01'\ndata: !<tag:yaml.org,2002:binary> aGk=\n", dated = `---\n${dates}tags:\n  - a\n---\nBody.\n`;
     const file = "Allowed/Dated.md", set = { label: "x" };
     await using({}, async client => {
       for (const [name, args] of [["obsidian_manage_frontmatter", { filePath: file, operation: "set", key: "label", value: "x" }],
@@ -226,7 +232,8 @@ try {
         await call(client, name, args);
         const written = await readFile(path.join(vault, file), "utf8");
         assert.notEqual(written, dated, name);
-        assert.ok(written.includes(dates), `${name}: ${written}`);
+        for (const line of dates.trimEnd().split("\n").filter(line => !line.startsWith("data:"))) assert.ok(written.includes(line + "\n"), `${name} ${line}: ${written}`);
+        assert.match(written, /^data: .*aGk=/mu, name);
       }
     });
   });
@@ -248,7 +255,20 @@ try {
     }
   });
 
-  await check("open", "with Obsidian open the setting is not applied, and the status says so", async () => {
+  await check("open", "with Obsidian open the setting is not applied, and the startup and the status say so", async () => {
+    /** What the server writes on stderr until it answers its client. */
+    const started = async overrides => {
+      const transport = new StdioClientTransport({ command: process.execPath, args: [entry], cwd: scratch, stderr: "pipe",
+        env: { ...process.env, ...settings(), OBSIDIAN_READ_ONLY_FILES: PROTECTED, ...overrides } });
+      let written = "";
+      transport.stderr.on("data", chunk => { written += chunk; });
+      const client = new Client({ name: "synthetic-read-only-files", version: "1" });
+      try { await client.connect(transport); return written; } finally { await client.close().catch(() => {}); }
+    };
+    const open = { OBSIDIAN_RUNTIME_MODE: "hybrid", OBSIDIAN_API_KEY: "synthetic", OBSIDIAN_STARTUP_BLOCKING: "false" };
+    assert.match(await started(open), /^read_only_files_not_applied: /mu);
+    assert.doesNotMatch(await started({}), /read_only_files_not_applied/u, "nothing to say when the protection is active");
+    assert.doesNotMatch(await started({ ...open, OBSIDIAN_READ_ONLY_FILES: "" }), /read_only_files_not_applied/u, "nor without the setting");
     Object.assign(process.env, settings(), { OBSIDIAN_READ_ONLY_FILES: PROTECTED });
     const { config } = await import("../dist/config/index.js");
     const { readOnlyFilesStatus } = await import("../dist/services/readOnlyFiles.js");
@@ -256,7 +276,7 @@ try {
     for (const mode of ["live", "hybrid"]) {
       config.obsidianRuntimeMode = mode;
       assert.equal(readOnlyFilesStatus().active, false, mode);
-      assert.match(readOnlyFilesStatus().note, /Not applied/u);
+      assert.match(readOnlyFilesStatus().note, /protects no file/u);
     }
   });
 } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }

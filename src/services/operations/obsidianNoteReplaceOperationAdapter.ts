@@ -2,7 +2,7 @@ import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { receiptDateRewrite } from "./filesystemDatePolicy.js";
-import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
+import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, headlessSealedDatesRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
 import { isReadOnlyFile } from "../readOnlyFiles.js";
 import { headlessMarkdownPublishable, headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
@@ -955,7 +955,10 @@ export class ObsidianNoteReplaceOperationAdapter
   async status(reference: string, unattended = false): Promise<OperationReceipt> {
     const plan = this.required(reference);
     if (isHeadlessReplacement(plan.headlessMarkdown?.family) && this.options.headlessPlanner) {
-      return receipt(this.profile, await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan));
+      const settled = await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan);
+      const answer = receipt(this.profile, settled);
+      return answer.applyAllowed && await this.options.headlessPlanner.addsCreationDate(settled).catch(() => false)
+        ? { ...answer, applyAllowed: false, refusal: headlessSealedDatesRefusal() } : answer;
     }
     if (plan.status === "applying" || plan.status === "outcome_unknown") {
       try {

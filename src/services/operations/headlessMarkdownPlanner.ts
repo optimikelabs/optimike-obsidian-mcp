@@ -351,9 +351,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       || headlessPatchOutdated(seal)) return { refusal: "seal" };
     const checked = await this.checkSeal(plan, false);
     if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
-    // The worker compares the base again under the lock: here a note that changed or left is its refusal to give.
-    const current = await this.snapshot(plan.path).catch(() => undefined);
-    if (current?.sha256 === seal.basis.sha256 && addsCreationDate(await this.datePolicy(), current.content, plan.nextContent)) return { refusal: "dates" };
+    if (await this.addsCreationDate(plan)) return { refusal: "dates" };
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
     if (maximumAge === undefined || !config.headlessCreateSaveJournalDirectory) return { refusal: "sync_receipt" };
     return { command: { kind: "replace", operationId: this.replacementId(plan), relativePath: plan.path, ...this.sealedDates(plan, checked.datePolicy),
@@ -364,6 +362,15 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           ...(config.headlessReplaceVaultIdentity ? { vaultIdentity: config.headlessReplaceVaultIdentity } : {}) },
         sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
       } } };
+  }
+
+  /** A plan that gives a creation date to a note that has none (4.1.0 or earlier): its application refuses it, and its
+   * status says so before. The worker compares the base again under the lock: a note that changed or left since the
+   * seal is its refusal to give. */
+  async addsCreationDate(plan: ObsidianNoteReplacePlan): Promise<boolean> {
+    const current = await this.snapshot(plan.path).catch(() => undefined);
+    return current !== undefined && current.sha256 === plan.headlessMarkdown?.basis.sha256
+      && addsCreationDate(await this.datePolicy(), current.content, plan.nextContent);
   }
 
   /** What the worker needs to date the plan under the vault lock (seals that leave the dates to the application). */

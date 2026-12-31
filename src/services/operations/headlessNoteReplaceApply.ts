@@ -198,6 +198,12 @@ export function headlessSyncBlocked(): McpError {
     { reasonCode: "upstream_sync_write_blocked", mutationMayHaveApplied: false, retryable: false });
 }
 
+/** A sealed plan whose dates its application would refuse: its status says so before any apply. */
+export function headlessSealedDatesRefusal() {
+  const reasonCode = "headless_markdown_seal_dates";
+  return { reasonCode, message: MESSAGES[reasonCode]!, mutationMayHaveApplied: false as const, retryable: false };
+}
+
 /** Public refusal of a headless replacement or patch receipt, if any. */
 export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
   const family = plan.headlessMarkdown?.family;
