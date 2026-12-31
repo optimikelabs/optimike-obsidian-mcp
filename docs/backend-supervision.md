@@ -49,11 +49,13 @@ Exit codes with `-Once`: `0` healthy, or started and healthy; `1` the start fail
    ```powershell
    $action = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -WindowStyle Hidden -File "<path-to>\supervise-backend.ps1" -WorkingDirectory "<runtime-root>" -Port <port>'
    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+   $settings = New-ScheduledTaskSettingsSet -Priority 4 -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
    Register-ScheduledTask -TaskName 'Backend Supervisor' -Action $action -Trigger $trigger -Settings $settings
    ```
 
    The task runs the loop mode: one long-lived process that is also the parent of the backend it starts. Leave any existing tunnel or client startup task unchanged.
+
+   Keep `-Priority 4`. Without it, the scheduler uses level 7: the task and the backend it starts get a low priority for the processor, the disk and the memory, and on a busy computer the server stops answering for long moments. For a task registered without it, run `$task = Get-ScheduledTask -TaskName 'Backend Supervisor'; $task.Settings.Priority = 4; Set-ScheduledTask -InputObject $task`, then restart the task and the backend.
 4. Check the restart path: stop the backend process, then read `supervisor.log`. Within about `FailureThreshold × IntervalSeconds` plus the startup time it shows `healthz failed (1/2)`, `healthz failed (2/2)`, `starting backend`, `backend healthy after start`.
 
 ## Operating it
