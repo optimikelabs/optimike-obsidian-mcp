@@ -14,6 +14,9 @@ const BOOKKEEPING_TIMEOUT_MS = 100;
 const PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
 export const textSha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+/** Deletions and moves seal what `Vault.read` returns, which drops one leading BOM; a kept text has every byte. */
+export const sealsText = (sealed: string, text: string): boolean =>
+  textSha256(text) === sealed || (text.startsWith("\uFEFF") && textSha256(text.slice(1)) === sealed);
 
 export type StoredChange = {
   seq: number;

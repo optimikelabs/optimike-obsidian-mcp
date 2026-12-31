@@ -7,7 +7,7 @@ import { NOTE_CREATE_MAX_BYTES } from "../noteCreateContract.js";
 import { changeTrace, runTrace } from "./changeTrace.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import type { ChangeImage, ChangeOutcome, ChangeRecorder, PreparedChange, UndoReasonCode } from "./undoContract.js";
-import { textSha256, UndoStore, type UndoStoreOptions } from "./undoStore.js";
+import { sealsText, textSha256, UndoStore, type UndoStoreOptions } from "./undoStore.js";
 import { withoutDates } from "./undoText.js";
 
 /** Next to the note journal and named after it: one undo file per journal, so per vault profile. */
@@ -120,7 +120,7 @@ export class UndoCapture {
           for (const [index, note] of notes.entries()) {
             const expected = sealed[at + index];
             // What is kept must be exactly what the sealed operation is about to replace.
-            if (note.path !== expected.path || textSha256(note.content) !== expected.sha256)
+            if (note.path !== expected.path || !sealsText(expected.sha256, note.content))
               return { outcome: "conflict", reason: "note_changed_before_effect" };
             images.push({ path: note.path, text: note.content, role: note.path === row.path ? "self" : "neighbour" });
           }
