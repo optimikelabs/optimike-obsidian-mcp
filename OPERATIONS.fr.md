@@ -610,6 +610,10 @@ profils `/mcp/*` ; un suffixe de profil tel que
   avec `oauth_issuer_url_invalid` sans réafficher la valeur. Aligner
   `OAUTH_AUDIENCE` sur `OAUTH_RESOURCE_URL` pour la compatibilité RFC 8707
   (*Resource Indicators*, notamment pour ChatGPT et claude.ai).
+- `OAUTH_ALLOWED_SUBJECTS` (facultatif) liste les comptes autorisés à utiliser
+  le serveur. Sans cette variable, tout compte qui obtient de votre fournisseur
+  d’identité un jeton valable pour cette audience est accepté. Voir
+  [Limiter le serveur à vos comptes](#limiter-le-serveur-à-vos-comptes).
 - Lorsque `MCP_AUTH_MODE=oauth` et `OAUTH_RESOURCE_URL` sont configurés, le
   serveur expose en lecture seule `GET /.well-known/oauth-protected-resource`
   et `GET /.well-known/oauth-protected-resource/mcp` (ainsi que la route
@@ -623,10 +627,40 @@ profils `/mcp/*` ; un suffixe de profil tel que
 - Les réponses OAuth `401` et `403` émettent `WWW-Authenticate: Bearer` avec
   `resource_metadata="<metadataUrl>"` (si `OAUTH_RESOURCE_URL` est défini) et
   `error="invalid_token"` ou `error="insufficient_scope"` selon RFC 6750 /
-  RFC 9728.
+  RFC 9728. Le `403` d’un compte absent de la liste n’a pas de code `error`.
 - En mode `MCP_AUTH_MODE=jwt` ou sans authentification (développement), les
   routes `/.well-known/oauth-protected-resource*` renvoient toujours `404` et
   aucun en-tête `WWW-Authenticate` n’est émis.
+
+#### Limiter le serveur à vos comptes
+
+Mettre dans `OAUTH_ALLOWED_SUBJECTS` le claim `sub` de chaque compte autorisé,
+séparés par des virgules ou des retours à la ligne, puis redémarrer le serveur :
+
+```dotenv
+OAUTH_ALLOWED_SUBJECTS=id-du-premier-compte,id-du-second-compte
+```
+
+- **Où trouver un `sub`.** C’est l’identifiant de l’utilisateur chez votre
+  fournisseur d’identité : dans Auth0, le `user_id` sur la page de l’utilisateur.
+  Si votre fournisseur donne un `sub` différent à chaque application, lister le
+  `sub` de chaque jeton d’accès émis pour ce serveur, pas celui d’une autre
+  application. Ne pas coller un jeton dans un site web pour le lire.
+- **Comparaison.** Exacte et sensible à la casse. Un jeton sans `sub` sous forme
+  de texte est refusé. Les espaces autour d’une entrée sont ignorés ; `|`, `:`,
+  `/`, `;` et les espaces internes font partie de l’entrée.
+- **Limites.** Un `sub` qui contient une virgule, ou qui commence ou finit par un
+  espace, ne peut pas être listé : une virgule sépare toujours deux entrées. Dans
+  un fichier `.env`, mettre la valeur entre guillemets si elle contient `#`, sinon
+  la suite est lue comme un commentaire.
+- **Démarrage.** Une variable présente mais sans aucun compte arrête le démarrage,
+  tout comme une liste en HTTP dans un autre mode que `oauth`, où elle ne
+  protégerait rien. Le message est `oauth_allowed_subjects_invalid` et n’affiche
+  jamais la valeur. Le transport stdio ignore une liste valide.
+- **Refus.** `/mcp`, chaque profil `/mcp/*`, `/statusz` et `/external-handoff`
+  répondent `403` avec `WWW-Authenticate: Bearer` et sans code `error` : le jeton
+  est valable, et se reconnecter avec le même compte ne change rien. Le journal
+  note l’opération `oauthAccountRejected`, sans le compte.
 
 Vérification locale via `npm run test:http-multiclient` (qui exécute
 `scripts/test-oauth-rfc9728.mjs`).

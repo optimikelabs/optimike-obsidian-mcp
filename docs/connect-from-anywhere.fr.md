@@ -297,6 +297,7 @@ OAUTH_ISSUER_URL=https://your-tenant.eu.auth0.com/
 OAUTH_AUDIENCE=https://your-computer.your-tailnet.ts.net/mcp/standard
 OAUTH_RESOURCE_URL=https://your-computer.your-tailnet.ts.net/mcp/standard
 MCP_AUTH_REQUIRED_SCOPES=vault:use
+OAUTH_ALLOWED_SUBJECTS=votre-user-id-auth0
 MCP_ALLOWED_ORIGINS=https://claude.ai,https://claude.com,https://chatgpt.com
 MCP_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 MCP_HTTP_CHATGPT_RESULT_COMPAT=auto
@@ -305,6 +306,13 @@ MCP_HTTP_CHATGPT_RESULT_COMPAT=auto
 `OAUTH_ISSUER_URL` finit par une barre ; les deux adresses en dessous, non. Laissez
 `MCP_HTTP_HOST` sur `127.0.0.1` : le serveur ne doit jamais écouter directement sur
 votre réseau.
+
+`OAUTH_ALLOWED_SUBJECTS` est un second verrou : même avec un jeton valable, tout autre
+compte est refusé. Dans Auth0, ouvrez **User Management → Users**, puis votre
+utilisateur, et copiez son `user_id` en entier, avec la partie avant `|`. Pour
+autoriser plusieurs comptes, séparez-les par des virgules. Ne laissez jamais la ligne
+vide : le serveur ne démarrerait pas. Les règles exactes sont dans
+[Operations](../OPERATIONS.fr.md#limiter-le-serveur-à-vos-comptes).
 
 Démarrez-le depuis le dossier du serveur, et laissez la fenêtre ouverte :
 
@@ -521,6 +529,7 @@ supprimez aussi le connecteur et l’API dans Auth0.
 | Auth0 : aucune connexion n’est activée pour le client              | **Promote Connection to Domain Level** (B2)                                                                                                                          |
 | Auth0 : accès refusé, ou client non autorisé                       | **Default Permissions for Third Party Apps**, et `vault:use` sur votre utilisateur (B2)                                                                              |
 | Vous vous connectez, puis le connecteur dit encore 401             | Le profil **RFC 9068**, la barre finale d’`OAUTH_ISSUER_URL`, et la même adresse de serveur dans Auth0 et dans `remote.env`                                          |
+| Vous vous connectez, puis le connecteur dit 403                    | `OAUTH_ALLOWED_SUBJECTS` doit contenir le `user_id` exact du compte utilisé (B3), et cet utilisateur doit avoir `vault:use` (B2)                                     |
 | La connexion est redemandée toutes les heures                      | **Allow Offline Access** (B2)                                                                                                                                        |
 | `429`                                                              | La limite est de 100 demandes par quart d’heure. Augmentez `MCP_HTTP_IDENTITY_RATE_LIMIT_MAX`, par exemple à `400`                                                   |
 | Le serveur ne démarre pas                                          | Son message nomme le réglage. `EADDRINUSE` veut dire que le port est pris                                                                                            |
