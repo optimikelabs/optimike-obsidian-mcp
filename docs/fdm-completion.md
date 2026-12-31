@@ -5,8 +5,8 @@ SHA-256 is ab07d62224b415cba7d978e2e8a87a27dac568842dc7f137a381925fc9f315fb.
 It preserves the existing metadata-freshness guard and all settings. It is not an
 upstream FDM release or a portable/mobile qualification.
 
-The FDM-owned `optimikeSettlement` API (contractVersion 1,
-implementation elysia-fdm-1.6.0-v2) observes the existing modify pipeline. Only
+The FDM-owned `optimikeSettlement` API (contractVersion 1, implementation
+elysia-fdm-1.6.0-v2, version 3) observes the existing modify pipeline. Only
 the initial modify debounce of a live admitted checkpoint is 100 ms instead of
 2 seconds. Certification ends that acceleration; cancellation, settings drift,
 unload and checkpoint expiry also end it. It never changes a timestamp.
@@ -16,7 +16,10 @@ only after successful CAS, and acknowledged only by a successful locked modify
 pass started after activation. A pass that FDM ignores as `unchanged` is acknowledged
 too: with its default `hashTrackingMode: body`, FDM ends every property-only edit this
 way and writes no date. An add-on installed from 4.1.0 or earlier leaves such an edit
-pending until its five-minute checkpoint expires; roll it back and install it again. A later modification invalidates its generation.
+pending until its five-minute checkpoint expires. The version travels in the epoch of
+the add-on, a version 8 UUID, so no Bridge update is needed: when the installed add-on is
+older, receipts carry `postflight.completionAddOn` with `state: "outdated"`. Replace it as
+described [below](#replace-an-earlier-add-on). A later modification invalidates its generation.
 The acknowledgement includes the SHA-256 of the bytes observed after that pass.
 
 Readiness refuses outstanding modify/new-file timers, remembered/manual work,
@@ -61,8 +64,8 @@ from the common MCP release pointer. No credentials are persisted in evidence.
 ## Optional installation and rollback
 
 The add-on is opt-in. No MCP start or upgrade modifies FDM automatically.
-The installer requires the exact audited FDM 1.6.0 asset hash above and refuses
-other builds. It adds the signal to FDM's load and modify paths; it preserves
+The installer requires the exact audited FDM 1.6.0 asset hash above, or that asset
+with an earlier add-on, and refuses other builds. It adds the signal to FDM's load and modify paths; it preserves
 `manifest.json`, `data.json`, timestamp settings and native retry guards.
 
 From the installed MCP package directory, first inspect the read-only plan:
@@ -78,6 +81,19 @@ the vault. Installation prints the backup receipt path; retain it for recovery.
 ```powershell
 node scripts/install-fdm-completion.mjs install --vault "C:\Obsidian\Vault" --backup-root "C:\ObsidianBackups" --apply --confirm-obsidian-closed
 ```
+
+### Replace an earlier add-on
+
+Use the same two commands, with the target vault closed. `plan` shows
+`replacesAddOnVersion`. No rollback is needed first, and neither the first receipt nor an
+unchanged `data.json` is required: the installer removes the earlier add-on from
+`main.js` in memory and continues only if the result has the audited hash. The new backup
+folder holds the original (`main.before.js`) and the file being replaced
+(`main.previous.js`). If the installation fails, the previous file is put back and the
+receipt says `restored`. An add-on that is already current is left alone (`current`); a
+newer one is refused.
+
+### After installation
 
 Reopen Obsidian and inspect completion readiness before measuring fast
 certification. To undo, close the target vault again and use its receipt:

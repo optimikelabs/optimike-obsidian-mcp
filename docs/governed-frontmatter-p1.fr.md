@@ -76,8 +76,9 @@ demandées devait changer, le plan est refusé.
 ### Quand autre chose doit changer
 
 Le plan le nomme alors dans `frontmatterChanges`, avec le texte de la note, avant tout
-accord : `removedComments`, `reformattedProperties` (`before` et `after`) et
-`removedBlankLines`. Chaque liste est bornée, et `omitted` compte le reste. Il existe trois causes :
+accord : `removedComments`, `reformattedProperties` (`before` et `after`),
+`removedBlankLines` et `movedProperties` (Obsidian place en tête les clés qui sont des
+nombres entiers). Chaque liste est bornée, et `omitted` compte le reste. Il existe trois causes :
 
 - `requested_property` : un commentaire situé dans la propriété remplacée ou supprimée,
   par exemple sur un élément d’une liste que la demande remplace ;
@@ -86,14 +87,20 @@ accord : `removedComments`, `reformattedProperties` (`before` et `after`) et
   frontmatter : les commentaires et les lignes vides disparaissent, les guillemets et les
   listes prennent le format d’Obsidian. MCP écrit le frontmatter intact, scelle la forme
   qu’Obsidian lui donnerait et accepte l’une ou l’autre après l’écriture, à la ligne de
-  date près. Rien n’est perdu si le plugin n’a pas de date à enregistrer ;
+  date près. Dans une note CRLF, Obsidian écrit aussi en LF les lignes situées entre les
+  deux `---` : `lineEndings: "LF"` l’annonce. Rien n’est perdu si le plugin n’a pas de
+  date à enregistrer ;
 - `server_rewrite` : le frontmatter ne peut pas être modifié sur place (table `{...}` sur
   une ligne, tag explicite, ancre modifiée mais utilisée ailleurs). Il est écrit au format
   d’Obsidian, et `frontmatterFormat.normalization.applied` vaut `true`.
 
 Une note sans date de création est datée par le plugin avant le plan. Si cela devait
 supprimer des commentaires, le plan est refusé avec
-`date_preparation_would_remove_comments` et rien ne change.
+`date_preparation_would_remove_comments`. Si cela devait changer le texte d’une valeur
+(`007` lu comme `7`, `1.50` comme `1.5`, un très grand nombre arrondi), il est refusé avec
+`date_preparation_would_change_values`. Dans les deux cas, rien ne change. Les guillemets,
+les espaces, le style des listes et l’ordre ne bloquent pas le plan :
+`datePreparation.frontmatterNormalization` nomme ce qui a changé.
 
 La capacité de contrôle de format du Bridge est obligatoire et liée à son identité. Les
 CRLF uniformes et un BOM UTF-8 existant sont conservés. P1 exige Atomic Write Bridge

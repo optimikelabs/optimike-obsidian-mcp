@@ -63,7 +63,7 @@ for (const tool of tools) {
 
 assert.match(contract, /actualDiff\(before, after\)/);
 assert.match(contractFr, /actualDiff\(before, after\)/);
-for (const name of ["frontmatterChanges", "requested_property", "date_plugin_rewrite", "server_rewrite", "date_preparation_would_remove_comments"])
+for (const name of ["frontmatterChanges", "requested_property", "date_plugin_rewrite", "server_rewrite", "date_preparation_would_remove_comments", "date_preparation_would_change_values"])
   for (const content of [contract, contractFr]) assert.ok(content.includes(`\`${name}\``), name);
 assert.match(contract, /frontmatterFormat\.normalization/);
 assert.match(contract, /no longer accepts an alternate representation/i);
@@ -160,7 +160,7 @@ for (const file of [
 }
 assert.equal(
   pkg.scripts["test:governed-frontmatter"],
-  "npm run build && node scripts/test-governed-frontmatter-model.mjs && node scripts/test-frontmatter-p1-compiler.mjs && node scripts/test-frontmatter-bytes-kept.mjs && node scripts/test-frontmatter-p1-idempotency.mjs && node scripts/test-governed-frontmatter-mcp.mjs && node scripts/test-governed-frontmatter-http.mjs",
+  "npm run build && node scripts/test-governed-frontmatter-model.mjs && node scripts/test-frontmatter-p1-compiler.mjs && node --experimental-strip-types scripts/test-frontmatter-bytes-kept.mjs && node scripts/test-frontmatter-p1-idempotency.mjs && node scripts/test-governed-frontmatter-mcp.mjs && node scripts/test-governed-frontmatter-http.mjs",
 );
 assert.equal(
   pkg.scripts["smoke:governed-frontmatter-live"],

@@ -70,8 +70,9 @@ requested values would change, the plan is refused.
 ### When something else must change
 
 The plan then names it in `frontmatterChanges`, in the note's own words, before
-anybody approves: `removedComments`, `reformattedProperties` (`before` and `after`)
-and `removedBlankLines`. Each list is bounded, and `omitted` counts the rest. Three causes exist:
+anybody approves: `removedComments`, `reformattedProperties` (`before` and `after`),
+`removedBlankLines` and `movedProperties` (Obsidian puts keys that are whole numbers
+first). Each list is bounded, and `omitted` counts the rest. Three causes exist:
 
 - `requested_property`: a comment inside the replaced or deleted property, for
   example on an item of a list that the request replaces;
@@ -79,15 +80,19 @@ and `removedBlankLines`. Each list is bounded, and `omitted` counts the rest. Th
   Update Time or Update time on edit saves its date, Obsidian rewrites the whole
   frontmatter: comments and blank lines disappear, quotes and lists take Obsidian's
   format. MCP writes the frontmatter intact, seals the form Obsidian would give it,
-  and accepts either form after the write, apart from the date line. Nothing is lost
-  when the plugin has no date to save;
+  and accepts either form after the write, apart from the date line. In a CRLF note,
+  Obsidian also writes the lines between the two `---` with LF: `lineEndings: "LF"`
+  announces it. Nothing is lost when the plugin has no date to save;
 - `server_rewrite`: the frontmatter cannot be edited in place (a one-line
   `{...}` mapping, an explicit tag, a changed anchor used elsewhere). It is
   written in Obsidian's format, and `frontmatterFormat.normalization.applied` is `true`.
 
 A note without a creation date is dated by the plugin before the plan. If that would
-remove comments, the plan is refused with `date_preparation_would_remove_comments`
-and nothing changes.
+remove comments, the plan is refused with `date_preparation_would_remove_comments`.
+If it would change the text of a value (`007` read as `7`, `1.50` as `1.5`, a very long
+number rounded), it is refused with `date_preparation_would_change_values`. Nothing
+changes in either case. Changes to quotes, spacing, list style or order do not block
+the plan: `datePreparation.frontmatterNormalization` lists them.
 
 The Bridge's read-only format capability is mandatory and identity-bound; an absent
 or invalid capability fails closed. Uniform CRLF and an existing UTF-8 BOM are
