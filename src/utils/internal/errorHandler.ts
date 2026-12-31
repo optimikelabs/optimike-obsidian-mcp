@@ -599,6 +599,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "text_patch_total_too_large",
   "text_patch_value_invalid",
   "text_patch_value_not_well_formed",
+  "note_content_not_well_formed",
   "text_patch_value_too_large",
   "too_many_patch_operations",
   "unsupported_date_property_configuration",

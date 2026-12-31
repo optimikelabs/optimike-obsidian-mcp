@@ -69,7 +69,8 @@ seals the target, backend binding, before/after hashes, request digest, key and
 private recovery content, then returns an opaque `planRef`.
 
 The caller's frontmatter is written exactly as sent, comments, quotes and lists
-included. Invalid or ambiguous YAML, such as a duplicate key, is refused. The Bridge's
+included. Invalid or ambiguous YAML, such as a duplicate key, is refused. So is content holding
+half of an emoji (`note_content_not_well_formed`), which could not be written as it is. The Bridge's
 read-only `frontmatter/format` capability is mandatory and bound to its vault identity.
 With an active date plugin, the plan names in
 [`frontmatterChanges`](governed-frontmatter-p1.md#when-something-else-must-change) what

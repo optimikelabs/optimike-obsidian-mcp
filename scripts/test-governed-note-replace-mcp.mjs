@@ -1542,6 +1542,18 @@ try {
     assert.equal(fake.content, nextContent);
   }
 
+  // Half of an emoji cannot be written as it is: refused before any plan. The two halves together pass.
+  fake.reset();
+  for (const [half, nextText] of [["high", "x\ud83d y"], ["low", "x\ude00 y"], ["reversed", "\ude00\ud83d"]]) {
+    const before = fake.content, refused = await call(session, "obsidian_note_replace_plan", {
+      path: FIXTURE_PATH, nextContent: nextContent("half") + nextText, idempotencyKey: `half-emoji-${half}`,
+    }, true);
+    assert.equal(refused.payload.error.details.reasonCode, "note_content_not_well_formed", JSON.stringify(refused.payload));
+    assert.equal(refused.payload.error.details.mutationMayHaveApplied, false);
+    assert.equal(fake.content, before);
+  }
+  await call(session, "obsidian_note_replace_plan", { path: FIXTURE_PATH, nextContent: nextContent("half") + "x\ud83d\ude00 y", idempotencyKey: "whole-emoji" });
+
   fake.reset();
   const readA = await call(session, "obsidian_read_note", {
     filePath: FIXTURE_PATH,

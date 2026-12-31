@@ -69,7 +69,8 @@ requête, la clé et le contenu privé de récupération, puis renvoie un `planR
 opaque.
 
 Le frontmatter fourni est écrit exactement comme il est envoyé, commentaires, guillemets
-et listes compris. Un YAML invalide ou ambigu, comme une clé en double, est refusé. La
+et listes compris. Un YAML invalide ou ambigu, comme une clé en double, est refusé. Un
+contenu qui porte une moitié d’emoji aussi (`note_content_not_well_formed`) : il ne pourrait pas être écrit tel quel. La
 capacité de contrôle du Bridge est obligatoire et liée à l’identité du coffre. Avec un
 plugin de dates actif, le plan nomme dans
 [`frontmatterChanges`](governed-frontmatter-p1.fr.md#quand-autre-chose-doit-changer) ce que

@@ -63,7 +63,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "markdown_path_invalid", "markdown_note_too_large", "markdown_bom_unsupported", "markdown_validation_failed",
     "text_patch_idempotency_key_invalid", "text_patch_operation_invalid", "text_patch_operation_unsupported",
     "text_patch_path_invalid", "text_patch_plan_reference_invalid", "text_patch_plan_reference_malformed",
-    "text_patch_total_too_large", "text_patch_value_invalid", "text_patch_value_not_well_formed", "text_patch_value_too_large",
+    "text_patch_total_too_large", "text_patch_value_invalid", "text_patch_value_not_well_formed", "note_content_not_well_formed", "text_patch_value_too_large",
     "too_many_patch_operations", "empty_patch", "duplicate_patch_target", "overlapping_patch_ranges",
     "reserved_projection_idempotency_namespace", "proposal_input_invalid",
     "invalid_frontmatter", "frontmatter_not_obsidian_canonical", "frontmatter_envelope_invalid", "frontmatter_missing",

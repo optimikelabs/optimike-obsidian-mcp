@@ -1284,6 +1284,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     const existing = this.findPlanByIdempotencyKey(input.idempotencyKey);
     if (existing?.idempotencyIdentity === identity) return this.status(`${PLAN_REF_PREFIX}${existing.operationId}`);
     if (existing) return this.plan(existing.idempotencyIdentity || strictBase ? { ...input, idempotencyIdentity: identity } : input);
+    // Half of a surrogate pair is not UTF-8 text: it would be written as a replacement character.
+    if (/\p{Surrogate}/u.test(input.nextContent)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The next content must be well-formed Unicode: it holds half of a surrogate pair.", { reason: "note_content_not_well_formed" });
+    }
     assertSupportedMarkdownEnvelope(input.nextContent, "plan", { allowBom: true });
     if (!validateObsidianMarkdown(input.nextContent.replace(/^\uFEFF/u, "")).ok) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The sealed next content is not valid conservative Obsidian Markdown.", { reason: "markdown_validation_failed" });
