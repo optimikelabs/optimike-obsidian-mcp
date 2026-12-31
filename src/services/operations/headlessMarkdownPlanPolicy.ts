@@ -46,6 +46,12 @@ export function headlessMarkdownPublishable(seal: { family: HeadlessMarkdownFami
     && (!seal.composedFrontmatter || (seal.family === "text-patch" && published.includes("frontmatter-patch"))));
 }
 
+/** A patch sealed before patches were published (4.1.0 and earlier) binds the dates of its preview: it is never
+ * published, and must be planned again. A complete replacement sealed then stays publishable, as it always was. */
+export function headlessPatchOutdated(seal: { family: HeadlessMarkdownFamily; undatedSha256?: string } | undefined) {
+  return isHeadlessReplacement(seal?.family) && seal!.family !== "note-replace" && seal!.undatedSha256 === undefined;
+}
+
 export async function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, target: string) {
   try { nativeNotePath(target); } catch {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.",

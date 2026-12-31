@@ -25,7 +25,7 @@ import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { PUBLISHED_REPLACEMENT } from "./filesystemWriteEffect.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { replacementAuthorized, saveJournalFailure } from "./headlessReplacePublication.js";
-import { headlessMarkdownPolicy, headlessMarkdownPublishable, isHeadlessReplacement, publishedHeadlessReplacements, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import { headlessMarkdownPolicy, headlessMarkdownPublishable, headlessPatchOutdated, isHeadlessReplacement, publishedHeadlessReplacements, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreationCommand } from "./headlessWriteAuthority.js";
 import { checkNoteCreationConfiguration } from "./headlessNoteCreate.js";
 import { reconcileServerCreations, saveJournalOf } from "./publicationJournalTrial.js";
@@ -282,7 +282,13 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   /** Observation only. A creation repeats the checks under its effect lock. */
   async matchesSeal(plan: ObsidianNoteReplacePlan): Promise<boolean> {
-    return (await this.checkSeal(plan, true)).refusal === undefined;
+    return (await this.sealRefusal(plan)) === undefined;
+  }
+
+  /** Observation only: why a sealed plan does not verify now. `sync_running` passes by itself: the note was not
+   * compared, and the plan stays valid. */
+  async sealRefusal(plan: ObsidianNoteReplacePlan): Promise<string | undefined> {
+    return (await this.checkSeal(plan, true)).refusal;
   }
 
   /** The first reason why a sealed plan no longer verifies, or the digest of
@@ -311,7 +317,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (seal.undatedSha256 !== undefined && undatedSha256(datePolicy, plan.nextContent) !== seal.undatedSha256) return { refusal: "seal" };
     if (!observe) return { datePolicy: datePolicy.digest };
     try { if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal))) return { refusal: "sync_receipt" }; }
-    catch { return { refusal: "sync_receipt" }; }
+    catch (error) {
+      return { refusal: error instanceof McpError && error.details?.syncWriteRefusal === "running" ? "sync_running" : "sync_receipt" };
+    }
     try { if (!isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis))) return { refusal: "basis" }; }
     catch { return { refusal: "basis" }; }
     return { datePolicy: datePolicy.digest };
@@ -339,7 +347,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     Promise<{ refusal: string } | { command: Extract<FilesystemWriteCommand, { kind: "replace" }> }> {
     const seal = plan.headlessMarkdown;
     if (!seal || !isHeadlessReplacement(seal.family) || !headlessMarkdownPublishable(seal) || seal.basis.sha256 === null
-      || (seal.family !== "note-replace" && seal.undatedSha256 === undefined)) return { refusal: "seal" };
+      || headlessPatchOutdated(seal)) return { refusal: "seal" };
     const checked = await this.checkSeal(plan, false);
     if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;

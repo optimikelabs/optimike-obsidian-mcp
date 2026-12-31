@@ -630,8 +630,9 @@ later status (`dateRewrite.appliedAt` present): the creation's
 Plans sealed before this rule have no `datesSetAt` and keep the former
 behaviour: their dates were set at the seal and are published as they are. A
 text or frontmatter patch sealed by 4.1.0 or earlier is the exception: no server
-could apply it, and it is refused with `headless_markdown_seal_seal`, the note
-unchanged. Plan it again.
+could apply it. Its status answers `applyAllowed: false` with
+`headless_markdown_plan_outdated`, and its apply is refused, the note unchanged.
+Plan the same change again with a new key.
 `node scripts/test-headless-dates-at-apply.mjs` checks this rule (Linux for the
 publication).
 

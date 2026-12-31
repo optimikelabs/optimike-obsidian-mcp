@@ -4,6 +4,7 @@ import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirector
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, isHeadlessReplacement, publishedHeadlessReplacements, type HeadlessMarkdownFamily, type HeadlessReplacementFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
+import { headlessSyncRunning } from "../../../services/operations/headlessNoteReplaceApply.js";
 import { REPLACEMENT_TOOLS, reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
@@ -1080,7 +1081,12 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
    */
   async applyPreflightMatches(reference: string): Promise<boolean> {
     const plan = this.required(reference);
-    if (this.backend.headlessPlanner) return this.backend.headlessPlanner.matchesSeal(plan);
+    if (this.backend.headlessPlanner) {
+      const refusal = await this.backend.headlessPlanner.sealRefusal(plan);
+      // Sync running says nothing about the note: the answer is to send the same apply again, not a changed target.
+      if (refusal === "sync_running") throw headlessSyncRunning();
+      return refusal === undefined;
+    }
     assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
     if (plan.frontmatterFormat) requireNoteBomBridgeVersion(await this.backend.status());
     const read = await this.backend.read({ contractVersion: 1, path: plan.path });

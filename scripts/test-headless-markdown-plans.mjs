@@ -302,6 +302,7 @@ try {
     assert.equal(await planner.matchesSeal(text), false, "an older pull invalidates the plan");
     await put({ ...evidence, state: "running" });
     assert.equal(await planner.matchesSeal(text), false, "a running Sync invalidates the plan");
+    assert.equal(await planner.sealRefusal(text), "sync_running", "a running Sync is not a changed note");
     await put(evidence);
     assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
   }

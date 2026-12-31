@@ -403,6 +403,11 @@ const failures = [
         { op: "set", key: "a", value: Number.NaN },
       ]),
   ],
+  // Half of a surrogate pair would be written as U+FFFD: refused as a value, in a list, or as a nested key.
+  ...["\ud83d", ["ok", "x\ude00"], { "\ud83d": 1 }].map((value) => [
+    "frontmatter_value_not_well_formed",
+    () => compileFrontmatterPatch("---\na: 1\n---\n", [{ op: "set", key: "a", value }]),
+  ]),
 ];
 
 for (const [expectedReason, operation] of failures) {

@@ -1,8 +1,8 @@
 import path from "node:path";
-import { McpError } from "../../types-global/errors.js";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
+import { headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
 import { abandonTrialPublication, confirmTrialPublication, REPLACEMENT_TOOLS } from "./publicationJournalTrial.js";
 import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_FILE_MISSING, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, PREVIOUS_UNSETTLED, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
@@ -20,6 +20,7 @@ import {
 export const HEADLESS_NOTE_REPLACE_PROOF = "headless-note-replace";
 const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 const NOT_STARTED_RETRY = "publication_not_started_retry";
+const PATCH_OUTDATED = "headless_markdown_plan_outdated";
 const SEAL_CONFLICTS = new Set(["headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates",
   "headless_operation_file_changed"]);
 
@@ -158,6 +159,7 @@ const MESSAGES: Record<string, string> = {
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment.",
   [NOT_STARTED_RETRY]: "Recover proved, under the vault lock, that the interrupted replacement never started: the note was not changed and the plan stays valid. Send the same apply again.",
   [DATED_ATTEMPT_STOPPED]: "The replacement stopped after its dates were set and before any write, so the note was not changed. A plan is dated once: plan the replacement again.",
+  [PATCH_OUTDATED]: "This patch was planned by an earlier version of the server, which could not publish it, so it cannot be applied. The note was not changed. Plan the same change again with a new idempotencyKey.",
   save_journal_required: "This replacement needs the save journal (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR) to keep both versions first. The note was not changed.",
   save_journal_prepare_refused: "The save journal could not keep both versions of the note (absent, full, misplaced, closed for maintenance or another generation), so the note was not changed.",
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
@@ -180,10 +182,20 @@ const KEPT = new Set([DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, STAGE_U
  * mutation uncertain. A rejection is only ever recorded with such a proof. */
 const NO_EFFECT_CONFLICTS = new Set([...SEAL_CONFLICTS, DATED_ATTEMPT_STOPPED, "aborted_external_change", STAGE_UNIDENTIFIED_KEPT]);
 
+/** The refusal of a check made before any effect while Sync runs: the plan stays valid, the same apply is sent again. */
+export function headlessSyncRunning(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, MESSAGES[SYNC_RUNNING_RETRY]!,
+    { reasonCode: SYNC_RUNNING_RETRY, mutationMayHaveApplied: false, retryable: true });
+}
+
 /** Public refusal of a headless replacement or patch receipt, if any. */
 export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
   const family = plan.headlessMarkdown?.family;
-  if (!isHeadlessReplacement(family) || !plan.failure) return undefined;
+  if (!isHeadlessReplacement(family)) return undefined;
+  if (plan.status === "planned" && headlessPatchOutdated(plan.headlessMarkdown)) {
+    return { reasonCode: PATCH_OUTDATED, message: MESSAGES[PATCH_OUTDATED]!, mutationMayHaveApplied: false, retryable: false };
+  }
+  if (!plan.failure) return undefined;
   // The messages name the recover tool of the plan's own family: another family's tool does not know its planRef.
   const messageOf = (reason: string) => MESSAGES[reason]?.replaceAll("obsidian_note_replace_recover", REPLACEMENT_TOOLS[family] + "_recover");
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";

@@ -688,8 +688,9 @@ Les plans scellés avant cette règle n'ont pas de `datesSetAt` et gardent
 l'ancien comportement : leurs dates ont été fixées au scellement et sont
 publiées telles quelles. Un patch de texte ou de frontmatter scellé par la 4.1.0
 ou une version antérieure fait exception : aucun serveur ne pouvait l'appliquer,
-et il est refusé avec `headless_markdown_seal_seal`, note inchangée ; le
-replanifier. `node scripts/test-headless-dates-at-apply.mjs`
+et son statut répond `applyAllowed: false` avec
+`headless_markdown_plan_outdated`. Son apply est refusé, note inchangée :
+replanifier la même modification avec une nouvelle clé. `node scripts/test-headless-dates-at-apply.mjs`
 vérifie cette règle (Linux pour la publication).
 
 ### Créer des notes sans Obsidian (laboratoire)

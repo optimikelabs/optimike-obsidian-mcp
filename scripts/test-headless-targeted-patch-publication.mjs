@@ -54,11 +54,12 @@ const env = (root, families) => ({
 const variables = (root, families, overrides) => Object.fromEntries(Object.entries({ ...process.env, ...env(root, families), ...overrides })
   .filter(([, value]) => value !== undefined));
 
-async function server(root, { families = PATCHES, ...overrides } = {}) {
+async function server(root, { families = PATCHES, onElicit, ...overrides } = {}) {
   const transport = new StdioClientTransport({ command: process.execPath, args: [entry], cwd: scratch,
     env: variables(root, families, overrides), stderr: "pipe" });
   transport.stderr?.resume();
-  const client = new Client({ name: "synthetic-targeted-patch", version: "1" });
+  const client = new Client({ name: "synthetic-targeted-patch", version: "1" }, onElicit ? { capabilities: { elicitation: { form: {} } } } : {});
+  if (onElicit) client.setRequestHandler("elicitation/create", onElicit);
   await client.connect(transport);
   return { client, close: () => client.close().catch(() => {}) };
 }
@@ -118,6 +119,17 @@ async function planned(instance, shape, relative, before) {
   sameBytes(await note(relative), before, "a plan writes nothing");
   return { p, id, act: (role, target = instance) => call(target, `${SHAPES[shape].tool}_${role}`,
     { planRef: p.planRef, ...(role === "status" ? {} : { idempotencyKey: id }) }) };
+}
+
+/** Rewrite a sealed plan as another version of the server left it. */
+async function rewritePlan(root, id, change) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const file = (await readdir(root + "-state", { recursive: true })).find(name => name.endsWith(".markdown-plans"));
+  const db = new DatabaseSync(path.join(root + "-state", file));
+  try {
+    const row = db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?").get(id);
+    db.prepare("UPDATE obsidian_note_replace_plans SET payload_json = ? WHERE operation_id = ?").run(JSON.stringify(change(JSON.parse(row.payload_json))), id);
+  } finally { db.close(); }
 }
 
 /** What the save journal keeps: the plan's state, and whether it gives back these exact bytes. */
@@ -420,6 +432,84 @@ try {
       assert.match(alerts.serverReconciliation.bound, /obsidian_frontmatter_patch_plan or obsidian_frontmatter_patch_apply/u);
       assert.doesNotMatch(alerts.serverReconciliation.bound, /text_patch|note_replace/u, "only the published family is named");
       assert.ok(JSON.stringify(alerts).includes(operationId(old.p)), JSON.stringify(alerts));
+    });
+  });
+
+  // No date is due at the seal (the note was just saved), one is at the application, and the note holds a property the
+  // date lines cannot be edited around: a refusal with a final answer, never an unknown outcome to retry for ever.
+  await check("P14 a note that cannot be dated when its patch or replacement applies is refused without effect, once", async id => {
+    const clock = controlledClock(id);
+    await using(await newRoot(id), { families: "note-replace," + PATCHES, ...clock.env }, async instance => {
+      for (const [label, line] of [["space", "Unknown Key: 1"], ["quoted", '"quoted": 1']]) for (const tool of ["obsidian_text_patch", "obsidian_note_replace"]) {
+        await clock.set(0);
+        const relative = `Dated/${id}-${label}-${tool}.md`, saved = new Date(Date.now() - 10_000).toISOString().slice(0, 19);
+        const before = `---\n${line}\ncreated_at: 2026-01-01T00:00:00\nupdated_at: ${saved}\n---\nTarget line.\n`;
+        await writeFile(path.join(vault, relative), before);
+        await freshReceipt();
+        const key = `${id}-${label}-${tool}`;
+        const p = await call(instance, tool + "_plan", { path: relative, idempotencyKey: key,
+          ...(tool === "obsidian_text_patch" ? { operations: [bodyOperation] } : { nextContent: editBody(before) }) });
+        assert.ok(p.planRef, JSON.stringify(p));
+        await clock.set(60_000);
+        for (const role of ["apply", "apply", "status", "recover"]) {
+          const answer = await call(instance, `${tool}_${role}`, { planRef: p.planRef, ...(role === "status" ? {} : { idempotencyKey: key }) });
+          assert.deepEqual([answer.outcome, reasonOf(answer), answer.refusal?.mutationMayHaveApplied, answer.applyAllowed],
+            ["conflict", "headless_markdown_seal_dates", false, false], `${label} ${tool} ${role} ${JSON.stringify(answer)}`);
+        }
+        sameBytes(await note(relative), before, label + " " + tool);
+        assert.equal(exchangesAt(relative), 0);
+      }
+    });
+  });
+
+  await check("P12 a patch planned by a version that could not publish it says so before any apply, and the same change planned again applies", async id => {
+    const root = await newRoot(id);
+    const { operationDigest } = await import("../dist/services/operations/contract.js");
+    for (const shape of Object.keys(SHAPES)) {
+      const relative = `Allowed/${id}-${shape}.md`, before = noteOf(id);
+      const old = await using(root, {}, instance => planned(instance, shape, relative, before));
+      // The seal of 4.1.0: no undatedSha256, the digest binds the whole sealed content.
+      await rewritePlan(root, operationId(old.p), plan => {
+        const { digest, undatedSha256, ...seal } = plan.headlessMarkdown;
+        assert.ok(digest && undatedSha256);
+        return { ...plan, headlessMarkdown: { ...seal,
+          digest: operationDigest({ version: 1, ...seal, binding: plan.bindingFingerprint, result: plan.afterSha256 }) } };
+      });
+      await using(root, {}, async instance => {
+        await freshReceipt();
+        const replayed = await call(instance, SHAPES[shape].tool + "_plan", { path: relative, idempotencyKey: old.id, ...SHAPES[shape].input });
+        for (const answer of [await old.act("status", instance), replayed]) {
+          assert.deepEqual([answer.phase, answer.applyAllowed, reasonOf(answer), answer.refusal?.retryable],
+            ["planned", false, "headless_markdown_plan_outdated", false], shape + " " + JSON.stringify(answer));
+        }
+        const refused = await old.act("apply", instance);
+        assert.deepEqual([refused.outcome, refused.refusal?.mutationMayHaveApplied], ["conflict", false], JSON.stringify(refused));
+        sameBytes(await note(relative), before);
+        const again = await planned(instance, shape, relative, before);
+        assert.equal((await again.act("apply")).outcome, "committed");
+        sameBytes(await note(relative), SHAPES[shape].edit(before));
+      });
+    }
+  });
+
+  await check("P13 with a confirmation, a running Sync asks nothing and says to send the same apply again; a changed note is still a changed target", async id => {
+    const asked = [];
+    await using(await newRoot(id), { MCP_PROTOCOL_MODE: "dual", MCP_APPLY_CONFIRMATION: "elicit",
+      onElicit: async request => { asked.push(request.params.message); return { action: "accept", content: {} }; } }, async instance => {
+      const relative = `Allowed/${id}.md`, before = noteOf(id);
+      const plan = await planned(instance, "text", relative, before);
+      await freshReceipt({ state: "running" });
+      const waiting = await plan.act("apply");
+      assert.deepEqual([reasonOf(waiting), waiting.error?.details?.retryable, waiting.error?.details?.mutationMayHaveApplied, asked.length],
+        ["headless_markdown_sync_running_retry", true, false, 0], JSON.stringify(waiting));
+      sameBytes(await note(relative), before);
+      await freshReceipt();
+      const applied = await plan.act("apply");
+      assert.deepEqual([applied.outcome, asked.length], ["committed", 1], JSON.stringify(applied));
+      const stale = await planned(instance, "text", `Allowed/${id}-stale.md`, before);
+      await writeFile(path.join(vault, `Allowed/${id}-stale.md`), before + "A person wrote this.\n");
+      assert.equal(reasonOf(await stale.act("apply")), "apply_confirmation_target_changed");
+      assert.equal(asked.length, 1);
     });
   });
 } finally { await rm(scratch, { recursive: true, force: true }); }
