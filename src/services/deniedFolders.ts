@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
@@ -47,7 +47,7 @@ export function templateCodeRefusal(): McpError {
   return new McpError(BaseErrorCode.FORBIDDEN, "Template code is not written while folders are closed.", { reasonCode: DENIED_FOLDERS_TEMPLATE_CODE });
 }
 
-/** Obsidian tells its plugins when a note is created, and Templater can run what the new note holds. */
+/** For a file made from a text the vault already holds: the AI may have built the code in several edits. */
 export function assertNoTemplateCodeCopied(text: string): void {
   if (deniedFolders().active && text.includes("<%")) throw templateCodeRefusal();
 }
@@ -156,6 +156,14 @@ export class DeniedFolders {
   /** Known without the setting too: a proxy may have to stay out of a vault whose shared server closes folders. */
   get vaultDigest(): string | undefined {
     try { return digest(foldPath(realpathSync.native(this.vault))); } catch { return undefined; }
+  }
+
+  /** A plugin is about to make a new file from this note. One that cannot be read is refused. */
+  assertCopyable(notePath: string): void {
+    if (!this.active) return;
+    let text: string;
+    try { text = readFileSync(path.join(this.vault, notePath), "utf8"); } catch { throw deniedFolderRefusal(); }
+    assertNoTemplateCodeCopied(text);
   }
 
   /** Whether a folder contains the vault, or is inside it. */

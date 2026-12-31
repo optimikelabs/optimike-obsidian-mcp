@@ -1,8 +1,9 @@
 // OBSIDIAN_DENIED_FOLDERS: every public tool, on a vault whose denied folders
 // hold unique words. Usage: node scripts/test-denied-folders.mjs [part…]
-// Parts are independent and can run side by side: rules startup live headless readonly headless-bases search plans proxy proxy-unaware proxy-alone shared-cache behaviour.
+// Parts are independent and can run side by side: rules startup live headless readonly headless-bases search plans proxy proxy-unaware proxy-alone shared-cache behaviour copies.
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DENIED_FOLDER_RULES, PATH_ARGUMENTS } from "../dist/mcp-server/deniedFoldersGate.js";
 import { assertSettingName, configureDeniedFolders, deniedFolders } from "../dist/services/deniedFolders.js";
@@ -487,6 +488,54 @@ const parts = {
       described = JSON.stringify((await server.client.listTools()).tools);
     });
     await withServer({}, async (server) => assert.equal(JSON.stringify((await server.client.listTools()).tools), described));
+  },
+
+  /** Templater may run the code of a new note: none is made from a text that already holds some, whoever wrote it there. */
+  async copies() {
+    await withServer({}, async (server, { vault, obsidian }) => {
+      // The code may already be in the vault, built in several edits: Operon must not copy it into a new note.
+      const inline = { ...obsidian.tasks.find((item) => item.operonId === "open001"), operonId: "copy001", source: "inline", line: 1 };
+      const repeated = { ...inline, operonId: "copy002", source: "file", line: null, path: "Notes/Repetee.md", recurrence: { repeating: true, seriesId: "s1", occurrenceDate: null } };
+      obsidian.tasks.push(inline, repeated);
+      const copies = {
+        "Notes/Modele.md": ["operon_create_task", { task: { source: "file", description: "x", targetFolder: "Notes", fileTemplateId: "tpl2" } }],
+        "Notes/Repetee.md": ["operon_transition_task", { operonId: "copy002", statusId: "st_2" }],
+        inline: ["operon_convert_task", { operonId: "copy001", target: "file", targetFolder: "Notes", fileTemplateId: "tpl2" }],
+      };
+      const holds = (place, content) => place === "inline" ? inline.description = content : writeFileSync(path.join(vault, place), content, "utf8");
+      for (const place of Object.keys(copies)) holds(place, "simple");
+      for (const [place, [tool, args]] of Object.entries(copies)) {
+        const request = () => ({ ...args, ...(args.operonId ? { expectedRevision: inline.revision } : {}), idempotencyKey: randomUUID(), dryRun: true });
+        const answer = await server.call(tool, request());
+        assert.equal(answer.isError, false, `${tool}: ${answer.text}`);
+        holds(place, "<% tp.date.now() %>");
+        assert.equal(reason(await server.call(tool, request())), "denied_folders_template_code", tool);
+        holds(place, "simple");
+      }
+      // Undoing a deletion makes the note again.
+      for (const [name, content] of [["Rendue", "simple"], ["Codee", "<% tp.date.now() %>"]]) {
+        const request = { path: `Notes/${name}.md`, idempotencyKey: randomUUID() };
+        writeFileSync(path.join(vault, request.path), content, "utf8");
+        const { planRef } = JSON.parse((await server.call("obsidian_note_delete_plan", request)).text);
+        const deleted = await server.call("obsidian_note_delete_apply", { planRef, idempotencyKey: request.idempotencyKey });
+        assert.equal(existsSync(path.join(vault, request.path)), false, deleted.text);
+        const undo = await server.call("obsidian_undo_plan", { changeRef: planRef, idempotencyKey: randomUUID() });
+        assert.equal(content === "simple" ? JSON.parse(undo.text).state : reason(undo), content === "simple" ? "planned" : "denied_folders_template_code", undo.text);
+      }
+    });
+    await withServer({ mode: "headless-filesystem" }, async (server, { vault }) => {
+      // For Obsidian, a note moved from outside is a new one: Templater would run the code it holds.
+      const from = "Notes/Assemblee.md", item = { sourcePath: from, targetPath: "Notes/Deplacee.md" };
+      const moves = [true, false].flatMap((dryRun) => [(expectedMtime) => ["obsidian_move_note", { ...item, expectedMtime, dryRun }],
+        ...["batch_move", "archive"].map((operation) => (expectedMtime) => ["obsidian_admin_filesystem", { operation, archiveDir: "Notes/Rangees", items: [{ ...item, expectedMtime }], dryRun }])]);
+      for (const [content, moved] of [["<% tp.date.now() %>", false], ["simple", true]]) for (const move of moves) {
+        writeFileSync(path.join(vault, from), content, "utf8");
+        const [tool, args] = move(Math.round(statSync(path.join(vault, from)).mtimeMs)), answer = await server.call(tool, args), label = `${tool} ${JSON.stringify(args)}: ${answer.text}`;
+        assert.equal(/denied_folders_template_code/u.test(answer.raw), !moved, label);
+        assert.equal(existsSync(path.join(vault, from)), !moved || args.dryRun, label);
+        for (const place of [item.targetPath, "Notes/Rangees/Assemblee.md"]) rmSync(path.join(vault, place), { force: true });
+      }
+    });
   },
 
   async startup() {

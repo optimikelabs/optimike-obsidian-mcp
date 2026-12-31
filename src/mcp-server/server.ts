@@ -37,6 +37,7 @@ import path from "node:path";
 import { z } from "zod/v3";
 // Import validated configuration and environment details.
 import { config, environment } from "../config/index.js";
+import { assertNoTemplateCodeCopied } from "../services/deniedFolders.js";
 import { installDeniedFoldersGate } from "./deniedFoldersGate.js";
 // Import core utilities: ErrorHandler, logger, requestContextService.
 import {
@@ -917,6 +918,7 @@ function registerHeadlessGuardedWriteTools(
         // Same rules as the real move, so a dry run does not promise a refused one.
         await vaultFileService.assertNotReadOnly(params.sourcePath, context);
         await vaultFileService.assertNotReadOnly(params.targetPath, context);
+        assertNoTemplateCodeCopied(current.content);
         await vaultFileService.assertNewFileName(
           params.targetPath,
           vaultFileService.resolveVaultPath(params.targetPath, context),
@@ -1167,6 +1169,7 @@ function registerHeadlessGuardedWriteTools(
             await vaultFileService.assertNotReadOnly(item.sourcePath, context);
             if (params.operation !== "batch_delete") {
               await vaultFileService.assertNotReadOnly(targetPath!, context);
+              assertNoTemplateCodeCopied(current.content);
               await vaultFileService.assertNewFileName(
                 targetPath!,
                 vaultFileService.resolveVaultPath(targetPath!, context),

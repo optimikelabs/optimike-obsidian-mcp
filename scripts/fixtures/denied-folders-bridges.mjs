@@ -19,9 +19,13 @@ const plugin = (file) => import(moduleUrl(file));
 const { projectNoteLinks } = await plugin("obsidian-atomic-write-bridge/src/noteLinks.ts");
 const { NativeNoteMoveService, nativeMoveRefusal } = await plugin("obsidian-atomic-write-bridge/src/nativeNoteMove.ts");
 const { NoteDeleteService } = await plugin("obsidian-atomic-write-bridge/src/noteDelete.ts");
-const { publicAtomicErrorPayload } = await plugin("obsidian-atomic-write-bridge/src/contract.ts");
 export const { normalizeTask, queryTasks } = await plugin("obsidian-operon-bridge/src/contract.ts");
-export { publicAtomicErrorPayload };
+/** `publicAtomicErrorPayload` of the bridge, whose module needs Obsidian: its table is read in the source. */
+export function publicAtomicErrorPayload(code, _message, details) {
+  const source = readFileSync(new URL("../../plugins/obsidian-atomic-write-bridge/src/main.ts", import.meta.url), "utf8");
+  const [, reasonCode, status] = new RegExp(`\\n  ${code}: \\{\\s+code: "${code}",\\s+reasonCode: "(\\w+)",\\s+status: "(\\w+)"`, "u").exec(source) ?? [code, "request_rejected", "rejected"];
+  return { ok: false, contractVersion: 1, status, retryable: false, error: { code, reasonCode, message: code, ...(details ? { details } : {}) } };
+}
 
 export function walk(vault, directory = "") {
   return readdirSync(path.join(vault, directory)).flatMap((name) => {

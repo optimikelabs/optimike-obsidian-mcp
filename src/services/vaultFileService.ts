@@ -19,7 +19,7 @@ import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
 import { assertNotReadOnlyFile } from "./readOnlyFiles.js";
 import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
-import { deniedFolders } from "./deniedFolders.js";
+import { assertNoTemplateCodeCopied, deniedFolders } from "./deniedFolders.js";
 
 export type VaultFileReadResult = {
   path: string;
@@ -641,6 +641,8 @@ export class VaultFileService {
   ): Promise<{ previous: VaultFileReadResult; result: VaultFileReadResult }> {
     const previous = await this.read(sourcePath, context);
     this.assertWritePreconditions(previous, preconditions, context);
+    // Obsidian sees a file moved from outside as a new one.
+    assertNoTemplateCodeCopied(previous.content);
     const sourceAbsolutePath = this.resolveVaultPath(sourcePath, context);
     const targetAbsolutePath = this.resolveVaultPath(targetPath, context);
     await this.assertVisibleWriteTarget(sourceAbsolutePath);

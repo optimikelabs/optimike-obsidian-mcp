@@ -942,7 +942,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "denied_folders_tool_off")
     return "This tool is turned off because the vault owner closed one or more folders to AI access, and its answer cannot be separated from them.";
   if (reasonCode === "denied_folders_template_code")
-    return "Nothing was written: the text holds <%, the start of a Templater command. While the vault owner closes folders to AI access, tools do not write code that a plugin of Obsidian could run on the closed notes.";
+    return "Nothing was written: the text, or the note, task or template it comes from, holds <%, the start of a Templater command. While the vault owner closes folders to AI access, tools do not write or copy code that a plugin of Obsidian could run on the closed notes.";
   if (reasonCode === "denied_folders_mismatch")
     return "This client closes vault folders with OBSIDIAN_DENIED_FOLDERS, but the shared server does not close the same ones. Nothing was sent to it. The owner must give both the same setting, then restart the server.";
   if (reasonCode === "headless_publication_create_only")

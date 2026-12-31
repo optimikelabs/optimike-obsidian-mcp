@@ -1,4 +1,4 @@
-import { deniedFolderRefusal, deniedFolders } from "../deniedFolders.js";
+import { assertNoTemplateCodeCopied, deniedFolderRefusal, deniedFolders } from "../deniedFolders.js";
 import type { OperonConfiguration, OperonTask } from "./contract.js";
 
 /** Operon indexes the whole vault. These functions apply the denied folders to its tasks and settings. */
@@ -62,7 +62,8 @@ function strings(value: unknown, found: Set<string> = new Set()): Set<string> {
  * Refuses an Operon change that could touch a denied folder: its task, a task
  * linked to it (Operon completes parents, moves dates and unblocks), its
  * destination, its template, or the folder Operon archives into. A
- * destination Operon would choose without saying so is refused too.
+ * destination Operon would choose without saying so is refused too, and so
+ * is a new file made from a text that holds template code.
  */
 export function assertOperonMutationOpen(
   action: string, operonId: string | null, payload: Record<string, unknown>,
@@ -87,7 +88,11 @@ export function assertOperonMutationOpen(
   const reached = new Set([...(operonId ? [operonId] : []), ...[...mentioned].filter(id => byId.has(id))]);
   for (const id of reached) {
     const task = byId.get(id);
-    if (task) open(task.path);
+    if (task) {
+      open(task.path);
+      // Its next occurrence is a copy of the note.
+      if (task.source === "file" && task.recurrence?.repeating !== false) denied.assertCopyable(task.path);
+    }
     // A task this snapshot does not know cannot be placed.
     else if (id === operonId) refuse();
     for (const other of linked.get(id) ?? []) reached.add(other);
@@ -103,8 +108,13 @@ export function assertOperonMutationOpen(
     open(configured);
   }
   if (toFile) {
+    // The fields of the converted task become the new note.
+    assertNoTemplateCodeCopied(JSON.stringify(operonId ? byId.get(operonId) : ""));
     const chosen = request.fileTemplateId ?? creation.taskCreatorDefaultFileTemplateId;
     const template = creation.availableFileTaskTemplates.find(item => item.id === chosen);
-    if (template?.path) open(template.path);
+    if (template?.path) {
+      open(template.path);
+      denied.assertCopyable(template.path);
+    }
   }
 }
