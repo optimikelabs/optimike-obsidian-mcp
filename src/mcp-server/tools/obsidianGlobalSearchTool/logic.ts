@@ -196,6 +196,16 @@ function searchPattern(
   };
 }
 
+const NOTE_ANCHORS_HINT = " No match, but ^ and $ mark the start and end of the whole note in this search, not of each line. " +
+  "To match lines, write (?:^|\\n) instead of ^ and (?=\\r?\\n|$) instead of $.";
+
+/** True if the regex has an anchor that its author may expect to match at each line. */
+function anchorsToNote(query: string): boolean {
+  if (/\(\?[a-z]*m/.test(query)) return false;
+  // Leaves out the line forms the hint gives, then escaped characters and character classes.
+  return /[\^$]/.test(query.replace(/\^\|\\n|\\n\|\$|\\.|\[(?:\\.|[^\]\\])*\]/gs, ""));
+}
+
 // Removed lineNumber calculation and return
 function findMatchesInContent(
   content: string,
@@ -380,6 +390,10 @@ export const processObsidianGlobalSearch = async (
     });
     const coverage = reason && { ...progress, reason, partial: true as const };
     const response = projectSearchResponse(params, allFilteredResults, totalMatchesCount, strategyMessage, undefined, coverage || undefined);
+    // Only live search reads the anchors this way: the cache matches them at each line.
+    if (progress.source === "live" && params.useRegex && !totalMatchesCount && anchorsToNote(params.query)) {
+      response.message += NOTE_ANCHORS_HINT;
+    }
     logger.info(`Global search processing completed. ${response.message}`, opContext);
     return { ...response, source: progress.source };
   }
